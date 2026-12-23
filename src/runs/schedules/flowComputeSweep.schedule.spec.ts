@@ -57,13 +57,14 @@ describe('FlowComputeSweepSchedule', () => {
      * (the migration's partial index): drop a clause and the sweep falls off the
      * index onto a sequential scan of every run ever executed.
      */
-    it('selects exactly started + finished + terminal + unmarked runs, oldest first, capped', async () => {
+    it('selects exactly begun + finished + terminal + unmarked runs, oldest first, capped', async () => {
       const h = harness([]);
       await h.sweep.runOnce();
 
       const sql = sqlOf(h.query);
       expect(sql).toContain('"computeChargedAt" IS NULL');
       expect(sql).toContain('"startedAt" IS NOT NULL');
+      expect(sql).toContain('"startedAt" IS NULL AND "computeAttempts" IS NOT NULL');
       expect(sql).toContain('"finishedAt" IS NOT NULL');
       expect(sql).toMatch(/ORDER BY "finishedAt" ASC/);
       expect(sql).toContain('LIMIT $1');

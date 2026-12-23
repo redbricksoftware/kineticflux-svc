@@ -174,6 +174,21 @@ describe('RunsQueryService', () => {
       });
     });
 
+    it('says what compute the run is charged for, and for which attempts (svc-986-03)', async () => {
+      const computeAttempts = [
+        { attempt: 1, ms: 10_000 },
+        { attempt: 2, ms: 60_000 },
+        { attempt: 3, ms: 90_000, lost: true },
+      ];
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(makeGetQb(makeRow()) as unknown as SelectQueryBuilder<FlowRun>);
+      runsReadRepo.query.mockResolvedValueOnce([{ computeAttempts }]);
+      mockFlow();
+      mockVersion('fv-1');
+
+      expect(await service.get('org-1', 'fr-1', { includeRerunOptions: true })).toMatchObject({ billableComputeMs: 60_000, computeAttempts });
+      expect(runsReadRepo.query).toHaveBeenCalledWith(expect.stringContaining('"organizationId" = $2'), ['fr-1', 'org-1']);
+    });
+
     it('RUNNING run → rerunnable false', async () => {
       const qb = makeGetQb(makeRow({ status: RunStatusENUM.RUNNING }));
       runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);

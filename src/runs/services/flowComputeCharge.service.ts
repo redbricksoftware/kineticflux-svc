@@ -7,6 +7,7 @@ import type { PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isOrgNotProvisioned, isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
+import { billableCompute, onlyLost, type ComputeAttempt } from '../billableCompute.js';
 
 /**
  * The two failure arms are distinct because the sweep batches oldest-first: a
@@ -15,7 +16,7 @@ import { isOrgNotProvisioned, isPermanentTokenSvcError } from '../../token-svc/t
  * failure means "token-svc is down, stop trying this tick". `failed_unknown_org`
  * is permanent for every run of the organization until it is provisioned.
  */
-export type FlowComputeChargeOutcome = 'charged' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'failed_permanent' | 'failed_unknown_org' | 'failed_transient';
+export type FlowComputeChargeOutcome = 'charged' | 'free_platform_fault' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'failed_permanent' | 'failed_unknown_org' | 'failed_transient';
 
 /**
  * The statuses a run can be charged in. Exported because the catch-up sweep
@@ -24,6 +25,15 @@ export type FlowComputeChargeOutcome = 'charged' | 'skipped_not_found' | 'skippe
  * status' worth of them.
  */
 export const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
+
+interface EndedRun {
+  flowId: string;
+  status: RunStatusENUM;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  computeChargedAt: Date | null;
+  computeAttempts: ComputeAttempt[] | null;
+}
 
 /**
  * Charges a finished flow run's compute time in flux credits.
@@ -34,10 +44,14 @@ export const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusE
  * to arrive is a no-op that returns the first one's event.
  *
  * Charge scope (bryced ruling 2026-08-01 #2): every terminal run that actually
- * STARTED, priced on `finishedAt − startedAt`. A run that was queued and then
- * cancelled without ever starting consumed no compute and is free. Failed,
- * timed-out and cancelled-mid-run runs did consume compute and are charged. A
- * rerun is a new flowRunId, hence a new charge.
+ * STARTED. A run that was queued and then cancelled without ever starting consumed
+ * no compute and is free. Failed, timed-out and cancelled-mid-run runs did consume
+ * compute and are charged. A rerun is a new flowRunId, hence a new charge.
+ *
+ * The amount (D44): of the first three attempts the longest, and every further one in
+ * full, but none that the platform lost (`billableCompute`). It is on the row since the
+ * write that ended the run, so the listener and the sweep come to the same amount. A run
+ * that ended before attempts were recorded pays `finishedAt − startedAt`.
  */
 @Injectable()
 export class FlowComputeChargeService {
@@ -60,12 +74,8 @@ export class FlowComputeChargeService {
       // Read replica: a charge that the sweep just landed may not be visible
       // here yet, but posting it twice is a no-op on token-svc's side, so
       // replica lag costs an extra round-trip and never an extra credit.
-      // The explicit select keeps `flowSnapshot` (select:false, the whole graph
-      // blob) off this path.
-      const run = await this.runRead.findOne({
-        where: { flowRunId, organizationId },
-        select: { flowRunId: true, flowId: true, organizationId: true, status: true, startedAt: true, finishedAt: true, computeChargedAt: true },
-      });
+      // One statement, so that the attempts are those of the status that it reads.
+      const [run] = await this.runRead.query<EndedRun[]>(`SELECT "flowId", "status", "startedAt", "finishedAt", "computeChargedAt", "computeAttempts" FROM "flow_runs" WHERE "flowRunId" = $1 AND "organizationId" = $2`, [flowRunId, organizationId]);
 
       if (!run) {
         this.log.warn(`flow-compute charge: run ${flowRunId} not found for org ${organizationId} — skipping`);
@@ -73,13 +83,20 @@ export class FlowComputeChargeService {
       }
       if (run.computeChargedAt) return 'skipped_already_charged';
       if (!TERMINAL_STATUSES.has(run.status)) return 'skipped_not_terminal';
-      if (!run.startedAt) return 'skipped_not_started';
+      const attempts = run.computeAttempts ?? [];
+      const billable = billableCompute(attempts);
+      if (billable === null && !run.startedAt) return 'skipped_not_started';
+      if (billable !== null && onlyLost(attempts)) {
+        await this.settled(flowRunId, organizationId);
+        this.log.log(`flow-compute charge: the platform lost every attempt of run ${flowRunId} — nothing to charge`);
+        return 'free_platform_fault';
+      }
 
       // `finishedAt` is set by all seven terminal writers; the fallback is belt.
       // Math.max guards a clock-skewed pair rather than posting a negative the
       // DTO would 400 on.
       const finishedAt = run.finishedAt ?? new Date();
-      const durationMs = Math.max(0, finishedAt.getTime() - run.startedAt.getTime());
+      const durationMs = billable ?? Math.max(0, finishedAt.getTime() - run.startedAt!.getTime());
 
       const body: PostAdminFlowComputeDTO = {
         orgId: organizationId,
@@ -87,7 +104,7 @@ export class FlowComputeChargeService {
         durationMs: String(durationMs),
         occurredAt: finishedAt.toISOString(),
         idempotencyKey: flowRunId,
-        metadata: { status: run.status, flowId: run.flowId },
+        metadata: { status: run.status, flowId: run.flowId, ...(attempts.length > 0 && { attempts }) },
       };
 
       const result = await this.tokenSvc.recordFlowComputeAdmin(body);
@@ -95,7 +112,7 @@ export class FlowComputeChargeService {
       // Stamp AFTER the accepted POST. A crash in between leaves the marker NULL,
       // which is exactly what the sweep re-drives; its replay no-ops on token-svc
       // and lands the stamp on the second pass.
-      await this.runWrite.update({ flowRunId, organizationId }, { computeChargedAt: new Date() });
+      await this.settled(flowRunId, organizationId);
 
       await this.events.sendMessage('run.compute_charged', {
         flowRunId,
@@ -119,5 +136,10 @@ export class FlowComputeChargeService {
       this.log.warn(`flow-compute charge failed (transient — sweep will retry) ${detail}`);
       return 'failed_transient';
     }
+  }
+
+  /** The sweep leaves the run alone from now on. */
+  private async settled(flowRunId: string, organizationId: string): Promise<void> {
+    await this.runWrite.update({ flowRunId, organizationId }, { computeChargedAt: new Date() });
   }
 }

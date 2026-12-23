@@ -1,0 +1,230 @@
+/**
+ * The compute charge over the attempts of a run (svc-986-03, D44), with the real trigger of
+ * AddFlowRunsComputeAttempts on a real, partitioned Postgres table. The statements are
+ * those with which svc and the runner begin and end an attempt.
+ */
+import { randomUUID } from 'node:crypto';
+import { GenericContainer, type StartedTestContainer, Wait } from 'testcontainers';
+import { DataSource, type Repository } from 'typeorm';
+import type { FlowRun } from '@kineticflux/shared-dto';
+import { AddComputeChargedAtToFlowRuns1780470000000 } from '../../migrations/1780470000000-AddComputeChargedAtToFlowRuns.js';
+import { AddFlowRunsComputeAttempts1781400000000 } from '../../migrations/1781400000000-AddFlowRunsComputeAttempts.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { type ComputeAttempt } from '../billableCompute.js';
+import { UNCHARGED_TERMINAL_RUNS_SQL } from '../schedules/flowComputeSweep.schedule.js';
+import { FlowComputeChargeService } from './flowComputeCharge.service.js';
+
+const ORG = randomUUID();
+let container: StartedTestContainer;
+let ds: DataSource;
+const migration = new AddFlowRunsComputeAttempts1781400000000();
+const migrate = (run: 'up' | 'down') => ds.transaction((em) => migration[run](em.queryRunner!));
+
+beforeAll(async () => {
+  container = await new GenericContainer('postgres:18-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({ POSTGRES_DB: 'kf', POSTGRES_USER: 'kf', POSTGRES_PASSWORD: 'kf' })
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
+    .start();
+  ds = await new DataSource({ type: 'postgres', host: container.getHost(), port: container.getMappedPort(5432), username: 'kf', password: 'kf', database: 'kf' }).initialize();
+  await ds.query(`CREATE TYPE run_status AS ENUM ('QUEUED','RUNNING','SUCCEEDED','FAILED','TIMED_OUT','CANCELLED')`);
+  await ds.query(`CREATE TABLE "flow_runs" ("flowRunId" uuid, "organizationId" uuid, "flowId" uuid DEFAULT gen_random_uuid(), "status" run_status NOT NULL DEFAULT 'QUEUED', "attempt" int NOT NULL DEFAULT 1, "error" jsonb,
+    "enqueuedAt" timestamptz NOT NULL DEFAULT now(), "startedAt" timestamptz, "finishedAt" timestamptz, "heartbeatAt" timestamptz, "enqueueNonce" text, "unwrittenNonce" text, "executionTargetAgentId" uuid,
+    PRIMARY KEY ("flowRunId", "enqueuedAt")) PARTITION BY RANGE ("enqueuedAt")`);
+  await ds.query(`CREATE TABLE "flow_runs_default" PARTITION OF "flow_runs" DEFAULT`);
+  await ds.transaction((em) => new AddComputeChargedAtToFlowRuns1780470000000().up(em.queryRunner!));
+  await migrate('up');
+}, 120_000);
+afterAll(async () => {
+  if (ds?.isInitialized) await ds.destroy();
+  await container?.stop();
+});
+afterEach(() => ds.query(`DELETE FROM "flow_runs"`));
+
+/** A run and what happens to it. Times are seconds; `ran` is how long the attempt has lasted when it ends. */
+class Run {
+  readonly id = randomUUID();
+  private set = (values: string, params: unknown[] = []) => ds.query(`UPDATE "flow_runs" SET ${values} WHERE "flowRunId" = $1`, [this.id, ...params]);
+
+  static async queued(onAgent = false): Promise<Run> {
+    const run = new Run();
+    await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId", "enqueueNonce", "executionTargetAgentId") VALUES ($1, $2, gen_random_uuid(), $3)`, [run.id, ORG, onAgent ? randomUUID() : null]);
+    return run;
+  }
+  async claimed(): Promise<this> {
+    await this.set(`"status" = 'RUNNING', "startedAt" = now(), "heartbeatAt" = now(), "unwrittenNonce" = "enqueueNonce"`);
+    return this;
+  }
+  /** Moves the beginning of the attempt into the past, on the clock of the worker and on that of the database. */
+  private lasted = (seconds: number) =>
+    this.set(`"startedAt" = "startedAt" - make_interval(secs => $2::int), "computeAttempts" = jsonb_set("computeAttempts", '{-1,start}', to_jsonb(("computeAttempts" -> -1 ->> 'start')::bigint - $2::int * 1000))`, [seconds]);
+  async ends(ran: number, status = 'FAILED', error: unknown = { type: 'Error', message: 'x' }): Promise<void> {
+    await this.lasted(ran);
+    await this.set(`"status" = $2::run_status, "finishedAt" = now(), "error" = $3::jsonb`, [status, JSON.stringify(error)]);
+  }
+  /** The worker's `resetForRetry`. */
+  async repeated(ran: number): Promise<void> {
+    await this.lasted(ran);
+    await this.set(`"attempt" = "attempt" + 1, "status" = 'QUEUED', "startedAt" = NULL, "enqueueNonce" = gen_random_uuid()`);
+  }
+  /** The reaper's `revalidateAndRetry`. */
+  async putBackByReaper(ran: number): Promise<void> {
+    await this.lasted(ran);
+    await this.set(`"attempt" = "attempt" + 1, "status" = 'QUEUED', "startedAt" = NULL, "enqueueNonce" = gen_random_uuid(), "unwrittenNonce" = NULL`);
+  }
+  cancelledWhileWaiting = () => this.set(`"status" = 'CANCELLED', "finishedAt" = now()`);
+  sql = (values: string) => this.set(values);
+  attempts = async () => (await ds.query<Array<{ computeAttempts: ComputeAttempt[] | null }>>(`SELECT "computeAttempts" FROM "flow_runs" WHERE "flowRunId" = $1`, [this.id]))[0].computeAttempts;
+}
+
+/** Charges a run as token-svc would, which keeps one event per idempotency key. */
+function billing() {
+  const debits = new Map<string, number>();
+  const recordFlowComputeAdmin = jest.fn(({ idempotencyKey, durationMs }: { idempotencyKey: string; durationMs: string }) => {
+    const replayed = debits.has(idempotencyKey);
+    if (!replayed) debits.set(idempotencyKey, Math.round(Number(durationMs) / 1000));
+    return Promise.resolve({ id: idempotencyKey, creditsChargedMicro: '1', replayed });
+  });
+  const update = (_where: unknown, { computeChargedAt }: { computeChargedAt: Date }) => ds.query(`UPDATE "flow_runs" SET "computeChargedAt" = $2 WHERE "flowRunId" = $1`, [(_where as { flowRunId: string }).flowRunId, computeChargedAt]);
+  const service = new FlowComputeChargeService(
+    { update } as unknown as Repository<FlowRun>,
+    { query: (sql: string, params: unknown[]) => ds.query(sql, params) } as unknown as Repository<FlowRun>,
+    { recordFlowComputeAdmin } as unknown as TokenSvcClientService,
+    { sendMessage: jest.fn() } as unknown as KFEventEmitterV2,
+  );
+  return { charge: (run: Run) => service.chargeForRun(run.id, ORG), debit: (run: Run) => debits.get(run.id), recordFlowComputeAdmin };
+}
+async function chargeOf(run: Run): Promise<number | undefined> {
+  const b = billing();
+  await b.charge(run);
+  return b.debit(run);
+}
+async function runWith(...repeated: number[]): Promise<Run> {
+  const run = await Run.queued();
+  for (const seconds of repeated) await (await run.claimed()).repeated(seconds);
+  return run;
+}
+
+describe('the compute that a run is charged for', () => {
+  it('is that of the longest of three attempts, also when the last one fails at once', async () => {
+    const run = await runWith(10, 60);
+    await (await run.claimed()).ends(5);
+    expect(await chargeOf(run)).toBe(60);
+  });
+
+  it('is the longest of the first three and every further one in full', async () => {
+    const run = await runWith(10, 60, 5, 7);
+    await (await run.claimed()).ends(90, 'SUCCEEDED', null);
+    expect(await chargeOf(run)).toBe(60 + 7 + 90);
+  });
+
+  it('leaves out what the platform lost, and does not count it as an attempt', async () => {
+    const run = await runWith(10);
+    await (await run.claimed()).putBackByReaper(300);
+    await (await run.claimed()).repeated(60);
+    await (await run.claimed()).ends(5);
+    expect(await run.attempts()).toMatchObject([{ attempt: 1 }, { attempt: 2, lost: true }, { attempt: 3 }, { attempt: 4 }]);
+    expect(await chargeOf(run)).toBe(60);
+  });
+
+  it('leaves out a last attempt that the platform lost, and is nothing when there was no other', async () => {
+    const lost = { type: 'worker_lost', message: 'no heartbeat within 60s' };
+    const second = await runWith(10);
+    await (await second.claimed()).ends(300, 'FAILED', lost);
+    expect(await chargeOf(second)).toBe(10);
+
+    const only = await runWith();
+    await (await only.claimed()).ends(300, 'FAILED', lost);
+    expect(await chargeOf(only)).toBeUndefined();
+  });
+
+  it('does not take the error of a step for a loss', async () => {
+    const run = await runWith();
+    await (await run.claimed()).ends(60, 'FAILED', { type: 'worker_lost', message: 'x', details: { vertexId: 'v' } });
+    expect(await chargeOf(run)).toBe(60);
+  });
+
+  it('counts a cancel in the second attempt, and one that comes before it begins', async () => {
+    const during = await runWith(10);
+    await (await during.claimed()).ends(20, 'CANCELLED', null);
+    expect(await chargeOf(during)).toBe(20);
+
+    const before = await runWith(10);
+    await before.cancelledWhileWaiting();
+    expect(await chargeOf(before)).toBe(10);
+  });
+
+  it('is nothing for a run that never began', async () => {
+    const run = await runWith();
+    await run.cancelledWhileWaiting();
+    expect(await chargeOf(run)).toBeUndefined();
+  });
+
+  it('counts the attempt of an agent that is gone, up to its last sign of life, and no word of the agent makes it free', async () => {
+    const gone = await (await Run.queued(true)).claimed();
+    await gone.sql(`"heartbeatAt" = "startedAt" - interval '340 seconds'`);
+    await gone.ends(400, 'FAILED', { type: 'agent_stale_heartbeat', message: 'x' });
+    expect(await chargeOf(gone)).toBe(60);
+
+    const claims = await (await Run.queued(true)).claimed();
+    await claims.ends(60, 'FAILED', { type: 'worker_lost', message: 'x' });
+    expect(await chargeOf(claims)).toBe(60);
+  });
+
+  it('is what the run shows, unless the clocks of the worker make that impossible', async () => {
+    const uploads = await runWith();
+    await uploads.claimed();
+    await uploads.sql(`"startedAt" = "startedAt" - interval '60 seconds', "computeAttempts" = jsonb_build_array(jsonb_build_object('attempt', 1, 'start', floor(extract(epoch FROM now() - interval '90 seconds') * 1000)))`);
+    await uploads.sql(`"status" = 'SUCCEEDED', "finishedAt" = now()`);
+    expect(await chargeOf(uploads)).toBe(60);
+
+    for (const finishedAt of [`now() - interval '1 day'`, `now() + interval '1 day'`]) {
+      const run = await (await runWith()).claimed();
+      await run.sql(`"computeAttempts" = jsonb_build_array(jsonb_build_object('attempt', 1, 'start', floor(extract(epoch FROM now() - interval '30 seconds') * 1000)))`);
+      await run.sql(`"status" = 'SUCCEEDED', "finishedAt" = ${finishedAt}`);
+      expect(await chargeOf(run)).toBe(30);
+    }
+  });
+
+  it('is debited once by the event, the same event again and the sweep, at once and later, in the same amount', async () => {
+    const run = await runWith(10, 60);
+    await (await run.claimed()).ends(5);
+    const b = billing();
+    await Promise.all([b.charge(run), b.charge(run), b.charge(run)]);
+    expect(new Set(b.recordFlowComputeAdmin.mock.calls.map(([body]) => body.durationMs)).size).toBe(1);
+    expect(b.debit(run)).toBe(60);
+    expect(await b.charge(run)).toBe('skipped_already_charged');
+  });
+
+  it('is found by the sweep when no event arrived, also for a run without a start, and a free one only once', async () => {
+    const waiting = await runWith(10);
+    await waiting.cancelledWhileWaiting();
+    const free = await runWith();
+    await (await free.claimed()).ends(60, 'FAILED', { type: 'worker_lost', message: 'x' });
+    await (await runWith()).cancelledWhileWaiting();
+    const picked = async () => (await ds.query<Array<{ flowRunId: string }>>(UNCHARGED_TERMINAL_RUNS_SQL, [10, 0])).map((r) => r.flowRunId);
+
+    expect(await picked()).toEqual([waiting.id, free.id]);
+    const b = billing();
+    expect([await b.charge(waiting), await b.charge(free)]).toEqual(['charged', 'free_platform_fault']);
+    expect(await picked()).toEqual([]);
+  });
+});
+
+describe('a run from before the migration', () => {
+  it('is charged as before, and one that was running then, for the attempt that ended after it', async () => {
+    await migrate('down');
+    const over = await runWith();
+    await over.sql(`"status" = 'RUNNING', "startedAt" = now() - interval '40 seconds'`);
+    await over.sql(`"status" = 'FAILED', "finishedAt" = now()`);
+    const running = await runWith();
+    await running.sql(`"status" = 'RUNNING', "startedAt" = now() - interval '50 seconds'`);
+    await migrate('up');
+
+    expect(await chargeOf(over)).toBe(40);
+    await running.sql(`"status" = 'QUEUED', "attempt" = 2, "startedAt" = NULL`);
+    await (await running.claimed()).ends(5);
+    expect(await chargeOf(running)).toBe(50);
+  });
+});
