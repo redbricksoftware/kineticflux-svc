@@ -30,7 +30,7 @@ describe('FlowRunVertexResultService, the rows of a run', () => {
     ({ organizationId } = await ds.getRepository(Organization).save({ name: 'list', slug: `list-${randomUUID()}` }));
     const { flowId } = await ds.getRepository(Flow).save({ organizationId, name: 'list', isActive: true });
     ({ flowRunId } = await runs.save({ organizationId, flowId, status: RunStatusENUM.SUCCEEDED, triggeredBy: RunTriggerENUM.API, priorityTier: RunPriorityTierENUM.DEFAULT, inputs: {}, flowSnapshot: { nodes: [], edges: [] } }));
-    service = new Service(rows, rows, runs, runs, ds, { emit: jest.fn() } as unknown as KFEventEmitterV2);
+    service = new Service(rows, rows.extend({}), runs, runs, ds, { emit: jest.fn() } as unknown as KFEventEmitterV2);
   });
   afterAll(async () => {
     if (saved === undefined) delete process.env.VERTEX_RESULTS_LIST_CAP;
@@ -74,6 +74,17 @@ describe('FlowRunVertexResultService, the rows of a run', () => {
     const { results, truncated } = await service.listByRunId(organizationId, flowRunId);
     expect(results.map((r) => `${r.vertexId} ${r.loopIterationPath ?? ''}`.trim())).toEqual(['before', 'inLoop 0', 'inLoop 1', 'inLoop 6', 'inLoop 7', 'after']);
     expect(truncated).toBe(true);
+  });
+
+  it('findFailed asks the primary, since the replica may not have a run that has just ended (svc-051-03)', async () => {
+    await add('failed', 10, FAILED);
+    const replica = jest.spyOn((service as unknown as { readRepo: { createQueryBuilder: () => unknown } }).readRepo, 'createQueryBuilder');
+    try {
+      expect(await service.findFailed(organizationId, flowRunId)).toHaveLength(1);
+      expect(replica).not.toHaveBeenCalled();
+    } finally {
+      replica.mockRestore();
+    }
   });
 
   it('findFailed gives the failures alone, those outside of a loop first', async () => {
