@@ -227,7 +227,6 @@ describe('OAuthAuthorizationService', () => {
       providers: [
         OAuthAuthorizationService,
         { provide: getRepositoryToken(OAuthPendingAuthorization), useValue: pendingRepo },
-        { provide: getRepositoryToken(OAuthPendingAuthorization, 'read'), useValue: pendingRepo },
         { provide: getRepositoryToken(OAuthAuthorizationCode), useValue: codeRepo },
         { provide: getRepositoryToken(OAuthAuthorizationCode, 'read'), useValue: codeRepo },
         { provide: getRepositoryToken(OAuthConsentGrant), useValue: grantRepo },

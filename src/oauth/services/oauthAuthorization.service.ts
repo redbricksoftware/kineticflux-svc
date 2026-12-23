@@ -109,7 +109,6 @@ interface MembershipServiceLike {
 export class OAuthAuthorizationService {
   constructor(
     @InjectRepository(OAuthPendingAuthorization) private readonly pending: Repository<OAuthPendingAuthorization>,
-    @InjectRepository(OAuthPendingAuthorization, 'read') private readonly pendingRead: Repository<OAuthPendingAuthorization>,
     @InjectRepository(OAuthAuthorizationCode) private readonly codes: Repository<OAuthAuthorizationCode>,
     @InjectRepository(OAuthConsentGrant) private readonly grants: Repository<OAuthConsentGrant>,
     private readonly serverLookup: McpServerLookupService,
@@ -163,9 +162,11 @@ export class OAuthAuthorizationService {
    *  - `autoApprovable`— an existing unrevoked consent grant for (user, client,
    *                      server) already covers the requested scopes, so the
    *                      consent screen may be skipped.
+   *
+   * From the primary, as in `approve`: the browser is here moments after the ticket was written.
    */
   async getConsentRequest(rawTicket: string, user: RequestUser): Promise<ConsentRequestView> {
-    const ticket = await this.pendingRead.findOne({
+    const ticket = await this.pending.findOne({
       where: { ticketSha256: sha256Hex(rawTicket) },
       relations: { client: true, mcpServer: { organization: true } },
     });
@@ -199,7 +200,7 @@ export class OAuthAuthorizationService {
   async approve(rawTicket: string, user: RequestUser): Promise<{ redirectTo: string }> {
     const ticketSha256 = sha256Hex(rawTicket);
 
-    const ticket = await this.pendingRead.findOne({ where: { ticketSha256 } });
+    const ticket = await this.pending.findOne({ where: { ticketSha256 } });
     if (!ticket || ticket.expiresAt.getTime() <= Date.now()) {
       throw new NotFoundException('Authorization request not found or expired');
     }
