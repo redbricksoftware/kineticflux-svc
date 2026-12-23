@@ -301,7 +301,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
    */
   private async confirmConsent(row: ConsentKey, consentGrantId: string, refreshToken: string): Promise<void> {
     if ((await this.authorization.consentInForce(row)) === consentGrantId) return;
-    await this.tokens.revokeRefreshToken(refreshToken, row.clientId);
+    await this.tokens.discardRefreshToken(refreshToken, row.clientId);
     throw new InvalidGrantError('consent has been revoked');
   }
 
@@ -322,9 +322,9 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
   }
 
   /**
-   * RFC 7009 revocation. Only refresh tokens have a stored row; the delete is
-   * keyed by `sha256(token) + client_id`, so it revokes solely the presenting
-   * client's refresh token. Access tokens are stateless → nothing to delete
+   * RFC 7009 revocation. Only refresh tokens have a stored row; it is looked
+   * up by `sha256(token) + client_id`, so only the presenting client's token
+   * family is revoked. Access tokens are stateless → nothing to delete
    * (their sha never matches a refresh row) → an inherent no-op, per RFC 7009.
    */
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {

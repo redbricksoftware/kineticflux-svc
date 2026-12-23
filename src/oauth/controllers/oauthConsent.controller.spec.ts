@@ -10,6 +10,8 @@ const USER: RequestUser = { sub: 'user-1', username: 'alice', tokenVersion: 1, u
 
 const VIEW: ConsentRequestView = {
   clientName: 'Test MCP Client',
+  redirectHost: 'inspector.example.com',
+  clientVerified: false,
   organizationName: 'Acme Inc',
   serverName: 'HR Tools',
   serverSlug: 'hr-tools',

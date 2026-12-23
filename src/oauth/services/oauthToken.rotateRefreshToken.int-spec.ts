@@ -154,6 +154,46 @@ describe('OAuthTokenService.rotateRefreshToken — real-Postgres single-use CAS 
     expect(n).toBe('0');
   });
 
+  describe('revoking (svc-072-01)', () => {
+    const left = async (): Promise<number> => ds.getRepository(OAuthRefreshToken).count();
+    const reuse = (): unknown[] => audit.record.mock.calls.filter(([event]) => event === 'oauth.refresh.reuse_detected');
+
+    it('an old token of the family ends the one that is in use, and tells of the reuse', async () => {
+      const t1 = await seedLiveToken();
+      const { newRaw: t2 } = await service.rotateRefreshToken(t1, CLIENT);
+      await service.rotateRefreshToken(t2, CLIENT);
+      await service.revokeRefreshToken(t1, CLIENT);
+      expect(await left()).toBe(0);
+      expect(reuse()).toHaveLength(1);
+    });
+
+    it('the token in use ends the family without an alarm, and another family stays', async () => {
+      const { newRaw } = await service.rotateRefreshToken(await seedLiveToken(), CLIENT);
+      await service.mintRefreshToken({ clientId: 'client_other', userId: USER, organizationId: ORG, mcpServerId: SERVER, scopes: ['mcp'], resource: RESOURCE });
+      await service.revokeRefreshToken(newRaw, 'client_other');
+      expect(await left()).toBe(3); // not a token of that client
+      await service.revokeRefreshToken(newRaw, CLIENT);
+      expect(await left()).toBe(1);
+      expect(reuse()).toHaveLength(0);
+    });
+
+    it('waits for a rotation in progress and ends its new token as well', async () => {
+      const t1 = await seedLiveToken();
+      let revoked: Promise<void> | undefined;
+      await ds.transaction(async (em) => {
+        await em.query(`UPDATE "oauth_refresh_tokens" SET "consumedAt" = now()`);
+        revoked = service.revokeRefreshToken(t1, CLIENT);
+        await new Promise((r) => setTimeout(r, 300));
+        await em.query(
+          `INSERT INTO "oauth_refresh_tokens" ("tokenSha256","clientId","userId","organizationId","mcpServerId","scopes","resource","expiresAt","rotatedFromSha256")
+          SELECT 'next', "clientId","userId","organizationId","mcpServerId","scopes","resource","expiresAt","tokenSha256" FROM "oauth_refresh_tokens"`,
+        );
+      });
+      await revoked;
+      expect(await left()).toBe(0);
+    });
+  });
+
   it('a naturally-expired (never-consumed) token is a plain miss, NOT a false reuse alarm', async () => {
     const raw = await seedLiveToken();
     // Backdate its expiry so the CAS `expiresAt > now()` guard excludes it while consumedAt stays NULL.

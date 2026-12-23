@@ -177,6 +177,7 @@ describe('KfOAuthServerProvider', () => {
       verifyAccessToken: jest.fn(),
       peekRefreshRow: jest.fn().mockResolvedValue(makeRefreshRow()),
       rotateRefreshToken: jest.fn(),
+      discardRefreshToken: jest.fn().mockResolvedValue(undefined),
       revokeRefreshToken: jest.fn().mockResolvedValue(undefined),
     };
     const users = { findActiveById: jest.fn().mockResolvedValue(makeUser()) };
