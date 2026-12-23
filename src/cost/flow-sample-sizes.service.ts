@@ -2,12 +2,13 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
+import { FLOW_OUTPUTS_KIND, FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import type { CostEstimateSampleSizesDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 
 interface RunResult {
+  kind?: unknown;
   outputs?: Record<string, unknown>;
 }
 
@@ -56,7 +57,9 @@ export class FlowSampleSizesService {
     }
 
     // Full per-vertex outputs live on FlowRun.result.outputs (spec §8.4 Option C).
-    const priorOutputs = (lastRun.result as RunResult | null)?.outputs ?? {};
+    // Those of a FlowReturn are the outputs of the flow, by the names it gave them.
+    const result = lastRun.result as RunResult | null;
+    const priorOutputs = (result?.kind === FLOW_OUTPUTS_KIND ? undefined : result?.outputs) ?? {};
     // Pass parsed values directly — no stringify/parse round-trip needed.
     const priorRunOutputsByVertexId = new Map<string, unknown>();
     for (const [vertexId, output] of Object.entries(priorOutputs)) {
@@ -94,12 +97,14 @@ export class FlowSampleSizesService {
       const itemsEdge = (flowData.edges ?? []).find((e) => e.target === node.id && (e.targetHandle ?? null) === 'items');
       if (!itemsEdge) continue;
 
-      const upstreamOutput = priorRunOutputsByVertexId.get(itemsEdge.source);
-      if (upstreamOutput === undefined) continue;
+      // An output is a map by handle, and the Loop gets the one it is wired to. (svc-047-03)
+      const upstreamOutput = priorRunOutputsByVertexId.get(itemsEdge.source) as Record<string, unknown> | null | undefined;
+      const items = upstreamOutput?.[itemsEdge.sourceHandle ?? ''];
+      if (items === undefined) continue;
 
       const itemsPath = typeof (node.data as { itemsPath?: unknown } | null)?.itemsPath === 'string' ? (node.data as { itemsPath: string }).itemsPath : '';
 
-      const resolved = this.walkDotPath(upstreamOutput, itemsPath);
+      const resolved = this.walkDotPath(items, itemsPath);
       if (Array.isArray(resolved)) {
         sampleArrayLengthsByLoopVertexId[node.id] = resolved.length;
       }

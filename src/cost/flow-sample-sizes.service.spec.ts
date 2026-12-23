@@ -1,6 +1,6 @@
 import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
-import type { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
+import { FLOW_OUTPUTS_KIND, type FlowRun, type FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import type { Repository } from 'typeorm';
 
@@ -66,13 +66,13 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
         { id: 'upstream', position: { x: 0, y: 0 }, data: { componentId: 'some.component' } },
         { id: 'loop1', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', itemsPath } },
       ],
-      edges: itemsEdge ? [{ id: 'e1', source: 'upstream', target: 'loop1', targetHandle: 'items' }] : [],
+      edges: itemsEdge ? [{ id: 'e1', source: 'upstream', sourceHandle: 'rows', target: 'loop1', targetHandle: 'items' }] : [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
   }
 
-  it('emits array length keyed by Loop vertex id when upstream output is a simple array', async () => {
-    const upstreamOutput = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  it('emits array length keyed by Loop vertex id when the wired output is an array', async () => {
+    const upstreamOutput = { rows: [{ id: 1 }, { id: 2 }, { id: 3 }], count: 3 };
     const runRepo = runRepoReturning({
       flowRunId: 'r1',
       result: { outputs: { upstream: upstreamOutput } },
@@ -84,8 +84,8 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
     expect(r.sampleArrayLengthsByLoopVertexId['loop1']).toBe(3);
   });
 
-  it('walks dot path into upstream output when itemsPath is non-empty', async () => {
-    const upstreamOutput = { rows: ['a', 'b', 'c', 'd'] };
+  it('walks dot path into the wired output when itemsPath is non-empty', async () => {
+    const upstreamOutput = { rows: { data: ['a', 'b', 'c', 'd'] } };
     const runRepo = runRepoReturning({
       flowRunId: 'r1',
       result: { outputs: { upstream: upstreamOutput } },
@@ -93,12 +93,23 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
     });
     const resultRepo = { find: jest.fn().mockResolvedValue([]) };
     const svc = makeService(runRepo, resultRepo);
-    const r = await svc.compute('org1', 'flow1', loopFlow({ itemsPath: 'rows' }));
+    const r = await svc.compute('org1', 'flow1', loopFlow({ itemsPath: 'data' }));
     expect(r.sampleArrayLengthsByLoopVertexId['loop1']).toBe(4);
   });
 
+  it('takes nothing from the result of a run that ended in a FlowReturn: its outputs are named by the flow, not by its steps', async () => {
+    const runRepo = runRepoReturning({
+      flowRunId: 'r1',
+      result: { kind: FLOW_OUTPUTS_KIND, outputs: { upstream: { rows: [1, 2, 3] } } },
+      status: RunStatusENUM.SUCCEEDED,
+    });
+    const svc = makeService(runRepo, { find: jest.fn().mockResolvedValue([]) });
+    const r = await svc.compute('org1', 'flow1', loopFlow());
+    expect(r.sampleArrayLengthsByLoopVertexId).toEqual({});
+  });
+
   it('does not emit an entry when the resolved value is not an array', async () => {
-    const upstreamOutput = { notAnArray: 42 };
+    const upstreamOutput = { rows: { notAnArray: 42 } };
     const runRepo = runRepoReturning({
       flowRunId: 'r1',
       result: { outputs: { upstream: upstreamOutput } },
@@ -123,7 +134,7 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
   });
 
   it('does not emit an entry when there is no inbound items edge for the Loop', async () => {
-    const upstreamOutput = [1, 2, 3];
+    const upstreamOutput = { rows: [1, 2, 3] };
     const runRepo = runRepoReturning({
       flowRunId: 'r1',
       result: { outputs: { upstream: upstreamOutput } },
@@ -145,10 +156,10 @@ describe('FlowSampleSizesService.computeArrayLengths — unit (direct)', () => {
         { id: 'up', position: { x: 0, y: 0 }, data: { componentId: 'x' } },
         { id: 'loop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', itemsPath: 'response.items' } },
       ],
-      edges: [{ id: 'e1', source: 'up', target: 'loop', targetHandle: 'items' }],
+      edges: [{ id: 'e1', source: 'up', sourceHandle: 'body', target: 'loop', targetHandle: 'items' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    const outputs = new Map<string, unknown>([['up', { response: { items: [1, 2] } }]]);
+    const outputs = new Map<string, unknown>([['up', { body: { response: { items: [1, 2] } } }]]);
     const r = svc.computeArrayLengths(flowData, outputs);
     expect(r['loop']).toBe(2);
   });
