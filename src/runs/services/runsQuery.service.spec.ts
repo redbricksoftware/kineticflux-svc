@@ -518,7 +518,8 @@ describe('RunsQueryService', () => {
   });
 
   describe('list() error (web-914-01)', () => {
-    it('says why runs failed, and asks only for those', async () => {
+    it('says why runs failed, without a credential that crosses the end of the text, and asks only for those (svc-953-01)', async () => {
+      const key = `ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)}`;
       const row = (flowRunId: string, status: RunStatusENUM) => ({ flowRunId, status }) as unknown as FlowRun;
       const page = [row('a', RunStatusENUM.SUCCEEDED), row('b', RunStatusENUM.FAILED), row('c', RunStatusENUM.TIMED_OUT)];
       const listQb = makeListQb();
@@ -532,12 +533,12 @@ describe('RunsQueryService', () => {
         getRawMany: jest.fn<Promise<[]>, []>().mockResolvedValue([]),
       };
       runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>).mockReturnValueOnce(chain as unknown as SelectQueryBuilder<FlowRun>);
-      runsReadRepo.query.mockResolvedValue([{ flowRunId: 'b', error: { type: 'worker_lost' } }]);
+      runsReadRepo.query.mockResolvedValue([{ flowRunId: 'b', error: { type: 'E', message: `${'word '.repeat(58)}${key}` } }]);
 
       const out = await service.list('org-1', {});
 
       expect(runsReadRepo.query).toHaveBeenCalledWith(expect.stringContaining('"error"'), ['org-1', ['b', 'c']]);
-      expect(out.map((r) => r.error)).toEqual([undefined, { type: 'worker_lost' }, null]);
+      expect(out.map((r) => r.error)).toEqual([undefined, { type: 'E', message: `${'word '.repeat(58)}[REDACTED]` }, null]);
     });
   });
 
