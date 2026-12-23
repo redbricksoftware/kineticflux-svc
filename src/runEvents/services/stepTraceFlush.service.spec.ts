@@ -2,11 +2,12 @@ import type { Redis } from 'ioredis';
 import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
+import { Logger } from '@nestjs/common';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { RENEW_EVERY_MS, STORED_AT_ONCE, STORED_AT_ONCE_FOR_ONE, StepTraceFlushService } from './stepTraceFlush.service.js';
+import { FIRST_PAUSE_MS, LONGEST_PAUSE_MS, RENEW_EVERY_MS, STORED_AT_ONCE, STORED_AT_ONCE_FOR_ONE, StepTraceFlushService } from './stepTraceFlush.service.js';
 import { omittedTraceLine, STEP_TRACE_MAX_LINE_CHARS, stepTraceKey, stepTraceKeyOfRow } from '../../artifacts/artifact.constants.js';
 import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_STREAM_KEY, runEventsConsumerName } from '../runEvents.constants.js';
-import type { S3ArtifactStore, S3UploadInput, S3UploadResult } from '../../artifacts/services/s3-artifact-store.service.js';
+import { BucketUnavailableError, type S3ArtifactStore, type S3UploadInput, type S3UploadResult } from '../../artifacts/services/s3-artifact-store.service.js';
 import type { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 
 function makeContentEvent(runId: string, vertexId: string, ts: string, block: Record<string, unknown>): string {
@@ -486,6 +487,134 @@ describe('StepTraceFlushService', () => {
         ends[0].end();
         await tick(10);
         expect(uploading()).toEqual(['run1', 'run2', 'run3', 'run5']);
+      });
+    });
+
+    describe('while the bucket fails', () => {
+      const SECOND = 1_000;
+      const tick = (ms: number) => jest.advanceTimersByTimeAsync(ms);
+      const acked = () => redis.xack.mock.calls.map(([, , id]: string[]) => id);
+      /** What each upload meets, by run. */
+      let bucket: (runId: string) => Error | null;
+      let tried: string[];
+      let error: jest.SpyInstance;
+      beforeEach(() => {
+        jest.useFakeTimers();
+        error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+        tried = [];
+        artifactStore.upload.mockImplementation(({ flowRunId, key }) => {
+          tried.push(flowRunId);
+          const err = bucket(flowRunId);
+          return err ? Promise.reject(err) : Promise.resolve({ bucket: 'b', key, region: 'r' });
+        });
+      });
+      afterEach(() => jest.useRealTimers());
+      const down = () => new BucketUnavailableError(new Error('refused'));
+
+      it('uses up no attempt: it pauses, tries another one with waits that grow, and then stores all', async () => {
+        let up = false;
+        bucket = () => (up ? null : down());
+        finish(10);
+        await tick(10);
+        expect(tried).toHaveLength(STORED_AT_ONCE_FOR_ONE);
+        expect(service.state()).toEqual({ bucketUp: false, waiting: 10 });
+        await tick(FIRST_PAUSE_MS - 20);
+        expect(tried).toHaveLength(3);
+        await tick(20);
+        expect(tried).toEqual(['run1', 'run2', 'run3', 'run4']);
+        await tick(2 * FIRST_PAUSE_MS);
+        expect(tried).toHaveLength(5);
+
+        // It never takes longer than this until one is tried.
+        await tick(60 * 60 * SECOND);
+        const before = tried.length;
+        await tick(10 * LONGEST_PAUSE_MS);
+        expect(tried.length - before).toBe(10);
+        expect(new Set(tried).size).toBe(10);
+        expect(redis.xack).not.toHaveBeenCalled();
+        expect(redis.eval.mock.calls.length).toBeGreaterThan(50);
+        expect(error).toHaveBeenCalledTimes(1);
+
+        // What comes in the meantime waits, too.
+        service.storeLater({ runId: 'run1', organizationId: 'org2', entryId: '200-0' });
+        await tick(10);
+        expect(tried).toHaveLength(before + 10);
+
+        up = true;
+        await tick(LONGEST_PAUSE_MS + SECOND);
+        expect(acked()).toHaveLength(11);
+        expect(service.state()).toEqual({ bucketUp: true, waiting: 0 });
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it('a trace that alone fails uses up its attempts, and stops the others once at most', async () => {
+        bucket = (runId) => (runId === 'run1' ? down() : null);
+        finish(1);
+        await tick(10);
+        others('org2', 'org3', 'org4');
+        await tick(FIRST_PAUSE_MS);
+        expect(acked()).toHaveLength(3);
+        // Left to the reaper, which counts it.
+        expect(tried.filter((runId) => runId === 'run1')).toHaveLength(2);
+        expect(service.state()).toEqual({ bucketUp: true, waiting: 0 });
+
+        // While others are stored it does not even stop them.
+        const fails: Array<(err: Error) => void> = [];
+        artifactStore.upload.mockImplementationOnce(() => new Promise((_resolve, reject) => fails.push(reject)));
+        service.storeLater({ runId: 'run1', organizationId: 'org1', entryId: '101-0' });
+        others('org5');
+        await tick(10);
+        fails[0](down());
+        await tick(10);
+        expect(service.state()).toEqual({ bucketUp: true, waiting: 0 });
+        expect(acked()).toHaveLength(4);
+      });
+
+      it('an object that the bucket refuses uses up its attempts, and shows that it answers', async () => {
+        bucket = (runId) => (runId === 'org2' ? new Error('EntityTooLarge') : tried.length === 1 ? down() : null);
+        finish(1);
+        await tick(10);
+        others('org2');
+        const upload = artifactStore.upload.getMockImplementation()!;
+        let goOn!: () => void;
+        artifactStore.upload.mockImplementationOnce(upload).mockImplementationOnce((input) => new Promise((resolve, reject) => (goOn = () => void upload(input).then(resolve, reject))));
+        await tick(FIRST_PAUSE_MS);
+        expect(service.state()).toEqual({ bucketUp: true, waiting: 1 });
+        goOn();
+        await tick(10);
+        expect(tried).toEqual(['run1', 'org2', 'run1']);
+        // The other one is not acknowledged, and no longer held: the reaper counts it.
+        expect(acked()).toEqual(['101-0']);
+        expect(service.state()).toEqual({ bucketUp: true, waiting: 0 });
+      });
+
+      it('one that has nothing left to store does not end the tries', async () => {
+        bucket = () => down();
+        finish(1);
+        await tick(10);
+        bucket = () => null;
+        noted = [];
+        others('org2');
+        noted = ['1-0'];
+        stream = stream.filter(([id]) => id !== '1-0');
+        await tick(FIRST_PAUSE_MS);
+        expect(service.state()).toMatchObject({ waiting: 0 });
+        others('org3');
+        await tick(10);
+        expect(service.state()).toEqual({ bucketUp: true, waiting: 0 });
+      });
+
+      it('gives back at the shutdown what the bucket did not take', async () => {
+        const fails: Array<(err: Error) => void> = [];
+        artifactStore.upload.mockImplementation(() => new Promise((_resolve, reject) => fails.push(reject)));
+        finish(4);
+        await tick(10);
+        const draining = service.drain();
+        await tick(10);
+        for (const fail of fails) fail(down());
+        await draining;
+        expect((redis.eval.mock.calls as unknown[][]).flatMap((call) => call.slice(6))).toEqual(['104-0', '101-0', '102-0', '103-0']);
+        expect(jest.getTimerCount()).toBe(0);
       });
     });
 

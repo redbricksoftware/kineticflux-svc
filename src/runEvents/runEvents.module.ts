@@ -37,6 +37,8 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
     BullModule.registerQueue({ name: 'usage-retry' }),
   ],
   controllers: [RunEventsController],
+  // For the gauges of /metrics.
+  exports: [StepTraceFlushService],
   providers: [
     RunEventsService,
     RunEventsTailService,

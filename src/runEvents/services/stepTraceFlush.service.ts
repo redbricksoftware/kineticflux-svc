@@ -10,7 +10,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { omittedTraceLine, STEP_TRACE_MAX_LINE_CHARS, stepTraceKey, stepTraceKeyOfRow } from '../../artifacts/artifact.constants.js';
 import { vertexPayloadRetentionDays } from '../../flowRunVertexResults/services/vertexPayloadPurge.schedule.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
-import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
+import { BucketUnavailableError, S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, runEventsConsumerName } from '../runEvents.constants.js';
 import { type StreamEntry, giveBackClaims, renewClaims, xack, xdel, xpending } from './redisStreamHelpers.js';
@@ -35,6 +35,9 @@ const MEMORY_BYTES = 32 * 1024 * 1024;
 const UPLOAD_WITHIN_MS = REAPER_IDLE_THRESHOLD_MS / 2;
 /** Often enough that some may fail before the reaper takes an entry for abandoned. */
 export const RENEW_EVERY_MS = REAPER_IDLE_THRESHOLD_MS / 5;
+/** After the bucket failed, and then twice as long each time until the most. */
+export const FIRST_PAUSE_MS = 5_000;
+export const LONGEST_PAUSE_MS = 2 * 60 * 1000;
 
 /** The end of a run whose content is to be stored. `entryId` is its id in the stream. */
 export interface FinishedRun {
@@ -47,6 +50,16 @@ interface Trace {
   body: Buffer;
   /** The content entries in it. */
   ids: string[];
+}
+
+/** The bucket takes nothing at present. */
+interface Outage {
+  since: number;
+  pauseMs: number;
+  /** Runs while nothing is tried. */
+  timer: NodeJS.Timeout | null;
+  /** The one that is tried, to see whether the bucket answers again. */
+  probe: FinishedRun | null;
 }
 
 interface ContentEntry {
@@ -82,6 +95,13 @@ function byStreamId(a: string, b: string): number {
  * Waiting is no failed attempt: this server renews its claim on what it holds, which does not
  * count as a delivery. The ends that wait need no limit of their own, the stream has one.
  *
+ * Nor is a failure of the bucket itself. All uploads pause then, and one is tried now and then,
+ * each time another one, until the bucket takes it. A trace that fails while others are stored has a
+ * problem of its own and does use up its attempts: it must not stop the others again and again.
+ * A bucket that never answers piles up no more than the stream holds (RUN_EVENTS_STREAM_MAXLEN):
+ * what is trimmed there is forgotten here with the next renewal, and its trace is lost. So is one
+ * that waits longer than its index lives (CONTENT_INDEX_TTL_S). `kf_step_trace_bucket_up` tells.
+ *
  * The organizations take turns. One trace is read at a time, and none while the ones being
  * stored take too much memory.
  *
@@ -106,6 +126,11 @@ export class StepTraceFlushService {
   private reading: Promise<void> | null = null;
   private readonly storing = new Set<Promise<void>>();
   private bytes = 0;
+  private outage: Outage | null = null;
+  /** How many traces the bucket took. */
+  private uploaded = 0;
+  /** What the bucket failed to take, with `uploaded` as it was then. By the id of the entry. */
+  private readonly suspects = new Map<string, number>();
   private stopped = false;
 
   constructor(
@@ -148,9 +173,24 @@ export class StepTraceFlushService {
     this.next();
   }
 
+  /** For the gauges. */
+  state(): { bucketUp: boolean; waiting: number } {
+    return { bucketUp: this.outage === null, waiting: this.held.size };
+  }
+
   /** For the shutdown: finishes what has begun. What waits is left to another server, at once. */
   async drain(): Promise<void> {
     this.stopped = true;
+    if (this.outage?.timer) clearTimeout(this.outage.timer);
+    await this.giveBackWaiting();
+    await this.reading;
+    await Promise.all(this.storing);
+    // What the bucket did not take in the meantime.
+    await this.giveBackWaiting();
+    this.stopRenewing();
+  }
+
+  private async giveBackWaiting(): Promise<void> {
     const waiting = [...this.waiting.values()].flat().map(({ entryId }) => entryId);
     this.waiting.clear();
     for (const id of waiting) this.held.delete(id);
@@ -160,9 +200,6 @@ export class StepTraceFlushService {
         this.logger.warn(`waiting step traces could not be given back, tried again later: ${(err as Error).message}`),
       );
     }
-    await this.reading;
-    await Promise.all(this.storing);
-    this.stopRenewing();
   }
 
   private queue(organizationId: string): FinishedRun[] {
@@ -176,6 +213,8 @@ export class StepTraceFlushService {
   private release(run: FinishedRun): void {
     this.active.delete(run);
     this.held.delete(run.entryId);
+    this.suspects.delete(run.entryId);
+    if (this.outage?.probe === run) this.outage.probe = null;
     if (this.held.size === 0) this.stopRenewing();
   }
 
@@ -219,12 +258,20 @@ export class StepTraceFlushService {
 
   /** The next one of the organization whose turn it is, if there is room for it. */
   private take(): FinishedRun | null {
+    if (this.stopped || this.outage?.timer || this.outage?.probe) return null;
     if (this.active.size >= STORED_AT_ONCE || this.bytes >= MEMORY_BYTES) return null;
+    // Whether the bucket answers again is best seen with one that has not failed yet.
+    const run = (this.outage && this.takeWhere(({ entryId }) => !this.suspects.has(entryId))) ?? this.takeWhere(() => true);
+    if (run && this.outage) this.outage.probe = run;
+    return run;
+  }
+
+  private takeWhere(isWanted: (run: FinishedRun) => boolean): FinishedRun | null {
     const active = [...this.active];
     for (const [organizationId, queue] of this.waiting) {
       if (active.filter((run) => run.organizationId === organizationId).length >= STORED_AT_ONCE_FOR_ONE) continue;
       // The second end of a run waits for the first: then its trace is there already.
-      const at = queue.findIndex(({ runId }) => !active.some((run) => run.runId === runId));
+      const at = queue.findIndex((run) => isWanted(run) && !active.some(({ runId }) => run.runId === runId));
       if (at < 0) continue;
       const [run] = queue.splice(at, 1);
       this.waiting.delete(organizationId);
@@ -254,16 +301,51 @@ export class StepTraceFlushService {
   private begin(run: FinishedRun, trace: Trace): void {
     const size = trace.body.byteLength;
     this.bytes += size;
+    const before = this.uploaded;
     const storing = this.store(run, trace)
       .then(() => this.ack(run))
-      .catch((err: unknown) => this.failed(run, err))
+      .then(
+        () => this.release(run),
+        (err: unknown) => {
+          const others = this.uploaded > (this.suspects.get(run.entryId) ?? before);
+          if (err instanceof BucketUnavailableError && (this.outage || !others)) return this.bucketFailed(run, err);
+          this.failed(run, err);
+          this.release(run);
+        },
+      )
       .finally(() => {
         this.bytes -= size;
         this.storing.delete(storing);
-        this.release(run);
         this.next();
       });
     this.storing.add(storing);
+  }
+
+  /** The run waits again, behind the others, so that the next try is with another one. */
+  private bucketFailed(run: FinishedRun, err: BucketUnavailableError): void {
+    this.active.delete(run);
+    this.suspects.set(run.entryId, this.uploaded);
+    this.queue(run.organizationId).push(run);
+    if (!this.outage) {
+      this.outage = { since: Date.now(), pauseMs: FIRST_PAUSE_MS, timer: null, probe: null };
+      this.logger.error(`the bucket for step traces takes nothing (${err.message}). They wait, and it is tried again until it does`);
+    } else if (this.outage.probe === run) {
+      this.outage.pauseMs = Math.min(2 * this.outage.pauseMs, LONGEST_PAUSE_MS);
+      this.outage.probe = null;
+    } else return; // Had begun before the pause.
+    if (this.stopped) return;
+    const outage = this.outage;
+    outage.timer = setTimeout(() => {
+      outage.timer = null;
+      this.next();
+    }, outage.pauseMs).unref();
+  }
+
+  private bucketAnswers(): void {
+    if (!this.outage) return;
+    if (this.outage.timer) clearTimeout(this.outage.timer);
+    this.logger.log(`the bucket for step traces answers again after ${Math.round((Date.now() - this.outage.since) / 1000)} s; ${this.held.size} wait`);
+    this.outage = null;
   }
 
   private async ack({ entryId }: FinishedRun): Promise<void> {
@@ -284,7 +366,11 @@ export class StepTraceFlushService {
     }
     const { pending, noted } = await this.contentIds(this.redis, runId, entryId);
     const contentEntries = await this.readEntries(this.redis, runId, [...pending, ...noted]);
-    if (contentEntries.length === 0) return null;
+    if (contentEntries.length === 0) {
+      // There was some when the run was handed over.
+      this.logger.warn(`the step trace of run ${runId} is lost: its content is no longer in the stream`);
+      return null;
+    }
 
     // Trying again does not help, so this is no failure.
     if (!this.artifactStore.isConfigured()) {
@@ -325,14 +411,22 @@ export class StepTraceFlushService {
     const notNoted = noted?.find(([err]) => err)?.[0];
     if (!noted || notNoted) throw notNoted ?? new Error('the transaction was discarded');
 
-    const destination = await this.artifactStore.upload({
-      organizationId,
-      flowRunId: runId,
-      key,
-      body,
-      mimeType: 'application/x-ndjson',
-      withinMs: UPLOAD_WITHIN_MS,
-    });
+    const destination = await this.artifactStore
+      .upload({
+        organizationId,
+        flowRunId: runId,
+        key,
+        body,
+        mimeType: 'application/x-ndjson',
+        withinMs: UPLOAD_WITHIN_MS,
+      })
+      .catch((err: unknown) => {
+        // It refused this object, so it does answer.
+        if (!(err instanceof BucketUnavailableError)) this.bucketAnswers();
+        throw err;
+      });
+    this.uploaded++;
+    this.bucketAnswers();
 
     // vertexId='run' is the sentinel for run-scoped artifacts (spec §7.3).
     const row = await this.runArtifactService.createInternal({

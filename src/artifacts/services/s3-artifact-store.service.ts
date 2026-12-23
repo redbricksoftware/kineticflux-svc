@@ -48,6 +48,22 @@ export interface S3UploadResult {
 
 const DELETE_TIMEOUT_MS = 10_000;
 
+/** The bucket did not take the object, for a reason that would hold for any other: no answer, no credentials, no right, no such bucket. */
+export class BucketUnavailableError extends Error {
+  constructor(cause: Error) {
+    super(cause.message, { cause });
+    this.name = 'BucketUnavailableError';
+  }
+}
+
+/** With one of these a status of 400 is about the bucket or the credentials, and not about the object. */
+const NOT_OF_THE_OBJECT = new Set(['AuthorizationHeaderMalformed', 'ExpiredToken', 'IllegalLocationConstraintException', 'InvalidBucketName', 'InvalidToken', 'RequestTimeout', 'TokenRefreshRequired']);
+
+function isOfTheObject(err: Error): boolean {
+  const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode ?? 0;
+  return status >= 400 && status < 500 && ![401, 403, 404, 408, 429].includes(status) && !NOT_OF_THE_OBJECT.has(err.name);
+}
+
 @Injectable()
 export class S3ArtifactStore implements OnModuleDestroy {
   private readonly logger = new Logger(S3ArtifactStore.name);
@@ -120,6 +136,7 @@ export class S3ArtifactStore implements OnModuleDestroy {
    * Throws if S3 is not configured or the PutObject fails, or does not end in time: the
    * consumer of the run events waits for it, and with it every later event of every
    * organization. (svc-1013-01)
+   * With a BucketUnavailableError the caller may wait until the bucket answers again.
    */
   async upload(input: S3UploadInput): Promise<S3UploadResult> {
     if (!this.client || !this.bucket) {
@@ -137,7 +154,9 @@ export class S3ArtifactStore implements OnModuleDestroy {
     try {
       await this.client.send(command, bounds);
     } catch (err) {
-      const why = bounds.abortSignal.aborted ? new Error('the upload did not end in time') : (err as Error);
+      if (bounds.abortSignal.aborted) throw new BucketUnavailableError(new Error('the upload did not end in time', { cause: err }));
+      const why = err as Error;
+      if (!isOfTheObject(why)) throw new BucketUnavailableError(why);
       this.logger.error(`S3 PutObject failed for key=${input.key} flowRunId=${input.flowRunId}: ${why.message}`);
       throw why;
     }
