@@ -1574,7 +1574,8 @@ describe('SecretRefService', () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
       h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
 
-      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/VAULT_LOCKED/i);
+      // agentSecrets.service.ts knows it by the code.
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toMatchObject({ response: { code: 'VAULT_LOCKED' } });
       await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toBeInstanceOf(ConflictException);
       expect(h.vault.read).not.toHaveBeenCalled();
     });

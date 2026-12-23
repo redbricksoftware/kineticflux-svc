@@ -827,6 +827,7 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
   it('refuses every delivery after the vault was locked, while a run in progress keeps its connections (D14)', async () => {
     const flowRunId = await claimed();
     const running = await claimed(graphWith(secretRefId, { connection: connectorInstanceId }));
+    const queued = await newRun(graphWith(secretRefId, { connection: connectorInstanceId }));
     const credentialsFor = (id: string) =>
       request(httpServer(app))
         .post(`/agent/runs/${id}/resolve-credentials`)
@@ -839,5 +840,11 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
     const kept = await credentialsFor(running).expect(200);
     expect(JSON.parse(opened(kept).plaintext)).toMatchObject({ creds: { token: CONNECTION_VALUE } });
     expect(await runRow(running)).toMatchObject({ status: RunStatusENUM.RUNNING });
+
+    // Queued at the lock: no claim takes it, and if it ran all the same, it would get no connection.
+    await claim(queued).expect(410);
+    await ds.getRepository(FlowRun).update({ flowRunId: queued }, { status: RunStatusENUM.RUNNING });
+    await expectRefused(await credentialsFor(queued), 409, 'VAULT_LOCKED', queued);
+    expect(await runRow(queued)).toMatchObject({ status: RunStatusENUM.FAILED });
   });
 });

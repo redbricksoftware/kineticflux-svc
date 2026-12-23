@@ -143,6 +143,11 @@ export const numberedName = (name: string, secretRefId: string): string => `${na
 
 const isPhase2Ref = (ref: SecretRef): boolean => ref.migrationState === SecretRefMigrationStateENUM.PHASE2 || ref.wrappedDek != null;
 
+/** With a code, by which callers know it (agentSecrets.service.ts `problemOf`). The text is for people. */
+function vaultLocked(verb: 'written' | 'read'): ConflictException {
+  return new ConflictException({ statusCode: 409, error: 'Conflict', code: 'VAULT_LOCKED', message: `VAULT_LOCKED — admin must run /verify-token before secrets can be ${verb}` });
+}
+
 @Injectable()
 export class SecretRefService {
   private readonly logger = new Logger(SecretRefService.name);
@@ -362,7 +367,7 @@ export class SecretRefService {
     if (!kDerived) {
       const { organizationId } = orgVault;
       if (!isSameVault(orgVault, await this.orgVaultWrite.findOne({ where: { organizationId } }))) return undefined;
-      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+      throw vaultLocked('written');
     }
     const dek = crypto.randomBytes(32);
     try {
@@ -407,7 +412,7 @@ export class SecretRefService {
       // SVC-BUG-313, svc-100-05, svc-101-06: a LOCKED or STRANDED vault NEVER takes a
       // plaintext write. Plaintext is only for "no vault" and UNINITIALIZED.
       this.assertNotStranded(orgVault);
-      if (orgVault?.status === OrgVaultStatusENUM.LOCKED) throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+      if (orgVault?.status === OrgVaultStatusENUM.LOCKED) throw vaultLocked('written');
       const encrypted = orgVault?.status === OrgVaultStatusENUM.ACTIVE ? await this.encrypt(orgVault, dto.value) : null;
       if (encrypted === undefined) continue;
       const vaultPath = await this.store(organizationId, secretRefId, dto.value, encrypted, actorUserId, ipAddress);
@@ -649,7 +654,7 @@ export class SecretRefService {
       if (await this.isLockedForCaller(orgVault)) {
         // The unlock takes a run's permission away too, because it is not needed any more.
         if (!isSameVault(orgVault, await this.orgVaultWrite.findOne({ where: { organizationId } }))) continue;
-        throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+        throw vaultLocked('written');
       }
       const encryptWith = this.vaultForNewValue(before, orgVault);
       const encrypted = encryptWith && (await this.encrypt(encryptWith, value));
@@ -831,7 +836,7 @@ export class SecretRefService {
     // D14: a run that was in progress when the vault was locked may finish.
     const locked = orgVault?.status === OrgVaultStatusENUM.LOCKED;
     if (await this.isLockedForCaller(orgVault)) {
-      throw new ReadFailure(new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read'), () => this.recordResolveRefusalAudit(organizationId, secretRefId, callerContext, 'vault-locked-on-resolve'));
+      throw new ReadFailure(vaultLocked('read'), () => this.recordResolveRefusalAudit(organizationId, secretRefId, callerContext, 'vault-locked-on-resolve'));
     }
 
     // FAIL CLOSED when the ref is Phase-2 but the Phase-2 read cannot be performed.
@@ -891,7 +896,7 @@ export class SecretRefService {
     // not always the vault's.
     const kDerived = await this.ownedKey(orgVault, ref.kekVersion!);
     if (!kDerived) {
-      throw new ReadFailure(new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read'));
+      throw new ReadFailure(vaultLocked('read'));
     }
     let dek: Buffer | undefined;
     let value: string;
