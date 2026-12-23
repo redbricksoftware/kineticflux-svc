@@ -493,6 +493,21 @@ describe('SecretRef CRUD (e2e)', () => {
         await expect(secrets().findActiveInOrg(orgId(), owner.secretRefId!)).resolves.not.toBeNull();
       });
 
+      it('nor does the second one keep the first from getting new ones, or from being made again (svc-960-01)', async () => {
+        const owner = await connect('owner 4');
+        const shared = owner.secretRefId!;
+        await link(shared, 'linked before');
+        jest.spyOn(app.get(VaultClient), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
+        const renewed = await connections().update(orgId(), owner.connectorInstanceId, { credsJson: { apiKey: 'sk-ant-1111111111111111111111' } }, by());
+        expect(renewed.secretRefId).not.toBe(shared);
+        await expect(secrets().findActiveInOrg(orgId(), shared)).resolves.toMatchObject({ isActive: true });
+
+        await link(renewed.secretRefId!, 'linked too');
+        await connections().delete(orgId(), owner.connectorInstanceId, by());
+        await expect(connect('owner 4')).resolves.toMatchObject({ name: 'owner 4' });
+        await expect(secrets().findActiveInOrg(orgId(), renewed.secretRefId!)).resolves.not.toBeNull();
+      });
+
       it('Assist does not get them by name (svc-951-04)', async () => {
         await connect('owner 3');
         await expect(secrets().resolveByVariableName(orgId(), 'connector-instance:owner 3')).rejects.toMatchObject({ status: 403, response: { code: 'SECRET_RESERVED' } });

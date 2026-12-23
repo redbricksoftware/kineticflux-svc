@@ -18,7 +18,7 @@ import {
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, EntityManager, In, Not, QueryFailedError, Repository } from 'typeorm';
-import { ConnectorStatusENUM, SecretMadeForENUM } from '@kineticflux/shared-dto';
+import { ConnectorStatusENUM, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -404,6 +404,16 @@ export class ConnectorInstanceService {
       this.logger.warn(`ConnectorInstanceService: could not determine ownership of SecretRef ${secretRefId} — treating it as caller-owned and leaving it untouched. Error: ${(err as Error).message}`, { organizationId, secretRefId });
       return false;
     }
+  }
+
+  /**
+   * A secret that stays for another connection must not keep the name that the
+   * next secret of this one gets (svc-960-01). Does nothing to one that has
+   * another name, so not to that of a person.
+   */
+  private async leaveNameOfInstance(em: EntityManager, organizationId: string, secretRefId: string, instanceName: string): Promise<void> {
+    const name = instanceSecretRefName(instanceName);
+    await em.update(SecretRef, { secretRefId, organizationId, name }, { name: `${name} (${secretRefId})` });
   }
 
   private async isUsedByAnother(organizationId: string, secretRefId: string, connectorInstanceId: string): Promise<boolean> {
@@ -850,6 +860,8 @@ export class ConnectorInstanceService {
           //    up the (orgId, name) slot under the partial unique index.
           if (oldSecretRefId !== null && oldSecretRefIsOurs) {
             await this.secretRefService.markInactive(em, organizationId, oldSecretRefId, actorUserId);
+          } else if (oldSecretRefId !== null) {
+            await this.leaveNameOfInstance(em, organizationId, oldSecretRefId, instance.name);
           }
 
           // 2. Insert the new SecretRef (row + audit; the value is in Vault already).
@@ -1047,6 +1059,7 @@ export class ConnectorInstanceService {
       // RESTRICT). The versions themselves stay.
       await em.delete(ConnectorInstanceUsage, { organizationId, connectorInstanceId });
       await em.delete(ConnectorInstance, { organizationId, connectorInstanceId });
+      if (row.secretRefId) await this.leaveNameOfInstance(em, organizationId, row.secretRefId, row.name);
       return row;
     });
     const retiredSecretRefId = instance.secretRefId ?? null;

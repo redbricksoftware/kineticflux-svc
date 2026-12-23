@@ -1713,6 +1713,27 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       expect(await ds.query(`SELECT 1 FROM "secret_value_purges" WHERE "organizationId" = $1`, [o.orgId])).toEqual([]);
     });
 
+    it('stays when an earlier svc stores a new value at the same path during the move (svc-960-02)', async () => {
+      const o = await inPlace(['PLAIN1'], 2);
+      const [id, other] = [...o.values.keys()];
+      const newer = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: other, organizationId: o.orgId });
+      const { value } = await a.client.kvReadVersion(newer.vaultPath);
+      let done = false;
+      b.setHook(async ({ kind, what }, when) => {
+        if (kind !== 'vault' || what !== 'kvWriteVersion' || when !== 'after' || done) return;
+        done = true;
+        for (const [i, secretRefId] of [id, other].entries()) {
+          await a.client.kvWriteVersion(o.paths[i], value);
+          await ds.query(`UPDATE "secret_refs" SET "wrappedDek" = $1 WHERE "secretRefId" = $2`, [newer.wrappedDek, secretRefId]);
+        }
+      });
+      await b.sweeper.sweep();
+      b.setHook(undefined);
+      expect(done).toBe(true);
+      o.values.set(id, o.values.get(other)!);
+      await expectAllReadable(o, OLD);
+    });
+
     it('stays while the vault is locked, and when it gets a new value meanwhile that one counts', async () => {
       const o = await inPlace(['PLAIN1']);
       const [id] = [...o.values.keys()];
