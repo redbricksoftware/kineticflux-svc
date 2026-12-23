@@ -526,14 +526,11 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
           }
         }
 
-        // On run-finished: flush content-block events to S3 JSONL artifact.
-        // The ENTIRE block is non-fatal so the run-finished ACK still happens —
-        // orgId resolution, flowId resolution, AND the flush itself all
-        // log-and-continue. getOrganizationId/resolveFlowId previously sat OUTSIDE
-        // this handling, so a DB error in either threw to processEntry's catch,
-        // skipped the ACK, and let the reaper eventually dead-letter a run-finished
-        // event — stranding it, with the flush it was trying to protect never
-        // performed. Idempotency guard inside flushIfPresent handles replays.
+        // On run-finished: flush content-block events to S3 JSONL artifact. If that fails, the
+        // entry is not acknowledged: the reaper brings it again, and in the end it is kept as a
+        // dead letter and can be put back. The row above is written then, and what is repeated
+        // changes nothing: the upsert goes by the sequence, the usage by its keys, and the flush
+        // by its own row. (svc-1011-01)
         if (event.type === 'run-finished') {
           try {
             const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
@@ -542,7 +539,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
               await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '', id);
             }
           } catch (err) {
-            this.logger.warn(`step-trace flush failed for run ${event.runId}: ${(err as Error).message}`);
+            outcome = 'failed';
+            this.logger.warn(`step-trace flush failed for run ${event.runId}, tried again later: ${(err as Error).message}`);
+            return;
           }
         }
 
