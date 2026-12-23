@@ -5,7 +5,6 @@ import { Repository } from 'typeorm';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { Organization } from '@kineticflux/shared-dto';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import type { SecretRef } from '@kineticflux/shared-dto';
 
 jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
 jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -32,25 +31,32 @@ function makeOrg(): Organization {
   return { organizationId: ORG_ID, name: ORG_NAME } as Organization;
 }
 
-/** Build a mock SecretRefService with create() and resolve() stubs. */
-function makeSecretRefSvc(alertSecret = 'alert-secret-hex', billingSecret = 'billing-secret-hex'): jest.Mocked<Pick<SecretRefService, 'create' | 'resolve'>> {
-  let callCount = 0;
+/** SecretRefService whose transaction keeps what it saved only if the body does not throw. */
+function makeSecretRefSvc(alertSecret = 'alert-secret-hex', billingSecret = 'billing-secret-hex') {
+  const saved: TokenWebhookConfig[] = [];
+  const em = {
+    query: jest.fn().mockResolvedValue([]),
+    findOneBy: jest.fn().mockResolvedValue(null),
+    save: jest.fn().mockImplementation((_entity: unknown, row: TokenWebhookConfig) => {
+      saved.push(row);
+      return Promise.resolve(row);
+    }),
+  };
+  const refIds: Record<string, string> = { alert: ALERT_REF_ID, billing: BILLING_REF_ID };
   return {
-    create: jest.fn().mockImplementation(() => {
-      callCount++;
-      // First call → alert ref, second call → billing ref.
-      const id = callCount === 1 ? ALERT_REF_ID : BILLING_REF_ID;
-      return Promise.resolve({ secretRefId: id } as SecretRef);
-    }),
-    resolve: jest.fn().mockImplementation((_orgId: string, refId: string) => {
-      return Promise.resolve(refId === ALERT_REF_ID ? alertSecret : billingSecret);
-    }),
+    em,
+    saved,
+    transactionWithNewSecrets: jest.fn((_orgId: string, wanted: Record<string, { value: string }>, _actor: string, body: (em: unknown, secrets: unknown) => Promise<unknown>) =>
+      body(em, { create: (key: string) => Promise.resolve({ ref: { secretRefId: refIds[key] }, value: wanted[key].value }) }),
+    ),
+    markInactive: jest.fn().mockResolvedValue(undefined),
+    resolve: jest.fn().mockImplementation((_orgId: string, refId: string) => Promise.resolve(refId === ALERT_REF_ID ? alertSecret : billingSecret)),
   };
 }
 
 describe('TokenSvcProvisioningService', () => {
   let service: TokenSvcProvisioningService;
-  let configRepo: jest.Mocked<Pick<Repository<TokenWebhookConfig>, 'findOneBy' | 'create' | 'save'>>;
+  let configRepo: jest.Mocked<Pick<Repository<TokenWebhookConfig>, 'findOneBy' | 'update'>>;
   let orgReadRepo: jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
   let secretRefSvc: ReturnType<typeof makeSecretRefSvc>;
   let fetchMock: jest.SpyInstance;
@@ -60,8 +66,7 @@ describe('TokenSvcProvisioningService', () => {
   beforeEach(() => {
     configRepo = {
       findOneBy: jest.fn().mockResolvedValue(null),
-      create: jest.fn().mockImplementation((data: Partial<TokenWebhookConfig>) => ({ ...data })),
-      save: jest.fn().mockImplementation((entity: TokenWebhookConfig) => Promise.resolve(entity)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     orgReadRepo = {
       findOne: jest.fn().mockResolvedValue(makeOrg()),
@@ -86,8 +91,8 @@ describe('TokenSvcProvisioningService', () => {
   // svc-20-F3 + 1780235888000: new rows store vault-backed secretRefIds only.
   it('persists a TokenWebhookConfig row on provisionOrg (new org) with secretRefIds only', async () => {
     await service.provisionOrg(makeOrg());
-    expect(configRepo.save).toHaveBeenCalledTimes(1);
-    const saved = configRepo.save.mock.calls[0][0] as TokenWebhookConfig;
+    expect(secretRefSvc.saved).toHaveLength(1);
+    const [saved] = secretRefSvc.saved;
     expect(saved.organizationId).toBe(ORG_ID);
     expect(saved.alertWebhookSecretRefId).toBe(ALERT_REF_ID);
     expect(saved.billingWebhookSecretRefId).toBe(BILLING_REF_ID);
@@ -96,16 +101,22 @@ describe('TokenSvcProvisioningService', () => {
     expect(saved).not.toHaveProperty('billingWebhookSecret');
   });
 
-  it('calls secretRefService.create twice to vault the two secrets', async () => {
-    await service.provisionOrg(makeOrg());
-    expect(secretRefSvc.create).toHaveBeenCalledTimes(2);
-    const [, alertDto] = secretRefSvc.create.mock.calls[0] as unknown as [string, { kind: string; value: string }, string];
-    const [, billingDto] = secretRefSvc.create.mock.calls[1] as unknown as [string, { kind: string; value: string }, string];
-    expect(alertDto.kind).toBe('WEBHOOK_SECRET');
-    expect(billingDto.kind).toBe('WEBHOOK_SECRET');
-    // The plaintext value must be a 64-char hex string (32 random bytes)
-    expect(alertDto.value).toMatch(/^[0-9a-f]{64}$/);
-    expect(billingDto.value).toMatch(/^[0-9a-f]{64}$/);
+  it('vaults two random secrets in the transaction of the row, and sends these to token-svc', async () => {
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(true);
+    expect(secretRefSvc.transactionWithNewSecrets).toHaveBeenCalledTimes(1);
+    const [, wanted] = secretRefSvc.transactionWithNewSecrets.mock.calls[0];
+    for (const key of ['alert', 'billing']) expect(wanted[key]).toMatchObject({ kind: 'WEBHOOK_SECRET', name: `token-svc/${key}-webhook-secret/${ORG_ID}`, value: expect.stringMatching(/^[0-9a-f]{64}$/) as string });
+    const body = JSON.parse((fetchMock.mock.calls[1] as [string, RequestInit])[1].body as string) as WebhookBody;
+    expect([body.alertWebhookSecret, body.billingWebhookSecret]).toEqual([wanted.alert.value, wanted.billing.value]);
+    expect(configRepo.update).toHaveBeenCalledWith({ organizationId: ORG_ID }, { tokenSvcOrgId: ORG_ID });
+  });
+
+  it('takes the row and secrets of another try that was faster', async () => {
+    secretRefSvc.em.findOneBy.mockResolvedValue({ organizationId: ORG_ID, tokenSvcOrgId: null, alertWebhookSecretRefId: ALERT_REF_ID, billingWebhookSecretRefId: BILLING_REF_ID });
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(true);
+    expect(secretRefSvc.saved).toHaveLength(0);
+    const body = JSON.parse((fetchMock.mock.calls[1] as [string, RequestInit])[1].body as string) as WebhookBody;
+    expect(body.alertWebhookSecret).toBe('alert-secret-hex');
   });
 
   it('reuses existing vault-backed secrets when org already has a TokenWebhookConfig with secretRefIds', async () => {
@@ -119,28 +130,20 @@ describe('TokenSvcProvisioningService', () => {
     secretRefSvc = makeSecretRefSvc('resolved-alert', 'resolved-billing');
     service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>, configSvc, secretRefSvc as unknown as SecretRefService);
     await service.provisionOrg(makeOrg());
-    expect(configRepo.save).not.toHaveBeenCalled();
+    expect(secretRefSvc.saved).toHaveLength(0);
     const [, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];
     const body = JSON.parse(webhookInit.body as string) as WebhookBody;
     expect(body.alertWebhookSecret).toBe('resolved-alert');
     expect(body.billingWebhookSecret).toBe('resolved-billing');
   });
 
-  it('logs error and returns early when an existing row has null secretRefIds (corrupted/partial provision row)', async () => {
-    // Plaintext columns dropped (1780235888000) — there is no fallback.
-    // A row with null secretRefIds is from a failed provisioning run.
-    const corruptRow = {
-      organizationId: ORG_ID,
-      tokenSvcOrgId: ORG_ID,
-      alertWebhookSecretRefId: null,
-      billingWebhookSecretRefId: null,
-    };
-    (configRepo.findOneBy as jest.Mock).mockResolvedValue(corruptRow);
-    await service.provisionOrg(makeOrg());
-    // Must not call vault or token-svc — early return after error log.
+  it('makes secrets for an existing row that has none', async () => {
+    const row = { organizationId: ORG_ID, tokenSvcOrgId: ORG_ID, alertWebhookSecretRefId: null, billingWebhookSecretRefId: null };
+    (configRepo.findOneBy as jest.Mock).mockResolvedValue(row);
+    secretRefSvc.em.findOneBy.mockResolvedValueOnce(row);
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(true);
+    expect(secretRefSvc.saved).toEqual([{ organizationId: ORG_ID, tokenSvcOrgId: null, alertWebhookSecretRefId: ALERT_REF_ID, billingWebhookSecretRefId: BILLING_REF_ID }]);
     expect(secretRefSvc.resolve).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('no secretRefIds'));
   });
 
   it('calls token-svc POST /organizations first, then PUT /webhooks', async () => {
@@ -169,7 +172,7 @@ describe('TokenSvcProvisioningService', () => {
 
   it('treats a 409 on POST /organizations as already-exists and continues to PUT /webhooks', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'conflict' }), { status: 409 })).mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
-    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [webhookUrl] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(webhookUrl).toContain('/webhooks');
@@ -184,51 +187,40 @@ describe('TokenSvcProvisioningService', () => {
       return undefined;
     });
     await service.provisionOrg(makeOrg());
-    expect(configRepo.save).toHaveBeenCalledTimes(1);
+    expect(secretRefSvc.saved).toHaveLength(1);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('does not throw when token-svc POST /organizations returns non-2xx (not 409)', async () => {
     fetchMock.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
-    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
-    expect(configRepo.save).toHaveBeenCalledTimes(1);
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    expect(secretRefSvc.saved).toHaveLength(1);
   });
 
-  it('surfaces DB-save failures distinctly — re-throws inside the outer no-throw boundary', async () => {
-    // W13: DB save errors should be distinctly logged (not silently swallowed).
-    // provisionOrg has an outer try/catch no-throw guarantee for the caller,
-    // but the inner DB-save error is re-thrown into that outer catch, where it
-    // gets logged as error (not warn). Verify the save path was attempted and
-    // that the call still resolves (outer catch absorbs it).
-    const dbErr = new Error('connection refused to postgres');
-    (configRepo.save as jest.Mock).mockRejectedValueOnce(dbErr);
-    // provisionOrg must not propagate — outer try/catch ensures no-throw.
-    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
-    // DB save was attempted.
-    expect(configRepo.save).toHaveBeenCalledTimes(1);
-    // The distinct error logger should have been called with the DB error.
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('failed to persist TokenWebhookConfig'), expect.objectContaining({ error: dbErr.message }));
-    // fetch was NOT called because we bailed early on DB error.
+  it('logs a failure to save and sends nothing', async () => {
+    secretRefSvc.em.save.mockRejectedValueOnce(new Error('connection refused to postgres'));
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('connection refused to postgres'));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('does not throw when fetch rejects (token-svc unreachable)', async () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
-    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
-    expect(configRepo.save).toHaveBeenCalledTimes(1);
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    expect(secretRefSvc.saved).toHaveLength(1);
   });
 
   it('does not throw when fetch times out (AbortError)', async () => {
     fetchMock.mockRejectedValue(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
-    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
-    expect(configRepo.save).toHaveBeenCalledTimes(1);
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    expect(secretRefSvc.saved).toHaveLength(1);
   });
 
   it('does not throw when PUT /webhooks fetch times out (AbortError)', async () => {
     fetchMock
       .mockResolvedValueOnce(new Response('{}', { status: 200 })) // POST succeeds
       .mockRejectedValueOnce(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
-    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
+    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
   });
 
   describe('provisionByOrgId', () => {
