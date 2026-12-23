@@ -19,7 +19,13 @@ const ORG = randomUUID();
 let container: StartedTestContainer;
 let ds: DataSource;
 const migration = new AddFlowRunsComputeAttempts1781400000000();
-const migrate = (run: 'up' | 'down') => ds.transaction((em) => migration[run](em.queryRunner!));
+const migrate = async (run: 'up' | 'down', on = ds.createQueryRunner()) => {
+  try {
+    await migration[run](on);
+  } finally {
+    await on.release();
+  }
+};
 
 beforeAll(async () => {
   container = await new GenericContainer('postgres:18-alpine')
@@ -75,7 +81,9 @@ class Run {
     await this.set(`"attempt" = "attempt" + 1, "status" = 'QUEUED', "startedAt" = NULL, "enqueueNonce" = gen_random_uuid(), "unwrittenNonce" = NULL`);
   }
   /** The worker's `recordFirstWrite`. */
-  writes = () => this.set(`"unwrittenNonce" = NULL`);
+  writes = () => this.set(`"unwrittenNonce" = NULL, "wroteNonce" = "enqueueNonce"`);
+  /** The same before a write that the reaper may repeat, such as a PUT. */
+  writesHarmless = () => this.set(`"wroteNonce" = "enqueueNonce"`);
   /** Claimed, and lost by its worker, whose last sign of life was so many minutes ago. */
   async lost(minutesAgo = 0): Promise<void> {
     await this.lasted(60);
@@ -173,6 +181,33 @@ describe('the compute that a run is charged for', () => {
     expect(await chargeOf(before)).toBe(60);
   });
 
+  it('is that of a lost attempt that only made writes which can be repeated, however the reaper ends it (D96)', async () => {
+    const failed = await (await Run.queued()).claimed();
+    await failed.writesHarmless();
+    await failed.lost();
+    expect(await failed.attempts()).toMatchObject([{ ms: 60_000, wrote: true, lost: true }]);
+    expect(await chargeOf(failed)).toBe(60);
+
+    // The mark of the first attempt says nothing about the second.
+    const repeated = await (await Run.queued()).claimed();
+    await repeated.writesHarmless();
+    await repeated.putBackByReaper(30);
+    await (await repeated.claimed()).ends(5);
+    expect(await repeated.attempts()).toMatchObject([{ attempt: 1, wrote: true, lost: true }, { attempt: 2 }]);
+    expect((await repeated.attempts())!.map((a) => [a.free, a.wrote])).toEqual([
+      [undefined, true],
+      [undefined, undefined],
+    ]);
+    expect(await chargeOf(repeated)).toBe(30);
+  });
+
+  it('is that of a lost attempt of a runner that knows only the older mark', async () => {
+    const run = await (await Run.queued()).claimed();
+    await run.sql(`"unwrittenNonce" = NULL`);
+    await run.lost();
+    expect(await chargeOf(run)).toBe(60);
+  });
+
   it('is that of a lost attempt when its flow was lost before, but not at the same moment (D96, D113)', async () => {
     const flow = randomUUID();
     const lose = async (minutesAgo: number, flowId = flow) => {
@@ -216,7 +251,7 @@ describe('the compute that a run is charged for', () => {
     await (await (await Run.queued(false, flow)).claimed()).lost(30);
     await ds.query(`ANALYZE "flow_runs"`);
     const plan = JSON.stringify(await ds.query(`EXPLAIN (ANALYZE) SELECT FROM "flow_runs" r WHERE r."flowId" = '${flow}' AND r."computeAttempts" @> '[{"lost": true}]' AND r."enqueuedAt" > now() - interval '90 days'`));
-    expect(plan).toMatch(/Index (Only )?Scan using \\"flow_runs_default_flowId_enqueuedAt_idx/);
+    expect(plan).toMatch(/Index (Only )?Scan using flow_runs_default_lost/);
     expect(plan).toMatch(/actual[^)]*rows=1(\.00)? /);
   });
 
@@ -328,4 +363,52 @@ describe('a run from before the migration', () => {
     await (await running.claimed()).ends(5);
     expect(await chargeOf(running)).toBe(50);
   });
+});
+
+describe('the migration', () => {
+  const indexes = async () =>
+    (
+      await ds.query<Array<{ made: number; invalid: number }>>(
+        `SELECT count(*)::int AS made, count(*) FILTER (WHERE NOT indisvalid)::int AS invalid FROM pg_index WHERE pg_get_indexdef(indexrelid) LIKE '%computeAttempts%' AND indrelid::regclass::text LIKE 'flow_runs%'`,
+      )
+    )[0];
+
+  it('builds its indexes while runs go on, and goes on from where it was stopped', async () => {
+    const all = await indexes();
+    expect(all).toEqual({ made: 4, invalid: 0 });
+    await migrate('down');
+    expect(await indexes()).toEqual({ made: 0, invalid: 0 });
+    const run = await Run.queued();
+
+    // The first build waits for a run that is being written, and is stopped there. Other runs are written meanwhile.
+    const [other, builder, writer] = [ds.createQueryRunner(), ds.createQueryRunner(), ds.createQueryRunner()];
+    let written = false;
+    const query = async (sql: string, params?: unknown[]): Promise<unknown> => {
+      if (!sql.startsWith('CREATE INDEX CONCURRENTLY')) return builder.query(sql, params);
+      await other.query('BEGIN');
+      await other.query(`UPDATE "flow_runs" SET "attempt" = "attempt" WHERE "flowRunId" = $1`, [run.id]);
+      await builder.query(`SET statement_timeout = '1500ms'`);
+      const building = builder.query(sql);
+      building.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await writer.query(`SET statement_timeout = '500ms'`);
+      await writer.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId") VALUES (gen_random_uuid(), $1)`, [ORG]);
+      written = true;
+      return building;
+    };
+    await expect(migration.up({ query } as never)).rejects.toMatchObject({ code: '57014' });
+    expect(written).toBe(true);
+    await other.query('ROLLBACK');
+    for (const runner of [other, builder, writer]) {
+      await runner.query('RESET statement_timeout');
+      await runner.release();
+    }
+
+    await migrate('up');
+    expect(await indexes()).toEqual(all);
+    await migrate('up');
+    expect(await indexes()).toEqual(all);
+    await (await run.claimed()).ends(5);
+    expect(await chargeOf(run)).toBe(5);
+  }, 60_000);
 });
