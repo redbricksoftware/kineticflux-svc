@@ -24,8 +24,12 @@ export interface VaultHandover {
  * for a change that was made with a token, and after a recovery only somebody
  * with the very shares that were used. The key of the shares and that of the old
  * token are the same, so whoever has the token could make other shares.
+ *
+ * A new vault has no old key (web-910-02). Its place takes a random key that the
+ * caller of initialize sends with the request, and only that person may ask.
+ * 'init-own' when they chose the token themselves: they have it, but not the shares.
  */
-export type ReturnTo = 'token' | `shares:${string}`;
+export type ReturnTo = 'token' | `shares:${string}` | `init:${string}` | `init-own:${string}`;
 export function returnToShares(shares: readonly string[]): ReturnTo {
   const hash = createHash('sha256').update('kf-recovery-shares');
   for (const share of shares.map((s) => Buffer.from(s, 'base64').toString('base64')).sort()) hash.update(`:${share}`);
@@ -111,6 +115,16 @@ export class VaultHandoverService {
     );
   }
 
+  /** A vault was created with this token. `kFrom` is of the key that the caller sent. In the transaction that creates it. */
+  async recordInitialized(em: EntityManager, organizationId: string, to: KeyVersion, sealed: { fromCanaryCiphertext: string; sealedToken: string }, returnTo: ReturnTo): Promise<void> {
+    await em.query(
+      `INSERT INTO "organization_vault_handovers" ("organizationId", "toKekVersion", "toCanaryCiphertext", "fromCanaryCiphertext", "sealedToken", "returnTo", "completedAt") VALUES ($1, $2, $3, $4, $5, $6, now())
+       ON CONFLICT ("organizationId") DO UPDATE SET "toKekVersion" = EXCLUDED."toKekVersion", "toCanaryCiphertext" = EXCLUDED."toCanaryCiphertext", "fromCanaryCiphertext" = EXCLUDED."fromCanaryCiphertext",
+         "sealedToken" = EXCLUDED."sealedToken", "sealedFromKey" = NULL, "returnTo" = EXCLUDED."returnTo", "createdAt" = now(), "completedAt" = now()`,
+      [organizationId, to.kekVersion, to.canaryCiphertext, sealed.fromCanaryCiphertext, sealed.sealedToken, returnTo],
+    );
+  }
+
   /** The record of a complete change whose new token can be returned at this moment, to whoever proves to be one of `callers`. */
   async returnable(orgVault: OrganizationVault, callers: readonly ReturnTo[]): Promise<VaultHandover | undefined> {
     const handover = await this.find(orgVault.organizationId);
@@ -133,7 +147,8 @@ export class VaultHandoverService {
 
   /** Since when the organization has a generated token that nobody has shown yet, so that perhaps nobody has it. */
   async unconfirmedSince(organizationId: string): Promise<Date | null> {
-    return (await this.find(organizationId))?.completedAt ?? null;
+    const handover = await this.find(organizationId);
+    return handover?.returnTo?.startsWith('init-own:') ? null : (handover?.completedAt ?? null);
   }
 
   async discard(em: EntityManager, organizationId: string): Promise<void> {

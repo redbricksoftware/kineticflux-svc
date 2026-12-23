@@ -45,6 +45,8 @@ describeVault('the Vault policy of svc', () => {
   it('lets svc make the identity of an organization, but not give it rights (svc-925-05)', async () => {
     const orgId = randomUUID();
     const { entityId } = await client.identityCreateEntity(`kf-org-${orgId}`, { org_id: orgId });
+    // Vault answers with an empty body when it exists already (web-910-02).
+    await expect(client.identityCreateEntity(`kf-org-${orgId}`, { org_id: orgId })).resolves.toEqual({ entityId });
     const token = await appRoleToken(['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]);
     const write = async (body: unknown) => (await fetch(`${process.env.VAULT_ADDR}/v1/identity/entity`, { method: 'POST', headers: { 'X-Vault-Token': token }, body: JSON.stringify(body) })).status;
     const name = `kf-org-${orgId}`;

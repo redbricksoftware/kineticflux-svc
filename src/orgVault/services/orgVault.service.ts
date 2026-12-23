@@ -466,8 +466,48 @@ export class OrgVaultService {
    * supplied (or generated) T_org, encrypt the canary, and optionally split
    * T_org into Shamir recovery shares.
    * Spec §4.3.
+   *
+   * `retryKey` is a random key of the caller. If the answer is lost, the same
+   * person with the same key gets the token again, and shares that work, for ten
+   * minutes and until somebody has shown the token (web-910-02, as after rotate).
    */
-  async initialize(orgId: string, dto: InitOrgVaultDTO, userId: string): Promise<InitOrgVaultResult> {
+  async initialize(orgId: string, dto: InitOrgVaultDTO, userId: string, retryKey?: string): Promise<InitOrgVaultResult> {
+    const kRetry = retryKey === undefined ? undefined : deriveKDerived(`initialize:${retryKey}`, orgId);
+    try {
+      return await this.initializeOnce(orgId, dto, userId, kRetry);
+    } finally {
+      kRetry?.fill(0);
+    }
+  }
+
+  /** The answer of an initialize whose own answer was lost, to the same person with the same key (web-910-02). */
+  private async initializedAlready(orgId: string, dto: InitOrgVaultDTO, userId: string, kRetry: Buffer | undefined): Promise<InitOrgVaultResult | undefined> {
+    if (!kRetry) return undefined;
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
+    const done = orgVault && (await this.lostResult(orgVault, kRetry, [`init:${userId}`, `init-own:${userId}`], this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_INIT)));
+    if (!done) return undefined;
+    try {
+      const shares = await this.splitKey(done.kNew, await this.shareRows(orgId));
+      return this.initResult(orgVault, done.newToken === dto.orgToken ? undefined : done.newToken, shares);
+    } finally {
+      done.kNew.fill(0);
+    }
+  }
+
+  private initResult(orgVault: OrganizationVault, generatedToken: string | undefined, shares: string[]): InitOrgVaultResult {
+    return {
+      orgVaultId: orgVault.orgVaultId,
+      organizationId: orgVault.organizationId,
+      status: orgVault.status,
+      kekVersion: orgVault.kekVersion,
+      sharesGenerated: shares.length,
+      generatedToken,
+      recoveryShares: shares.length > 0 ? shares : undefined,
+      warning: shares.length > 0 ? undefined : 'No recovery shares configured. Loss of the org vault token cannot be recovered. Consider re-initializing with recovery shares.',
+    };
+  }
+
+  private async initializeOnce(orgId: string, dto: InitOrgVaultDTO, userId: string, kRetry: Buffer | undefined): Promise<InitOrgVaultResult> {
     // Step 1 — Verify no existing ACTIVE/LOCKED/STRANDED vault for this org.
     // STRANDED rows MUST be cleared via the operator runbook before re-init;
     // silently overwriting would orphan PHASE2 secret_refs without a paper
@@ -475,6 +515,8 @@ export class OrgVaultService {
     const existing = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
     this.assertNotStranded(existing);
     if (existing && (existing.status === OrgVaultStatusENUM.ACTIVE || existing.status === OrgVaultStatusENUM.LOCKED)) {
+      const again = await this.initializedAlready(orgId, dto, userId, kRetry);
+      if (again) return again;
       throw new ConflictException(`Organization vault already exists for org "${orgId}" with status "${existing.status}". ` + 'Use the rotate endpoint to change the org token.');
     }
 
@@ -539,6 +581,8 @@ export class OrgVaultService {
       this.logger.warn(`initialize: failed to seal K_derived for org ${orgId} (continuing without auto-unseal convergence): ${err instanceof Error ? err.message : String(err)}`);
     }
 
+    const lostAnswer = kRetry && { fromCanaryCiphertext: buildCanary(kRetry, canaryExpected), sealedToken: await sealUnderKey(this.vaultClient, transitKeyName, Buffer.from(orgToken, 'utf8'), kRetry) };
+
     // Step 8 — The vault row, the share metadata (NO share material) and the
     // audit entry, all or nothing: an org whose vault exists but whose caller got
     // an error would not have its token. autoUnsealEnabled is set explicitly (not
@@ -558,12 +602,15 @@ export class OrgVaultService {
           ...(sealedKDerived != null ? { sealedKDerived, sealedKekVersion: 1, sealTransitKeyName } : {}),
         } as OrganizationVault);
         if (dto.recovery) await this.replaceShareRows(em, orgId, dto.recovery);
+        if (lostAnswer) await this.handovers.recordInitialized(em, orgId, { kekVersion: 1, canaryCiphertext }, lostAnswer, generatedToken ? `init:${userId}` : `init-own:${userId}`);
         await em.save(SecretAccessLog, this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_INIT));
         return row;
       });
     } catch (err) {
       // Two at once: the other one has the vault, and its token is the one that counts.
       if (err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505') {
+        const again = await this.initializedAlready(orgId, dto, userId, kRetry);
+        if (again) return again;
         throw new ConflictException(`Organization vault already exists for org "${orgId}"`);
       }
       throw err;
@@ -573,17 +620,7 @@ export class OrgVaultService {
     this.kDerivedCache.put(orgId, 1, kDerived);
     kDerived.fill(0);
 
-    // Step 11 — Build response.
-    return {
-      orgVaultId: saved.orgVaultId,
-      organizationId: saved.organizationId,
-      status: saved.status,
-      kekVersion: saved.kekVersion,
-      sharesGenerated: dto.recovery?.totalShares ?? 0,
-      generatedToken,
-      recoveryShares: shareStrings,
-      warning: dto.recovery ? undefined : 'No recovery shares configured. Loss of the org vault token cannot be recovered. Consider re-initializing with recovery shares.',
-    };
+    return this.initResult(saved, generatedToken, shareStrings ?? []);
   }
 
   /**

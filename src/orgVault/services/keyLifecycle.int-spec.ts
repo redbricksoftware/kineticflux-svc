@@ -473,6 +473,89 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     await expectAllReadable(o, NEW);
   });
 
+  describe('the answer of initialize was lost (web-910-02)', () => {
+    const KEY = 'k'.repeat(43);
+    const recovery = { totalShares: 3, threshold: 2 };
+    const fresh = async () => {
+      const f = await seedOrgAndFlow(ds);
+      fixtures.push(f);
+      return { orgId: f.org.organizationId, userId: f.seedUserId };
+    };
+    const returns = (orgId: string) => ds.query<unknown[]>(`SELECT 1 FROM "secret_access_logs" WHERE "organizationId" = $1 AND "action" = 'KEK_INIT' AND "errorReason" = 'returned-again'`, [orgId]);
+    const again = (o: { orgId: string }, userId: string, key: string | undefined, dto = {}) => b.vault.initialize(o.orgId, dto, userId, key);
+
+    it('the same request of the same person gets the token and working shares again, with an audit entry', async () => {
+      const o = await fresh();
+      const first = await a.vault.initialize(o.orgId, { recovery }, o.userId, KEY);
+      const second = await again(o, o.userId, KEY, { recovery });
+      expect(second).toMatchObject({ orgVaultId: first.orgVaultId, status: 'ACTIVE', kekVersion: 1, sharesGenerated: 3, generatedToken: first.generatedToken });
+      expect(second.recoveryShares).toHaveLength(3);
+      expect(await returns(o.orgId)).toHaveLength(1);
+      const { secretRefId } = await b.secrets.create(o.orgId, { name: 's', kind: SecretKindENUM.API_KEY, value: 'v' }, o.userId);
+      const { generatedToken } = await b.vault.recover(o.orgId, { shares: second.recoveryShares!.slice(1) }, o.userId);
+      await expectAllReadable({ ...o, values: new Map([[secretRefId, 'v']]) }, generatedToken!);
+    });
+
+    it('nobody else gets it: not another person, not another key, not a request without one', async () => {
+      const o = await fresh();
+      await a.vault.initialize(o.orgId, {}, o.userId, KEY);
+      for (const [userId, key] of [
+        [randomUUID(), KEY],
+        [o.userId, 'x'.repeat(43)],
+        [o.userId, undefined],
+      ] as const) {
+        await expect(again(o, userId, key)).rejects.toMatchObject({ status: 409 });
+      }
+      expect(await returns(o.orgId)).toHaveLength(0);
+      const without = await fresh();
+      await a.vault.initialize(without.orgId, {}, without.userId);
+      await expect(again(without, without.userId, KEY)).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('it is gone as soon as somebody has shown the token, and after ten minutes', async () => {
+      const shown = await fresh();
+      const { generatedToken } = await a.vault.initialize(shown.orgId, {}, shown.userId, KEY);
+      await expect(b.vault.getStatus(shown.orgId)).resolves.toMatchObject({ newTokenUnconfirmedSince: expect.any(Date) as unknown });
+      await b.vault.verifyToken(shown.orgId, { orgToken: generatedToken! }, shown.userId);
+      await expect(again(shown, shown.userId, KEY)).rejects.toMatchObject({ status: 409 });
+
+      const old = await fresh();
+      await a.vault.initialize(old.orgId, {}, old.userId, KEY);
+      await ds.query(`UPDATE "organization_vault_handovers" SET "completedAt" = "completedAt" - interval '10 minutes 1 second' WHERE "organizationId" = $1`, [old.orgId]);
+      await expect(again(old, old.userId, KEY)).rejects.toMatchObject({ status: 409 });
+      await b.sweeper.sweep();
+      expect(await ds.query(`SELECT "sealedToken" FROM "organization_vault_handovers" WHERE "organizationId" = $1`, [old.orgId])).toEqual([{ sealedToken: null }]);
+    });
+
+    it('with a token of their own, the caller gets only the shares again', async () => {
+      const o = await fresh();
+      await a.vault.initialize(o.orgId, { orgToken: OLD, recovery }, o.userId, KEY);
+      const second = await again(o, o.userId, KEY, { orgToken: OLD, recovery });
+      expect(second.generatedToken).toBeUndefined();
+      expect(second.recoveryShares).toHaveLength(3);
+      // They know it, so the status does not warn.
+      await expect(b.vault.getStatus(o.orgId)).resolves.toMatchObject({ newTokenUnconfirmedSince: null });
+    });
+
+    it('initialize can be repeated after it failed at the end', async () => {
+      const o = await fresh();
+      a.setHook(({ kind, what }, when) => {
+        if (kind === 'sql' && when === 'before' && what.startsWith('INSERT INTO "organization_vaults"')) throw new Error('Postgres is down');
+      });
+      await expect(a.vault.initialize(o.orgId, {}, o.userId, KEY)).rejects.toThrow('Postgres is down');
+      a.setHook(undefined);
+      const { generatedToken } = await again(o, o.userId, KEY);
+      await expectAllReadable({ ...o, values: new Map() }, generatedToken!);
+    });
+
+    it('sent again while the first is still running, both get the same token', async () => {
+      const o = await fresh();
+      const [first, second] = await Promise.all([a.vault.initialize(o.orgId, { recovery }, o.userId, KEY), again(o, o.userId, KEY, { recovery })]);
+      expect(second.generatedToken).toBe(first.generatedToken);
+      await expectAllReadable({ ...o, values: new Map() }, first.generatedToken!);
+    });
+  });
+
   describe('the answer of a key change was lost (svc-919-01)', () => {
     const audit = (orgId: string, actorId: string) =>
       ds.query<Array<{ action: string; errorReason: string | null }>>(`SELECT "action", "errorReason" FROM "secret_access_logs" WHERE "organizationId" = $1 AND "actorId" = $2 AND "succeeded" ORDER BY "createdAt"`, [orgId, actorId]);
