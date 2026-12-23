@@ -1,5 +1,26 @@
-import { SecretAccessLogPruneSchedule } from './secretAccessLogPrune.schedule.js';
+import { SecretAccessLogPruneSchedule, secretAuditRetentionDays } from './secretAccessLogPrune.schedule.js';
 import type { SecretAccessLogService } from './secretAccessLog.service.js';
+
+// Number('') is 0: a blank value deleted the audit log of all organizations.
+describe('SECRET_AUDIT_RETENTION_DAYS (svc-102-02)', () => {
+  const before = process.env.SECRET_AUDIT_RETENTION_DAYS;
+  afterEach(() => {
+    if (before === undefined) delete process.env.SECRET_AUDIT_RETENTION_DAYS;
+    else process.env.SECRET_AUDIT_RETENTION_DAYS = before;
+  });
+
+  it.each(['', '  ', '0', '-1', '1 year'])('refuses to start with %j', (value) => {
+    process.env.SECRET_AUDIT_RETENTION_DAYS = value;
+    expect(() => secretAuditRetentionDays()).toThrow('SECRET_AUDIT_RETENTION_DAYS');
+  });
+
+  it('is a year when it is not set', () => {
+    delete process.env.SECRET_AUDIT_RETENTION_DAYS;
+    expect(secretAuditRetentionDays()).toBe(365);
+    process.env.SECRET_AUDIT_RETENTION_DAYS = '30';
+    expect(secretAuditRetentionDays()).toBe(30);
+  });
+});
 
 describe('SecretAccessLogPruneSchedule', () => {
   it('calls service.pruneOlderThan with the configured retention days', async () => {
