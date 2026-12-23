@@ -66,7 +66,7 @@ describe('ComponentAssistService', () => {
           id: 'v-1',
           type: 'component',
           position: { x: 0, y: 0 },
-          data: { componentId: 'http.request', config: {} },
+          data: { componentId: 'http.request', componentVersion: '1.0.0', url: 'https://a.example' },
         },
       ],
       edges: [],
@@ -307,6 +307,56 @@ describe('ComponentAssistService', () => {
     const hidden = SECRET_REDACTION_SENTINEL;
     expect(sink.events.find((e) => e.type === 'tool-result')).toMatchObject({
       result: { patch: { key: 'invoices/2026/quarterly-report-archive', pageToken: 'p2', spreadsheetId, note: hidden, headers: { Accept: 'text/csv', authorization: hidden }, signing: hidden, certificate: hidden } },
+    });
+  });
+
+  // A flow keeps the values of a step beside its componentId, as the canvas writes them (svc-023-01, web-027-04).
+  describe('shows the model the settings of the step', () => {
+    const inputs = [
+      { name: 'bucket', type: InputTypeENUM.STRING },
+      { name: 'body', type: InputTypeENUM.STRING },
+      { name: 'headers', type: InputTypeENUM.DATA },
+      { name: 'signing', type: InputTypeENUM.SECRET },
+    ];
+    const stored = { componentId: 'http.request', componentVersion: '1.0.0', errorPolicy: 'stop', bucket: 'a', headers: { Accept: 'text/csv', authorization: 'Bearer x1' }, signing: 'hunter2', leftover: 'of an older version' };
+
+    async function ask(data: Record<string, unknown>, settings?: Record<string, unknown>, patch: Record<string, unknown> = { bucket: 'b' }) {
+      const flow = { ...baseFlow, data: { ...baseFlow.data, nodes: [{ ...baseFlow.data.nodes[0], data }] } };
+      const send = jest.fn((_: { system: unknown }) => asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch, rationale: 'r' } } }]));
+      const svc = new ComponentAssistService(new AssistStreamService(), { getById: jest.fn().mockResolvedValue(flow) }, { listManifests: () => [{ ...enabledManifest, inputs }] }, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+      svc.setProviderForTest(new AnthropicProvider({ messages: { stream: send } } as never));
+      const sink = fakeSink();
+      await svc.stream$('org-1', 'flow-1', 'v-1', 'append .csv', sink, settings);
+      const text = /<vertex_config>(.*)<\\?\/vertex_config>/.exec(JSON.stringify(send.mock.calls[0][0].system))![1];
+      return { text, events: sink.events, calls: send.mock.calls.length };
+    }
+
+    it('those that are stored, without what is no input, and without secrets', async () => {
+      const { text } = await ask(stored);
+      expect(text).toContain('bucket');
+      expect(text).toContain('text/csv');
+      expect(text).toContain(SECRET_REDACTION_SENTINEL);
+      for (const absent of ['hunter2', 'x1', 'leftover', 'componentVersion', 'errorPolicy']) expect(text).not.toContain(absent);
+    });
+
+    it('those that the canvas has, where these are not saved yet', async () => {
+      const { text } = await ask(stored, { ...stored, bucket: 'not-saved-yet', signing: 'hunter3' });
+      expect(text).toContain('not-saved-yet');
+      expect(text).not.toContain('hunter3');
+    });
+
+    it('says of a value that is too long that it is not shown, and shows the others', async () => {
+      const { text } = await ask({ ...stored, body: 'long '.repeat(20_000) });
+      expect(text).toContain('[NOT SHOWN: 100002 characters]');
+      expect(text).not.toContain('long long');
+      expect(text).toContain('text/csv');
+    });
+
+    it('takes no proposal that would write such a note over the value', async () => {
+      const { events, calls } = await ask({ ...stored, body: 'long '.repeat(20_000) }, undefined, { body: '[NOT SHOWN: 100002 characters].csv' });
+      expect(calls).toBe(2);
+      expect(events.map((e) => e.type)).not.toContain('tool-result');
+      expect(events).toContainEqual(expect.objectContaining({ type: 'error', code: 'invalid_proposal' }));
     });
   });
 
