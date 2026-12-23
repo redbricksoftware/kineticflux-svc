@@ -259,7 +259,7 @@ describe('credential validation registry (SVC-QUAL-005 parity)', () => {
       await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, creds)).resolves.toBeUndefined();
       await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, {})).rejects.toThrow("Invalid credentials for 'telegram'");
       await expect(service.validateCredsShape(connector('slack'), AT.BOT_TOKEN, creds)).rejects.toThrow("Invalid credentials for 'slack'");
-      expect(service.getCredsDTOClass(connector('telegram'), AT.BOT_TOKEN)).toBeNull();
+      await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, { botToken: 'xoxb-1-2-abc' })).rejects.toThrow('@BotFather');
     });
   });
 
