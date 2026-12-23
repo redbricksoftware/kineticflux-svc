@@ -4,6 +4,7 @@ import { DataSource, In, IsNull, Repository } from 'typeorm';
 import { ImpersonationElevation, ImpersonationSession, Organization, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import type { ImpersonationCurrentDTO, ImpersonationElevationDTO, ImpersonationEndReason, ImpersonationHistoryListDTO, ImpersonationSessionDetailDTO, ImpersonationSessionDTO } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from './platformAuditLog.service.js';
+import { parseImpersonationEnvInt } from '../helpers/impersonationEnv.js';
 
 export interface StartImpersonationInput {
   adminUserId: string;
@@ -29,21 +30,6 @@ export interface ListHistoryInput {
 }
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
-
-/**
- * Parse a numeric impersonation env var. Throws if the raw value is set but
- * non-numeric (NaN) so a typo in deployment config fails loudly at the first
- * impersonation attempt rather than silently producing Invalid Date expiries.
- */
-function parseImpersonationEnvInt(key: string, defaultValue: number): number {
-  const raw = process.env[key];
-  if (raw === undefined || raw === '') return defaultValue;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) {
-    throw new Error(`Env var ${key} must be a finite number; got: "${raw}"`);
-  }
-  return parsed;
-}
 
 @Injectable()
 export class PlatformImpersonationService {

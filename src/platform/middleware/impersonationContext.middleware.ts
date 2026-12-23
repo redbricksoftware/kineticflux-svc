@@ -8,6 +8,7 @@ import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.st
 import { verifyAccessToken } from '../../auth/utils/verifyAccessToken.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { runWithImpersonationContext } from '../helpers/impersonationContext.als.js';
+import { parseImpersonationEnvInt } from '../helpers/impersonationEnv.js';
 
 export interface RequestImpersonation {
   sessionId: string;
@@ -25,21 +26,6 @@ export interface RequestWithImpersonation extends Request {
 
 // Routes that must always run as the original admin, never under impersonation.
 const IMPERSONATION_EXEMPT_ROUTES: ReadonlySet<string> = new Set(['POST /platform/impersonate/end', 'GET /platform/impersonate/current', 'POST /auth/refresh_token', 'POST /auth/logout']);
-
-/**
- * Parse a numeric impersonation env var. Throws if the raw value is set but
- * non-numeric (NaN) so a typo in deployment config fails loudly rather than
- * silently producing Invalid Date expiries.
- */
-function parseImpersonationEnvInt(key: string, defaultValue: number): number {
-  const raw = process.env[key];
-  if (raw === undefined || raw === '') return defaultValue;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) {
-    throw new Error(`Env var ${key} must be a finite number; got: "${raw}"`);
-  }
-  return parsed;
-}
 
 interface VerifiedJwt {
   sub: string;
