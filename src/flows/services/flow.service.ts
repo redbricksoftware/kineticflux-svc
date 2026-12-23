@@ -1,7 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
-  type ComponentNodeData,
   COMPONENT_NODE_TYPE,
   CreateFlowDTO,
   Flow,
@@ -524,7 +523,8 @@ export class FlowService {
    * roulette-F4 converted this from a mutable offset to a stable keyset).
    *
    * `limit` is capped at MAX_LIST_FLOWS (200) server-side so a large org cannot
-   * force svc to hydrate unbounded rows + FlowVersion JSON blobs in one shot.
+   * force svc to hydrate unbounded rows in one shot. The graphs stay in the
+   * database, which returns only the component ids of each draft (svc-058-06).
    *
    * Ordering is `(updatedDate DESC, flowId DESC)` — `flowId` is the unique
    * tiebreaker that makes the order total (rows with equal `updatedDate` no
@@ -550,6 +550,9 @@ export class FlowService {
     const qb = this.flowReadRepo
       .createQueryBuilder('f')
       .select(['f.flowId', 'f.organizationId', 'f.name', 'f.description', 'f.icon', 'f.gradient', 'f.isActive', 'f.basedOnTemplateId', 'f.flowFailureContact', 'f.draftVersionId', 'f.standardFields.createdDate', 'f.standardFields.updatedDate'])
+      // As text, because a Date has only milliseconds, and the rows between two would be skipped. (svc-058-05)
+      .addSelect(`to_char(f."updatedDate" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, 'updatedText')
+      .addSelect(DRAFT_COMPONENT_IDS_SQL, 'componentIds')
       .where('f.organizationId = :organizationId', { organizationId })
       .orderBy('f."updatedDate"', 'DESC')
       .addOrderBy('f."flowId"', 'DESC')
@@ -560,34 +563,13 @@ export class FlowService {
         cursorId: decodedCursor.flowId,
       });
     }
-    const rows = await qb.getMany();
+    const { entities: rows, raw } = await qb.getRawAndEntities<{ updatedText: string; componentIds: string[] | null }>();
 
     const hasMore = rows.length > take;
     const pageRows = hasMore ? rows.slice(0, take) : rows;
-    const lastRow = pageRows[pageRows.length - 1];
-    const nextCursor = hasMore && lastRow?.standardFields?.updatedDate ? encodeFlowCursor(lastRow.standardFields.updatedDate, lastRow.flowId) : null;
+    const nextCursor = hasMore ? encodeFlowCursor(raw[take - 1].updatedText, rows[take - 1].flowId) : null;
 
-    // Gather draft version IDs to fetch component data (bounded by `take`)
-    const draftVersionIds = pageRows.map((f) => f.draftVersionId).filter((id): id is string => id != null);
-
-    const versionMap = new Map<string, FlowVersion>();
-    if (draftVersionIds.length > 0) {
-      // Org-scope the FK-follow so the dev/CI MissingOrgFilterGuard is satisfied
-      // and defense-in-depth is maintained if the parent flow filter ever
-      // weakens (XC-org-scoping-F1). Trimmed `select` — only `data` is read
-      // (by extractComponentIds below); the full row (data + interface jsonb +
-      // all scalars) was needlessly hydrated for every row on every list page.
-      const versions = await this.versionRead.find({
-        where: { flowVersionId: In(draftVersionIds), organizationId },
-        select: { flowVersionId: true, data: true },
-      });
-      for (const v of versions) {
-        versionMap.set(v.flowVersionId, v);
-      }
-    }
-
-    const items = pageRows.map((f) => {
-      const draftVersion = f.draftVersionId ? versionMap.get(f.draftVersionId) : undefined;
+    const items = pageRows.map((f, i) => {
       return {
         flowId: f.flowId,
         organizationId: f.organizationId,
@@ -599,7 +581,7 @@ export class FlowService {
         basedOnTemplateId: f.basedOnTemplateId,
         createdAt: f.standardFields?.createdDate ?? null,
         updatedAt: f.standardFields?.updatedDate ?? null,
-        componentIds: extractComponentIds(draftVersion?.data),
+        componentIds: raw[i].componentIds ?? [],
         flowFailureContact: f.flowFailureContact,
       };
     });
@@ -1489,18 +1471,18 @@ interface BindingRow {
 
 /** Decoded keyset cursor for listForOrg — the last row's (updatedDate, flowId). */
 interface FlowListCursor {
-  updatedDate: Date;
+  updatedDate: string;
   flowId: string;
 }
 
 /**
  * F4 (roulette): encode the keyset cursor as opaque base64 of the last row's
- * `(updatedDate, flowId)`. `updatedDate` is serialized as an ISO string so the
- * full timestamptz precision round-trips. No caller parses this — the format is
+ * `(updatedDate, flowId)`. `updatedDate` is an ISO string with
+ * microseconds, the full precision of the column. No caller parses this — the format is
  * an internal detail.
  */
-function encodeFlowCursor(updatedDate: Date, flowId: string): string {
-  return Buffer.from(JSON.stringify({ u: updatedDate.toISOString(), id: flowId }), 'utf8').toString('base64');
+function encodeFlowCursor(updatedDate: string, flowId: string): string {
+  return Buffer.from(JSON.stringify({ u: updatedDate, id: flowId }), 'utf8').toString('base64');
 }
 
 /**
@@ -1513,24 +1495,21 @@ function decodeFlowCursor(cursor: string | undefined): FlowListCursor | null {
   try {
     const parsed = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8')) as { u?: unknown; id?: unknown };
     if (typeof parsed.u !== 'string' || typeof parsed.id !== 'string') return null;
-    const updatedDate = new Date(parsed.u);
-    if (Number.isNaN(updatedDate.getTime())) return null;
-    return { updatedDate, flowId: parsed.id };
+    if (Number.isNaN(new Date(parsed.u).getTime())) return null;
+    return { updatedDate: parsed.u, flowId: parsed.id };
   } catch {
     return null;
   }
 }
 
-/** Extract unique componentId strings from a FlowGraph's nodes. */
-function extractComponentIds(data: FlowGraph | null | undefined): string[] {
-  if (!data?.nodes?.length) return [];
-  const seen = new Set<string>();
-  for (const node of data.nodes) {
-    if (node.type !== COMPONENT_NODE_TYPE) continue;
-    const componentId = (node.data as ComponentNodeData)?.componentId;
-    if (typeof componentId === 'string' && componentId) {
-      seen.add(componentId);
-    }
-  }
-  return [...seen];
-}
+/** The component ids in the draft of flow `f`, each once, in the order of the nodes. NULL without any. */
+const DRAFT_COMPONENT_IDS_SQL = `(
+  SELECT array_agg(c."id" ORDER BY c."at")
+    FROM (SELECT n.value->'data'->>'componentId' AS "id", MIN(n.ordinality) AS "at"
+            FROM "flow_versions" v
+           CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v."data"->'nodes') WHEN 'array' THEN v."data"->'nodes' ELSE '[]'::jsonb END) WITH ORDINALITY n
+           WHERE v."flowVersionId" = f."draftVersionId"
+             AND v."organizationId" = f."organizationId"
+             AND n.value->>'type' = '${COMPONENT_NODE_TYPE}'
+             AND n.value->'data'->>'componentId' <> ''
+           GROUP BY 1) c)`;
