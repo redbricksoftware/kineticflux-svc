@@ -1,6 +1,7 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { jest as jestEsm } from '@jest/globals';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
@@ -29,6 +30,7 @@ class SsrfPolicyError extends Error {
     this.name = 'SsrfPolicyError';
   }
 }
+class DnsUnavailableError extends SsrfPolicyError {}
 class RedirectPolicyError extends Error {
   constructor(message: string) {
     super(message);
@@ -44,11 +46,13 @@ const pinned = {
 jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
   fetchPinned: pinned.fetchPinned,
   SsrfPolicyError,
+  DnsUnavailableError,
   RedirectPolicyError,
 }));
 
 const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.js');
 const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
+const { VaultUnavailableException } = await import('../../secretRefs/services/vault.client.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
 const { WebhookCircuitBreakerService: WebhookCircuitBreakerServiceCls } = await import('../services/webhookCircuitBreaker.service.js');
 const { ShutdownCoordinator: ShutdownCoordinatorCls } = await import('../../shared/shutdownCoordinator.js');
@@ -71,9 +75,9 @@ jest.spyOn(mockEvents, 'emit');
  * webhookDelivery.breaker.int-spec.ts (BullMQ/Redis mechanics).
  */
 const mockBreaker = {
-  hostOf: jest.fn((url: string) => {
+  targetOf: jest.fn((organizationId: string, url: string) => {
     try {
-      return new URL(url).hostname.toLowerCase();
+      return `${organizationId}:${new URL(url).hostname.toLowerCase()}`;
     } catch {
       return null;
     }
@@ -207,10 +211,42 @@ describe('WebhookDeliveryProcessor', () => {
   });
 
   it('fails closed (records ERROR, throws UnrecoverableError, no fetch) when signing secret is unresolvable', async () => {
-    mockSecretRefService.resolve.mockRejectedValueOnce(new Error('not found'));
+    mockSecretRefService.resolve.mockRejectedValueOnce(new NotFoundException('not found'));
     await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toBeInstanceOf(UnrecoverableError);
     expect(pinned.fetchPinned).not.toHaveBeenCalled();
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR }));
+  });
+
+  it.each([
+    ['Vault does not answer', () => new VaultUnavailableException('Vault read timed out after 5000ms', 0)],
+    ['the database does not answer', () => new Error('Connection terminated')],
+    ['the vault is locked', () => new ConflictException({ code: 'VAULT_LOCKED' })],
+  ])('tries again, and sends nothing unsigned, when %s for the signing secret (svc-121-02)', async (_name, err) => {
+    mockSecretRefService.resolve.mockRejectedValueOnce(err());
+    const failure: unknown = await processor.process(makeJob({ webhookSecretRefId: 'sr-1' })).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(UnrecoverableError);
+    expect(pinned.fetchPinned).not.toHaveBeenCalled();
+    expect(mockDeliveryRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('tries again when DNS does not answer, and counts it for the breaker (svc-121-01)', async () => {
+    pinned.fetchPinned.mockRejectedValueOnce(new DnsUnavailableError('webhookUrl: host not allowed'));
+    const failure: unknown = await processor.process(makeJob()).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(DnsUnavailableError);
+    expect(mockDeliveryRepo.save).not.toHaveBeenCalled();
+    expect(mockBreaker.recordFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not send a webhook again that was received when its row cannot be saved (svc-121-04)', async () => {
+    const order: string[] = [];
+    mockBreaker.recordSuccess.mockImplementationOnce(() => Promise.resolve(void order.push('breaker')));
+    mockDeliveryRepo.save.mockImplementationOnce(() => {
+      order.push('row');
+      return Promise.reject(new Error('Connection terminated'));
+    });
+    await expect(processor.process(makeJob())).resolves.toBeUndefined();
+    expect(order).toEqual(['breaker', 'row']);
   });
 
   it('fails closed with UnrecoverableError when signing secret resolves empty', async () => {
@@ -443,7 +479,7 @@ describe('WebhookDeliveryProcessor — circuit breaker wiring (RES-SVC-11r)', ()
     });
 
     it('FAILS OPEN on an unparseable webhookUrl — no host means no breaker', async () => {
-      mockBreaker.hostOf.mockReturnValueOnce(null);
+      mockBreaker.targetOf.mockReturnValueOnce(null);
       const job = breakerJob({ webhookUrl: 'not a url' });
       await processor.process(job, 'tok-1');
       expect(mockBreaker.isOpen).not.toHaveBeenCalled();
@@ -454,21 +490,21 @@ describe('WebhookDeliveryProcessor — circuit breaker wiring (RES-SVC-11r)', ()
   describe('when the breaker is CLOSED, it feeds back the host-health verdict', () => {
     it('a 2xx clears the breaker', async () => {
       await processor.process(breakerJob(), 'tok-1');
-      expect(mockBreaker.recordSuccess).toHaveBeenCalledWith('example.com');
+      expect(mockBreaker.recordSuccess).toHaveBeenCalledWith('org1:example.com');
       expect(mockBreaker.recordFailure).not.toHaveBeenCalled();
     });
 
     it('a 503 counts as a host failure', async () => {
       respondWith({ ok: false, status: 503 });
       await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
-      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('example.com');
+      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('org1:example.com');
       expect(mockBreaker.recordSuccess).not.toHaveBeenCalled();
     });
 
     it('a 429 counts as a host failure — the receiver explicitly asked us to back off', async () => {
       respondWith({ ok: false, status: 429 });
       await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
-      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('example.com');
+      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('org1:example.com');
     });
 
     it('a 400 counts as NEITHER — one org’s bad payload must not defer every other org on a shared host', async () => {
@@ -481,7 +517,7 @@ describe('WebhookDeliveryProcessor — circuit breaker wiring (RES-SVC-11r)', ()
     it('a transient network error counts as a host failure', async () => {
       pinned.fetchPinned.mockRejectedValueOnce(new Error('ECONNRESET'));
       await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
-      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('example.com');
+      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('org1:example.com');
     });
 
     it('an SSRF block counts as NEITHER — a per-flow config error says nothing about the host', async () => {
@@ -491,7 +527,7 @@ describe('WebhookDeliveryProcessor — circuit breaker wiring (RES-SVC-11r)', ()
     });
 
     it('an unresolvable signing secret counts as NEITHER', async () => {
-      secretRefs.resolve.mockRejectedValueOnce(new Error('not found'));
+      secretRefs.resolve.mockRejectedValueOnce(new NotFoundException('not found'));
       await processor.process(breakerJob({ webhookSecretRefId: 'sr-1' }), 'tok-1').catch(() => undefined);
       expect(mockBreaker.recordFailure).not.toHaveBeenCalled();
     });
