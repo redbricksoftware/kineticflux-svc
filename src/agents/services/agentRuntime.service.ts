@@ -7,6 +7,7 @@ import type { FlowGraph, RunEvent, RunTerminalDto } from '@kineticflux/shared-dt
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import {
+  Agent,
   FlowRun,
   Flow,
   FlowVersion,
@@ -42,7 +43,9 @@ import { PlatformSettingsService } from '../../platform-settings/services/platfo
 import { withStorableText } from '../../shared/storableText.js';
 import { buildRunAssignedPayload, type RunAssignedPayload } from './runAssigned.payload.js';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
+import { withValidMasks } from '../../runs/maskedOutputs.util.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
+import { agentSecretsProblem, notEnrolled, secretsOf } from '../agentSecretsPolicy.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
 
@@ -369,9 +372,8 @@ export class AgentRuntimeService {
     // that also protects agents already deployed. (svc-003-02, runner-003-01)
     const graphData = flowRun.targetVertexId ? this.sliceForPartialRun(pinnedGraph, flowRun.targetVertexId) : pinnedGraph;
 
-    // TODO(task-4.5): Wire in OrgVaultService.resolveSecretsForRun() once E2E tests exist.
-    // For MVP, return an empty map — agents receive secret values via a separate
-    // /internal/runs/:id/resolve-secrets endpoint.
+    // Always empty. The agent asks for the values in a signed request of its own,
+    // AgentSecretsService.deliver, and agents from before that expect the field.
     const resolvedSecrets: Record<string, string> = {};
 
     const flowRunDto: RunSnapshotFlowRunDto & SnapshotReuseFields = new RunSnapshotFlowRunDto();
@@ -425,6 +427,19 @@ export class AgentRuntimeService {
     return snapshot;
   }
 
+  /**
+   * The graph that this run of this agent executes, read from the primary, or null
+   * when there is no such run. Does not mind a missing target: getSnapshot reports it.
+   */
+  async executedGraph(flowRunId: string, agentCtx: AgentContext): Promise<FlowGraph | null> {
+    const flowRun = await this.flowRuns.findOne({
+      where: { flowRunId, executionTargetAgentId: agentCtx.agentId, organizationId: agentCtx.organizationId },
+      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true, targetVertexId: true },
+    });
+    const graph = flowRun ? ((await this.resolvePinnedGraphData(flowRun)) as FlowGraph | null) : null;
+    return graph && flowRun?.targetVertexId ? sliceToUpstreamCone(graph, flowRun.targetVertexId) : graph;
+  }
+
   /** The target and its ancestors. Throws when the target is not in the graph: an empty slice would "succeed". */
   private sliceForPartialRun(graph: unknown, targetVertexId: string): FlowGraph {
     const sliced = sliceToUpstreamCone((graph ?? {}) as FlowGraph, targetVertexId);
@@ -438,7 +453,7 @@ export class AgentRuntimeService {
   // claimStart
   // ---------------------------------------------------------------------------
 
-  async claimStart(flowRunId: string, agentCtx: AgentContext, claim?: { runnerVersion?: string; runnerInstanceId?: string }): Promise<void> {
+  async claimStart(flowRunId: string, agentCtx: AgentContext, claim?: { runnerVersion?: string; runnerInstanceId?: string }, canFetchSecrets = false): Promise<void> {
     const result = await this.ds.manager
       .createQueryBuilder()
       .update(FlowRun)
@@ -465,6 +480,59 @@ export class AgentRuntimeService {
       if (await this.ds.manager.existsBy(Organization, { organizationId: agentCtx.organizationId, isActive: false })) throw new ConflictException(ORG_SUSPENDED);
       throw new ConflictException(`FlowRun ${flowRunId} could not be claimed — not QUEUED or already taken`);
     }
+    await this.refuseWithoutSecrets(flowRunId, agentCtx, canFetchSecrets);
+  }
+
+  /**
+   * Ends a run whose secrets this agent cannot get. It was refused at its start
+   * already if that was known then; the agent may have been replaced by an older
+   * version since. 410, because every version takes that as "nothing to do". An
+   * older one would send the id of the secret in place of its value. (D16)
+   */
+  private async refuseWithoutSecrets(flowRunId: string, agentCtx: AgentContext, canFetchSecrets: boolean): Promise<void> {
+    const graph = await this.executedGraph(flowRunId, agentCtx);
+    if (!graph || secretsOf(graph).length === 0) return;
+    const { agentId, organizationId } = agentCtx;
+    let problem = await agentSecretsProblem(this.ds.manager, organizationId, agentId, graph);
+    if (!problem && !canFetchSecrets) problem = notEnrolled((await this.ds.manager.findOne(Agent, { where: { agentId, organizationId }, select: { agentId: true, name: true } }))?.name);
+    if (!problem) return;
+    this.logger.warn(`run ${flowRunId} ended at its claim: agent=${agentId} code=${problem.code}`);
+    await this.failClaimedRun(flowRunId, agentCtx, { type: 'secret_unavailable', message: problem.message });
+    throw new GoneException({ code: problem.code, message: problem.code });
+  }
+
+  /** FAILED, without another attempt, if this agent still has the run. A report of the agent that comes later changes nothing. */
+  async failClaimedRun(flowRunId: string, agentCtx: AgentContext, error: { type: string; message: string }, attempt?: number): Promise<void> {
+    await this.endClaimedRun(flowRunId, agentCtx, { status: RunStatusENUM.FAILED, error }, attempt);
+  }
+
+  /** For a run that was stopped before its first step. */
+  async cancelClaimedRun(flowRunId: string, agentCtx: AgentContext, attempt: number): Promise<void> {
+    await this.endClaimedRun(flowRunId, agentCtx, { status: RunStatusENUM.CANCELLED }, attempt);
+  }
+
+  private async endClaimedRun(flowRunId: string, agentCtx: AgentContext, end: { status: RunStatusENUM.FAILED; error: { type: string; message: string } } | { status: RunStatusENUM.CANCELLED }, attempt?: number): Promise<void> {
+    const mine = {
+      flowRunId,
+      organizationId: agentCtx.organizationId,
+      executionTargetAgentId: agentCtx.agentId,
+      workerId: `agent:${agentCtx.agentId}`,
+      status: RunStatusENUM.RUNNING,
+      ...(attempt === undefined ? {} : { attempt }),
+    };
+    const { affected } = await this.flowRuns.update(mine, { ...end, finishedAt: new Date() });
+    if (!affected) return;
+    const run = await this.flowRuns.findOne({ where: { flowRunId, organizationId: agentCtx.organizationId }, select: { flowRunId: true, flowId: true, actorUserId: true } });
+    const by = end.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: run?.actorUserId ?? null };
+    inPlaceOf(by, () =>
+      this.events.emit(mapStatusToEventName(end.status), {
+        flowRunId,
+        flowId: run?.flowId,
+        organizationId: agentCtx.organizationId,
+        status: end.status,
+        actorUserId: by.actorUserId,
+      }),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -657,7 +725,7 @@ export class AgentRuntimeService {
     // Cleaned last, once the size is known to be small: the agent takes a 400 as
     // final, so a NUL in the result would leave the run RUNNING (svc-914-05).
     const rawResult = typeof dto.result === 'object' && dto.result !== null ? (dto.result as Record<string, unknown>) : null;
-    const normalizedResult = withStorableText(rawResult ? normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : ((dto.result as object) ?? null));
+    const normalizedResult = withStorableText(rawResult ? withValidMasks(normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES)) : ((dto.result as object) ?? null));
     const rawError = typeof dto.error === 'object' && dto.error !== null ? (dto.error as unknown as Record<string, unknown>) : null;
     const normalizedError = withStorableText(rawError ? normalizeMeta(rawError, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : (dto.error ?? null));
 
@@ -794,8 +862,8 @@ export class AgentRuntimeService {
    * Resolve connector-instance credentials for an agent run.
    *
    * CRITICAL SECURITY CONTROLS:
-   *  1. Run-ownership: verifies executionTargetAgentId + organizationId in a single
-   *     read-replica query that also fetches flowId (avoiding a second round-trip).
+   *  1. Run-ownership: the run is RUNNING on this agent of this organization, by one
+   *     query on the primary that also fetches flowId.
    *  2. Run-reference scoping: the connectorInstanceId MUST be referenced by a
    *     CONNECTOR_INSTANCE input in the run's flow graph. A compromised agent that
    *     knows another org's connectorInstanceId cannot exfiltrate its credentials —
@@ -814,11 +882,15 @@ export class AgentRuntimeService {
     // SVC-BUG-003: also select flowVersionId + flowSnapshot (select:false) so
     // the run-reference gate below scans the run's PINNED graph rather than
     // the flow's live published/draft version.
-    const flowRun = await this.flowRunsRead.findOne({
+    const flowRun = await this.flowRuns.findOne({
       where: {
         flowRunId,
         executionTargetAgentId: agent.agentId,
         organizationId: agent.organizationId,
+        // Only while this agent runs it: an agent keeps the ids of all runs it ever
+        // had. From the primary, which knows the end of a run at once. (svc-001-05)
+        status: RunStatusENUM.RUNNING,
+        workerId: `agent:${agent.agentId}`,
       },
       select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
     });

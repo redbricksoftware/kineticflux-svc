@@ -634,6 +634,14 @@ describe('AgentRuntimeService', () => {
       expect(params.expectedWorkerId).toBe('agent:agent-1');
     });
 
+    it('stores a list of masked outputs that later runs can read (svc-998-04)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: { outputs: { a: 1 }, maskedOutputs: [null] } });
+
+      expect((qbMock.set.mock.calls as unknown[][])[0][0]).toMatchObject({ result: { outputs: { a: 1 }, maskedOutputs: [{ vertexId: 'a', mayRepeat: false }] } });
+    });
+
     it('emits run.completed on terminal write', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
 
@@ -1115,7 +1123,7 @@ describe('AgentRuntimeService', () => {
     const CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
 
     beforeEach(() => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: 'ver-1' }));
       dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(CONNECTOR_ID) });
       connectorCredentials.resolveCredentialsEnvelopeForRun.mockResolvedValue({
@@ -1130,11 +1138,18 @@ describe('AgentRuntimeService', () => {
       expect(connectorCredentials.resolveCredentialsEnvelopeForRun).toHaveBeenCalledWith(CONNECTOR_ID, 'run-1');
     });
 
-    it('loads the FlowRun row only ONCE (MED-1: no duplicate read-replica query)', async () => {
+    it('loads the FlowRun row only ONCE (MED-1: no duplicate query)', async () => {
       await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
-      // flowRunsRead.findOne is called once (ownership + flowId), NOT a second
+      // flowRunsWrite.findOne is called once (ownership + flowId), NOT a second
       // time inside extractConnectorInstanceIdsForFlow (which receives flowId directly).
-      expect(flowRunsRead.findOne).toHaveBeenCalledTimes(1);
+      expect(flowRunsWrite.findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks the primary for a run that goes on, on this agent (svc-001-05)', async () => {
+      await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      expect(flowRunsWrite.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { flowRunId: 'run-1', executionTargetAgentId: agentCtx.agentId, organizationId: agentCtx.organizationId, status: RunStatusENUM.RUNNING, workerId: `agent:${agentCtx.agentId}` } }),
+      );
     });
 
     it('emits credential-access audit log at WARN level (not INFO)', async () => {
@@ -1159,7 +1174,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('throws NotFoundException when run not found or not this agent', async () => {
-      flowRunsRead.findOne.mockResolvedValue(null);
+      flowRunsWrite.findOne.mockResolvedValue(null);
       await expect(svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
 
@@ -1253,7 +1268,7 @@ describe('AgentRuntimeService', () => {
 
     it('SVC-BUG-003: run-reference gate scans the run-pinned flowSnapshot, not the flow live version', async () => {
       const otherId = '22222222-2222-2222-2222-222222222222';
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(CONNECTOR_ID) as unknown as FlowRun['flowSnapshot'] }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(CONNECTOR_ID) as unknown as FlowRun['flowSnapshot'] }));
       // The flow's live graph references a DIFFERENT connector — under the
       // old live-version resolution this would 403 the pinned reference.
       dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(otherId) });
@@ -1264,7 +1279,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('SVC-BUG-003: run-reference gate rejects a connectorInstanceId only present in the flow live version, not the pinned snapshot', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds() as unknown as FlowRun['flowSnapshot'] }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds() as unknown as FlowRun['flowSnapshot'] }));
       // The flow's live graph references CONNECTOR_ID, but the run's pinned
       // snapshot does not — the live version must never be consulted here.
       dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(CONNECTOR_ID) });

@@ -4,6 +4,8 @@ import { AgentStatusENUM } from '@kineticflux/shared-dto';
 import { AgentRuntimeController } from './agentRuntime.controller.js';
 import { AgentRuntimeService } from '../services/agentRuntime.service.js';
 import { AgentBearerGuard } from '../guards/agentBearer.guard.js';
+import { AgentSecretsService } from '../services/agentSecrets.service.js';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { AgentAuthService } from '../services/agentAuth.service.js';
 import type { RequestWithAgent } from '../guards/agentBearer.guard.js';
 import type { AgentContext } from '../services/agentAuth.service.js';
@@ -25,9 +27,11 @@ describe('AgentRuntimeController', () => {
     runtime = { listAssignedRuns: jest.fn().mockResolvedValue({ items: [] }) };
 
     const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 1000 }])],
       controllers: [AgentRuntimeController],
       providers: [
         { provide: AgentRuntimeService, useValue: runtime },
+        { provide: AgentSecretsService, useValue: {} },
         // The controller-scoped guard is instantiated by Nest even when it is
         // not exercised, so its own dependency must resolve.
         { provide: AgentAuthService, useValue: { verifyBearer: jest.fn() } },

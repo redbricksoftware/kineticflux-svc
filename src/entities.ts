@@ -13,6 +13,7 @@
  */
 import {
   Agent,
+  AgentSecretDelivery,
   Alert,
   AssistOrgConfig,
   AssistPlatformConfig,
@@ -87,6 +88,7 @@ import { BillingEventDelivery } from './notifications-center/entities/billingEve
 
 export const ENTITIES = [
   Agent,
+  AgentSecretDelivery,
   Alert,
   BillingEventDelivery,
   AssistConversation,

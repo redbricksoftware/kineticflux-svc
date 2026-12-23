@@ -92,6 +92,7 @@ export class FlowPartialRunController {
       reusable: r.reusable,
       mustReExecute: r.mustReExecute,
       lastRunAt: r.lastRunAt?.toISOString(),
+      ...(r.needsMaskedOutputs ? { needsMaskedOutputs: r.needsMaskedOutputs } : {}),
     };
   }
 }

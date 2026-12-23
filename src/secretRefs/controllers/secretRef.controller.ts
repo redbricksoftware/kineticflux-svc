@@ -7,6 +7,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
+import { SetAllowedOnAgentsDTO } from '../dtos/setAllowedOnAgents.dto.js';
 import { SetSecretValueDTO } from '../dtos/setSecretValue.dto.js';
 import { isReservedName } from '../secretRefNames.js';
 import { type SecretCaller, SecretRefService } from '../services/secretRef.service.js';
@@ -50,9 +51,10 @@ export class SecretRefController {
           vaultPath: { type: 'string' },
           isActive: { type: 'boolean' },
           bindable: { type: 'boolean', description: 'Whether a flow may use it. False for those that belong to a connection, Assist or billing: saving a flow with one is refused.' },
+          allowedOnAgents: { type: 'boolean', description: 'Whether flows that run on an on-prem agent may use it.' },
           createdAt: { type: 'string', format: 'date-time', nullable: true },
         },
-        required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive', 'bindable'],
+        required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive', 'bindable', 'allowedOnAgents'],
       },
     },
   })
@@ -69,6 +71,7 @@ export class SecretRefController {
       vaultPath: r.vaultPath,
       isActive: r.isActive,
       bindable: !notBindable.has(r.secretRefId),
+      allowedOnAgents: r.allowedOnAgents === true && !notBindable.has(r.secretRefId),
       createdAt: r.standardFields?.createdDate ?? null,
     }));
   }
@@ -91,9 +94,10 @@ export class SecretRefController {
         kind: { type: 'string', enum: Object.values(SecretKindENUM) },
         vaultPath: { type: 'string' },
         isActive: { type: 'boolean' },
+        allowedOnAgents: { type: 'boolean' },
         createdAt: { type: 'string', format: 'date-time', nullable: true },
       },
-      required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive'],
+      required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive', 'allowedOnAgents'],
     },
   })
   @ApiBadRequestResponse({ description: 'Validation failure (missing field, value too long, etc.), or a name that only svc gives (SECRET_NAME_RESERVED).' })
@@ -102,13 +106,14 @@ export class SecretRefController {
     // The name says that svc made it, and what for (svc-944-02).
     if (isReservedName(body.name)) throw new BadRequestException({ code: 'SECRET_NAME_RESERVED', message: 'Names that begin like this are for the secrets that svc makes itself' });
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    const created = await this.service.create(organizationId, { name: body.name, kind: body.kind, value: body.value }, userId, req.ip);
+    const created = await this.service.create(organizationId, { name: body.name, kind: body.kind, value: body.value, allowedOnAgents: body.allowedOnAgents }, userId, req.ip);
     return {
       secretRefId: created.secretRefId,
       name: created.name,
       kind: created.kind,
       vaultPath: created.vaultPath,
       isActive: created.isActive,
+      allowedOnAgents: created.allowedOnAgents === true,
       createdAt: created.standardFields?.createdDate ?? null,
     };
   }
@@ -130,6 +135,21 @@ export class SecretRefController {
   async setValue(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Body() body: SetSecretValueDTO, @CurrentUser() user: RequestUser, @Req() req: Request) {
     const saved = await this.service.setValue(organizationId, secretRefId, body.value, this.caller(user, organizationId, req));
     return { secretRefId: saved.secretRefId, name: saved.name, kind: saved.kind, isActive: saved.isActive };
+  }
+
+  @Put(':secretRefId/allowed-on-agents')
+  @RequirePermissions(PermissionENUM.SECRET_MANAGE)
+  @ApiOperation({
+    summary: 'Allow or forbid a secret on on-prem agents',
+    description: 'Off by default. Also takes effect for runs that have not got their secrets yet. Requires SECRET_MANAGE. Refused for the secrets that svc made for a connection, Assist or billing (SECRET_RESERVED).',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id.' })
+  @ApiOkResponse({ description: 'The secret ref (metadata only).' })
+  @ApiNotFoundResponse({ description: 'No active secret ref with this id in this organization.' })
+  async setAllowedOnAgents(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Body() body: SetAllowedOnAgentsDTO, @CurrentUser() user: RequestUser) {
+    const saved = await this.service.setAllowedOnAgents(organizationId, secretRefId, body.allowedOnAgents, user.sub);
+    return { secretRefId: saved.secretRefId, name: saved.name, kind: saved.kind, isActive: saved.isActive, allowedOnAgents: saved.allowedOnAgents === true };
   }
 
   /** For the rights that depend on the secret, so that no guard can check them. */

@@ -295,6 +295,15 @@ class ReadFailure extends Error {
   }
 }
 
+/** Who reads the secrets of a run: a worker of ours, or an on-prem agent, which gets the values themselves. */
+export interface SecretReader {
+  boundOrganizationId?: string | null;
+  agent?: { agentId: string; ipAddress: string };
+}
+
+const actorOf = ({ agent }: SecretReader, runId: string): Partial<SecretAccessLog> =>
+  agent ? { actorType: SecretAccessActorTypeENUM.AGENT, actorId: agent.agentId, flowRunId: runId, ...(agent.ipAddress ? { ipAddress: agent.ipAddress } : {}) } : { actorType: SecretAccessActorTypeENUM.WORKER, actorId: runId };
+
 @Injectable()
 export class OrgVaultService {
   private readonly logger = new Logger(OrgVaultService.name);
@@ -1389,7 +1398,7 @@ export class OrgVaultService {
    * the call fails with 503 VAULT_LOCKED.
    * Spec §5.2 + §5.3 (Phase 1 fallback) + §5.5 (runner-org binding).
    */
-  async resolveSecretsForRun(runId: string, secretRefIds: string[], runner: { boundOrganizationId?: string | null }): Promise<{ secrets: Record<string, string> }> {
+  async resolveSecretsForRun(runId: string, secretRefIds: string[], runner: SecretReader): Promise<{ secrets: Record<string, string> }> {
     // Step 2: load FlowRun, get organizationId.
     // Cross-org by design: this is the bootstrap lookup that DISCOVERS the run's
     // org from the runId. Spec §5.2 step 2. The runner-org binding check below
@@ -1428,12 +1437,11 @@ export class OrgVaultService {
     // exists for. Reject here, before any decrypt or plaintext KV read. (A null
     // orgVault is a Phase-1-only org with no vault row — legitimately resolvable.)
     // D14: a run that was in progress when the vault was locked may finish.
-    const vault = await this.vaultForRun(orgId, runId);
+    const vault = await this.vaultForRun(orgId, runId, runner);
     if (!vault) {
       await this.appendAuditLog({
         organizationId: orgId,
-        actorType: SecretAccessActorTypeENUM.WORKER,
-        actorId: runId,
+        ...actorOf(runner, runId),
         action: SecretAccessActionENUM.KEK_VERIFY,
         source: SecretAccessSourceENUM.SVC,
         succeeded: false,
@@ -1502,7 +1510,7 @@ export class OrgVaultService {
 
     const runOne = async (ref: SecretRef, index: number): Promise<void> => {
       try {
-        secrets[ref.secretRefId] = await this.resolveOneRef(ref, orgId, runId, vault);
+        secrets[ref.secretRefId] = await this.resolveOneRef(ref, orgId, runId, vault, runner);
       } catch (err) {
         failures[index] = err;
       }
@@ -1521,11 +1529,12 @@ export class OrgVaultService {
   }
 
   /** The vault row as it is now, or undefined when it is locked and the run may not read (D14). */
-  private async vaultForRun(orgId: string, runId: string): Promise<VaultForRun | undefined> {
+  private async vaultForRun(orgId: string, runId: string, reader: SecretReader): Promise<VaultForRun | undefined> {
     for (let attempt = 1; attempt <= 2; attempt++) {
       const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       const locked = orgVault?.status === OrgVaultStatusENUM.LOCKED;
-      if (!locked || (await this.vaultLock.mayStillRead(orgId, runId))) return { orgVault, locked };
+      // An agent gets nothing after a lock (D16): what it was sent before that is what it has.
+      if (!locked || (!reader.agent && (await this.vaultLock.mayStillRead(orgId, runId)))) return { orgVault, locked };
       // An unlock takes the permission away too, because it is not needed any more: look once more.
     }
     return undefined;
@@ -1538,9 +1547,9 @@ export class OrgVaultService {
    * read again from the writer (svc-100-02). The same goes for the vault row: a
    * key change or a lock that has ended since takes the way to the key with it.
    */
-  private async resolveOneRef(ref: SecretRef, orgId: string, runId: string, vault: VaultForRun): Promise<string> {
+  private async resolveOneRef(ref: SecretRef, orgId: string, runId: string, vault: VaultForRun, reader: SecretReader): Promise<string> {
     let ctx = vault;
-    const audit = (entry: Partial<SecretAccessLog>) => this.appendAuditLog({ organizationId: orgId, actorType: SecretAccessActorTypeENUM.WORKER, actorId: runId, source: SecretAccessSourceENUM.SVC, secretRefId: ref.secretRefId, ...entry });
+    const audit = (entry: Partial<SecretAccessLog>) => this.appendAuditLog({ organizationId: orgId, ...actorOf(reader, runId), source: SecretAccessSourceENUM.SVC, secretRefId: ref.secretRefId, ...entry });
     let row = ref;
     for (let attempt = 1; ; attempt++) {
       const action = row.migrationState === SecretRefMigrationStateENUM.PHASE1 ? SecretAccessActionENUM.PHASE1_FALLBACK : SecretAccessActionENUM.DEK_UNWRAP;
@@ -1562,7 +1571,7 @@ export class OrgVaultService {
       } catch (err) {
         if (!(err instanceof ReadFailure)) throw err;
         const again = attempt < MAX_READ_ATTEMPTS;
-        const freshVault = again ? await this.vaultForRun(orgId, runId) : undefined;
+        const freshVault = again ? await this.vaultForRun(orgId, runId, reader) : undefined;
         const fresh = freshVault ? await this.secretRefWrite.findOne({ where: { secretRefId: row.secretRefId, organizationId: orgId } }) : null;
         if (!fresh || !freshVault || (isSameValue(fresh, row) && isSameVault(freshVault.orgVault, ctx.orgVault))) {
           if (err.audit) await audit({ succeeded: false, ...err.audit });

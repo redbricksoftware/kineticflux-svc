@@ -429,7 +429,7 @@ export class SecretRefService {
   /** The row, its audit entry and the claim on its path. */
   private async insertPrepared(em: EntityManager, organizationId: string, { secretRefId, dto, orgVault, encrypted, vaultPath }: PreparedSecret, actorUserId: string): Promise<SecretRef> {
     if (!(await this.vaultUnchanged(em, orgVault, organizationId)) || !(await this.values.claim(em, organizationId, vaultPath))) throw new PreparedForAnotherVault();
-    const row = { secretRefId, organizationId, name: dto.name, kind: dto.kind, madeFor: dto.madeFor ?? null, vaultPath, isActive: true };
+    const row = { secretRefId, organizationId, name: dto.name, kind: dto.kind, madeFor: dto.madeFor ?? null, vaultPath, isActive: true, allowedOnAgents: dto.allowedOnAgents === true && !dto.madeFor };
     if (!encrypted) return em.save(SecretRef, { ...row, migrationState: SecretRefMigrationStateENUM.PHASE1 });
     const saved = await em.save(SecretRef, { ...row, wrappedDek: encrypted.wrappedDek, kekVersion: encrypted.kekVersion, migrationState: SecretRefMigrationStateENUM.PHASE2 });
     await em.save(SecretAccessLog, this.dekWrapAudit(organizationId, secretRefId, actorUserId));
@@ -589,6 +589,18 @@ export class SecretRefService {
       await m.update(SecretRef, { secretRefId, organizationId }, { name });
       return Object.assign(ref, { name });
     });
+  }
+
+  /** Whether agents may have this secret (D16). Only a person's own: what svc made for itself never leaves it like that. */
+  async setAllowedOnAgents(organizationId: string, secretRefId: string, allowedOnAgents: boolean, actorUserId: string): Promise<SecretRef> {
+    const saved = await this.dataSource.transaction(async (m) => {
+      const ref = await this.lockRef(m, { secretRefId, organizationId, isActive: true });
+      if (allowedOnAgents && !isForAnyUse(ref)) throw new SecretReservedException();
+      await m.update(SecretRef, { secretRefId, organizationId }, { allowedOnAgents });
+      return Object.assign(ref, { allowedOnAgents });
+    });
+    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId, actorUserId: personOrNull(actorUserId) });
+    return saved;
   }
 
   private async lockRef(m: EntityManager, where: { secretRefId: string; organizationId: string; isActive?: boolean }): Promise<SecretRef> {
