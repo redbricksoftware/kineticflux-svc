@@ -2591,6 +2591,29 @@ describe('ConnectorInstanceInternalService', () => {
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(missing);
       expect(clientCredentialsMintFn).not.toHaveBeenCalled();
     });
+
+    it('the user is told in the run what to do, without what the vendor answered (runner-238-01)', async () => {
+      const bodyOf = (svc: ReturnType<typeof build>['svc']) =>
+        svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID).then(
+          () => null,
+          (e: BadRequestException) => e.getResponse(),
+        );
+      const again = build({ instance: instance({}), vaultValue: JSON.stringify(old) });
+      expect(await bodyOf(again.svc)).toMatchObject({ code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringMatching(/^The \w+ connection "Mine" cannot be used\. Enter it again with the /) as string });
+
+      const refused = build({ instance: instance(), vaultValue: JSON.stringify(secret) });
+      refused.clientCredentialsMintFn.mockRejectedValue(new Error('vendor said: secret-1'));
+      const body = (await bodyOf(refused.svc)) as { code: string; userMessage: string };
+      expect(body.code).toBe('CONNECTION_NOT_USABLE');
+      expect(body.userMessage).toMatch(/did not accept them/);
+      expect(body.userMessage).not.toContain('secret-1');
+    });
+
+    it('a vendor that is not reached stays a 503, which is tried again', async () => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance(), vaultValue: JSON.stringify(secret) });
+      clientCredentialsMintFn.mockRejectedValue(new Error('Unable to reach it'));
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ status: 503 });
+    });
   });
 
   // ─── D2: Copper — apiKey (Vault) + email (metadata) ─────────────────────────

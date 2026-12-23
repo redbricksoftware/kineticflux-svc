@@ -1,7 +1,6 @@
-import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from '../context.js';
-import { throwClassifiedMintError } from '../helpers.js';
+import { ReconnectException, throwClassifiedMintError } from '../helpers.js';
 import type { ShopwareToken } from '../../../services/shopwareToken.service.js';
 
 /**
@@ -22,7 +21,10 @@ export const shopwareEntries: MaterialiserEntry[] = [
       const [baseUrl, accessKey, secretKey] = ['baseUrl', 'accessKey', 'secretKey'].map((key) => {
         const value = merged[key];
         // Connections made for the Store API have no `secretKey`.
-        if (typeof value !== 'string' || !value) throw new BadRequestException(`Shopware ConnectorInstance ${connectorInstanceId} has no ${key}. Reconnect it with the Access Key ID and the Secret Access Key of an integration.`);
+        if (typeof value !== 'string' || !value) {
+          const keys = 'the Access Key ID and the Secret Access Key of an integration';
+          throw new ReconnectException(`Shopware ConnectorInstance ${connectorInstanceId} has no ${key}. Reconnect it with ${keys}.`, `Enter it again with ${keys}.`);
+        }
         return value;
       });
       let token: ShopwareToken;
