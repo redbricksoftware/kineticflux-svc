@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorStatusRowDTO, FlowRunVertexResult, TimeRangeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { bandFor } from './dashboardConnectorHealth.service.js';
+import { BUILT_IN_VENDORS } from './dashboardSql.js';
 import { resolveDashboardWindow } from './dashboardWindow.util.js';
 import { IS_STEP_OF_WORK } from './stepsOfWork.const.js';
 
@@ -46,7 +47,7 @@ export class DashboardConnectorStatusService {
            FILTER (WHERE v."durationMs" IS NOT NULL AND v."status" IN ('BUILT','FAILED','TIMED_OUT','FAILED_HANDLED')) AS p50_latency_ms
        FROM "flow_run_vertex_results" v
        WHERE v."organizationId" = $1
-         AND v."vendor" IS NOT NULL
+         AND v."vendor" NOT IN ${BUILT_IN_VENDORS}
          AND v."createdAt" >= $2
          AND v."createdAt" < $3
          AND ${IS_STEP_OF_WORK}

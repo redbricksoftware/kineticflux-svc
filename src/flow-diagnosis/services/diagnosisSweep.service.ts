@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowDiagnosis, FlowDiagnosisStatusENUM } from '@kineticflux/shared-dto';
@@ -6,7 +7,7 @@ import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
  * How long a diagnosis may sit in a non-terminal status (PENDING waiting for the
- * fire-and-forget job to pick it up, or RUNNING mid-flight) before the boot sweep
+ * fire-and-forget job to pick it up, or RUNNING mid-flight) before the sweep
  * treats it as orphaned. The job's own hard ceiling is 120s (the LLM abort), so
  * 10 minutes is far past any legitimate in-flight diagnosis. Override via
  * `DIAGNOSIS_ORPHAN_STALE_MS`.
@@ -14,7 +15,7 @@ import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
  * SVC-DIAG-20: `parseInt(env ?? default, 10)` fails OPEN here in a way that is
  * invisible — a typo yields NaN, `new Date(Date.now() - NaN)` is an Invalid Date,
  * and the parameterized `"createdDate" < :threshold` then errors inside the driver.
- * `onApplicationBootstrap`'s never-crash-boot handler catches and logs that, so the
+ * the handler of `sweep` catches and logs that, so the
  * sweep becomes a permanent no-op with no alarm while orphaned PENDING/RUNNING
  * diagnoses spin in the UI forever. `requirePosIntEnv` instead refuses to load on a
  * malformed operator-set value — the same treatment the sibling `runsReconciler`
@@ -25,25 +26,25 @@ const DIAGNOSIS_ORPHAN_STALE_MS = requirePosIntEnv('DIAGNOSIS_ORPHAN_STALE_MS', 
 /**
  * `@cross-org:` marker for the sweep's `.comment(...)`. The dev/CI
  * missing-org-filter guard trips on an org-less predicate against the tenant
- * `flow_diagnoses` table; this marker opts the legitimately cross-org boot
+ * `flow_diagnoses` table; this marker opts the legitimately cross-org
  * reconciler out of it (same idiom as `runsReconciler.service`).
  */
-const DIAGNOSIS_SWEEP_CROSS_ORG_COMMENT = '@cross-org: boot reconciler force-fails orphaned PENDING/RUNNING diagnoses across all orgs';
+const DIAGNOSIS_SWEEP_CROSS_ORG_COMMENT = '@cross-org: reconciler force-fails orphaned PENDING/RUNNING diagnoses across all orgs';
 
 /**
- * AUTODIAG task 4 — boot-time orphan sweep for `flow_diagnoses`.
+ * AUTODIAG task 4 — orphan sweep for `flow_diagnoses`.
  *
  * The diagnosis job is dispatched fire-and-forget from the eligibility consumer.
  * If svc is killed (rolling deploy / OOM / SIGKILL) between the PENDING insert and
  * the job's terminal write, the row is stranded PENDING (job never ran) or RUNNING
  * (job died mid-flight) forever — the UI would show a permanently spinning badge.
  *
- * On every boot we force-fail every PENDING/RUNNING row older than the stale
+ * At boot and every few minutes we force-fail every PENDING/RUNNING row older than the stale
  * threshold to FAILED/ORPHANED in one cross-org UPDATE. Like the vertex-row
  * reconciler this is a pure data-convergence sweep and emits no per-row event
- * (there is no consumer that must react at boot; task 5's REST reads the row).
- * Runs `OnApplicationBootstrap` and NEVER throws — a failed sweep must not block
- * svc from starting.
+ * (no consumer must react; task 5's REST reads the row). Not only at boot: what the
+ * restart itself killed is younger than the threshold then (svc-052-01). NEVER throws
+ * — a failed sweep must not block svc from starting.
  */
 @Injectable()
 export class DiagnosisSweepService implements OnApplicationBootstrap {
@@ -52,11 +53,15 @@ export class DiagnosisSweepService implements OnApplicationBootstrap {
   constructor(@InjectRepository(FlowDiagnosis) private readonly diagWrite: Repository<FlowDiagnosis>) {}
 
   async onApplicationBootstrap(): Promise<void> {
+    await this.sweep();
+  }
+
+  @Interval(5 * 60 * 1000)
+  async sweep(): Promise<void> {
     try {
       await this.reconcileOrphanedDiagnoses();
     } catch (err) {
-      // Never crash boot — a failed sweep is strictly better than svc not starting.
-      this.log.error('Startup diagnosis sweep failed — svc continuing without diagnosis reconciliation', err instanceof Error ? err.stack : String(err));
+      this.log.error('Diagnosis sweep failed; the next one tries again', err instanceof Error ? err.stack : String(err));
     }
   }
 
@@ -74,9 +79,7 @@ export class DiagnosisSweepService implements OnApplicationBootstrap {
 
     const failedCount = res.affected ?? 0;
     if (failedCount > 0) {
-      this.log.warn(`Startup diagnosis sweep: force-failed ${failedCount} orphaned PENDING/RUNNING diagnosis row(s) → FAILED (ORPHANED)`);
-    } else {
-      this.log.log('Startup diagnosis sweep: no orphaned diagnosis rows found');
+      this.log.warn(`Diagnosis sweep: force-failed ${failedCount} orphaned PENDING/RUNNING diagnosis row(s) → FAILED (ORPHANED)`);
     }
     return { failedCount };
   }

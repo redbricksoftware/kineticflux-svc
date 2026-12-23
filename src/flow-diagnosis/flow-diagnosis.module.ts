@@ -18,13 +18,13 @@ import { DiagnosisSweepService } from './services/diagnosisSweep.service.js';
 
 // AUTODIAG task 3: eligibility trigger (event consumer + 9-gate service +
 // advisory-lock single-winner insert). Task 4: the real diagnosis job (context →
-// prompt → single LLM call → token-svc metering → status writeback) + a boot-time
-// orphan sweep (DiagnosisSweepService, OnApplicationBootstrap). Task 5: the two
+// prompt → single LLM call → token-svc metering → status writeback) + an
+// orphan sweep at boot and every few minutes (DiagnosisSweepService). Task 5: the two
 // diagnosis read endpoints (DiagnosisQueryService + FlowDiagnosisController).
 //
 // Dual forFeature (default + 'read') keeps the read-replica repos injectable — the
-// eligibility service reads on 'read', writes on the default writer; the job reads
-// the run on 'read' and writes the diagnosis on the writer; DiagnosisQueryService
+// eligibility service and the job read the run that just ended on the writer, where
+// they also write; DiagnosisQueryService
 // (task 5) reads both FlowDiagnosis and FlowRun on 'read' only.
 //
 // CostCalculatorService is provided LOCALLY (its only dep, PricingCacheService,

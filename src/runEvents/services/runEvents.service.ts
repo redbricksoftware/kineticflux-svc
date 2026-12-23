@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -13,6 +14,7 @@ import { FlowRun } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { xrange } from './redisStreamHelpers.js';
+import { isLargeEntry } from './runEventForLiveView.js';
 import { isLaterStreamId, RunEventsTailService, toRunEventFrame, type RunEventFrame, type RunEventsViewer } from './runEventsTail.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
@@ -262,7 +264,12 @@ export class RunEventsService {
   private async readAfter(cursor: string, flowRunId: string): Promise<{ events: RunEventFrame[]; cursor: string; more: boolean }> {
     try {
       const entries = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, `(${cursor}`, '+', CATCH_UP_COUNT);
-      const events = entries.map((entry) => toRunEventFrame(entry, (runId) => runId === flowRunId)).filter((event) => event !== null);
+      const events: RunEventFrame[] = [];
+      for (const entry of entries) {
+        const event = toRunEventFrame(entry, (runId) => runId === flowRunId);
+        if (event) events.push(event);
+        if (isLargeEntry(entry)) await setImmediate();
+      }
       return { events, cursor: entries.at(-1)?.[0] ?? cursor, more: entries.length === CATCH_UP_COUNT };
     } catch (err) {
       // roulette 5-4: a transient Redis condition (failover, connection reset) must

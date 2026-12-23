@@ -16,7 +16,7 @@ import { AgentStreamController } from './controllers/agentStream.controller.js';
 import { BudgetModule } from '../budget/budget.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { OrgVaultModule } from '../orgVault/orgVault.module.js';
-import { AgentReplySealer, NoAgentReplySealer } from './services/agentReplySealer.service.js';
+import { AgentReplySealer, HpkeAgentReplySealer } from './services/agentReplySealer.service.js';
 import { AgentSecretsService } from './services/agentSecrets.service.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { PlatformSettingsModule } from '../platform-settings/platform-settings.module.js';
@@ -36,7 +36,7 @@ import { PlatformSettingsModule } from '../platform-settings/platform-settings.m
     AgentsService,
     AgentRuntimeService,
     AgentSecretsService,
-    { provide: AgentReplySealer, useClass: NoAgentReplySealer },
+    { provide: AgentReplySealer, useClass: HpkeAgentReplySealer },
     AgentBearerGuard,
     KFEventEmitterV2,
     AgentDispatcherService,

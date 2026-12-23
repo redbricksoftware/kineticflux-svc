@@ -21,6 +21,17 @@ describe('resolveTrustProxy (L2 hardening)', () => {
     expect(resolveTrustProxy(undefined)).toBe(1);
   });
 
+  // svc-061-03: `.env.example` has the line `TRUST_PROXY=`. As a number that was 0 hops, one rate limit for all clients.
+  it.each([undefined, '', '  '])('takes a blank value (%p) for not set, and refuses that where it is required', (raw) => {
+    expect(resolveTrustProxy(raw)).toBe(1);
+    expect(() => resolveTrustProxy(raw, true)).toThrow(/TRUST_PROXY is unset/);
+  });
+
+  it('does not ask for more where a value is set', () => {
+    expect(resolveTrustProxy('0', true)).toBe(0);
+    expect(resolveTrustProxy('false', true)).toBe(false);
+  });
+
   it('maps the boolean presets', () => {
     expect(resolveTrustProxy('true')).toBe(true);
     expect(resolveTrustProxy('false')).toBe(false);

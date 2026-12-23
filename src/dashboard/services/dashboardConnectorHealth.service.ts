@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorHealthDTO, ConnectorHealthStatusENUM, Flow, FlowRunVertexResult, TimeRangeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import { BUILT_IN_VENDORS } from './dashboardSql.js';
 import { resolveDashboardWindow } from './dashboardWindow.util.js';
 import { IS_STEP_OF_WORK } from './stepsOfWork.const.js';
 
@@ -80,7 +81,7 @@ export class DashboardConnectorHealthService {
          COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT','FAILED_HANDLED')) AS total
        FROM "flow_run_vertex_results" v
        WHERE v."organizationId" = $1
-         AND v."vendor" IS NOT NULL
+         AND v."vendor" NOT IN ${BUILT_IN_VENDORS}
          AND v."createdAt" >= $2
          AND v."createdAt" < $3
          AND ${IS_STEP_OF_WORK}
@@ -103,6 +104,7 @@ export class DashboardConnectorHealthService {
          AND NOT f."isEphemeralTestRun"
          ${activeOnly ? 'AND f."isActive" = true' : ''}
          AND n->'data'->>'componentId' IS NOT NULL
+         AND split_part(n->'data'->>'componentId', '.', 1) NOT IN ${BUILT_IN_VENDORS}
          AND length(split_part(n->'data'->>'componentId', '.', 1)) > 0`,
       [organizationId],
     );

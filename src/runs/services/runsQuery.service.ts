@@ -5,6 +5,7 @@ import type { FlowInterfaceDTO } from '@kineticflux/shared-dto/runs/flowInterfac
 import { Repository } from 'typeorm';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
 import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto.js';
+import { billableCompute, type ComputeAttempt } from '../billableCompute.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 import { newestRerunsOf, STATUSES_FOR_BULK_RERUN } from './rerunOnce.js';
 import { LIST_ERRORS_SQL, type ListedError, shortErrorOf } from './listErrors.js';
@@ -61,9 +62,17 @@ export class RunsQueryService {
     // run-detail route opts in explicitly.
     if (opts?.includeRerunOptions) {
       row.rerunOptions = await this.computeRerunOptions(organizationId, row);
+      Object.assign(row, await this.computeOf(organizationId, flowRunId));
     }
 
     return row;
+  }
+
+  /** What the run is charged for (`billableCompute`), and the attempts that this comes from. None for a run from before they were recorded. */
+  private async computeOf(organizationId: string, flowRunId: string): Promise<{ computeAttempts: ComputeAttempt[]; billableComputeMs: number | null }> {
+    const [run] = await this.runsReadRepo.query<Array<{ computeAttempts: ComputeAttempt[] | null }>>(`SELECT "computeAttempts" FROM "flow_runs" WHERE "flowRunId" = $1 AND "organizationId" = $2`, [flowRunId, organizationId]);
+    const computeAttempts = run?.computeAttempts ?? [];
+    return { computeAttempts, billableComputeMs: billableCompute(computeAttempts) };
   }
 
   /**
@@ -153,6 +162,7 @@ export class RunsQueryService {
     'executionTargetAgentId',
     'retryAvailableAt',
     'totalCostMicros',
+    'unpricedCallCount',
   ];
 
   async list(organizationId: string, q: ListRunsQueryDTO): Promise<ListedRun[]> {

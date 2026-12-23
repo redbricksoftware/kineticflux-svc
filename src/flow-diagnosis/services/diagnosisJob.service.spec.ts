@@ -87,12 +87,12 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
     update: jest.fn<Promise<{ affected: number }>, [unknown, unknown]>(() => Promise.resolve(casResult)),
   };
 
-  const runRead = {
+  const runs = {
     createQueryBuilder: jest.fn(() => makeQb(over.run === undefined ? makeRun() : over.run)),
   };
 
   const vertexResults = {
-    findByRunId: jest.fn(() => Promise.resolve([makeVertex()])),
+    findFailed: jest.fn(() => Promise.resolve([makeVertex()])),
     findPayload: jest.fn(),
   };
 
@@ -129,7 +129,7 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
 
   const svc = new DiagnosisJobService(
     diagWrite as unknown as Repository<FlowDiagnosis>,
-    runRead as unknown as Repository<FlowRun>,
+    runs as unknown as Repository<FlowRun>,
     vertexResults as unknown as FlowRunVertexResultService,
     assistConfig as unknown as AssistConfigService,
     componentAiMetadata as unknown as ComponentAIMetadataService,
@@ -138,7 +138,7 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
     events as unknown as KFEventEmitterV2,
     creditHeartbeat as unknown as CreditHoldHeartbeat,
   );
-  return { svc, diagWrite, runRead, vertexResults, assistConfig, componentAiMetadata, cost, tokenSvc, kept, events, creditHeartbeat, creditHoldHandle };
+  return { svc, diagWrite, runs, vertexResults, assistConfig, componentAiMetadata, cost, tokenSvc, kept, events, creditHeartbeat, creditHoldHandle };
 }
 
 type DiagWriteMock = ReturnType<typeof build>['diagWrite'];
@@ -390,7 +390,7 @@ describe('DiagnosisJobService.run — happy path', () => {
     const { svc, vertexResults } = build();
     await svc.run(makeDiagnosis());
     expect(vertexResults.findPayload).not.toHaveBeenCalled();
-    expect(vertexResults.findByRunId).toHaveBeenCalledWith(ORG, RUN_ID);
+    expect(vertexResults.findFailed).toHaveBeenCalledWith(ORG, RUN_ID);
   });
 });
 

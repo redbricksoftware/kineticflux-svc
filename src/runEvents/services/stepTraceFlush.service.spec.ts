@@ -159,7 +159,7 @@ describe('StepTraceFlushService', () => {
 
   it('stores another line in the place of one that nobody would be shown', async () => {
     setStream([
-      ['1-0', ['event', makeContentEvent('run1', 'v1', 't1', { type: 'text-delta', text: 'x'.repeat(STEP_TRACE_MAX_LINE_CHARS) })]],
+      ['1-0', ['event', makeContentEvent('run1', 'v1', 't1', { type: 'text-delta', text: 'x '.repeat(STEP_TRACE_MAX_LINE_CHARS / 2) })]],
       ['2-0', ['event', makeContentEvent('run1', 'v1', 't2', { type: 'text-delta', text: 'y' })]],
     ]);
     await flush('9-0');
@@ -441,7 +441,7 @@ describe('StepTraceFlushService', () => {
     });
 
     it('reads no further one while they take much memory', async () => {
-      const line = 'x'.repeat(STEP_TRACE_MAX_LINE_CHARS - 1_000);
+      const line = 'x '.repeat(STEP_TRACE_MAX_LINE_CHARS / 2 - 500);
       const enough = Math.ceil((32 * 1024 * 1024) / line.length);
       stream = Array.from({ length: enough }, (_, i) => [`${i + 1000}-0`, ['event', makeContentEvent('run1', 'v1', 't', { type: 'text', text: line })]]);
       finish(3);
@@ -454,7 +454,7 @@ describe('StepTraceFlushService', () => {
     });
 
     it('one organization takes no more memory than its share when others are there, and all of it alone', async () => {
-      const line = 'x'.repeat(STEP_TRACE_MAX_LINE_CHARS - 1_000);
+      const line = 'x '.repeat(STEP_TRACE_MAX_LINE_CHARS / 2 - 500);
       const large = (id: number, runId: string): Entry => [`${id}-0`, ['event', makeContentEvent(runId, 'v1', 't', { type: 'text', text: line })]];
       // Just less than all of it, and more than all of it.
       stream = [large(1000, 'run1'), large(1001, 'run1'), large(1002, 'run2')];
@@ -475,7 +475,7 @@ describe('StepTraceFlushService', () => {
     });
 
     it('two organizations with much memory each do not hold up a third', async () => {
-      const line = 'x'.repeat(STEP_TRACE_MAX_LINE_CHARS - 1_000);
+      const line = 'x '.repeat(STEP_TRACE_MAX_LINE_CHARS / 2 - 500);
       const much = (from: number, runId: string): Entry[] => [0, 1, 2].map((i) => [`${from + i}-0`, ['event', makeContentEvent(runId, 'v1', 't', { type: 'text', text: line })]]);
       stream = [...much(1000, 'a'), ...much(1010, 'b')];
       noted = stream.map(([id]) => id);
@@ -490,7 +490,7 @@ describe('StepTraceFlushService', () => {
     it('what is kept for one with nothing under way goes to no other', async () => {
       const MB = 1024 * 1024;
       const sizes = { a: 15 * MB, b: 12 * MB, c: 6 * MB };
-      stream = Object.entries(sizes).map(([runId, size], i): Entry => [`${1000 + i}-0`, ['event', makeContentEvent(runId, 'v1', 't', { type: 'text', text: 'x'.repeat(size) })]]);
+      stream = Object.entries(sizes).map(([runId, size], i): Entry => [`${1000 + i}-0`, ['event', makeContentEvent(runId, 'v1', 't', { type: 'text', text: 'x '.repeat(size / 2) })]]);
       stream.push(['1100-0', ['event', makeContentEvent('c2', 'v1', 't', { type: 'text', text: 'x' })]]);
       noted = stream.map(([id]) => id);
       Object.keys(sizes).forEach((id, i) => service.storeLater({ runId: id, organizationId: id, entryId: `${200 + i}-0` }));

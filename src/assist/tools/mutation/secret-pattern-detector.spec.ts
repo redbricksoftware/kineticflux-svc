@@ -381,6 +381,16 @@ describe('redactSecretsFromText', () => {
     ['git+https://tok3npw-1@git.example.com/a.git', 'git+https://[REDACTED]@git.example.com/a.git'],
     ['app:x@pw-1@tcp(db.example.com:3306)/shop', 'app:[REDACTED]@tcp(db.example.com:3306)/shop'],
     ['dsn="app:pw-1@unix(/tmp/mysql.sock)/shop"', 'dsn="app:[REDACTED]@unix(/tmp/mysql.sock)/shop"'],
+    ['https%3A%2F%2Fapp:pw-1@example.com', 'https%3A%2F%2Fapp:[REDACTED]@example.com'],
+    ['next=https%3A%2F%2Fapp%3Apw-1%40example.com%2Fa&x=1', 'next=https%3A%2F%2Fapp%3A[REDACTED]%40example.com%2Fa&x=1'],
+    ['next=https%253A%252F%252Fapp%253Apw-1%2540example.com%252Fa', 'next=https%253A%252F%252Fapp%253A[REDACTED]%2540example.com%252Fa'],
+    ['https%3A%2F%2Ftok3npw-1%40git.example.com%2Fa', 'https%3A%2F%2F[REDACTED]%40git.example.com%2Fa'],
+    [String.raw`{"url":"https:\u002f\u002fapp:pw-1@example.com"}`, String.raw`{"url":"https:\u002f\u002fapp:[REDACTED]@example.com"}`],
+    [String.raw`"{\"url\":\"https:\\/\\/app:pw-1@example.com\"}"`, String.raw`"{\"url\":\"https:\\/\\/app:[REDACTED]@example.com\"}"`],
+    ['http://app:my pw-1@example.com', 'http://app:[REDACTED]@example.com'],
+    ['http://app:a long pw-1 here@example.com:8080', 'http://app:[REDACTED]@example.com:8080'],
+    ['http://app:a long pw-1 here@example.com/x', 'http://app:[REDACTED]@example.com/x'],
+    ['postgres://app:a long pw-1 here@db', 'postgres://app:[REDACTED]@db'],
   ])('hides the password inside an address, and only that (svc-997-01): %s', (text, shown) => {
     expect(redactSecretsFromText(text)).toBe(shown);
     expect(redactSecretsFromText(shown)).toBe(shown);
@@ -398,10 +408,18 @@ describe('redactSecretsFromText', () => {
     'mongodb://user:password@host',
     'http://localhost:8080/users/a@example.com',
     'https://example.com: write to a@example.com',
+    'Server http://10.0.0.1:8080: ask ann@example.com',
+    'jdbc:oracle:thin:@db.example.com:1521:x',
     'mailto:a@example.com',
     'open http://app:web, or write to a@example.com',
     'open http://app:web and look. Then write to a@example.com',
     'https://git@git.example.com/a.git',
+    'open http://app:web and write to bob@example.com',
+    'open http://app:web and write to bob@example.com.',
+    'http://{{host}}:{{port}}/x a@b.com',
+    'postgres://{{host}}:{{port}}/x a@b.com',
+    'next=https%3A%2F%2Fexample.com%3A8080%2Fusers%2Fa%40example.com',
+    'next=https%3A%2F%2Fgit%40git.example.com%2Fa.git',
     'https://api.example.com:443 mail a@example.com',
     'https://alice@example.com/',
     'app:pw@example.com',
@@ -409,10 +427,22 @@ describe('redactSecretsFromText', () => {
     expect(redactSecretsFromText(text)).toBe(text);
   });
 
+  it('hides the password in the address of an Oracle database (svc-1017-02)', () => {
+    expect(redactSecretsFromText('jdbc:oracle:thin:app/hunter2@db:1521:x')).toBe('jdbc:oracle:thin:app/[REDACTED]@db:1521:x');
+  });
+
   it('is fast for a text made of beginnings of addresses (svc-997-01)', () => {
     const started = performance.now();
     for (const part of [
       'a://b:',
+      'http://b:c d e ',
+      'a%3A%2F%2Fb%3A',
+      'https%3A%2F%2Fb%3Ac%40',
+      'a%3A',
+      '%25',
+      'a:\\u002f\\u002fb:',
+      'https:\\\\/\\\\/b:c d e f ',
+      'http://{{b}}:{{c}}',
       'a:\\/\\/b:',
       'a:\\/\\/b:c ',
       'a://b:c d ',

@@ -119,3 +119,7 @@ describe('FlowRunVertexResultsController', () => {
     });
   });
 });
+
+it.each(['list', 'droppedUsageList'] as const)('%s: a browser keeps no answer, for the page asks again while the run goes on', (method) => {
+  expect(Reflect.getMetadata('__headers__', FlowRunVertexResultsController.prototype[method])).toEqual([{ name: 'Cache-Control', value: 'no-store' }]);
+});

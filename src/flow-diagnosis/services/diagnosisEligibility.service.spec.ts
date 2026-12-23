@@ -1,4 +1,5 @@
 import { jest as jestEsm } from '@jest/globals';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { FindOperator } from 'typeorm';
 import type { DataSource, FindOneOptions, Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
@@ -84,11 +85,11 @@ function build() {
   const diagRead = { findOne: jest.fn(() => Promise.resolve(null as FlowDiagnosis | null)) };
   // Explicit <Return, Args> so the gate tests can both resolve null (not-found
   // gates) and assert on the org-scoped `where` passed to findOne.
-  const runRead = { findOne: jest.fn<Promise<FlowRun | null>, [FindOneOptions<FlowRun>]>(() => Promise.resolve(makeRun())) };
+  const runs = { findOne: jest.fn<Promise<FlowRun | null>, [FindOneOptions<FlowRun>]>(() => Promise.resolve(makeRun())) };
   const flowRead = { findOne: jest.fn<Promise<Flow | null>, [FindOneOptions<Flow>]>(() => Promise.resolve(makeFlow())) };
   const runner = makeRunner(true);
   const dataSource = { createQueryRunner: jest.fn(() => runner) };
-  const vertexResults = { findByRunId: jest.fn(() => Promise.resolve([makeVertex()] as FlowRunVertexResultDTO[])) };
+  const vertexResults = { findFailed: jest.fn(() => Promise.resolve([makeVertex()] as FlowRunVertexResultDTO[])) };
   const assistConfig = { resolveForOrg: jest.fn(() => Promise.resolve({ status: 'OK', modelId: MODEL_ID })) };
   const budget = {
     assertCreditsAvailable: jest.fn(() => Promise.resolve(undefined)),
@@ -106,7 +107,7 @@ function build() {
   const service = new DiagnosisEligibilityService(
     diagWrite as unknown as Repository<FlowDiagnosis>,
     diagRead as unknown as Repository<FlowDiagnosis>,
-    runRead as unknown as Repository<FlowRun>,
+    runs as unknown as Repository<FlowRun>,
     flowRead as unknown as Repository<Flow>,
     dataSource as unknown as DataSource,
     vertexResults as unknown as FlowRunVertexResultService,
@@ -116,7 +117,7 @@ function build() {
     cost as unknown as CostCalculatorService,
     redis as unknown as Redis,
   );
-  return { service, diagWrite, diagRead, runRead, flowRead, runner, dataSource, vertexResults, assistConfig, budget, events, cost, redis };
+  return { service, diagWrite, diagRead, runs, flowRead, runner, dataSource, vertexResults, assistConfig, budget, events, cost, redis };
 }
 
 const PAYLOAD = { organizationId: ORG, flowRunId: RUN_ID };
@@ -152,20 +153,20 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
   it('gate 1 KILL_SWITCH: AUTO_DIAGNOSIS_ENABLED=false skips before any DB read', async () => {
     process.env.AUTO_DIAGNOSIS_ENABLED = 'false';
-    const { service, runRead, diagWrite } = build();
+    const { service, runs, diagWrite } = build();
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'KILL_SWITCH' });
-    expect(runRead.findOne).not.toHaveBeenCalled();
+    expect(runs.findOne).not.toHaveBeenCalled();
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
   it('gate 2 RUN_NOT_FOUND: no org-scoped run row', async () => {
-    const { service, runRead, diagWrite } = build();
-    runRead.findOne.mockResolvedValueOnce(null);
+    const { service, runs, diagWrite } = build();
+    runs.findOne.mockResolvedValueOnce(null);
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'RUN_NOT_FOUND' });
     // org-scoped read
-    expect(runRead.findOne.mock.calls[0][0]).toMatchObject({ where: { flowRunId: RUN_ID, organizationId: ORG } });
+    expect(runs.findOne.mock.calls[0][0]).toMatchObject({ where: { flowRunId: RUN_ID, organizationId: ORG } });
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
@@ -184,8 +185,8 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       ['agent_stale_heartbeat', 'AgentDispatcherService stale-heartbeat sweep'],
       ['agent_offline', 'AgentDispatcherService offline sweep'],
     ])('skips a run force-FAILED with error.type=%s (%s) before touching the flows table', async (errorType) => {
-      const { service, runRead, flowRead, diagWrite, assistConfig, budget } = build();
-      runRead.findOne.mockResolvedValueOnce(makeRun({ error: { type: errorType, message: 'infra went away' } }));
+      const { service, runs, flowRead, diagWrite, assistConfig, budget } = build();
+      runs.findOne.mockResolvedValueOnce(makeRun({ error: { type: errorType, message: 'infra went away' } }));
       const res = await service.evaluateAndCreate(PAYLOAD);
       expect(res).toEqual({ skipped: 'PLATFORM_INCIDENT' });
       // Nothing downstream runs: no flow read, no Assist resolve, no budget call, no row.
@@ -196,16 +197,16 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     });
 
     it('also matches the terminal-bridge `errorType` spelling of the same jsonb', async () => {
-      const { service, runRead, diagWrite } = build();
-      runRead.findOne.mockResolvedValueOnce(makeRun({ error: { errorType: 'svc_restart', errorMessage: 'pod died' } }));
+      const { service, runs, diagWrite } = build();
+      runs.findOne.mockResolvedValueOnce(makeRun({ error: { errorType: 'svc_restart', errorMessage: 'pod died' } }));
       expect(await service.evaluateAndCreate(PAYLOAD)).toEqual({ skipped: 'PLATFORM_INCIDENT' });
       expect(diagWrite.save).not.toHaveBeenCalled();
     });
 
     it('does NOT match on the human-readable message alone — the discriminator is the type, not a string search', async () => {
-      const { service, runRead, diagWrite } = build();
+      const { service, runs, diagWrite } = build();
       // A genuine component failure whose message happens to mention a restart.
-      runRead.findOne.mockResolvedValueOnce(makeRun({ error: { type: 'ComponentError', message: 'upstream API said: svc_restart in progress' } }));
+      runs.findOne.mockResolvedValueOnce(makeRun({ error: { type: 'ComponentError', message: 'upstream API said: svc_restart in progress' } }));
       const res = await service.evaluateAndCreate(PAYLOAD);
       expect('created' in res).toBe(true);
       expect(diagWrite.save).toHaveBeenCalledTimes(1);
@@ -237,17 +238,17 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   });
 
   it('gate 5 NOT_FULL_RUN: partial run', async () => {
-    const { service, runRead, diagWrite } = build();
-    runRead.findOne.mockResolvedValueOnce(makeRun({ kind: FlowRunKindENUM.PARTIAL }));
+    const { service, runs, diagWrite } = build();
+    runs.findOne.mockResolvedValueOnce(makeRun({ kind: FlowRunKindENUM.PARTIAL }));
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'NOT_FULL_RUN' });
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
   it('gate 6 NO_ERROR_CONTEXT: no failing vertices and no run.error', async () => {
-    const { service, runRead, vertexResults, diagWrite } = build();
-    runRead.findOne.mockResolvedValueOnce(makeRun({ error: null }));
-    vertexResults.findByRunId.mockResolvedValueOnce([]);
+    const { service, runs, vertexResults, diagWrite } = build();
+    runs.findOne.mockResolvedValueOnce(makeRun({ error: null }));
+    vertexResults.findFailed.mockResolvedValueOnce([]);
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'NO_ERROR_CONTEXT' });
     expect(diagWrite.save).not.toHaveBeenCalled();
@@ -262,9 +263,9 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     ['an empty {} error object', {}],
     ['an error whose only fields are blank strings', { type: '', message: '' }],
   ])('gate 6 NO_ERROR_CONTEXT: no failing vertices and %s (present but no signature-contributing content)', async (_label, error) => {
-    const { service, runRead, vertexResults, diagWrite, events } = build();
-    runRead.findOne.mockResolvedValueOnce(makeRun({ error }));
-    vertexResults.findByRunId.mockResolvedValueOnce([]);
+    const { service, runs, vertexResults, diagWrite, events } = build();
+    runs.findOne.mockResolvedValueOnce(makeRun({ error }));
+    vertexResults.findFailed.mockResolvedValueOnce([]);
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'NO_ERROR_CONTEXT' });
     expect(diagWrite.save).not.toHaveBeenCalled();
@@ -277,9 +278,9 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     ['type', { type: 'Halt', message: 'Run halted: customer opted out' }],
     ['errorType', { errorType: 'Halt', errorMessage: 'Run halted: customer opted out' }],
   ])('gate 6 DELIBERATE_HALT: a run failed only by a Halt (%s spelling) is not diagnosed', async (_label, error) => {
-    const { service, runRead, vertexResults, diagWrite, events } = build();
-    runRead.findOne.mockResolvedValueOnce(makeRun({ error: error as unknown as FlowRun['error'] }));
-    vertexResults.findByRunId.mockResolvedValueOnce([]);
+    const { service, runs, vertexResults, diagWrite, events } = build();
+    runs.findOne.mockResolvedValueOnce(makeRun({ error: error as unknown as FlowRun['error'] }));
+    vertexResults.findFailed.mockResolvedValueOnce([]);
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'DELIBERATE_HALT' });
     expect(diagWrite.save).not.toHaveBeenCalled();
@@ -287,9 +288,9 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   });
 
   it('gate 6 proceeds: no failing vertices but a genuinely-populated run.error still buys a diagnosis', async () => {
-    const { service, runRead, vertexResults, diagWrite, events } = build();
-    runRead.findOne.mockResolvedValueOnce(makeRun({ error: { type: 'ComponentError' } as unknown as FlowRun['error'] }));
-    vertexResults.findByRunId.mockResolvedValueOnce([]);
+    const { service, runs, vertexResults, diagWrite, events } = build();
+    runs.findOne.mockResolvedValueOnce(makeRun({ error: { type: 'ComponentError' } as unknown as FlowRun['error'] }));
+    vertexResults.findFailed.mockResolvedValueOnce([]);
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect('created' in res).toBe(true);
     expect(diagWrite.save).toHaveBeenCalledTimes(1);
@@ -297,9 +298,9 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   });
 
   it('gate 6 proceeds: an empty {} run.error is fine when at least one vertex FAILED (the failing vertices are the error context)', async () => {
-    const { service, runRead, diagWrite } = build();
+    const { service, runs, diagWrite } = build();
     // default vertexResults is a single FAILED vertex; keep it.
-    runRead.findOne.mockResolvedValueOnce(makeRun({ error: {} as unknown as FlowRun['error'] }));
+    runs.findOne.mockResolvedValueOnce(makeRun({ error: {} as unknown as FlowRun['error'] }));
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect('created' in res).toBe(true);
     expect(diagWrite.save).toHaveBeenCalledTimes(1);
@@ -773,7 +774,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
   it('computes the signature from run.error + failing vertices filtered to FAILED/TIMED_OUT', async () => {
     const { service, vertexResults } = build();
-    vertexResults.findByRunId.mockResolvedValueOnce([
+    vertexResults.findFailed.mockResolvedValueOnce([
       makeVertex({ vertexId: 'v-1', status: VertexResultStatusENUM.FAILED }),
       makeVertex({ vertexId: 'v-2', status: VertexResultStatusENUM.BUILT }), // excluded
       makeVertex({ vertexId: 'v-3', status: VertexResultStatusENUM.TIMED_OUT }),
@@ -781,5 +782,14 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     await service.evaluateAndCreate(PAYLOAD);
     const arg = computeErrorSignature.mock.calls[0][0];
     expect(arg.failingVertices.map((v) => v.vertexId).sort()).toEqual(['v-1', 'v-3']);
+  });
+
+  it('the run that has just ended is read from the primary, here and in the job (svc-051-03)', async () => {
+    const { DiagnosisJobService } = await import('./diagnosisJob.service.js');
+    for (const service of [DiagnosisEligibilityService, DiagnosisJobService]) {
+      const tokens = (Reflect.getMetadata('self:paramtypes', service) as Array<{ param: unknown }>).map(({ param }) => param);
+      expect(tokens).toContain(getRepositoryToken(FlowRun));
+      expect(tokens).not.toContain(getRepositoryToken(FlowRun, 'read'));
+    }
   });
 });

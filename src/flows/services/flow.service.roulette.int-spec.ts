@@ -199,6 +199,44 @@ describe('FlowService.listForOrg — keyset pagination (roulette-F4, real Postgr
     expect(new Set(seen).size).toBe(3); // no duplicate, no skip
     expect(p3.nextCursor).toBeNull();
   });
+
+  it('skips no row that is microseconds from the end of a page (svc-058-05)', async () => {
+    const ids: string[] = [];
+    for (const micros of ['999', '500', '001']) {
+      const flowId = await seedFlow(micros, T(15));
+      await ds.query(`UPDATE "flows" SET "updatedDate" = $1::timestamptz WHERE "flowId" = $2`, [`2026-01-01T00:15:00.123${micros}Z`, flowId]);
+      ids.push(flowId);
+    }
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: Awaited<ReturnType<FlowService['listForOrg']>> = await makeSut().sut.listForOrg(orgId, 1, cursor ?? undefined);
+      seen.push(...page.items.map((r) => r.flowId));
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(seen).toEqual(ids);
+  });
+
+  it('gives the component ids of the draft, each once and in the order of its nodes (svc-058-06)', async () => {
+    const node = (id: string, data: object, type = 'component') => ({ id, type, position: { x: 0, y: 0 }, data });
+    const flowId = await seedFlow('ids', T(20));
+    const nodes = [
+      node('1', { componentId: 'slack.postMessage' }),
+      node('2', { componentId: 'http.request' }),
+      node('3', { componentId: 'slack.postMessage' }),
+      node('4', { componentId: 'not.a.step' }, 'note'),
+      node('5', {}),
+      node('6', { componentId: '' }),
+    ];
+    await ds.query(`UPDATE "flow_versions" SET "data" = $1 WHERE "flowId" = $2`, [JSON.stringify({ nodes, edges: [] }), flowId]);
+    const empty = await seedFlow('empty', T(10));
+    const without = await flowRepo.save(flowRepo.create({ organizationId: orgId, name: 'no draft' }));
+
+    const ids = new Map((await makeSut().sut.listForOrg(orgId)).items.map((r) => [r.flowId, r.componentIds]));
+    expect(ids.get(flowId)).toEqual(['slack.postMessage', 'http.request']);
+    expect(ids.get(empty)).toEqual([]);
+    expect(ids.get(without.flowId)).toEqual([]);
+  });
 });
 
 // ─── F2: events emit only after the transaction commits (real rollback) ──────

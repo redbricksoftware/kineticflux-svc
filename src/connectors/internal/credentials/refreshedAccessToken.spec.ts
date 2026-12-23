@@ -49,6 +49,21 @@ describe('refreshedAccessToken', () => {
     expect(stored.accessTokenExpiresAt).toBeGreaterThan(Date.now() + 59 * MINUTE);
   });
 
+  it('the lifetime counts from before the request (svc-1008-07)', async () => {
+    const asked = Date.now();
+    let now = asked;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const { ctx, refresh, update } = ctxOf({});
+    refresh.mockImplementation(() => {
+      now += 25_000;
+      return Promise.resolve({ accessToken: 'new-access', refreshToken: 'new-refresh', expiresInSec: 3600 });
+    });
+    await refreshedAccessToken('airtable', ctx);
+    clock.mockRestore();
+    const [, , { value }] = update.mock.calls[0] as [string, string, { value: string }];
+    expect(JSON.parse(value)).toMatchObject({ accessTokenExpiresAt: asked + 60 * MINUTE });
+  });
+
   it('a vendor that cannot be reached gives 503, so the run is tried again', async () => {
     const { ctx, refresh, update } = ctxOf({});
     refresh.mockRejectedValue(new TransientMintError('Airtable token endpoint returned HTTP 502'));

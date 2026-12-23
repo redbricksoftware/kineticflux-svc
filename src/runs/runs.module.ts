@@ -24,6 +24,7 @@ import { FlowComputeChargeEventController } from './eventControllers/flowCompute
 import { LostRunEventController } from './eventControllers/lostRun.eventController.js';
 import { runSubscribeRedisProvider } from './redis/runSubscribe.provider.js';
 import { FlowComputeSweepSchedule } from './schedules/flowComputeSweep.schedule.js';
+import { StoppedComputeSchedule } from './schedules/stoppedCompute.schedule.js';
 import { FlowComputeChargeService } from './services/flowComputeCharge.service.js';
 import { RunInspectorService } from './services/runInspector.service.js';
 import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
@@ -76,6 +77,7 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     FlowComputeChargeEventController,
     LostRunEventController,
     FlowComputeSweepSchedule,
+    StoppedComputeSchedule,
     // Blocking bridge shared by every synchronous route layered over async
     // worker execution: the MCP `tools/call` dispatcher and VertexRunService.
     // Owned here (not by McpServersModule, which imports this module) because

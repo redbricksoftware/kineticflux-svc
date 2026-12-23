@@ -1,9 +1,19 @@
 import { evalSvcConfig } from './eval-svc.config.js';
+import { EVAL_SVC_SSE_ACTIVE_TTL_S } from './eval-svc.constants.js';
 
 describe('evalSvcConfig (W13 deployed-env fail-fast)', () => {
   const orig = { ...process.env };
   afterEach(() => {
     process.env = { ...orig };
+  });
+
+  // svc-050-02: five minutes ended the live updates of every longer run.
+  it('keeps a stream open for as long as eval-svc does, and the counter of the streams for longer', () => {
+    delete process.env.EVAL_SVC_SSE_MAX_DURATION_MS;
+    process.env.NODE_ENV = 'test';
+    const { sseMaxDurationMs } = evalSvcConfig();
+    expect(sseMaxDurationMs).toBe(30 * 60_000);
+    expect(EVAL_SVC_SSE_ACTIVE_TTL_S * 1000).toBeGreaterThan(sseMaxDurationMs);
   });
 
   it('does not throw when NODE_ENV=test and EVAL_INTERNAL_TOKEN is unset', () => {

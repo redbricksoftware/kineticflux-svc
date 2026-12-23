@@ -23,6 +23,7 @@ import { Readable } from 'node:stream';
 import { catalogProviderOf } from '../catalogProvider.js';
 import { pathSegment } from '../../shared/http/pathSegment.js';
 import { gatewayDetail, parseRetryAfterSeconds, TOO_MANY_REQUESTS } from '../../shared/http/upstreamRetry.js';
+import type { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
 import type { CreditPegCurrentDTO, PostAdminUsageWithHoldsDTO } from '../dto/index.js';
 import type { FlowComputeEventDTO, PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/flowCompute.dto';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
@@ -141,6 +142,8 @@ export interface ReserveCreditResponse {
    * `BudgetGate.reserveCredits`.
    */
   blockedBy: string | null;
+  /** With CREDITS: the limit that refused, that of the day, of the week or of the billing period. */
+  boundWindow?: CreditCapWindowENUM | null;
   billingMode: string;
   /** All credit amounts below are WHOLE credits as integer strings (bigint-derived). */
   allotmentCredits: string;

@@ -1,6 +1,12 @@
 import type { ModelPricing } from './pricing-table.js';
 import type { LlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 
+/** False when something the call used has no price: `computeCostMicrosLocal` counts that as 0. (web-928) */
+export function isCostKnown(pricing: ModelPricing | null, u: LlmUsageWireDTO): boolean {
+  const tokens = u.inputTokens + u.outputTokens + (u.cacheCreationTokens ?? 0) + (u.cacheReadTokens ?? 0);
+  return (tokens === 0 || pricing !== null) && (!u.durationSec || pricing?.audioSecondMicros !== undefined) && (!u.characterCount || pricing?.charMicros !== undefined);
+}
+
 /**
  * Pure helper: compute display-precision (1e-6 USD) cost from token counts.
  *

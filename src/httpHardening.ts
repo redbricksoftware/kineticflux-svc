@@ -128,9 +128,14 @@ export function getCspNonce(res: Response): string {
  * non-numeric string straight through, so a typo or hostile value silently
  * became a "trusted subnet" pattern. Validate against the allowlist and throw
  * on anything else so misconfiguration fails fast at boot.
+ *
+ * A blank value (`TRUST_PROXY=`, the line of .env.example) is not set. `required`: refuse that.
  */
-export function resolveTrustProxy(raw: string | undefined): boolean | number | string {
-  if (raw === undefined) return 1;
+export function resolveTrustProxy(raw: string | undefined, required = false): boolean | number | string {
+  if (raw === undefined || raw.trim() === '') {
+    if (!required) return 1;
+    throw new Error('FATAL: NODE_ENV=production/staging but TRUST_PROXY is unset. Set it explicitly (e.g. 1 for a single LB, 2 for nested LBs, or false to disable). Refusing to boot.');
+  }
   if (raw === 'true') return true;
   if (raw === 'false') return false;
 

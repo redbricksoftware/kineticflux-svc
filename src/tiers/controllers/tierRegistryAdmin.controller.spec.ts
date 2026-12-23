@@ -7,6 +7,8 @@
  */
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
+import request from 'supertest';
+import { httpServer } from '../../../test/helpers/http.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
 import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
@@ -31,6 +33,7 @@ const ADMIN_USER = {
 const ACTOR_FIELDS = { actorUserId: 'admin-1', actorRole: 'PLATFORM_ADMIN' };
 
 describe('TierRegistryAdminController', () => {
+  let module: TestingModule;
   let controller: TierRegistryAdminController;
   let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPatch' | 'adminDelete'>>;
   let eventsMock: { emit: jest.Mock };
@@ -42,7 +45,7 @@ describe('TierRegistryAdminController', () => {
     clientMock = { adminGet: jest.fn(), adminPost: jest.fn(), adminPatch: jest.fn(), adminDelete: jest.fn() };
     eventsMock = { emit: jest.fn() };
 
-    const module: TestingModule = await Test.createTestingModule({
+    module = await Test.createTestingModule({
       controllers: [TierRegistryAdminController],
       providers: [
         { provide: TokenSvcClientService, useValue: clientMock },
@@ -56,6 +59,20 @@ describe('TierRegistryAdminController', () => {
       .compile();
 
     controller = module.get(TierRegistryAdminController);
+  });
+
+  it('a draft without a body, or with a list for one, is refused before token-svc is asked (svc-1008-07)', async () => {
+    const app = module.createNestApplication();
+    await app.init();
+    try {
+      for (const send of [() => request(httpServer(app)).post('/admin/token-svc/tier-routing'), () => request(httpServer(app)).patch(`/admin/token-svc/tier-routing/11111111-1111-4111-8111-111111111111`)]) {
+        for (const req of [send(), send().send([])]) expect((await req).body).toMatchObject({ statusCode: 400, message: 'The body must be a JSON object' });
+      }
+      expect(clientMock.adminPost).not.toHaveBeenCalled();
+      expect(clientMock.adminPatch).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
   });
 
   describe('GET tier-routing/published', () => {
@@ -125,7 +142,7 @@ describe('TierRegistryAdminController', () => {
     });
 
     it('forwards an edit and audits the names of the changed fields', async () => {
-      const body = { candidates: [{ provider: 'anthropic', modelSlug: 'sonnet' }] };
+      const body = { candidates: [{ provider: 'anthropic', modelSlug: 'sonnet' }], expectedRevision: 2 };
       const row = { id: 'routing-1', tierKey: 'FOCUS', version: '1.0', status: 'DRAFT', ...body };
       clientMock.adminPatch.mockResolvedValueOnce(row);
       expect(await controller.updateDraft('routing-1', body, ADMIN_USER)).toBe(row);

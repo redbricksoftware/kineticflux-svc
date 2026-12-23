@@ -355,6 +355,15 @@ describe('EvalSvcProxyService — forwardStream connect-phase timeout (RES-SVC-1
     expect(Date.now() - started).toBeLessThan(4_000);
   });
 
+  it.each([404, 409, 429, 500, 503])('throws a refusal with %i as `forward` does, so that the browser does not take it for a stream (svc-050-03)', async (status) => {
+    const svc = new EvalSvcProxyService();
+    nock(baseUrl).get('/runs/abc/events').reply(status, { message: 'no' }).get('/runs/abc').reply(status, { message: 'no' });
+    const caught = (await svc.forwardStream({ method: 'GET', path: '/runs/abc/events' }).catch((e: unknown) => e)) as HttpException;
+    const expected = (await svc.forward({ method: 'GET', path: '/runs/abc' }).catch((e: unknown) => e)) as HttpException;
+    expect(caught).toBeInstanceOf(HttpException);
+    expect(caught.getStatus()).toBe(expected.getStatus());
+  });
+
   it('does NOT kill a stream once headers have arrived — the budget covers the connect only', async () => {
     // The whole reason this uses an AbortController rather than
     // AbortSignal.timeout: the latter cannot be cancelled, so it would later

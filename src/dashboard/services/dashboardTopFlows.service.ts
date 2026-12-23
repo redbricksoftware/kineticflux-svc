@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, TimeRangeENUM, TopFlowsRowDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import { ENDED_RUN_STATUSES } from './dashboardSql.js';
 import { resolveDashboardWindow } from './dashboardWindow.util.js';
 
 interface TopFlowsRow {
@@ -10,21 +11,6 @@ interface TopFlowsRow {
   total_runs: string;
   success_pct: string | null;
 }
-
-/**
- * Statuses that represent a finished run whose outcome is attributable to the
- * FLOW (SVC-BUG-101). Deliberately excludes:
- *   - QUEUED / RUNNING — not finished; counting them as "not a success" made a
- *     high-volume flow with many in-flight runs read as failing (50 in-flight +
- *     50 succeeded showed "50% success"), understating success worst exactly
- *     where the widget matters most.
- *   - CANCELLED — a user action, not a flow outcome; charging it against the
- *     flow's success rate penalizes the operator for their own cancel.
- * TIMED_OUT stays IN: a run that blew its budget is a genuine flow failure, and
- * this matches the sibling vertex-level KPIs (dashboardConnectorStatus/Health
- * both use the terminal set `BUILT/FAILED/TIMED_OUT/FAILED_HANDLED`).
- */
-const TERMINAL_OUTCOME_STATUSES = "('SUCCEEDED','FAILED','TIMED_OUT')";
 
 /**
  * "Top flows by volume + success rate" widget data.
@@ -49,7 +35,7 @@ export class DashboardTopFlowsService {
          f."name"                                                AS flow_name,
          COUNT(*)                                                AS total_runs,
          COUNT(*) FILTER (WHERE r."status" = 'SUCCEEDED') * 100.0
-           / NULLIF(COUNT(*) FILTER (WHERE r."status" IN ${TERMINAL_OUTCOME_STATUSES}), 0) AS success_pct
+           / NULLIF(COUNT(*) FILTER (WHERE r."status" IN ${ENDED_RUN_STATUSES}), 0) AS success_pct
        FROM "flow_runs" r
        JOIN "flows" f ON f."flowId" = r."flowId"
          AND f."deletedDate" IS NULL

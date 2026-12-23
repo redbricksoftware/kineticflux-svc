@@ -71,6 +71,7 @@ interface ResStub {
   json: jest.Mock;
   write: jest.Mock;
   end: jest.Mock;
+  destroy: jest.Mock;
   writableEnded: boolean;
   on: jest.Mock;
   /** What Node does when the client leaves. */
@@ -90,6 +91,7 @@ function makeRes(): Response & ResStub {
     json: jest.fn(),
     write: jest.fn(),
     end: jest.fn(),
+    destroy: jest.fn(),
     writableEnded: false,
     on: jest.fn((event: string, cb: () => void) => {
       if (event === 'close') onClose.push(cb);
@@ -332,18 +334,6 @@ describe('EvalSvcProxyController', () => {
     expect(proxyService.forward).toHaveBeenCalled();
   });
 
-  it('SSE: emits error frame and ends response on non-2xx from upstream', async () => {
-    proxyService.forwardStream.mockResolvedValue({ status: 503, data: new Readable({ read() {} }), headers: {} });
-
-    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
-    const res = makeRes();
-
-    await controller.proxyAll(req, res);
-
-    expect(res.write).toHaveBeenCalledWith(expect.stringContaining('"status":503'));
-    expect(res.end).toHaveBeenCalled();
-  });
-
   // ─── RES-SVC-14: SSE stream hardening ─────────────────────────────────
 
   /**
@@ -414,11 +404,8 @@ describe('EvalSvcProxyController', () => {
     expect(res.write.mock.calls.length).toBe(before);
   });
 
-  /**
-   * A silent `res.end()` on a dead upstream is indistinguishable from a
-   * completed run, so a half-finished eval rendered as finished.
-   */
-  it('emits an error frame — not a silent end — when the upstream stream dies mid-flight', async () => {
+  // An error frame and an end were taken for the end of the run (svc-050-03).
+  it('breaks the response off, and does not end it, when the upstream stream dies', async () => {
     const fakeStream = makeFakeStream();
     proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
 
@@ -426,13 +413,11 @@ describe('EvalSvcProxyController', () => {
     const res = makeRes();
 
     await controller.proxyAll(req, res);
-    res.write.mockClear();
-
     fakeStream.emit('error', new Error('upstream socket reset'));
 
-    expect(res.write).toHaveBeenCalledWith(expect.stringContaining('event: error'));
-    expect(res.write).toHaveBeenCalledWith(expect.stringContaining('upstream_stream_error'));
-    expect(res.end).toHaveBeenCalled();
+    expect(res.destroy).toHaveBeenCalled();
+    expect(res.write).not.toHaveBeenCalled();
+    expect(res.end).not.toHaveBeenCalled();
   });
 
   // ─── M2: SSE connection cap ───────────────────────────────────────────

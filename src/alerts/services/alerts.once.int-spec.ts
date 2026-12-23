@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DataSource } from 'typeorm';
+import { DataSource, IsNull } from 'typeorm';
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../entities.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -7,7 +7,7 @@ import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-fi
 import { AlertService, type CreateAlertInput } from './alerts.service.js';
 
 /** Runs against the migrated test database, like run-artifact.sweep.int-spec.ts. */
-describe('AlertService.create with `once` (svc-111-01)', () => {
+describe('AlertService.create on Postgres', () => {
   let ds: DataSource;
   let service: AlertService;
   const sendMessage = jest.fn().mockResolvedValue(undefined);
@@ -33,7 +33,12 @@ describe('AlertService.create with `once` (svc-111-01)', () => {
     await ds.destroy();
   });
 
-  it('writes one row and one event for concurrent, late and resolved repetitions', async () => {
+  afterEach(async () => {
+    await ds.query(`DELETE FROM "alerts" WHERE "organizationId" = $1`, [organizationId]);
+    sendMessage.mockClear();
+  });
+
+  it('`once` writes one row and one event for concurrent, late and resolved repetitions (svc-111-01)', async () => {
     const input = (threshold: string): CreateAlertInput => ({
       organizationId,
       kind: AlertKindENUM.BUDGET_THRESHOLD_WARNING,
@@ -61,5 +66,29 @@ describe('AlertService.create with `once` (svc-111-01)', () => {
     const recovery = await service.create({ ...input, kind: AlertKindENUM.RUN_RECOVERED, recoversKind: AlertKindENUM.RUN_FAILED });
     expect(recovery?.relatedAlertId).toBe(incident?.alertId);
     expect((await ds.getRepository(Alert).findOneByOrFail({ organizationId, alertId: incident!.alertId })).resolvedAt).not.toBeNull();
+  });
+
+  const failed: CreateAlertInput = { organizationId, kind: AlertKindENUM.RUN_FAILED, severity: AlertSeverityENUM.ERROR, title: 'failed', source: AlertSourceENUM.FLOW, sourceId: 'flow' };
+  const recovered: CreateAlertInput = { ...failed, kind: AlertKindENUM.RUN_RECOVERED, severity: AlertSeverityENUM.SUCCESS, title: 'recovered', recoversKind: AlertKindENUM.RUN_FAILED, forceNew: true };
+  const sent = (name: string): number => sendMessage.mock.calls.filter(([event]) => event === name).length;
+
+  it('merges the first failures of a flow when they come at once (svc-004-02)', async () => {
+    await Promise.all(Array.from({ length: 8 }, () => service.create(failed)));
+
+    expect(await ds.getRepository(Alert).findBy({ organizationId })).toMatchObject([{ impact: { count: 8 } }]);
+    expect([sent('alert.created'), sent('alert.merged')]).toEqual([1, 7]);
+  });
+
+  it('one success ends every open failure of the flow, and is reported once (svc-004-01)', async () => {
+    await service.create(failed);
+    await ds.query(`UPDATE "alerts" SET "createdAt" = now() - interval '1 hour' WHERE "organizationId" = $1`, [organizationId]);
+    const newest = await service.create(failed);
+    await service.create({ ...failed, sourceId: 'another flow' });
+
+    const results = await Promise.all([service.create(recovered), service.create(recovered), service.create(recovered)]);
+
+    expect(results.filter(Boolean)).toMatchObject([{ relatedAlertId: newest?.alertId }]);
+    expect(await ds.getRepository(Alert).findBy({ organizationId, kind: AlertKindENUM.RUN_FAILED, resolvedAt: IsNull() })).toMatchObject([{ sourceId: 'another flow' }]);
+    expect(sent('alert.resolved')).toBe(2);
   });
 });

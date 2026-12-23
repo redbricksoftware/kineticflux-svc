@@ -11,12 +11,12 @@ describe('DiagnosisQueryService', () => {
   let service: DiagnosisQueryService;
   let diagRead: jest.Mocked<Pick<Repository<FlowDiagnosis>, 'findOne' | 'find'>>;
   let runRead: jest.Mocked<Pick<Repository<FlowRun>, 'findOne'>>;
-  let vertexResults: { findByRunId: jest.Mock };
+  let vertexResults: { findFailed: jest.Mock };
 
   beforeEach(async () => {
     diagRead = { findOne: jest.fn(), find: jest.fn() };
     runRead = { findOne: jest.fn() };
-    vertexResults = { findByRunId: jest.fn().mockResolvedValue([]) };
+    vertexResults = { findFailed: jest.fn().mockResolvedValue([]) };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [DiagnosisQueryService, { provide: getRepositoryToken(FlowDiagnosis, 'read'), useValue: diagRead }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runRead }, { provide: FlowRunVertexResultService, useValue: vertexResults }],
@@ -115,7 +115,7 @@ describe('DiagnosisQueryService', () => {
     const failing = { vertexId: 'v1', componentId: 'core.http', status: VertexResultStatusENUM.FAILED, error: { code: 'HTTP_500' } };
     const errorSignature = signatureOfRun(error, [failing] as never)!;
     const find = (run: Partial<FlowRun>, rows: Partial<FlowDiagnosis>[]) => {
-      vertexResults.findByRunId.mockResolvedValue([failing, { ...failing, vertexId: 'v2', status: VertexResultStatusENUM.BUILT }]);
+      vertexResults.findFailed.mockResolvedValue([failing, { ...failing, vertexId: 'v2', status: VertexResultStatusENUM.BUILT }]);
       runRead.findOne.mockResolvedValue({ flowId: 'flow-1', ...run } as FlowRun);
       diagRead.findOne.mockImplementation((options) => {
         const where = options.where as Partial<FlowDiagnosis>;
@@ -136,7 +136,7 @@ describe('DiagnosisQueryService', () => {
 
     it('is not said to be about the error of a run that has none', async () => {
       await expect(find({ status: RunStatusENUM.SUCCEEDED, error: null }, [other, same])).resolves.toMatchObject({ isSameError: false });
-      expect(vertexResults.findByRunId).not.toHaveBeenCalled();
+      expect(vertexResults.findFailed).not.toHaveBeenCalled();
     });
   });
 

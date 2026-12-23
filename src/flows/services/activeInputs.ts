@@ -28,6 +28,11 @@ export function activeWhenMatches(activeWhen: Record<string, string | number | b
   return Object.entries(activeWhen ?? {}).every(([name, value]) => chosen(inputs, data, name, wired) === value);
 }
 
+/** Whether an input can apply in a run: a choice that an edge supplies is only known then, also when the step has one stored. */
+export function mayBecomeActive(activeWhen: Record<string, string | number | boolean> | undefined, data: Record<string, unknown>, inputs: readonly InputLike[], wired: WiredInputs): boolean {
+  return Object.entries(activeWhen ?? {}).every(([name, value]) => wired.has(name) || chosen(inputs, data, name) === value);
+}
+
 /**
  * Compute the effective allowed-values list for a DROPDOWN/TAB input given
  * the node's data values. Returns:

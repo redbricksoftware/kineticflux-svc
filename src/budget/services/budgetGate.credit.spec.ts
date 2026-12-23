@@ -288,4 +288,14 @@ describe('BudgetGate.assertCreditsAvailable', () => {
     expect(body.code).toBe('BUDGET_EXCEEDED');
     expect(body.message).toBe('Credit balance exhausted');
   });
+
+  // svc-021-02: with a daily limit an organisation can have thousands of credits and be refused. "Exhausted" sent it to buy more.
+  it.each([
+    ['DAY', 'Daily credit limit reached. It resets at 00:00 UTC'],
+    ['WEEK', 'Weekly credit limit reached. It resets on Monday at 00:00 UTC'],
+    ['PERIOD', 'Credit balance exhausted'],
+  ])('names the limit that refused: %s', async (boundWindow, message) => {
+    tokenSvc.creditCheck.mockResolvedValue(makeCreditVerdict({ configured: true, canProceed: false, blockedBy: 'CREDITS', boundWindow, remainingCredits: '900', effectiveLimitCredits: '1000' }));
+    await expect(gate.assertCreditsAvailable('org-1', 'allow')).rejects.toMatchObject({ response: { blockedBy: 'CREDITS', boundWindow, message } });
+  });
 });

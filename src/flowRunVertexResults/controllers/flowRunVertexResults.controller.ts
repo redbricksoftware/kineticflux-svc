@@ -42,11 +42,12 @@ export class FlowRunVertexResultsController {
   @ApiResponse({
     status: 200,
     type: [FlowRunVertexResultResponseDTO],
-    description: 'Array of FlowRunVertexResultResponseDTO ordered by eventSeq ASC. Rows with pendingEventSync=true carry placeholder status/timings — see the DTO.',
+    description:
+      'Array of FlowRunVertexResultResponseDTO ordered by eventSeq ASC. Rows with pendingEventSync=true carry placeholder status/timings — see the DTO; they come last. With the header X-Results-Truncated some iterations of loops are left out, failed ones last.',
   })
   @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @Header('Cache-Control', 'private, max-age=15')
+  @Header('Cache-Control', 'no-store')
   @Get('vertex-results')
   async list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Res({ passthrough: true }) res: Response): Promise<FlowRunVertexResultResponseDTO[]> {
     const { results, truncated } = await this.svc.listByRunId(orgId, flowRunId);
@@ -58,7 +59,7 @@ export class FlowRunVertexResultsController {
   @ApiResponse({ status: 200, description: 'Array of DroppedLlmUsageRecordDTO ordered by occurredAt ASC.' })
   @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @Header('Cache-Control', 'private, max-age=15')
+  @Header('Cache-Control', 'no-store')
   @Get('dropped-usage')
   droppedUsageList(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<DroppedLlmUsageRecordDTO[]> {
     return this.droppedUsage.findByRunId(orgId, flowRunId);

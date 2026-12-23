@@ -286,10 +286,10 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       }
     }
 
-    // Predicate: a required input we can populate from the test.
+    // Predicate: a required input we can populate from the test. One with a default is not missing. (svc-059-08)
     function pickRequired(input: unknown): boolean {
-      const i = input as { type: InputTypeENUM; required?: boolean };
-      return i.required === true && PUBLISHABLE_TYPES.has(i.type);
+      const i = input as { type: InputTypeENUM; required?: boolean; value?: unknown };
+      return i.required === true && PUBLISHABLE_TYPES.has(i.type) && [undefined, '', null].includes(i.value as string | null | undefined);
     }
 
     // Manifests where every required non-handle, non-secret input is

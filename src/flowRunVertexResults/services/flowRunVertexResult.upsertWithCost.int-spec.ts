@@ -42,7 +42,8 @@ const CREATE_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS "flow_runs" (
     "flowRunId"       uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
     "organizationId"  uuid NOT NULL,
-    "totalCostMicros" bigint NOT NULL DEFAULT 0
+    "totalCostMicros" bigint NOT NULL DEFAULT 0,
+    "unpricedCallCount" integer NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS "flow_run_vertex_results" (
@@ -86,6 +87,7 @@ const CREATE_SCHEMA_SQL = `
     "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
     -- ROULETTE-2B-FU(e): explicit per-record replayability signal for the retry cron.
     "recordCount"           integer NOT NULL DEFAULT 0,
+    "unpricedCallCount"     integer NOT NULL DEFAULT 0,
     "componentVersion"      integer,
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
@@ -116,16 +118,18 @@ interface VertexRow {
   providerSlug?: string | null;
   providerSource?: string | null;
   recordCount?: number;
+  unpricedCallCount?: number;
 }
 
 interface RunRow {
   totalCostMicros: string;
+  unpricedCallCount: number;
 }
 
 async function readVertexRow(ds: DataSource, flowRunId: string, vertexId: string): Promise<VertexRow | null> {
   const rows: VertexRow[] = await ds.query(
     `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion", "durationMs"::int,
-            "modelSlug", "providerSlug", "providerSource", "recordCount"
+            "modelSlug", "providerSlug", "providerSource", "recordCount", "unpricedCallCount"
      FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2`,
     [flowRunId, vertexId],
   );
@@ -133,7 +137,7 @@ async function readVertexRow(ds: DataSource, flowRunId: string, vertexId: string
 }
 
 async function readFlowRun(ds: DataSource, flowRunId: string): Promise<RunRow | null> {
-  const rows: RunRow[] = await ds.query(`SELECT "totalCostMicros"::text FROM "flow_runs" WHERE "flowRunId" = $1`, [flowRunId]);
+  const rows: RunRow[] = await ds.query(`SELECT "totalCostMicros"::text, "unpricedCallCount" FROM "flow_runs" WHERE "flowRunId" = $1`, [flowRunId]);
   return rows[0] ?? null;
 }
 
@@ -270,6 +274,7 @@ function makeUsage(
     tierVersion,
     usageOccurredAt: now,
     recordCount,
+    unpricedCallCount: 0,
   };
 }
 
@@ -374,6 +379,21 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, 'BYO', null, null, 2) });
     await svc.upsertWithCost({ ...baseInput(vertexId, '200'), status: VertexResultStatusENUM.BUILT });
     expect((await readVertexRow(ds, flowRunId, vertexId))!.recordCount).toBe(2);
+  });
+
+  it('counts the calls without a price on the vertex and the run, once for each event, also next to a cost (web-928)', async () => {
+    const vertexId = 'v-unpriced';
+    const usage = (costMicros: bigint, unpricedCallCount: number) => ({ ...makeUsage(costMicros), unpricedCallCount });
+    const counts = async () => [(await readVertexRow(ds, flowRunId, vertexId))!.unpricedCallCount, (await readFlowRun(ds, flowRunId))!.unpricedCallCount];
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: usage(0n, 1) });
+    expect(await counts()).toEqual([1, 1]);
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: usage(0n, 1) });
+    expect(await counts()).toEqual([1, 1]);
+    await svc.upsertWithCost({ ...baseInput(vertexId, '300'), usage: usage(500n, 2) });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), usage: usage(700n, 0) });
+    await svc.upsertWithCost(baseInput(vertexId, '400'));
+    expect(await counts()).toEqual([3, 3]);
+    expect((await readFlowRun(ds, flowRunId))!.totalCostMicros).toBe('1200');
   });
 
   it('durationMs is a STORED generated column derived from finishedAt - startedAt (P4)', async () => {
@@ -502,6 +522,52 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     const run = await readFlowRun(ds, flowRunId);
     // Must be 5000, NOT 10000. Without FOR UPDATE this was 10000.
     expect(BigInt(run!.totalCostMicros)).toBe(5000n);
+  });
+
+  // svc-054-01: an auto-retry of the run writes into the same rows.
+  describe('a step that runs again', () => {
+    const at = (second: number): Date => new Date(now.getTime() + second * 1000);
+    const error = { errorType: 'ComponentError', code: 'HTTP_500', message: 'boom', retryable: true, userMessage: null };
+    const event = (eventSeq: string, over: Partial<VertexResultUpsertInput>): Promise<void> => svc.upsertWithCost({ ...baseInput('v7', eventSeq), startedAt: null, finishedAt: null, ...over });
+    const row = async (): Promise<Record<string, unknown>> => {
+      const rows: Array<Record<string, unknown>> = await ds.query(`SELECT "status", "startedAt", "finishedAt", "durationMs"::int, "outputSummary", "error", "skipReason", "reusedFromRunId" FROM "flow_run_vertex_results" WHERE "flowRunId" = $1`, [
+        flowRunId,
+      ]);
+      expect(rows).toHaveLength(1);
+      return rows[0];
+    };
+    const blank = { outputSummary: null, error: null, skipReason: null, reusedFromRunId: null };
+
+    beforeEach(async () => {
+      await event('100', { status: VertexResultStatusENUM.BUILDING, startedAt: at(0) });
+      await event('200', { status: VertexResultStatusENUM.FAILED, finishedAt: at(5), error });
+      expect(await row()).toMatchObject({ status: 'FAILED', durationMs: 5000, error });
+    });
+
+    it('shows nothing of the attempt before', async () => {
+      await event('300', { status: VertexResultStatusENUM.BUILDING, startedAt: at(60) });
+      expect(await row()).toEqual({ ...blank, status: 'BUILDING', startedAt: at(60), finishedAt: null, durationMs: null });
+      await event('400', { status: VertexResultStatusENUM.BUILT, finishedAt: at(62), outputSummary: { keys: ['ok'], size: 2 } });
+      expect(await row()).toEqual({ ...blank, status: 'BUILT', startedAt: at(60), finishedAt: at(62), durationMs: 2000, outputSummary: { keys: ['ok'], size: 2 } });
+    });
+
+    it('has no start when it is skipped this time', async () => {
+      await event('300', { status: VertexResultStatusENUM.SKIPPED, finishedAt: at(60), skipReason: 'upstream-failed' });
+      expect(await row()).toEqual({ ...blank, status: 'SKIPPED', startedAt: null, finishedAt: at(60), durationMs: null, skipReason: 'upstream-failed' });
+    });
+
+    it('keeps the summary of a step that is reused', async () => {
+      await event('300', { status: VertexResultStatusENUM.BUILT, finishedAt: at(6), outputSummary: { keys: ['ok'], size: 2 } });
+      await event('400', { status: VertexResultStatusENUM.CACHED, finishedAt: at(60) });
+      expect(await row()).toMatchObject({ status: 'CACHED', outputSummary: { keys: ['ok'], size: 2 } });
+    });
+
+    it('takes only the usage of an event of the attempt before that comes late', async () => {
+      await event('300', { status: VertexResultStatusENUM.BUILDING, startedAt: at(60) });
+      await event('250', { status: VertexResultStatusENUM.FAILED, finishedAt: at(9), error, usage: makeUsage(500n) } as Partial<VertexResultUpsertInput>);
+      expect(await row()).toEqual({ ...blank, status: 'BUILDING', startedAt: at(60), finishedAt: null, durationMs: null });
+      expect((await readVertexRow(ds, flowRunId, 'v7'))?.costMicros).toBe('500');
+    });
   });
 
   it('updates the row even when EXCLUDED.eventSeq is smaller, as long as costMicros > 0 (spec §6.6)', async () => {

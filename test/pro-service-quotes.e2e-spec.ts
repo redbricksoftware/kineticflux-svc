@@ -1,10 +1,12 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { getOptionsToken } from '@nestjs/throttler';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, ProServiceQuote, ProServiceQuoteSettings, QuoteStatusENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { ThrottlerRedisStorage } from '../src/shared/throttlerRedisStorage.js';
 import { encryptSecret } from '../src/pro-service-quote/utils/encrypt-secret.js';
 import { ProServiceQuoteService } from '../src/pro-service-quote/services/pro-service-quote.service.js';
 import { WebhookService } from '../src/pro-service-quote/services/webhook.service.js';
@@ -27,6 +29,8 @@ describe('Pro-Service Quotes (e2e)', () => {
   let ds: DataSource;
   let jwt: JwtService;
   let webhookSvc: WebhookService;
+
+  let requestLimit = false;
 
   // Org A actors
   let orgAId: string;
@@ -60,7 +64,14 @@ describe('Pro-Service Quotes (e2e)', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      // As in AppModule, which has no request limit under NODE_ENV=test: here one test switches it on.
+      .overrideProvider(getOptionsToken())
+      .useFactory({
+        inject: [ThrottlerRedisStorage],
+        factory: (storage: ThrottlerRedisStorage) => ({ throttlers: [{ ttl: 60_000, limit: 300 }], storage, skipIf: () => !requestLimit }),
+      })
+      .compile();
 
     app = module.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
@@ -290,10 +301,12 @@ describe('Pro-Service Quotes (e2e)', () => {
 
   it('refuses more than 20 previews in a minute, each of which may cost a draft of the LLM (svc-089-03)', async () => {
     const statuses: number[] = [];
+    requestLimit = true;
     for (let i = 0; i < 22; i++) {
       const res = await request(httpServer(app)).post(`/organizations/${orgDId}/flows/${flowDId}/pro-service-quotes/preview`).set('Authorization', `Bearer ${submitterD.accessToken}`);
       statuses.push(res.status);
     }
+    requestLimit = false;
     expect(statuses.slice(0, 20)).toEqual(Array(20).fill(201));
     expect(statuses.slice(20)).toEqual([429, 429]);
   });
