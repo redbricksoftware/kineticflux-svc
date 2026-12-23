@@ -25,17 +25,17 @@ export class CloseAdministratorController {
   @ApiOperation({
     summary: 'Close the account of the last administrator of an organization',
     description:
-      'For a person who is lost or not to be trusted any more. Closes the account, ends its membership of the organizations in newOwners and makes the named people their OWNER, all or nothing. Audited with the reason; the members are told by mail. Requires SUPER_ADMIN_SUPER_ADMIN.',
+      'For a person who is lost or not to be trusted any more. Closes the account, ends its membership of the organizations in newOwners and makes the named people their OWNER, all or nothing. Audited with the reason; the members are told by mail. The answer and the mail to each new owner list the machine access that goes on working. Requires SUPER_ADMIN_SUPER_ADMIN.',
   })
   @ApiOkResponse({ type: ClosedAdministratorDTO })
   @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
-  @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN, or the new owner is platform staff (FIRST_OWNER_IS_STAFF).' })
+  @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN, or the new owner is platform staff (FIRST_OWNER_IS_STAFF, for the organization in organizationId).' })
   @ApiNotFoundResponse({ description: 'No user with the given ID.' })
   @ApiConflictResponse({
     description: 'LAST_OWNER or LAST_ADMINISTRATOR: the organizations in organizationIds need a new owner too. ADMINISTRATOR_NOT_LOST: those in organizationIds do not. TWO_NEW_OWNERS. LAST_SUPER_ADMIN: the user is the last active super admin.',
   })
-  @ApiUnprocessableEntityResponse({ description: 'FIRST_OWNER_NO_ACCOUNT or FIRST_OWNER_HAS_STAFF_PASSWORD: the new owner cannot be used.' })
+  @ApiUnprocessableEntityResponse({ description: 'FIRST_OWNER_NO_ACCOUNT or FIRST_OWNER_HAS_STAFF_PASSWORD: the new owner for the organization in organizationId cannot be used.' })
   close(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: CloseAdministratorDTO, @CurrentUser() user: RequestUser): Promise<ClosedAdministratorDTO> {
     return this.service.close(userId, dto, auditActorOf(user));
   }

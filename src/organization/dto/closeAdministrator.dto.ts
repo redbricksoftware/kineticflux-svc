@@ -30,6 +30,26 @@ export class CloseAdministratorDTO {
   newOwners!: NewOwnerDTO[];
 }
 
+export enum MachineAccessKindENUM {
+  MCP_CLIENT = 'MCP_CLIENT',
+  AGENT = 'AGENT',
+}
+
+/** Something that signs in with a secret of its own, which the closed person knows or could have made. */
+export class MachineAccessDTO {
+  @ApiProperty({ type: String, format: 'uuid' })
+  organizationId!: string;
+
+  @ApiProperty({ enum: MachineAccessKindENUM, enumName: 'MachineAccessKindENUM' })
+  kind!: MachineAccessKindENUM;
+
+  @ApiProperty({ description: 'The clientId or the agentId.', type: String })
+  id!: string;
+
+  @ApiProperty({ type: String })
+  name!: string;
+}
+
 export class ClosedAdministratorDTO {
   @ApiProperty({ type: String, format: 'uuid' })
   userId!: string;
@@ -39,4 +59,10 @@ export class ClosedAdministratorDTO {
 
   @ApiProperty({ description: 'The people whose mail could not be sent.', type: Number })
   notTold!: number;
+
+  @ApiProperty({
+    description: 'What goes on working without the account until somebody revokes it: the MCP clients that the person made, and the agent of each organization that they administered.',
+    type: [MachineAccessDTO],
+  })
+  machineAccess!: MachineAccessDTO[];
 }

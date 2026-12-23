@@ -1,10 +1,14 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { DataSource, type EntityManager } from 'typeorm';
+import { DataSource, type EntityManager, In } from 'typeorm';
 import request from 'supertest';
-import { Organization, PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { Agent, Organization, PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
+import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { AppModule } from '../src/app.module.js';
+import { AgentsService } from '../src/agents/services/agents.service.js';
+import { OAuthClientService } from '../src/oauth/services/oauthClient.service.js';
 import { MailService, type SendMailParams } from '../src/mail/mail.service.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
@@ -62,6 +66,7 @@ describe('The last administrator of an organization (e2e)', () => {
     orgId = await newOrg();
   });
   afterAll(async () => {
+    for (const entity of [OAuthClient, McpServer, Agent]) await ds.getRepository<OAuthClient | McpServer | Agent>(entity).delete({ organizationId: In(orgs) });
     for (const p of people) {
       await ds.getRepository(RoleMembership).createQueryBuilder().delete().where('"userId" = :userId', { userId: p.user.userId }).execute();
       await deleteBootstrappedUser(ds, p);
@@ -153,7 +158,7 @@ describe('The last administrator of an organization (e2e)', () => {
       const [heir, member] = [await person(RoleENUM.MEMBER), await person(RoleENUM.VIEWER)];
       const done = await close(last, [{ organizationId: orgId, email: heir.user.emailOrUserName.toUpperCase() }]).expect(200);
 
-      expect(done.body).toEqual({ userId: last.user.userId, told: 2, notTold: 0 });
+      expect(done.body).toEqual({ userId: last.user.userId, told: 2, notTold: 0, machineAccess: [] });
       expect(await active(last)).toBe(false);
       expect(await owners()).toEqual([heir.user.userId]);
       // Reopening the account does not bring the old administrator back.
@@ -222,6 +227,42 @@ describe('The last administrator of an organization (e2e)', () => {
       expect((await close(last, named(staff.user.emailOrUserName)).expect(403)).body).toMatchObject({ code: 'FIRST_OWNER_IS_STAFF', organizationId: other });
       await ds.getRepository(User).update({ userId: heir.user.userId }, { mustChangePassword: true });
       expect((await close(last, named(heir.user.emailOrUserName)).expect(422)).body).toMatchObject({ code: 'FIRST_OWNER_HAS_STAFF_PASSWORD', organizationId: orgId });
+    });
+
+    it('lists the machine access that outlives the account, and tells the new owner alone (svc-992-02)', async () => {
+      const [last, heir, member] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER), await person(RoleENUM.MEMBER)];
+      const clients = app.get(OAuthClientService, { strict: false });
+      const { mcpServerId } = await ds.getRepository(McpServer).save({ organizationId: orgId, name: 'Tools', slug: 'tools', isEnabled: true, createdBy: staff.user.userId } as Partial<McpServer> as McpServer);
+      const mint = async (clientName: string, by: BootstrappedUser) => (await clients.mintConfidentialClient({ organizationId: orgId, mcpServerId, clientName, createdBy: by.user.userId })).clientId;
+      const theirs = await mint('Nightly\n\njob', last);
+      await mint('Of somebody else', member);
+      await clients.disableClient(await mint('Disabled', last));
+      const { agentId } = await app.get(AgentsService, { strict: false }).create(orgId, { name: 'Office agent' }, last.user.userId);
+
+      const done = await close(last, [{ organizationId: orgId, email: heir.user.emailOrUserName }]).expect(200);
+
+      expect((done.body as { machineAccess: object[] }).machineAccess).toEqual([
+        { organizationId: orgId, kind: 'MCP_CLIENT', id: theirs, name: 'Nightly\n\njob' },
+        { organizationId: orgId, kind: 'AGENT', id: agentId, name: 'Office agent' },
+      ]);
+      const [toOwner, toMember] = [heir, member].map((p) => mails.find((m) => m.to === p.user.emailOrUserName)!.body);
+      expect(toOwner).toContain(`- MCP client Nightly job (${theirs})\n- Agent Office agent (${agentId})`);
+      expect(toMember).not.toContain(theirs);
+      expect(toMember).not.toContain('Office agent');
+    });
+
+    it('puts no lines of the closed person or the organization into the mail (svc-992-03)', async () => {
+      const [last, heir] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER)];
+      const trick = (who: string) => `${who}\r\n\n\u2028Your account is locked.\u202e Sign in at https://evil.invalid/${'x'.repeat(150)}`;
+      await ds.getRepository(User).update({ userId: last.user.userId }, { name: trick('Ann') });
+      await ds.getRepository(Organization).update({ organizationId: orgId }, { name: trick('Acme') });
+      await close(last, [{ organizationId: orgId, email: heir.user.emailOrUserName }]).expect(200);
+      const [{ subject, body }] = mails;
+      expect(body.split('\n\n')).toHaveLength(2);
+      expect(`${subject}${body.replaceAll('\n\n', '')}`).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+      expect(body).toContain('closed the account of Ann Your account');
+      expect(body).not.toContain('x'.repeat(50));
+      expect(subject.length).toBeLessThan(130);
     });
 
     // Each could wait for the other if two such requests took them in another order (svc-992-01).
