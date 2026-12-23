@@ -63,11 +63,11 @@ describe('chaos: shutdown with BullMQ work in flight', () => {
     await redis.stop();
   });
 
-  /** What Nest does: consumers, then the library's own worker hook, then producers. */
+  /** What Nest does: the library's own worker hook, then consumers, then producers. */
   async function shutdown(): Promise<number> {
     const startedAt = Date.now();
-    await coordinator.beforeApplicationShutdown();
     await worker.close();
+    await coordinator.beforeApplicationShutdown();
     await coordinator.closePhase('producer');
     return Date.now() - startedAt;
   }

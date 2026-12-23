@@ -62,8 +62,18 @@ export function queueCloseable(queue: Queue): ShutdownCloseable {
   };
 }
 
+/**
+ * Takes over the closing of `worker`: from here on only the closeable closes it.
+ *
+ * `@nestjs/bullmq` closes every worker from `onModuleDestroy`, the first thing
+ * in a shutdown. That is before the coordinator's deadline exists, and before
+ * the polls in flight have been told to stop, so with Redis down it would never
+ * return. Its call therefore does nothing.
+ */
 export function workerCloseable(worker: Worker, name: string): ShutdownCloseable {
   const label = `worker:${name}`;
+  const closeWorker = worker.close.bind(worker);
+  worker.close = (): Promise<void> => Promise.resolve();
   const { connection, blockingConnection } = worker as unknown as WorkerConnections;
   const clients = (): Promise<Redis[] | undefined> => resolvedClients([connection.client, blockingConnection.client]);
   const disconnect = (open: Redis[] | undefined): void => open?.forEach((client) => forceDisconnectClient(client, label));
@@ -77,12 +87,12 @@ export function workerCloseable(worker: Worker, name: string): ShutdownCloseable
         // for even if the blocking one is mid-reconnect. It only fetches new
         // work, but left in backoff it would hold the close open.
         if (!isRedisReady(open[1])) forceDisconnectClient(open[1], label);
-        return worker.close();
+        return closeWorker();
       }
       // No point waiting for running jobs: they cannot record a result without
       // Redis, so BullMQ will redeliver them whether or not they finish.
       disconnect(open);
-      return worker.close(true);
+      return closeWorker(true);
     },
     force(): void {
       void clients().then(async (open) => {
@@ -95,10 +105,6 @@ export function workerCloseable(worker: Worker, name: string): ShutdownCloseable
         // After `disconnect`, because this overwrites the client status it reads.
         await Promise.allSettled([connection.close(true), blockingConnection.close(true)]);
       });
-      // `@nestjs/bullmq` awaits `worker.close()` again in a later hook, and
-      // BullMQ answers with the SAME in-flight promise — still waiting on the job
-      // that just overran the deadline. Detach it, or the deadline bounds nothing.
-      worker.close = (): Promise<void> => Promise.resolve();
     },
   };
 }
