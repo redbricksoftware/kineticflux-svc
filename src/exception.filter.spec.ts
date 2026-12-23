@@ -6,6 +6,7 @@ import { KFHttpError } from '@kineticflux/shared-dto/errors/http-error';
 import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/enums/httpErrorCode.enum';
 import { PostCommitEnqueueError } from './runs/exceptions/postCommitEnqueue.exception.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
+import { mountBodyParsers } from './httpHardening.js';
 
 // The error-response body the filter writes via res.json(body).
 interface ErrorResponseBody {
@@ -637,5 +638,41 @@ describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
   it('adds no Retry-After to a 429 that does not declare one', () => {
     const { setHeader } = run(new HttpException('too many requests', HttpStatus.TOO_MANY_REQUESTS));
     expect(setHeader).not.toHaveBeenCalled();
+  });
+});
+
+describe('GlobalExceptionFilter — a body that cannot be read (svc-062-02)', () => {
+  const app = express();
+  mountBodyParsers(app);
+  app.post(/.*/, (_req, res) => void res.json({}));
+  app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    new GlobalExceptionFilter().catch(err, { switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }) } as unknown as ArgumentsHost);
+  });
+  let logged: jest.SpyInstance;
+  beforeEach(() => {
+    logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+  const post = (headers: Record<string, string>, body: string): request.Test =>
+    request(app)
+      .post('/flows')
+      .set({ 'Content-Type': 'application/json', ...headers })
+      .send(body);
+
+  it.each([
+    ['a charset', { 'Content-Type': 'application/json; charset=x-unknown' }],
+    ['an encoding', { 'Content-Encoding': 'x-unknown' }],
+  ])('answers 415 for %s that is not supported', async (_what, headers) => {
+    const { body } = (await post(headers as Record<string, string>, '{}').expect(415)) as { body: unknown };
+    expect(body).toMatchObject({ statusCode: 415, error: 'Unsupported Media Type' });
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('keeps 500 for an error of our own that only carries a status', () => {
+    const json = jest.fn();
+    const status = jest.fn().mockReturnThis();
+    const host = { switchToHttp: () => ({ getRequest: () => ({ method: 'GET', originalUrl: '/' }), getResponse: () => ({ status, json, setHeader: jest.fn() }) }) } as unknown as ArgumentsHost;
+    new GlobalExceptionFilter().catch(Object.assign(new Error('vendor said: account 17 unknown'), { status: 404, statusCode: 404 }), host);
+    expect(status).toHaveBeenCalledWith(500);
   });
 });
