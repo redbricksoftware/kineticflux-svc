@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 const ERROR_MESSAGE_MAX = 500;
 
@@ -70,7 +71,7 @@ export class WebhookDeliveryService {
 
   async record(args: RecordDeliveryArgs): Promise<void> {
     try {
-      const errorMessage = args.errorMessage ? args.errorMessage.slice(0, ERROR_MESSAGE_MAX) : null;
+      const errorMessage = args.errorMessage ? cleanAndCut(args.errorMessage, ERROR_MESSAGE_MAX) : null;
       await this.repo.save(
         this.repo.create({
           organizationId: args.organizationId,
@@ -214,7 +215,7 @@ export class WebhookDeliveryService {
         result: args.result,
         status: args.status,
         latencyMs: args.latencyMs,
-        errorMessage: args.errorMessage ? args.errorMessage.slice(0, ERROR_MESSAGE_MAX) : null,
+        errorMessage: args.errorMessage ? cleanAndCut(args.errorMessage, ERROR_MESSAGE_MAX) : null,
       },
     );
   }

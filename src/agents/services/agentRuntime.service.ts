@@ -41,6 +41,7 @@ import { requireRatioEnv } from '../../shared/config/requireRatioEnv.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { withStorableText } from '../../shared/storableText.js';
 import { buildRunAssignedPayload, type RunAssignedPayload } from './runAssigned.payload.js';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
 
@@ -977,8 +978,8 @@ export class AgentRuntimeService {
 
     const now = Date.now();
     for (const entry of entries) {
-      // Cap message + meta to prevent stream bloat
-      const message = truncateString(entry.message, MAX_LOG_MESSAGE_BYTES, '[truncated]');
+      // Cap message + meta to prevent stream bloat.
+      const message = cleanAndCut(entry.message, MAX_LOG_MESSAGE_BYTES, '[truncated]', (s) => Buffer.byteLength(s));
       // normalizeMeta enforces depth/key-count bounds before the byte-size cap
       const meta = entry.meta ? normalizeMeta(entry.meta, MAX_META_DEPTH, MAX_META_KEYS, MAX_LOG_META_BYTES) : undefined;
 
@@ -1012,14 +1013,6 @@ export interface AgentLogEntry {
   meta?: Record<string, unknown>;
 }
 
-function truncateString(s: string, maxBytes: number, suffix: string): string {
-  const encoder = new TextEncoder();
-  const bytes = encoder.encode(s);
-  if (bytes.length <= maxBytes) return s;
-  const cut = bytes.slice(0, maxBytes - encoder.encode(suffix).length);
-  return new TextDecoder().decode(cut) + suffix;
-}
-
 /**
  * Normalise a log `meta` object with layered guards (LOW-2 DoS defence):
  *  1. Depth cap: reject objects deeper than `maxDepth` levels.
@@ -1046,8 +1039,7 @@ function normalizeMeta(meta: Record<string, unknown>, maxDepth: number, maxKeys:
   // agentruntime-1-2: measure the serialized size in REAL UTF-8 bytes, not
   // UTF-16 code units. `String.prototype.length` counts code units, so a
   // multibyte payload (CJK/emoji) exceeds a byte-named cap by ~2-3× before this
-  // check trips. TextEncoder().encode(...).length gives the true byte count —
-  // consistent with truncateString above.
+  // check trips. TextEncoder().encode(...).length gives the true byte count.
   const raw = JSON.stringify(meta);
   const rawBytes = new TextEncoder().encode(raw).length;
   if (rawBytes > maxBytes) {

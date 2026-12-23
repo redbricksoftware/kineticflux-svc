@@ -33,7 +33,7 @@ describe('RunnerPoolProbe', () => {
 
   it('reports down with truncated errorSummary when scan throws', async () => {
     const r = {
-      scan: jest.fn().mockRejectedValue(new Error('x'.repeat(250))),
+      scan: jest.fn().mockRejectedValue(new Error('word '.repeat(50))),
     } as unknown as Redis;
     const p = new RunnerPoolProbe(r);
     const res = await p.probe();

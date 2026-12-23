@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { flowInterfaceInputsToZod } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import type { McpFlowIneligibilityReason } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { FlowInterfaceDTO } from '@kineticflux/shared-dto/runs/flowInterface.dto';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 /**
  * Max chars of a derivation error echoed into an API response / admin surface.
@@ -43,7 +44,7 @@ export function deriveFlowInputSchema(iface: Pick<FlowInterfaceDTO, 'inputs'>): 
     applyTruthfulOptionality(jsonSchema, inputs);
     return { ok: true, zod: schema, jsonSchema };
   } catch (err) {
-    return { ok: false, detail: (err as Error).message.slice(0, MAX_DETAIL_LEN) };
+    return { ok: false, detail: cleanAndCut((err as Error).message, MAX_DETAIL_LEN) };
   }
 }
 

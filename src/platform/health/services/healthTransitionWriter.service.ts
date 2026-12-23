@@ -9,6 +9,7 @@ import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.servic
 import { RedisFanoutBus } from '../../../shared/eventing/redisFanoutBus.service.js';
 import { HEALTH_TRANSITIONS_FANOUT_CHANNEL } from '../../../shared/eventing/fanout.constants.js';
 import type { ComputedTransition } from './healthState.service.js';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 
 interface QueuedTransition extends ComputedTransition {
   id: string;
@@ -98,7 +99,7 @@ export class HealthTransitionWriterService implements OnApplicationBootstrap {
         this.log.log('health transition (drained from queue)', { transition: this.toPayload(next), queueDepth: this.pending.length - 1 });
         this.pending.shift();
       } catch (err) {
-        this.log.warn('health-transition queue drain stalled', { event: 'health.transition.drain.failed', queueDepth: this.pending.length, err: (err as Error).message.slice(0, 200) });
+        this.log.warn('health-transition queue drain stalled', { event: 'health.transition.drain.failed', queueDepth: this.pending.length, err: cleanAndCut((err as Error).message, 200) });
         return;
       }
     }
@@ -114,7 +115,7 @@ export class HealthTransitionWriterService implements OnApplicationBootstrap {
       event: 'health.transition.persist.failed',
       transition: this.toPayload(t),
       queueDepth: this.pending.length,
-      err: (err as Error).message.slice(0, 200),
+      err: cleanAndCut((err as Error).message, 200),
     });
   }
 
