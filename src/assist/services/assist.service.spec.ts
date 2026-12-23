@@ -434,8 +434,8 @@ const defaultOkUserResolver = fakeUserResolver(defaultOkResult);
 
 function fakeFlowsService() {
   return {
-    getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
-    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve([]),
+    getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
+    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
     publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
 }
@@ -443,7 +443,7 @@ function fakeFlowsService() {
 function fakeFlowsServiceThatThrows(error: Error) {
   return {
     getById: (_orgId: string, _flowId: string) => Promise.reject(error),
-    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve([]),
+    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
     publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
 }
@@ -1189,7 +1189,7 @@ describe('AssistService — sendUserMessage', () => {
       ]);
 
     it.each(['test', 'prod'])('run_flow can save the edits of the turn, also after a confirmation (%s)', async (mode) => {
-      const updateData = jest.fn().mockResolvedValue([]);
+      const updateData = jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] });
       const parts = svc as unknown as { flowsService: { updateData: unknown }; userService: UserService };
       parts.flowsService.updateData = updateData;
       parts.userService = fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE] }]);
@@ -1216,7 +1216,7 @@ describe('AssistService — sendUserMessage', () => {
         run.mockRestore();
       }
       const withNode = expect.objectContaining({ nodes: [expect.objectContaining({ id: 'new' })] }) as unknown;
-      expect(savedDuringTheTool).toContainEqual(['org-1', 'flow-1', withNode, 'user-1', noTakeover]);
+      expect(savedDuringTheTool).toContainEqual(['org-1', 'flow-1', withNode, 'user-1', noTakeover, 'v1']);
     });
 
     it('publish_flow sends new trigger secrets to the person, not to the model (svc-929-04)', async () => {
@@ -1224,11 +1224,11 @@ describe('AssistService — sendUserMessage', () => {
       const order: string[] = [];
       Object.assign(svc as unknown as { flowsService: object; userService: UserService }, {
         flowsService: {
-          getById: () => Promise.resolve({ id: 'flow-1', data: { nodes: [node], edges: [] } }),
+          getById: () => Promise.resolve({ id: 'flow-1', flowVersionId: 'v1', data: { nodes: [node], edges: [] } }),
           updateData: (...args: unknown[]) => {
             order.push('save');
             expect(args[4]).toBe(noTakeover);
-            return Promise.resolve([{ vertexId: 'wh1', signingSecret: 'plain-sig' }]);
+            return Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [{ vertexId: 'wh1', signingSecret: 'plain-sig' }] });
           },
           publish: () => {
             order.push('publish');
@@ -1254,7 +1254,7 @@ describe('AssistService — sendUserMessage', () => {
     it('the model reads the canvas without the credentials in it (runner-202-01)', async () => {
       const node = { id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger', apiKey: 'mytoken1', projectKey: 'PROJ' } };
       Object.assign(svc as unknown as { flowsService: object; componentsService: object }, {
-        flowsService: { getById: () => Promise.resolve({ id: 'flow-1', data: { nodes: [node], edges: [] } }), updateData: () => Promise.resolve([]) },
+        flowsService: { getById: () => Promise.resolve({ id: 'flow-1', flowVersionId: 'v1', data: { nodes: [node], edges: [] } }), updateData: () => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }) },
         componentsService: { listManifests: () => [{ componentId: 'generic.webhook_trigger', name: 'x', inputs: ['apiKey', 'projectKey'].map((name) => ({ name, type: InputTypeENUM.STRING })), outputs: [] }] },
       });
       anthropicMock.messages.stream.mockReturnValueOnce(done());
@@ -1267,7 +1267,7 @@ describe('AssistService — sendUserMessage', () => {
     it('its arguments are shown and kept as they are, without the secrets, by the input that they are for', async () => {
       const node = { id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'google.gsheets_get_values' } };
       Object.assign(svc as unknown as { flowsService: object; componentsService: object }, {
-        flowsService: { getById: () => Promise.resolve({ id: 'flow-1', data: { nodes: [node], edges: [] } }), updateData: () => Promise.resolve([]) },
+        flowsService: { getById: () => Promise.resolve({ id: 'flow-1', flowVersionId: 'v1', data: { nodes: [node], edges: [] } }), updateData: () => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }) },
         componentsService: { listManifests: () => [{ componentId: 'google.gsheets_get_values', name: 'x', inputs: [{ name: 'spreadsheetId', type: InputTypeENUM.STRING }], outputs: [] }] },
       });
       const set = (value: string) => ({ vertexId: 'v1', fieldName: 'spreadsheetId', value });
@@ -1426,6 +1426,10 @@ describe('AssistService — sendUserMessage', () => {
     expect(formPrompt!.form.fields).toEqual(fields);
   });
 
+  /** A turn that changes the flow before it asks. */
+  const OLD_STEP = { id: '01890a5d-ac96-774b-bcce-b302099a8057', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } };
+  const removesOldStep = { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-remove', name: AssistToolNameENUM.REMOVE_NODE, input: { vertexId: OLD_STEP.id } } };
+
   it('persists workingFlowData BEFORE suspending on request_user_input', async () => {
     // Regression for the connector-build bug: if the model adds a node and
     // then requests user input, the suspend path was returning without
@@ -1433,6 +1437,7 @@ describe('AssistService — sendUserMessage', () => {
     // node, and every set_field_value targeting it would silently no-op.
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
+        removesOldStep,
         {
           type: 'content_block_start',
           content_block: {
@@ -1446,8 +1451,8 @@ describe('AssistService — sendUserMessage', () => {
       ]),
     );
     const flowsService = {
-      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
-      updateData: jest.fn().mockResolvedValue([]),
+      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [OLD_STEP], edges: [] }, basedOnTemplateId: null }),
+      updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     const svc2 = new AssistService(
@@ -1516,6 +1521,7 @@ describe('AssistService — sendUserMessage', () => {
     // (with the tool-call + form-prompt) and never throw out of sendUserMessage.
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
+        removesOldStep,
         {
           type: 'content_block_start',
           content_block: {
@@ -1533,7 +1539,7 @@ describe('AssistService — sendUserMessage', () => {
       errors: [{ code: 'INVALID_COMPONENT_CONFIG', nodeId: 'n1', componentId: 'core.data-mapper', field: 'config', message: 'config object is missing' }],
     });
     const flowsService = {
-      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
+      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [OLD_STEP], edges: [] }, basedOnTemplateId: null }),
       updateData: jest.fn().mockRejectedValue(persistError),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -1633,7 +1639,7 @@ describe('AssistService — sendUserMessage', () => {
       const components = { listManifests: () => [{ componentId: 'http.request', displayName: 'HTTP', inputs: [{ name: 'url', type: InputTypeENUM.STRING }], outputs: [] }] };
       const flowsService = {
         getById: (_orgId: string, flowId: string) =>
-          Promise.resolve({ id: flowId, data: { nodes: [{ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
+          Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
         updateData,
         publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
       };
@@ -1685,7 +1691,7 @@ describe('AssistService — sendUserMessage', () => {
 
     it('(1) a 422 end-of-turn save is surfaced as an in-band repair note, NOT a user-visible error — the turn continues and the retry succeeds', async () => {
       const persistError = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'v1', componentId: 'http.request' }] });
-      const updateData = jest.fn().mockRejectedValueOnce(persistError).mockResolvedValueOnce([]);
+      const updateData = jest.fn().mockRejectedValueOnce(persistError).mockResolvedValueOnce({ flowVersionId: 'v2', triggerSecrets: [] });
       const svc2 = buildSvc2(updateData);
       const anthropicBypass = {
         messages: {
@@ -1783,7 +1789,7 @@ describe('AssistService — sendUserMessage', () => {
         ['the provider returns an error', (sink: ReturnType<typeof fakeSink>) => (void sink, { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('overloaded')) }) })],
         ['the client disconnects', (sink: ReturnType<typeof fakeSink>) => abortingStream(sink)],
       ])('saves the edits of the finished rounds when %s', async (_name, failingRound) => {
-        const updateData = jest.fn().mockResolvedValue([]);
+        const updateData = jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] });
         const svc2 = buildSvc2(updateData);
         const sink = fakeSink();
         spyBuildClient(svc2, { messages: { stream: jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(failingRound(sink)) } });
@@ -1796,7 +1802,7 @@ describe('AssistService — sendUserMessage', () => {
 
       it('tries once more to save when the round that was to repair the flow fails', async () => {
         const invalid = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', componentId: 'http.request' }] });
-        const updateData = jest.fn().mockRejectedValueOnce(invalid).mockResolvedValueOnce([]);
+        const updateData = jest.fn().mockRejectedValueOnce(invalid).mockResolvedValueOnce({ flowVersionId: 'v2', triggerSecrets: [] });
         const svc2 = buildSvc2(updateData);
         const stream = jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(textOnlyStream('Done.')).mockReturnValueOnce(setFieldValueStream('tu-2')).mockReturnValueOnce(cutOff);
         spyBuildClient(svc2, { messages: { stream } });
@@ -1809,7 +1815,7 @@ describe('AssistService — sendUserMessage', () => {
 
       it('tries once more to save when the round that was to repair the flow is refused', async () => {
         const invalid = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', componentId: 'http.request' }] });
-        const updateData = jest.fn().mockRejectedValueOnce(invalid).mockResolvedValueOnce([]);
+        const updateData = jest.fn().mockRejectedValueOnce(invalid).mockResolvedValueOnce({ flowVersionId: 'v2', triggerSecrets: [] });
         const svc2 = buildSvc2(updateData);
         const refused = asyncIterable([{ type: 'message_delta', delta: { stop_reason: 'refusal' }, usage: { input_tokens: 5, output_tokens: 1 } }]);
         const stream = jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(textOnlyStream('Done.')).mockReturnValueOnce(setFieldValueStream('tu-2')).mockReturnValueOnce(refused);
@@ -1911,7 +1917,7 @@ describe('AssistService — sendUserMessage', () => {
         return Promise.resolve({ affected: row ? 1 : 0 });
       };
       const flowsService = {
-        getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
+        getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
         updateData,
         publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
       };
@@ -1972,16 +1978,14 @@ describe('AssistService — sendUserMessage', () => {
       // fail and fall through to the non-repair path).
       const { UnprocessableEntityException: FreshUPE } = await import('@nestjs/common');
       const persistError = new FreshUPE({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'v1', componentId: 'http.request' }] });
-      // Call order: (A) turn 1's suspend-for-confirmation ALSO persists
-      // unconditionally via onSuspendPersist (any suspend does, confirmation
-      // or form-prompt) — succeeds cleanly so it doesn't consume the 422
-      // meant for (B); (B) turn 2's confirm-resume pre-step — 422 (the
+      // Call order: (A) turn 1's suspend-for-confirmation has changed nothing,
+      // so it saves nothing (svc-947-01); (B) turn 2's confirm-resume pre-step — 422 (the
       // confirmed handler already mutated workingFlowData, so this is a REAL
       // attempt, not a FU-8 no-op); (C) turn 2's end-of-turn — succeeds. (C)
       // is NOT skipped by FU-8 even though (B) never advanced
-      // lastPersistedHash: the graph now differs from the pre-turn baseline
+      // what is known as saved: the graph now differs from the pre-turn baseline
       // regardless of whether (B)'s persist itself succeeded.
-      const updateData = jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(persistError).mockResolvedValueOnce([]);
+      const updateData = jest.fn().mockRejectedValueOnce(persistError).mockResolvedValueOnce({ flowVersionId: 'v2', triggerSecrets: [] });
       const { localSvc, repos } = await buildSvc(updateData);
       const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(suspendStream('tu-cr-1')).mockReturnValueOnce(textOnlyStream('Fixed and saved.')) } };
       spyBuildClient(localSvc, anthropic);
@@ -1995,10 +1999,10 @@ describe('AssistService — sendUserMessage', () => {
       await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-cr-1', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink2);
 
       // Handler ran once (the confirmed re-dispatch). updateData was called
-      // three times: turn 1's suspend persist, the confirm-resume pre-step
+      // twice: the confirm-resume pre-step
       // attempt (422), and the later end-of-turn attempt (succeeds).
       expect(confirmMutationHandler).toHaveBeenCalledTimes(1);
-      expect(updateData).toHaveBeenCalledTimes(3);
+      expect(updateData).toHaveBeenCalledTimes(2);
 
       // Two LLM calls total across both turns: turn 1's tool call, and turn 2's
       // dispatch-loop stream carrying the repair note.
@@ -2029,7 +2033,7 @@ describe('AssistService — sendUserMessage', () => {
       // (A) turn 1 suspend — succeeds; (B) confirm-resume pre-step — transient
       // (non-422); (C) end-of-turn — succeeds (the confirmed mutation still
       // changed the graph, so (C) is a real attempt, not an FU-8 no-op).
-      const updateData = jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(transientError).mockResolvedValueOnce([]);
+      const updateData = jest.fn().mockRejectedValueOnce(transientError).mockResolvedValueOnce({ flowVersionId: 'v2', triggerSecrets: [] });
       const { localSvc, repos } = await buildSvc(updateData);
       const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(suspendStream('tu-cr-2')).mockReturnValueOnce(textOnlyStream('Done.')) } };
       spyBuildClient(localSvc, anthropic);
@@ -2037,7 +2041,7 @@ describe('AssistService — sendUserMessage', () => {
       await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink());
       const sink2 = fakeSink();
       await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-cr-2', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink2);
-      expect(updateData).toHaveBeenCalledTimes(3);
+      expect(updateData).toHaveBeenCalledTimes(2);
 
       // No repair note: the very next stream call's messages carry ONLY the
       // tool_result, no sibling text block — isFlowValidation422 correctly
@@ -2068,7 +2072,7 @@ describe('AssistService — sendUserMessage', () => {
       // (spends the turn's one repair chance); (C) end-of-turn — a SECOND 422,
       // now with no budget left (the confirmed mutation changed the graph, so
       // (C) is a real attempt — not skipped by FU-8).
-      const updateData = jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(persistError1).mockRejectedValueOnce(persistError2);
+      const updateData = jest.fn().mockRejectedValueOnce(persistError1).mockRejectedValueOnce(persistError2);
       const { localSvc, repos } = await buildSvc(updateData);
       const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(suspendStream('tu-cr-3')).mockReturnValueOnce(textOnlyStream('Still broken.')) } };
       spyBuildClient(localSvc, anthropic);
@@ -2082,7 +2086,7 @@ describe('AssistService — sendUserMessage', () => {
       // note and falls straight to the static error block — no third LLM call,
       // proving the budget is shared rather than per-call-site.
       expect(anthropic.messages.stream).toHaveBeenCalledTimes(2);
-      expect(updateData).toHaveBeenCalledTimes(3);
+      expect(updateData).toHaveBeenCalledTimes(2);
 
       const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
       const turn2Assistant = assistantMsgs[assistantMsgs.length - 1];
@@ -2102,7 +2106,7 @@ describe('AssistService — sendUserMessage', () => {
     // iteration.
     it('(4) negative control — a fully clean confirm-resume (no failure anywhere) produces no repair note and no error block', async () => {
       jest.resetModules();
-      const updateData = jest.fn().mockResolvedValue([]);
+      const updateData = jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] });
       const { localSvc, repos } = await buildSvc(updateData);
       const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(suspendStream('tu-cr-4')).mockReturnValueOnce(textOnlyStream('Done.')) } };
       spyBuildClient(localSvc, anthropic);
@@ -2114,12 +2118,12 @@ describe('AssistService — sendUserMessage', () => {
       // Exactly one stream call per turn — no repair-note-triggered "continue"
       // ever fires, because there was never a failure to repair.
       expect(anthropic.messages.stream).toHaveBeenCalledTimes(2);
-      // Turn 1 suspend + confirm-resume: two genuine writes. Unlike tests
+      // Turn 1 changed nothing; confirm-resume is the one genuine write. Unlike tests
       // (1)-(3), the confirm-resume attempt here SUCCEEDS, so it advances
-      // lastPersistedHash to the now-mutated graph's hash — the later
+      // what is known as saved to the now-mutated graph — the later
       // end-of-turn attempt sees no further change and correctly no-ops via
-      // FU-8 (content-aware skip), not a third real write.
-      expect(updateData).toHaveBeenCalledTimes(2);
+      // FU-8 (content-aware skip), not a second real write.
+      expect(updateData).toHaveBeenCalledTimes(1);
 
       const turn2Messages = streamCallMessages(anthropic.messages.stream, 1);
       const lastUser = [...turn2Messages].reverse().find((m) => m.role === 'user');
@@ -2142,13 +2146,14 @@ describe('AssistService — sendUserMessage', () => {
     ['says that the signing secret was not delivered when the person left before (svc-933-07)', true],
   ])('%s', async (_name, left) => {
     // Arrange: a flow that already has a connector webhook trigger node (wh1).
-    // The LLM requests user input — this triggers onSuspendPersist (unconditional
-    // write) which calls updateData, returning a freshly-minted signing secret.
+    // The LLM removes another step and requests user input — this triggers
+    // onSuspendPersist, which calls updateData, returning a freshly-minted signing secret.
     // Asserts: (1) the plaintext arrives in a trigger-secret SSE event, and
     // (2) the persisted assistant-message blocks carry a plaintext-free marker
     //     (the LLM context never contains the signing secret).
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
+        removesOldStep,
         {
           type: 'content_block_start',
           content_block: {
@@ -2165,15 +2170,16 @@ describe('AssistService — sendUserMessage', () => {
       getById: (_orgId: string, flowId: string) =>
         Promise.resolve({
           id: flowId,
+          flowVersionId: 'v1',
           data: {
-            nodes: [{ id: 'wh1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'adp.adp_trigger' } }],
+            nodes: [{ id: 'wh1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'adp.adp_trigger' } }, OLD_STEP],
             edges: [],
           },
           basedOnTemplateId: null,
         }),
       updateData: jest.fn(() => {
         if (left) sink.close();
-        return Promise.resolve([{ vertexId: 'wh1', signingSecret: 'plain-sig' }]);
+        return Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [{ vertexId: 'wh1', signingSecret: 'plain-sig' }] });
       }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -2261,8 +2267,8 @@ describe('AssistService — sendUserMessage', () => {
       ]),
     );
     const flowsService = {
-      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } }], edges: [] }, basedOnTemplateId: null }),
-      updateData: jest.fn().mockResolvedValue([]),
+      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } }], edges: [] }, basedOnTemplateId: null }),
+      updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     const svc2 = new AssistService(
@@ -5952,8 +5958,8 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       listManifests: () => [{ componentId: 'http.request', displayName: 'HTTP', inputs: [{ name: 'url', type: InputTypeENUM.STRING }], outputs: [] }],
     };
     const flowsService = {
-      getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
-      updateData: () => Promise.resolve([]),
+      getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
+      updateData: () => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     const { localSvc, repos } = await buildBypassSvc({ components, flowsService: flowsService as unknown as ReturnType<typeof fakeFlowsService> });
@@ -6067,8 +6073,9 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       listManifests: () => [{ componentId: 'slack.post_message', displayName: 'Slack', inputs: [{ name: 'connection', type: InputTypeENUM.CONNECTOR_INSTANCE }], outputs: [] }],
     };
     const flowsService = {
-      getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post_message' } }], edges: [] }, basedOnTemplateId: null }),
-      updateData: () => Promise.resolve([]),
+      getById: (_o: string, flowId: string) =>
+        Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post_message' } }], edges: [] }, basedOnTemplateId: null }),
+      updateData: () => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     // The default fakeFlowsService infers data.nodes as never[]; this test
@@ -6124,8 +6131,8 @@ describe('AssistService — org surface (O4)', () => {
   // NEVER touches it (no getById, no updateData/persistWorkingFlow).
   function spyFlowsService() {
     return {
-      getById: jest.fn((_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null })),
-      updateData: jest.fn().mockResolvedValue([]),
+      getById: jest.fn((_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null })),
+      updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
   }

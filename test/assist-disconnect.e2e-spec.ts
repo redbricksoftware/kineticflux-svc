@@ -5,7 +5,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { AssistMessageRoleENUM, Flow, type FlowGraph, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, Flow, type FlowGraph, FlowRun, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
@@ -589,6 +589,128 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       const services = servers.map(({ app }) => app.get(AssistService));
       const opened = await Promise.all(Array.from({ length: 8 }, (_, i) => services[i % 2].loadConversation(orgId, flowId, users.at(-1)!.user.userId)));
       expect(new Set(opened.map((c) => c.id)).size).toBe(1);
+    });
+  });
+
+  describe('a person saves while a turn runs (svc-947-01)', () => {
+    const panel = () => `flows/${flowId}/assist/messages`;
+    const draft = async () => {
+      const flow = await servers[0].ds.getRepository(Flow).findOneOrFail({ where: { flowId, organizationId: orgId }, relations: { draftVersion: true } });
+      return { version: flow.draftVersion!.versionNumber, graph: flow.draftVersion!.data, step: flow.draftVersion!.data.nodes.find((n) => n.id === STEP)!.data as Record<string, unknown> };
+    };
+    /** As the canvas does it: with the version that it shows. */
+    const personSaves = async (change: Record<string, unknown>) => {
+      const { port } = (servers[1].app.getHttpServer() as http.Server).address() as AddressInfo;
+      const url = `http://127.0.0.1:${port}/organizations/${orgId}/flows/${flowId}`;
+      const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+      const { graph } = await draft();
+      const flow = await servers[0].ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId });
+      const data = { ...graph, nodes: graph.nodes.map((n) => (n.id === STEP ? { ...n, data: { ...n.data, ...change } } : n)) };
+      const answer = await fetch(url, { method: 'PATCH', headers, body: JSON.stringify({ data, expectedVersionId: flow.draftVersionId }) });
+      expect(answer.status).toBe(200);
+    };
+    /** The person is quicker than the next save of the turn on that server, by a moment. */
+    const personSavesFirst = (server: number, change: Record<string, unknown>) => {
+      const flows = servers[server].app.get(FlowService);
+      const save = flows.updateData.bind(flows);
+      return jest.spyOn(flows, 'updateData').mockImplementationOnce(async (...args) => {
+        await personSaves(change);
+        return save(...args);
+      });
+    };
+    const notSaved = (what: string) => expect.objectContaining({ kind: 'error', code: 'flow_changed_meanwhile', message: expect.stringContaining(what) as string }) as object;
+    const runs = () => servers[0].ds.getRepository(FlowRun).countBy({ organizationId: orgId });
+
+    it('after Stop: the version of the person stays, and the conversation says what was not saved, also to the model', async () => {
+      const [first, second] = servers;
+      first.model.scripts.push(calls(set('url', 'https://assistant.example'), set('timeout_ms', '5')));
+      const a = open(panel(), { text: 'first' });
+      await until('the first word', () => a.text().includes('Working'));
+      await personSaves({ method: 'PUT' });
+      a.leave();
+      await until('the turn ends', async () => (await answers()).some((m) => m.blocks.some((b) => b.kind === 'error')));
+
+      expect((await draft()).step).toEqual({ componentId: 'kineticflux.http_request', url: 'https://example.com', method: 'PUT' });
+      expect((await answers())[0].blocks.at(-1)).toEqual(notSaved('url'));
+      expect(JSON.stringify((await answers())[0].blocks.at(-1))).not.toContain('assistant.example');
+      second.model.scripts.push(says('done'));
+      const b = open(panel(), { text: 'second' });
+      await until('the second answer', b.ended);
+      expect(second.model.asked[0]).toContain('were not saved');
+    });
+
+    it('at the end of a turn: the stream says it too', async () => {
+      servers[0].model.scripts.push(calls(set('url', 'https://assistant.example')), says('done'));
+      const spy = personSavesFirst(0, { method: 'PUT' });
+      const a = open(panel(), { text: 'first' });
+      await until('the answer', a.ended);
+      spy.mockRestore();
+      expect((await draft()).step).toMatchObject({ url: 'https://example.com', method: 'PUT' });
+      expect(a.text()).toContain('"code":"flow_changed_meanwhile"');
+      expect((await answers())[0].blocks.filter((b) => b.kind === 'error')).toEqual([notSaved('url')]);
+    });
+
+    it('a fix that was approved is not written over it either, and the model is told', async () => {
+      const [first, second] = servers;
+      const fix = { rationale: 'the address is wrong', changes: [{ kind: 'set_field', vertexId: STEP, fieldName: 'url', value: 'https://assistant.example' }] };
+      first.model.scripts.push(calls({ type: 'tool-call', id: 'toolu_fix', name: 'propose_flow_fix', input: fix }));
+      const question = open(panel(), { text: 'fix it' });
+      await until('the question', question.ended);
+      second.model.scripts.push(says('done'));
+      const spy = personSavesFirst(1, { method: 'PUT' });
+      const answer = open(panel(), { formSubmission: { callId: 'toolu_fix', values: { __confirmation: true, confirmed: true } } });
+      await until('the answer', answer.ended);
+      spy.mockRestore();
+      expect((await draft()).step).toMatchObject({ url: 'https://example.com', method: 'PUT' });
+      expect(second.model.asked[0]).toContain('were not saved');
+      expect((await answers()).flatMap((m) => m.blocks).filter((b) => b.kind === 'error')).toEqual([notSaved('url')]);
+    });
+
+    it('a test run and a publish do not start with a flow that the assistant has not seen', async () => {
+      const [first, second] = servers;
+      first.model.scripts.push(calls(set('url', 'https://assistant.example'), { type: 'tool-call', id: 'toolu_run', name: 'run_flow', input: { mode: 'test' } }), says('done'));
+      let spy = personSavesFirst(0, { method: 'PUT' });
+      const a = open(panel(), { text: 'try it' });
+      await until('the answer', a.ended);
+      spy.mockRestore();
+      expect(await runs()).toBe(0);
+      expect((await answers())[0].blocks).toContainEqual(expect.objectContaining({ kind: 'tool-result', callId: 'toolu_run', isError: true }));
+
+      next = 0;
+      first.model.scripts.push(publishCall);
+      const question = open(panel(), { text: 'publish it' });
+      await until('the question', question.ended);
+      spy = personSavesFirst(1, { method: 'PATCH' });
+      const publish = jest.spyOn(second.app.get(FlowService), 'publish');
+      second.model.scripts.push(says('done'));
+      const answer = open(panel(), { formSubmission: { callId: 'toolu_publish', values: { __confirmation: true, confirmed: true } } });
+      await until('the end', answer.ended);
+      expect(publish).not.toHaveBeenCalled();
+      publish.mockRestore();
+      spy.mockRestore();
+      expect((await draft()).step.method).toBe('PATCH');
+    });
+
+    it('a turn that saves twice is no conflict with itself, nor is a person who saved the flow as it was', async () => {
+      servers[0].model.scripts.push(calls(set('url', 'https://one.example'), { type: 'tool-call', id: 'toolu_run', name: 'run_flow', input: { mode: 'test' } }), calls(set('method', 'POST')), says('done'));
+      const spy = personSavesFirst(0, {});
+      const a = open(panel(), { text: 'try it' });
+      await until('the answer', a.ended);
+      spy.mockRestore();
+      expect(await runs()).toBe(1);
+      expect((await draft()).step).toMatchObject({ url: 'https://one.example', method: 'POST' });
+      expect((await answers())[0].blocks.filter((b) => b.kind === 'error')).toEqual([]);
+    });
+
+    it('a turn that changed nothing and asks something writes nothing', async () => {
+      const form = { title: 'Which one?', fields: [{ name: 'which', kind: 'text', label: 'Which one?', required: true }] };
+      servers[0].model.scripts.push(calls({ type: 'tool-call', id: 'toolu_ask', name: 'request_user_input', input: form }));
+      const before = (await draft()).version;
+      const a = open(panel(), { text: 'help' });
+      await until('the question', a.ended);
+      expect(a.text()).toContain('form-prompt');
+      expect((await draft()).version).toBe(before);
+      expect((await answers())[0].blocks.filter((b) => b.kind === 'error')).toEqual([]);
     });
   });
 

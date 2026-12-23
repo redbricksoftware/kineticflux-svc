@@ -55,6 +55,7 @@ import { RunInspectorService } from '../../runs/services/runInspector.service.js
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
+import { FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, isFlowChangedMeanwhile, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
@@ -122,6 +123,7 @@ function isVariableNameRef(v: unknown): boolean {
 export function describeFlowPersistError(e: unknown): string {
   const { code, errors } = (e as { response?: { code?: string; errors?: Array<{ code?: string; componentId?: string }> } })?.response ?? {};
   if (code === TURN_TAKEN_OVER_CODE) return TURN_TAKEN_OVER_MESSAGE;
+  if (isFlowChangedMeanwhile(e)) return e.message;
   if (Array.isArray(errors) && errors.length > 0) {
     const summary = errors
       .slice(0, 3)
@@ -250,11 +252,17 @@ export function endsInterrogative(text: string): boolean {
 // ─── Cross-module service contracts (string-token DI to avoid circular imports)
 
 interface FlowsServiceLike {
-  getById: (orgId: string, flowId: string, options?: { fromWriter?: boolean }) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
-  /** Persists mutated flow graph. Returns any freshly-minted trigger signing secrets. */
-  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: TurnLease['guard']) => Promise<TriggerSecretReveal[]>;
+  getById: (orgId: string, flowId: string, options?: { fromWriter?: boolean }) => Promise<{ id: string; data: unknown; flowVersionId: string | null; basedOnTemplateId?: string | null }>;
+  /** Persists mutated flow graph. Returns the new version and any freshly-minted trigger signing secrets. */
+  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: TurnLease['guard'], expectedVersionId?: string | null) => Promise<{ flowVersionId: string; triggerSecrets: TriggerSecretReveal[] }>;
   /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
   publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+}
+
+/** The draft as this turn read it, or saved it last. */
+interface SavedFlow {
+  versionId: string | null;
+  graph: FlowGraph;
 }
 
 interface TemplatesServiceLike {
@@ -831,19 +839,12 @@ export class AssistService {
     const workingFlowData = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as AssistToolWorkingFlowData;
     // T2: untouched pre-turn graph for the undo snapshot (mutation tools never touch this clone).
     const preTurnGraph = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as FlowGraph;
-    // FU-8: tracks the stable hash of what is CURRENTLY persisted to the draft, so
-    // the end-of-turn persist can skip a redundant updateData (no throwaway
-    // flow_versions row, no spurious FLOW_MUTATED) when the turn left the graph
-    // unchanged. Seeded from the pre-turn draft; advanced by every persist that
-    // actually writes (suspend persists below). A confirm-resume turn writes via
-    // the suspend path AND reaches the end-of-turn persist, so this must reflect
-    // the latest write — not just the pre-turn baseline.
-    let lastPersistedHash = stableGraphHash(preTurnGraph);
-    let lastSaved = preTurnGraph;
-    const save = async (into: AssistMessageBlock[], baselineHash?: string): Promise<void> => {
-      const graph = structuredClone(workingFlowData);
-      lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, baselineHash);
-      lastSaved = graph;
+    // FU-8: what this turn read or wrote last. A save is skipped when nothing changed
+    // since (no throwaway flow_versions row, no spurious FLOW_MUTATED), and refused when
+    // somebody else saved since (svc-947-01).
+    let saved: SavedFlow = { versionId: flow.flowVersionId, graph: preTurnGraph };
+    const save = async (into: AssistMessageBlock[], options?: { always: boolean }): Promise<void> => {
+      saved = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, saved, options?.always);
     };
 
     // Compute the actor's permissions ONCE per turn (not per tool call). This is
@@ -879,7 +880,7 @@ export class AssistService {
     // Hand the resolved turn to the surface-agnostic core. The FLOW path threads
     // its working-graph persistence (confirm-resume persist, suspend persist,
     // end-of-turn persist + undo snapshot) back as callbacks that close over the
-    // mutable lastPersistedHash so the FU-8 content-aware skip behaves exactly as
+    // mutable `saved` so the FU-8 content-aware skip behaves exactly as
     // before. The ORG path passes none of these (no working graph).
     await this.runTurn({
       surface: 'flow',
@@ -911,20 +912,16 @@ export class AssistService {
         // workingFlowData; persist it so the loop's end-of-turn save and the
         // canvas reflect it. (No-op for non-mutating run tools.)
         if (MUTATION_TOOL_NAMES.has(suspended.name as AssistToolNameENUM)) {
-          // Suspend persist: always write (preserve the confirmed mutation), but
-          // advance the tracker so the end-of-turn persist below can skip a
-          // redundant write if nothing changed after this point (FU-8).
           await save(blocks);
         }
       },
       onSuspendPersist: async () => {
-        // Suspend persist before a form-prompt pause: always write so the resumed
-        // turn re-reads any mid-turn mutations (FU-8: no baseline → unconditional).
+        // Before a form-prompt pause, so the resumed turn re-reads any mid-turn mutations.
         await save(blocks);
       },
       onSaveForTool: async (options) => {
         try {
-          await save(blocks, options?.always ? undefined : lastPersistedHash);
+          await save(blocks, options);
         } catch (e) {
           throw new Error(describeFlowPersistError(e), { cause: e });
         }
@@ -947,17 +944,17 @@ export class AssistService {
         }
 
         // Loop ended without deferral. Persist mutated flow ONLY if changed
-        // (FU-8): pass the last-persisted hash as the baseline so a no-op turn
+        // (FU-8), so a no-op turn
         // (pure Q&A, or a publish that didn't touch the graph) skips the write —
         // no throwaway flow_versions row, no spurious FLOW_MUTATED, draft stays at
         // parity with published.
         try {
-          await save(finalBlocks, lastPersistedHash);
+          await save(finalBlocks);
         } finally {
           // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
           // didn't change the graph — captureIfChanged hash-compares pre vs post).
           // Also when this save fails: a test run may have saved earlier in the turn.
-          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, lastSaved);
+          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, saved.graph);
         }
       },
     });
@@ -1722,11 +1719,19 @@ export class AssistService {
     try {
       await persist();
     } catch (e) {
-      const message = describeFlowPersistError(e);
-      this.logger.error(`persistFlowSafely: working-flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
-      blocks.push({ kind: 'error', code: 'flow_persist_failed', message });
-      this.stream.emitError(sink, messageId, 'flow_persist_failed', message);
+      this.reportPersistFailure(e, blocks, sink, messageId);
     }
+  }
+
+  private reportPersistFailure(e: unknown, blocks: AssistMessageBlock[], sink: SseSink, messageId: string): void {
+    const message = describeFlowPersistError(e);
+    this.logger.error(`flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
+    const code = isFlowChangedMeanwhile(e) ? FLOW_CHANGED_MEANWHILE_CODE : 'flow_persist_failed';
+    // Every later save of the turn is refused too. The last one names all that was not saved.
+    const earlier = code === FLOW_CHANGED_MEANWHILE_CODE ? blocks.findIndex((b) => b.kind === 'error' && b.code === code) : -1;
+    if (earlier >= 0) blocks.splice(earlier, 1);
+    blocks.push({ kind: 'error', code, message });
+    this.stream.emitError(sink, messageId, code, message);
   }
 
   /**
@@ -1756,10 +1761,7 @@ export class AssistService {
         this.logger.log(`attemptPersistWithOptionalRepair: flow save failed validation (422) — issuing an in-band repair note, turn continues: ${(e as Error)?.message}`);
         return buildFlowSaveRepairNote(e);
       }
-      const message = describeFlowPersistError(e);
-      this.logger.error(`attemptPersistWithOptionalRepair: flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
-      blocks.push({ kind: 'error', code: 'flow_persist_failed', message });
-      this.stream.emitError(sink, messageId, 'flow_persist_failed', message);
+      this.reportPersistFailure(e, blocks, sink, messageId);
       return undefined;
     }
   }
@@ -1799,7 +1801,14 @@ export class AssistService {
    */
   private async persistConfirmResumeWithRepair(persist: (() => Promise<unknown>) | undefined, blocks: AssistMessageBlock[], sink: SseSink, messageId: string): Promise<string | undefined> {
     if (!persist) return undefined;
-    return this.attemptPersistWithOptionalRepair(persist, blocks, sink, messageId, true);
+    const note = await this.attemptPersistWithOptionalRepair(persist, blocks, sink, messageId, true);
+    return note ?? this.notSavedNote(blocks);
+  }
+
+  /** For the model, when a change of its turn was not saved because the flow had changed. */
+  private notSavedNote(blocks: AssistMessageBlock[]): string | undefined {
+    const refused = blocks.find((b) => b.kind === 'error' && b.code === FLOW_CHANGED_MEANWHILE_CODE);
+    return refused?.kind === 'error' ? noteForModel(refused.message) : undefined;
   }
 
   /**
@@ -1874,20 +1883,17 @@ export class AssistService {
     messageId: string,
     blocks: AssistMessageBlock[],
     guard: TurnLease['guard'],
-    baselineHash?: string,
-  ): Promise<string> {
-    // FU-8: content-aware skip. When the caller passes the hash of what is
-    // already persisted (baselineHash) and the working graph is byte-identical
-    // (stable hash, viewport-excluded), do nothing — no new flow_versions row,
+    saved: SavedFlow,
+    always = false,
+  ): Promise<SavedFlow> {
+    // FU-8: content-aware skip. When the working graph is the one that is already
+    // persisted (stable hash, viewport-excluded), do nothing — no new flow_versions row,
     // no FLOW_MUTATED. This kills the version bloat from every no-op assist turn
     // (incl. pure Q&A) and the one-version draft/published drift after a publish.
-    // Callers without a baseline (the suspend persists, which preserve mid-turn
-    // mutations before pausing) always write. Returns the now-persisted hash so
-    // the caller can advance its lastPersistedHash tracker.
-    const nextHash = stableGraphHash(workingFlowData);
-    if (baselineHash !== undefined && nextHash === baselineHash) {
+    // Returns what is persisted now.
+    if (!always && stableGraphHash(workingFlowData) === stableGraphHash(saved.graph)) {
       this.logger.log(`sendUserMessage: persistWorkingFlow skipped — working graph unchanged vs persisted draft (no new version, no FLOW_MUTATED)`);
-      return baselineHash;
+      return saved;
     }
     this.logger.log(
       `sendUserMessage: persisting workingFlowData nodes=${workingFlowData.nodes.length} edges=${workingFlowData.edges.length}` +
@@ -1899,9 +1905,10 @@ export class AssistService {
           })
           .join(',')}]`,
     );
-    let revealed: TriggerSecretReveal[];
+    const graph = structuredClone<FlowGraph>(workingFlowData);
+    let written: Awaited<ReturnType<FlowsServiceLike['updateData']>>;
     try {
-      revealed = await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId, guard);
+      written = await this.saveOver(saved, orgId, flowId, graph, actorUserId, guard);
     } catch (e) {
       // Log node/edge digest (ids + componentIds only) to keep validation failures
       // diagnosable without serializing input values or {variableName} refs into
@@ -1925,7 +1932,7 @@ export class AssistService {
     // Deliver any freshly-minted signing secret out-of-band: plaintext goes only
     // to the browser via SSE; conversation history records a plaintext-free
     // marker. The LLM context never contains the signing secret.
-    for (const s of revealed) {
+    for (const s of written.triggerSecrets) {
       if (!s.signingSecret) continue;
       const node = workingFlowData.nodes.find((n) => n.id === s.vertexId);
       const cidRaw = (node?.data as { componentId?: unknown } | undefined)?.componentId;
@@ -1942,7 +1949,20 @@ export class AssistService {
       sink.emit({ type: 'trigger-secret', messageId, vertexId: s.vertexId, componentId, signingSecret: s.signingSecret });
       blocks.push({ kind: 'trigger-secret-delivered', vertexId: s.vertexId, componentId });
     }
-    return nextHash;
+    return { versionId: written.flowVersionId, graph };
+  }
+
+  /** Saves a graph that started from `saved`. When somebody else has changed the flow since, theirs stays (svc-947-01). */
+  private async saveOver(saved: SavedFlow, orgId: string, flowId: string, graph: FlowGraph, actorUserId: string, guard: TurnLease['guard']): ReturnType<FlowsServiceLike['updateData']> {
+    try {
+      return await this.flowsService.updateData(orgId, flowId, graph, actorUserId, guard, saved.versionId);
+    } catch (e) {
+      if (!isStaleVersion(e)) throw e;
+      const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
+      if (stableGraphHash(now.data as FlowGraph | null) !== stableGraphHash(saved.graph)) throw flowChangedMeanwhile(saved.graph, graph);
+      // A new version with the same content: there is nothing to lose.
+      return this.saveOver({ ...saved, versionId: now.flowVersionId }, orgId, flowId, graph, actorUserId, guard);
+    }
   }
 
   /**
@@ -2555,6 +2575,13 @@ export class AssistService {
       }
     }
 
+    // What the turn before did not save. It goes with the next user message, behind the results of its tools.
+    let notSaved: string | undefined;
+    const takeNote = (): LlmBlock[] => {
+      const note: LlmBlock[] = notSaved ? [{ kind: 'text', text: notSaved }] : [];
+      notSaved = undefined;
+      return note;
+    };
     for (const r of rows) {
       if (r.role === AssistMessageRoleENUM.USER) {
         // svc-04-F8: concatenate ALL text blocks (future multi-block user messages).
@@ -2562,10 +2589,11 @@ export class AssistService {
           .filter((b) => b.kind === 'text')
           .map((b) => (b as { text: string }).text)
           .join('\n');
-        out.push({ role: 'user', content: [{ kind: 'text', text: textContent }] });
+        out.push({ role: 'user', content: [...takeNote(), { kind: 'text', text: textContent }] });
         continue;
       }
       if (r.role === AssistMessageRoleENUM.ASSISTANT) {
+        notSaved = this.notSavedNote(r.blocks) ?? notSaved;
         let assistantBuf: LlmBlock[] = [];
         let toolResultBuf: LlmBlock[] = [];
         const flushAssistant = (): void => {
@@ -2627,7 +2655,7 @@ export class AssistService {
         }
         // ASMISC-14: skip a TOOL row that yields empty content (else an empty user
         // message 400s and wedges the conversation until reset).
-        if (content.length > 0) out.push({ role: 'user', content });
+        if (content.length > 0) out.push({ role: 'user', content: [...content, ...takeNote()] });
         continue;
       }
       out.push({ role: 'user', content: [{ kind: 'text', text: '' }] });

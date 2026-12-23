@@ -71,6 +71,12 @@ export interface RevertResult {
 
 export type TriggerSecretReveal = { vertexId: string; signingSecret?: string; pollingSecret?: string };
 
+/** What `updateData` saved. */
+export interface SavedDraft {
+  flowVersionId: string;
+  triggerSecrets: TriggerSecretReveal[];
+}
+
 export interface UpdateFlowResult {
   flow: Flow;
   triggerSecrets: TriggerSecretReveal[];
@@ -407,17 +413,18 @@ export class FlowService {
   /**
    * Thin wrapper used by feature areas (e.g. AssistService) that consume
    * FlowService through a string-token injection contract. Returns a
-   * minimal projection — `id` (== flowId), `data` (from draftVersion), and the
+   * minimal projection — `id` (== flowId), `data` (from draftVersion), its `flowVersionId`, and the
    * `basedOnTemplateId` linkage — without surfacing the full Flow row.
    * `fromWriter` is for a caller that writes the graph back.
    */
-  async getById(organizationId: string, flowId: string, options?: { fromWriter?: boolean }): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
+  async getById(organizationId: string, flowId: string, options?: { fromWriter?: boolean }): Promise<{ id: string; data: unknown; flowVersionId: string | null; basedOnTemplateId: string | null }> {
     const flow = await this.findOne(organizationId, flowId, options);
     const draftData = flow.draftVersion?.data;
     const publishedData = flow.publishedVersion?.data;
     return {
       id: flow.flowId,
       data: draftData ?? publishedData ?? null,
+      flowVersionId: flow.draftVersionId ?? flow.publishedVersionId ?? null,
       basedOnTemplateId: flow.basedOnTemplateId ?? null,
     };
   }
@@ -428,11 +435,12 @@ export class FlowService {
    * consistent. Returns the reveal-once triggerSecrets envelope so the Assist
    * turn can push a `trigger-secret` SSE event to the human (the plaintext is
    * never put into the LLM context). `guard` runs in the transaction of the save,
-   * with the flow locked, and refuses it by throwing.
+   * with the flow locked, and refuses it by throwing. `expectedVersionId` is the version
+   * that the graph started from, null when the flow had none: see `update`.
    */
-  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>): Promise<TriggerSecretReveal[]> {
-    const { triggerSecrets } = await this.update(organizationId, flowId, { data }, actorUserId ?? 'system', guard);
-    return triggerSecrets;
+  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>, expectedVersionId?: string | null): Promise<SavedDraft> {
+    const { flow, triggerSecrets } = await this.update(organizationId, flowId, { data, expectedVersionId: expectedVersionId as string | undefined }, actorUserId ?? 'system', guard);
+    return { flowVersionId: flow.draftVersionId!, triggerSecrets };
   }
 
   /**
@@ -611,9 +619,8 @@ export class FlowService {
         // patches take the `else` branch below, never create a version, and so must never
         // be rejected for a stale graph token.
         //
-        // An ABSENT token skips the check — the programmatic callers of updateData()
-        // (Assist publish-flow tool, assist-undo, assist.service) hold a working graph
-        // across a conversation and have none to send. Team-lead ruling 2026-08-03.
+        // An ABSENT token skips the check: assist-undo compares the graph in its guard.
+        // A turn of the assistant sends the version it started from (svc-013-07, svc-947-01).
         const currentVersionId = flow.draftVersionId ?? flow.publishedVersionId;
         if (patch.expectedVersionId !== undefined && currentVersionId !== null && patch.expectedVersionId !== currentVersionId) {
           // Enrich the payload only on the throw path: the comparison itself needs
