@@ -1,7 +1,12 @@
 import { ForbiddenException } from '@nestjs/common';
+import { SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { EntityManager } from 'typeorm';
 
-/** Names of secrets that svc makes itself. What a secret is for follows from them, so also who may change it and what may read it. */
+/**
+ * Names of secrets that svc makes itself. They keep these secrets apart from those
+ * of people, who cannot use such a name. What a secret may be used for does not
+ * follow from its name but from `madeFor` (svc-951-01).
+ */
 
 /** The credentials of a connector instance: followed by its name. */
 export const INSTANCE_SECRET_REF_PREFIX = 'connector-instance:';
@@ -15,14 +20,20 @@ export const ASSIST_ORG_KEY_PREFIX = '__assist_org_key__';
 /** What token-svc signs its messages to svc with. */
 export const BILLING_SECRET_PREFIX = 'token-svc/';
 
-/** The part of svc that a secret was made for says who it is when it reads it (`callerContext`). Nothing else gets the value. */
-const ONLY_READ_BY: ReadonlyArray<[prefix: string, readers: readonly string[]]> = [
-  [ASSIST_USER_KEY_PREFIX, ['assist-user-key']],
-  [ASSIST_ORG_KEY_PREFIX, ['assist-org-key']],
-  [BILLING_SECRET_PREFIX, ['token-svc-provisioner', 'token-webhook-guard']],
-];
+/** Whether only svc gives secrets such a name (svc-944-02). */
+export const isReservedName = (name: string): boolean => [INSTANCE_SECRET_REF_PREFIX, ASSIST_USER_KEY_PREFIX, ASSIST_ORG_KEY_PREFIX, BILLING_SECRET_PREFIX].some((prefix) => name.startsWith(prefix));
 
-const NOT_FOR_FLOWS = [INSTANCE_SECRET_REF_PREFIX, ...ONLY_READ_BY.map(([prefix]) => prefix)];
+/** What reads the credentials of a connection, for that connection. */
+const FOR_THE_CONNECTION = ['secret-ref-resolver', 'runner-credential-resolver', 'adp-proxy', 's3-signed-url', 'system-oauth-refresh'];
+
+/** The part of svc that a secret was made for says who it is when it reads it (`callerContext`). Nothing else gets the value. */
+const READERS: Record<SecretMadeForENUM, readonly string[]> = {
+  [SecretMadeForENUM.CONNECTION]: FOR_THE_CONNECTION,
+  [SecretMadeForENUM.OAUTH]: FOR_THE_CONNECTION,
+  [SecretMadeForENUM.ASSIST_USER]: ['assist-user-key'],
+  [SecretMadeForENUM.ASSIST_ORG]: ['assist-org-key'],
+  [SecretMadeForENUM.BILLING]: ['token-svc-provisioner', 'token-webhook-guard'],
+};
 
 /** svc made this secret for something else than what it is wanted for (svc-944-05). */
 export class SecretReservedException extends ForbiddenException {
@@ -31,26 +42,19 @@ export class SecretReservedException extends ForbiddenException {
   }
 }
 
-/** Whether only svc gives secrets such a name (svc-944-02). */
-export const isReservedName = (name: string): boolean => NOT_FOR_FLOWS.some((prefix) => name.startsWith(prefix));
-
-/** Whether `reader` may have the value of the secret with this name (svc-944-05). */
-export const mayBeReadBy = (name: string, reader: string): boolean => ONLY_READ_BY.every(([prefix, readers]) => !name.startsWith(prefix) || readers.includes(reader));
-
 /**
- * Which of these secrets a flow must not have: whoever edits a flow can read what
- * it is given (svc-944-05). Those with a reserved name, and the tokens of OAuth
- * connections, whose names say nothing. Another secret that a connection uses is
- * one that a person made, also for flows.
+ * Whether a flow, or a connection that a person links to it, may have this secret:
+ * whoever edits those can read what they are given (svc-944-05, svc-951-01). Only
+ * what a person made, also when a connection uses it.
  */
+export const isForAnyUse = (secret: Pick<SecretRef, 'madeFor'>): boolean => !secret.madeFor;
+
+/** Whether `reader` may have the value of this secret (svc-944-05). */
+export const mayBeReadBy = (secret: Pick<SecretRef, 'madeFor'>, reader: string): boolean => !secret.madeFor || READERS[secret.madeFor].includes(reader);
+
+/** Which of these secrets are not {@link isForAnyUse}. */
 export async function notForFlows(m: Pick<EntityManager, 'query'>, organizationId: string, secretRefIds: string[]): Promise<Set<string>> {
   if (secretRefIds.length === 0) return new Set();
-  const rows: Array<{ secretRefId: string }> = await m.query(
-    `SELECT s."secretRefId" FROM "secret_refs" s
-     WHERE s."organizationId" = $1 AND s."secretRefId" = ANY($2::uuid[])
-       AND (EXISTS (SELECT 1 FROM unnest($3::text[]) p WHERE starts_with(s."name", p))
-         OR EXISTS (SELECT 1 FROM "connector_instances" c WHERE c."organizationId" = $1 AND c."secretRefId" = s."secretRefId" AND c."metadata" ? 'oauthAccountId'))`,
-    [organizationId, secretRefIds, NOT_FOR_FLOWS],
-  );
+  const rows: Array<{ secretRefId: string }> = await m.query(`SELECT "secretRefId" FROM "secret_refs" WHERE "organizationId" = $1 AND "secretRefId" = ANY($2::uuid[]) AND "madeFor" IS NOT NULL`, [organizationId, secretRefIds]);
   return new Set(rows.map((r) => r.secretRefId));
 }

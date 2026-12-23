@@ -15,7 +15,7 @@ import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import type { Relation } from 'typeorm';
 import type { DeepPartial } from 'typeorm';
 import { DataSource, EntityManager, ObjectLiteral, QueryFailedError, Repository } from 'typeorm';
-import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, PermissionENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, PermissionENUM, SecretAccessLog, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { Organization } from '@kineticflux/shared-dto/auth/organization.entity';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/secrets/secretRef.dto';
@@ -2110,7 +2110,7 @@ describe('SecretRefService', () => {
     });
 
     it('the Assist key of a person who has left: whoever manages the Assist of the organization can delete it (svc-944-01)', async () => {
-      h.repos.secretRefWrite.findOne.mockResolvedValue({ ...makeRef(), name: '__assist_user_key__1' });
+      h.repos.secretRefWrite.findOne.mockResolvedValue({ ...makeRef(), madeFor: SecretMadeForENUM.ASSIST_USER });
       h.repos.bindingRepo.count.mockResolvedValue(0);
       const may = (...rights: PermissionENUM[]) => ({ userId: USER_ID, may: (p: PermissionENUM) => rights.includes(p) });
       await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, undefined, may(PermissionENUM.CONNECTOR_MANAGE))).rejects.toMatchObject({ status: 403 });
@@ -2393,19 +2393,21 @@ describe('SecretRefService', () => {
 
   describe('setValue: who may give a secret a new value', () => {
     const caller = { userId: USER_ID, may: () => false, ipAddress: '10.0.0.1' };
-    const named = (name: string) => h.repos.secretRefWrite.findOne.mockImplementation(() => Promise.resolve(phase1Ref(name)));
+    const named = (name: string, madeFor: SecretMadeForENUM | null = null) => h.repos.secretRefWrite.findOne.mockImplementation(() => Promise.resolve({ ...phase1Ref(name), madeFor }));
     /** What the database says about who uses the secret. The real one is asked in the e2e spec. */
     const usedBy = (used: object) => h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"assist_org_configs"') ? [used] : []));
     beforeEach(() => usedBy({}));
 
     it.each([
-      ['by its name', 'connector-instance:Slack', {}, [PermissionENUM.CONNECTOR_MANAGE]],
-      ['of a connection', 'Slack OAuth - x', { connection: true }, [PermissionENUM.CONNECTOR_MANAGE]],
-      ['of a flow', 'x', { flow: true }, [PermissionENUM.FLOW_EDIT]],
-      ['of Assist', 'x', { assist: true }, [PermissionENUM.ASSIST_ORG_CONFIGURE]],
-      ['of all of them', 'x', { connection: true, flow: true, assist: true }, [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.FLOW_EDIT, PermissionENUM.ASSIST_ORG_CONFIGURE]],
-    ])('one %s needs the right to manage what uses it (svc-934-01)', async (_what, name, used, rights) => {
-      named(name);
+      ['made for a connection', 'x', {}, [PermissionENUM.CONNECTOR_MANAGE], SecretMadeForENUM.CONNECTION],
+      ['made by OAuth', 'x', {}, [PermissionENUM.CONNECTOR_MANAGE], SecretMadeForENUM.OAUTH],
+      ['made for Assist', 'x', {}, [PermissionENUM.ASSIST_ORG_CONFIGURE], SecretMadeForENUM.ASSIST_ORG],
+      ['of a connection', 'Slack OAuth - x', { connection: true }, [PermissionENUM.CONNECTOR_MANAGE], null],
+      ['of a flow', 'x', { flow: true }, [PermissionENUM.FLOW_EDIT], null],
+      ['of Assist', 'x', { assist: true }, [PermissionENUM.ASSIST_ORG_CONFIGURE], null],
+      ['of all of them', 'x', { connection: true, flow: true, assist: true }, [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.FLOW_EDIT, PermissionENUM.ASSIST_ORG_CONFIGURE], null],
+    ])('one %s needs the right to manage what uses it (svc-934-01)', async (_what, name, used, rights, madeFor) => {
+      named(name, madeFor);
       usedBy(used);
       for (const missing of rights) await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: (p) => rights.includes(p) && p !== missing })).rejects.toMatchObject({ status: 403 });
       expect(h.vault.write).not.toHaveBeenCalled();
@@ -2420,7 +2422,7 @@ describe('SecretRefService', () => {
     });
 
     it('the Assist key of a person can only be set by that person', async () => {
-      named('__assist_user_key__1');
+      named('x', SecretMadeForENUM.ASSIST_USER);
       await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: () => true })).rejects.toMatchObject({ status: 403 });
       expect(h.vault.write).not.toHaveBeenCalled();
       usedBy({ ownAssist: true });

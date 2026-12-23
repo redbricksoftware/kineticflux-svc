@@ -1,5 +1,5 @@
 import type { Repository } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, SecretMadeForENUM } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -97,7 +97,7 @@ function freeName(name: string, instances: ConnectorInstance[]): string {
  */
 export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInstanceDeps, params: ReissueOAuthInstanceParams): Promise<ConnectorInstance> {
   const { organizationId, connectorId, userId } = params;
-  const newSecret = { name: params.secretName, kind: SecretKindENUM.GENERIC, value: params.secretValue };
+  const newSecret = { name: params.secretName, kind: SecretKindENUM.GENERIC, value: params.secretValue, madeFor: SecretMadeForENUM.OAUTH };
   const { instances, created } = await deps.secretRefService.reissueActive(organizationId, newSecret, userId, async (em, secret): Promise<{ instances: ConnectorInstance[]; created: boolean }> => {
     const secretRefId = secret.secretRefId;
 

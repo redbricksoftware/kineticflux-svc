@@ -102,7 +102,7 @@ export class SecretRefController {
     // The name says that svc made it, and what for (svc-944-02).
     if (isReservedName(body.name)) throw new BadRequestException({ code: 'SECRET_NAME_RESERVED', message: 'Names that begin like this are for the secrets that svc makes itself' });
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    const created = await this.service.create(organizationId, body, userId, req.ip);
+    const created = await this.service.create(organizationId, { name: body.name, kind: body.kind, value: body.value }, userId, req.ip);
     return {
       secretRefId: created.secretRefId,
       name: created.name,

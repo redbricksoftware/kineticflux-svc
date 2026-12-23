@@ -4,7 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { Repository } from 'typeorm';
-import { Organization } from '@kineticflux/shared-dto';
+import { Organization, SecretMadeForENUM } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { BILLING_SECRET_PREFIX } from '../../secretRefs/secretRefNames.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -75,8 +75,8 @@ export class TokenSvcProvisioningService {
         const billingPlaintext = randomBytes(32).toString('hex');
         const SYSTEM_ACTOR = 'token-svc-provisioner';
 
-        const alertRef = await this.secretRefService.create(orgId, { name: `${BILLING_SECRET_PREFIX}alert-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: alertPlaintext }, SYSTEM_ACTOR);
-        const billingRef = await this.secretRefService.create(orgId, { name: `${BILLING_SECRET_PREFIX}billing-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: billingPlaintext }, SYSTEM_ACTOR);
+        const alertRef = await this.secretRefService.create(orgId, { name: `${BILLING_SECRET_PREFIX}alert-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: alertPlaintext, madeFor: SecretMadeForENUM.BILLING }, SYSTEM_ACTOR);
+        const billingRef = await this.secretRefService.create(orgId, { name: `${BILLING_SECRET_PREFIX}billing-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: billingPlaintext, madeFor: SecretMadeForENUM.BILLING }, SYSTEM_ACTOR);
 
         // svc-34-F4: set tokenSvcOrgId to null here (provisioning not yet
         // complete); we will write the confirmed id after a successful

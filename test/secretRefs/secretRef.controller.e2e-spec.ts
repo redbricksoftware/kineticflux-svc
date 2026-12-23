@@ -4,11 +4,12 @@ import { Test } from '@nestjs/testing';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { AppModule } from '../../src/app.module.js';
 import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
+import { reissueOAuthSecretAndUpsertInstance } from '../../src/connectors/services/reissueOAuthInstance.util.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -422,6 +423,110 @@ describe('SecretRef CRUD (e2e)', () => {
         await expect(instances.create(orgId, { connectorId, name: 'thief', secretRefId: id } as never, userEdit.user.userId)).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_RESERVED' } });
         await expect(app.get(SecretRefService).resolve(orgId, id, 'runner-credential-resolver')).rejects.toMatchObject({ status: 403 });
       });
+    });
+
+    describe('the credentials of a connection belong to that connection', () => {
+      const orgId = () => org.org.organizationId;
+      const by = () => userEdit.user.userId;
+      const connections = () => app.get(ConnectorInstanceService);
+      const secrets = () => app.get(SecretRefService);
+      const connectorIdOf = async (vendor: string) => (await ds.query<Array<{ connectorId: string }>>(`SELECT "connectorId" FROM "connectors" WHERE "vendor" = $1`, [vendor]))[0].connectorId;
+      const connect = async (name: string) => connections().create(orgId(), { connectorId: await connectorIdOf('anthropic'), name, credsJson: { apiKey: 'sk-ant-0000000000000000000000' } } as never, by());
+      const signIn = async (accountId: string) =>
+        reissueOAuthSecretAndUpsertInstance(
+          { secretRefService: secrets(), events: { emit: () => true } as never },
+          {
+            organizationId: orgId(),
+            userId: by(),
+            connectorId: await connectorIdOf('notion'),
+            account: { id: accountId },
+            secretName: `Notion OAuth — W (${accountId})`,
+            secretValue: '{"accessToken":"t"}',
+            instanceName: `Notion ${accountId}`,
+            authType: ConnectorAuthTypeENUM.OAUTH2,
+            metadata: {},
+            eventSource: 'test',
+          },
+        );
+      const link = (secretRefId: string, name: string) => ds.query(`INSERT INTO "connector_instances" ("organizationId", "connectorId", "name", "secretRefId") VALUES ($1, $2, $3, $4)`, [orgId(), connectorId, name, secretRefId]);
+      const reserved = { status: 422, response: { code: 'SECRET_RESERVED' } };
+      let connectorId: string;
+
+      beforeAll(async () => {
+        connectorId = await connectorIdOf('generic_http');
+      });
+      afterEach(async () => {
+        await ds.query(`DELETE FROM "connector_instances" WHERE "organizationId" = $1`, [orgId()]);
+      });
+
+      it.each(['typed in', 'signed in'])('no other connection gets them: %s (svc-951-01)', async (how) => {
+        const { secretRefId, connectorInstanceId } = how === 'typed in' ? await connect('owner 1') : await signIn('N1');
+        const own = await secrets().create(orgId(), { name: `own ${how}`, kind: SecretKindENUM.GENERIC, value: 'v' }, by());
+        await expect(connections().create(orgId(), { connectorId, name: 'thief', secretRefId, authType: 'BEARER' } as never, by())).rejects.toMatchObject(reserved);
+        const mine = await connections().create(orgId(), { connectorId, name: 'mine', secretRefId: own.secretRefId, authType: 'BEARER' } as never, by());
+        await expect(connections().update(orgId(), mine.connectorInstanceId, { secretRefId } as never, by())).rejects.toMatchObject(reserved);
+        await expect(secrets().resolve(orgId(), secretRefId!, 'runner-credential-resolver')).resolves.toBe('value');
+        await expect(secrets().resolve(orgId(), secretRefId!, 'webhook-ingress')).rejects.toMatchObject({ status: 403 });
+        // The connection itself may send back what it has.
+        await expect(connections().update(orgId(), connectorInstanceId, { secretRefId, enabled: false } as never, by())).resolves.toMatchObject({ secretRefId });
+      });
+
+      it('a token stays one when the connection it was made for is deleted, or has a new one (svc-951-02, svc-951-03)', async () => {
+        const first = await signIn('N2');
+        const token = first.secretRefId!;
+        await link(token, 'second');
+        await connections().delete(orgId(), first.connectorInstanceId, by());
+        await expect(secrets().notBindable(orgId(), [token])).resolves.toEqual(new Set([token]));
+
+        const third = await signIn('N3');
+        await signIn('N3');
+        await expect(secrets().notBindable(orgId(), [third.secretRefId!])).resolves.toEqual(new Set([third.secretRefId]));
+      });
+
+      it('new credentials for a second connection leave the first its own (svc-034-09)', async () => {
+        const owner = await connect('owner 2');
+        const other = await connect('other 2');
+        await ds.query(`UPDATE "connector_instances" SET "secretRefId" = $1 WHERE "connectorInstanceId" = $2`, [owner.secretRefId, other.connectorInstanceId]);
+        await secrets().softDelete(orgId(), other.secretRefId!, by());
+        jest.spyOn(app.get(VaultClient), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
+        await connections().update(orgId(), other.connectorInstanceId, { credsJson: { apiKey: 'sk-ant-1111111111111111111111' } }, by());
+        await expect(secrets().findActiveInOrg(orgId(), owner.secretRefId!)).resolves.not.toBeNull();
+      });
+
+      it('Assist does not get them by name (svc-951-04)', async () => {
+        await connect('owner 3');
+        await expect(secrets().resolveByVariableName(orgId(), 'connector-instance:owner 3')).rejects.toMatchObject({ status: 403, response: { code: 'SECRET_RESERVED' } });
+      });
+
+      it('the deletion itself asks for the right, not only the request before it (svc-951-04)', async () => {
+        const { secretRefId } = await secrets().create(orgId(), { name: 'linked while deleting', kind: SecretKindENUM.GENERIC, value: 'v' }, by());
+        await link(secretRefId, 'late');
+        await expect(secrets().softDelete(orgId(), secretRefId, by(), undefined, { userId: by(), may: (p) => p === PermissionENUM.SECRET_MANAGE })).rejects.toMatchObject({ status: 403 });
+      });
+    });
+
+    it.each(['signingSecretRefId', 'pollingSecretRefId'])('the secret of a deleted trigger can be deleted: %s (svc-951-05)', async (column) => {
+      const orgId = org.org.organizationId;
+      const { secretRefId } = await app.get(SecretRefService).create(orgId, { name: `trigger ${column}`, kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId);
+      await ds.query(`INSERT INTO "triggers" ("organizationId", "flowId", "vertexId", "kind", "${column}", "deletedDate") VALUES ($1, $2, $3, 'WEBHOOK', $4, now())`, [orgId, org.flow.flowId, column, secretRefId]);
+      try {
+        await request(httpServer(app)).delete(`/organizations/${orgId}/secret-refs/${secretRefId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(200);
+        expect(await ds.query(`SELECT "${column}" AS "secret" FROM "triggers" WHERE "organizationId" = $1 AND "vertexId" = $2`, [orgId, column])).toEqual([{ secret: null }]);
+      } finally {
+        await ds.query(`DELETE FROM "triggers" WHERE "organizationId" = $1 AND "vertexId" = $2`, [orgId, column]);
+      }
+    });
+
+    it('a person who uses Ollama now keeps that when their old key is deleted (svc-951-05)', async () => {
+      const orgId = org.org.organizationId;
+      const { secretRefId } = await app.get(SecretRefService).create(orgId, { name: '__assist_user_key__old', kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId);
+      await ds.query(`INSERT INTO "assist_user_configs" ("organizationId", "userId", "provider", "modelId", "apiKeySecretRefId") VALUES ($1, $2, 'OLLAMA', 'llama', $3)`, [orgId, userEdit.user.userId, secretRefId]);
+      try {
+        await app.get(SecretRefService).softDelete(orgId, secretRefId, userEdit.user.userId, undefined, { userId: orgId, may: () => true });
+        expect(await ds.query(`SELECT "provider", "apiKeySecretRefId" FROM "assist_user_configs" WHERE "organizationId" = $1`, [orgId])).toEqual([{ provider: 'OLLAMA', apiKeySecretRefId: null }]);
+      } finally {
+        await ds.query(`DELETE FROM "assist_user_configs" WHERE "organizationId" = $1`, [orgId]);
+      }
     });
 
     it.each(uses)('%s', async (what, permission, use) => {
