@@ -57,6 +57,8 @@ describe('PlatformDeletedFlowsController', () => {
   it('applies the IS NOT NULL filter for deletedDate', async () => {
     await ctrl.listDeleted('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', {});
     expect(qb.andWhere).toHaveBeenCalledWith('f.deletedDate IS NOT NULL');
+    // Hidden after a test of a template, and deleted by nobody. (svc-109-01)
+    expect(qb.andWhere).toHaveBeenCalledWith('f.isEphemeralTestRun = false');
   });
 
   it('defaults limit to 25 and offset to 0', async () => {
