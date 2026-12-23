@@ -4,8 +4,11 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import * as argon2 from 'argon2';
-import { Agent, AgentStatusENUM, Flow, CreateAgentDto, AgentResponseDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
+import { Agent, AgentStatusENUM, Flow, CreateAgentDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
+import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
+import { AgentDetailDTO } from '../dto/agentDetail.dto.js';
 import { AgentAuthService, deriveLookupKey } from './agentAuth.service.js';
 
 const SSE_BASE_URL = process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000';
@@ -35,6 +38,7 @@ export class AgentsService {
     @InjectDataSource() private readonly ds: DataSource,
     private readonly events: KFEventEmitterV2,
     private readonly auth: AgentAuthService,
+    private readonly sseSlots: SseSlotAccountingService,
   ) {}
 
   // -----------------------------------------------------------------------
@@ -102,20 +106,21 @@ export class AgentsService {
     };
   }
 
-  async list(orgId: string): Promise<AgentResponseDto[]> {
+  async list(orgId: string): Promise<AgentDetailDTO[]> {
     const rows = await this.agentsRead.find({
       where: { organizationId: orgId },
       order: { standardFields: { createdDate: 'DESC' } },
     });
-    return rows.map((a) => this.toResponseDto(a));
+    const live = await this.sseSlots.liveMembers(agentSseSlotsKey(orgId));
+    return rows.map((a) => this.toDetail(a, live));
   }
 
-  async findOne(orgId: string, agentId: string): Promise<AgentResponseDto> {
+  async findOne(orgId: string, agentId: string): Promise<AgentDetailDTO> {
     const agent = await this.agentsRead.findOne({
       where: { agentId, organizationId: orgId },
     });
     if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
-    return this.toResponseDto(agent);
+    return this.toDetail(agent, await this.sseSlots.liveMembers(agentSseSlotsKey(orgId)));
   }
 
   async delete(orgId: string, agentId: string, actorUserId: string): Promise<void> {
@@ -300,13 +305,14 @@ export class AgentsService {
   // Internal helpers
   // -----------------------------------------------------------------------
 
-  private toResponseDto(a: Agent): AgentResponseDto {
+  private toDetail(a: Agent, live: Set<string> | null): AgentDetailDTO {
     return {
       agentId: a.agentId,
       organizationId: a.organizationId,
       name: a.name,
       description: a.description ?? undefined,
       status: a.status,
+      connected: live?.has(a.agentId),
       lastConnectedAt: a.lastConnectedAt ?? undefined,
       lastConnectedFromIp: a.lastConnectedFromIp ?? undefined,
       lastDisconnectedAt: a.lastDisconnectedAt ?? undefined,
