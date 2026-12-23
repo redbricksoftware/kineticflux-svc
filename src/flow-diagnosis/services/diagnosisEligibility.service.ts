@@ -3,7 +3,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Not, Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
-import { Flow, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, FlowRunKindENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, FlowRunKindENUM } from '@kineticflux/shared-dto';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -19,7 +19,7 @@ import { isPlatformIncidentRunError } from '../../runs/platformIncidentError.uti
 import { DIAGNOSIS_TIMEOUT_MS } from './diagnosisJob.service.js';
 import { DIAGNOSIS_MAX_OUTPUT_TOKENS } from './diagnosisPrompt.js';
 import { recordPricingMiss } from '../../cost/pricingMiss.js';
-import { computeErrorSignature } from './errorSignature.util.js';
+import { failingVerticesOf, readRunErrorType, signatureOfRun } from './runErrorSignature.js';
 
 /**
  * How many diagnoses one org may have in flight at once, across ALL svc pods.
@@ -104,40 +104,6 @@ export type DiagnosisSkipReason =
   | 'LOCK_BUSY';
 
 export type EvaluateAndCreateResult = { created: FlowDiagnosis; lease: DiagnosisLease } | { skipped: DiagnosisSkipReason };
-
-/** Loose read of the FlowRun.error jsonb — its shape varies by producer ({type,message} from the
- *  reconciler/sweep; {errorType,errorMessage} from the terminal bridge). Read both spellings. */
-interface RunErrorJson {
-  type?: string | null;
-  errorType?: string | null;
-  code?: string | null;
-  errorCode?: string | null;
-  message?: string | null;
-  errorMessage?: string | null;
-}
-
-/** The producer-agnostic `type` of a FlowRun.error jsonb (both spellings). */
-function readRunErrorType(error: unknown): string | null {
-  if (typeof error !== 'object' || error === null) return null;
-  const e = error as RunErrorJson;
-  return e.type ?? e.errorType ?? null;
-}
-
-/**
- * Whether a FlowRun.error jsonb carries content that would actually shape the
- * error signature — i.e. at least one field {@link computeErrorSignature} reads:
- * `type`/`errorType`, `code`/`errorCode`, or `message`/`errorMessage`, populated
- * with a non-empty value. Gate 6 uses this instead of a bare truthiness check on
- * the object: a present-but-EMPTY `{}` (or one whose only signature-contributing
- * fields are blank strings) is truthy but contributes nothing beyond `'\n\n\n'`
- * to the signature, so a run with zero FAILED/TIMED_OUT vertices and such an
- * error must skip as NO_ERROR_CONTEXT rather than buy a paid diagnosis of an
- * all-null context.
- */
-function hasMeaningfulRunError(error: RunErrorJson | null): boolean {
-  if (!error) return false;
-  return [error.type, error.errorType, error.code, error.errorCode, error.message, error.errorMessage].some((field) => field != null && (typeof field !== 'string' || field.trim().length > 0));
-}
 
 /**
  * Ceil a decimal-dollar string (a `numeric(12,6)`-encoded `costUsd`, always
@@ -233,18 +199,12 @@ export class DiagnosisEligibilityService {
 
     // Gate 6 — build the error signature from the failing vertices + run.error.
     const vertexResults = await this.vertexResults.findByRunId(organizationId, flowRunId);
-    const failingVertices = vertexResults.filter((v) => v.status === VertexResultStatusENUM.FAILED || v.status === VertexResultStatusENUM.TIMED_OUT);
-    const runErr = (run.error ?? null) as RunErrorJson | null;
-    if (failingVertices.length === 0 && !hasMeaningfulRunError(runErr)) return { skipped: 'NO_ERROR_CONTEXT' };
+    const failingVertices = failingVerticesOf(vertexResults);
+    const signature = signatureOfRun(run.error, failingVertices);
+    if (!signature) return { skipped: 'NO_ERROR_CONTEXT' };
     // A Halt on an error branch fails the run because its author asked for that, so
     // there is no defect to explain and no reason to spend the org's credits.
     if (failingVertices.length === 0 && runErrorType === 'Halt') return { skipped: 'DELIBERATE_HALT' };
-    const signature = computeErrorSignature({
-      errorType: runErrorType,
-      errorCode: runErr?.code ?? runErr?.errorCode ?? null,
-      message: runErr?.message ?? runErr?.errorMessage ?? null,
-      failingVertices: failingVertices.map((v) => ({ vertexId: v.vertexId, componentId: v.componentId, errorCode: v.error?.code ?? null })),
-    });
 
     // Gates 7-8 — same-error de-dupe + cooldown (outer check on the read replica;
     // re-checked writer-consistently inside the lock).

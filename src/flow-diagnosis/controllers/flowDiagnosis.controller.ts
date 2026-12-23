@@ -1,9 +1,10 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { FlowDiagnosis, PermissionENUM, RunDiagnosisResponseDTO } from '@kineticflux/shared-dto';
+import { FlowDiagnosis, PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RunDiagnosisDTO } from '../dto/runDiagnosis.dto.js';
 import { ListFlowDiagnosesQueryDTO } from '../dto/listFlowDiagnoses.dto.js';
 import { DiagnosisQueryService } from '../services/diagnosisQuery.service.js';
 
@@ -38,14 +39,14 @@ export class FlowDiagnosisController {
   @ApiOperation({
     summary: 'Get the diagnosis for a flow run',
     description:
-      "Returns this run's own diagnosis if one exists (any status — relation: OWN). Otherwise falls back to the flow's most recent COMPLETED diagnosis (relation: LATEST_FOR_FLOW), so the canvas banner/run detail can still show useful context for a run that never triggered its own diagnosis. 404s when neither exists. Requires FLOW_READ.",
+      "Returns this run's own diagnosis if one exists (any status — relation: OWN). Otherwise falls back to a COMPLETED diagnosis of the flow (relation: LATEST_FOR_FLOW): the most recent one of the same error (isSameError: true), else the most recent one (isSameError: false), so the canvas banner/run detail can still show useful context for a run that never triggered its own diagnosis. 404s when neither exists. Requires FLOW_READ.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Flow-run id' })
-  @ApiOkResponse({ type: RunDiagnosisResponseDTO, description: "The run's own diagnosis, or the flow's latest completed diagnosis as a fallback." })
+  @ApiOkResponse({ type: RunDiagnosisDTO, description: "The run's own diagnosis, or the flow's latest completed diagnosis as a fallback." })
   @ApiNotFoundResponse({ description: 'Flow run not found in this organization, or no diagnosis exists for it or its flow.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  getForRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<RunDiagnosisResponseDTO> {
+  getForRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<RunDiagnosisDTO> {
     return this.diagnosisQuery.getForRun(orgId, flowRunId);
   }
 

@@ -1,4 +1,5 @@
 // svc/src/oauth/services/oauthClient.service.spec.ts
+import { InvalidClientMetadataError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { Test } from '@nestjs/testing';
 import { UnauthorizedException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -113,6 +114,27 @@ describe('OAuthClientService', () => {
       expect(result.redirect_uris).toEqual(['https://example.com/callback']);
       expect(result.client_name).toBe('My App');
       expect(result.scope).toBe('mcp');
+    });
+
+    it.each([
+      ['a name of 300 characters', { client_name: 'x'.repeat(300) }, /client_name/],
+      ['a name with a NUL', { client_name: 'a\u0000b' }, /client_name/],
+      ['a name with half a surrogate pair', { client_name: 'a\ud83d' }, /client_name/],
+      ['a redirect URI with a NUL', { redirect_uris: ['https://example.com/a', 'https://example.com/\u0000'] }, /redirect_uris/],
+      ['a redirect URI with half a surrogate pair', { redirect_uris: ['https://example.com/\ud83d'] }, /redirect_uris/],
+      ['a grant type with a NUL', { grant_types: ['a\u0000'] }, /grant_types/],
+      ['a grant type with half a surrogate pair', { grant_types: ['\udc00'] }, /grant_types/],
+      ['a scope of 300 characters', { scope: 'x'.repeat(300) }, /scope/],
+    ])('refuses %s as wrong metadata, which /register answers with a 400 (svc-974-02)', async (_what, meta, message) => {
+      const refused = service.registerDynamicClient({ redirect_uris: ['https://example.com/callback'], ...meta });
+      await expect(refused).rejects.toBeInstanceOf(InvalidClientMetadataError);
+      await expect(refused).rejects.toThrow(message);
+      expect(store.size).toBe(0);
+    });
+
+    it('takes a name of 255 characters, also of those that JavaScript counts twice', async () => {
+      const name = '😀'.repeat(255);
+      await expect(service.registerDynamicClient({ client_name: name, redirect_uris: ['https://example.com/callback'] })).resolves.toMatchObject({ client_name: name });
     });
 
     it('defaults scope to mcp when not provided', async () => {
