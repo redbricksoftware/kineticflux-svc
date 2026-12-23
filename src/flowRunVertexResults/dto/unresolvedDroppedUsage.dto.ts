@@ -29,7 +29,8 @@ export class UnresolvedDroppedUsageDTO {
   @ApiProperty({ type: String, format: 'uuid' }) flowRunId!: string;
   @ApiProperty({ type: String }) vertexId!: string;
   @ApiProperty({ type: String }) reason!: string;
-  @ApiProperty({ type: [String], description: 'Without these a replay is refused (422). Empty: it can be replayed.' }) missingFields!: string[];
+  @ApiProperty({ type: Boolean, description: 'Otherwise a replay is refused (422): fields are missing, or it is the sum of several calls (reason retry_age_out_unreplayable).' }) replayable!: boolean;
+  @ApiProperty({ type: [String], description: 'What the stored submission lacks for a replay.' }) missingFields!: string[];
   @ApiProperty({ type: String, nullable: true }) idempotencyKey!: string | null;
   @ApiProperty({ type: String, nullable: true }) model!: string | null;
   @ApiProperty({ type: String, nullable: true }) connectorSlug!: string | null;

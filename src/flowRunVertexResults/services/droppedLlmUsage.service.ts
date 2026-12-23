@@ -79,6 +79,12 @@ function isConnectorSubmissionBody(body: Record<string, unknown>): boolean {
   return typeof body['connectorSlug'] === 'string' && body['connectorSlug'].length > 0;
 }
 
+/**
+ * Can token-svc take the body again? Never the sum of several calls, also when all were of one model and
+ * the body names it: some of them may have been billed, or have a record of their own. (svc-053-03)
+ */
+const isReplayable = (reason: string, body: Record<string, unknown> | null): boolean => reason !== DROPPED_USAGE_REASON.RETRY_AGE_OUT_UNREPLAYABLE && body !== null && missingForReplay(body).length === 0;
+
 /** The fields without which token-svc cannot take the body again. */
 function missingForReplay(body: Record<string, unknown>): string[] {
   const required = isConnectorSubmissionBody(body) ? CONNECTOR_REPLAY_REQUIRED_BODY_FIELDS : REPLAY_REQUIRED_BODY_FIELDS;
@@ -231,6 +237,7 @@ export class DroppedLlmUsageService {
       flowRunId: r.flowRunId,
       vertexId: r.vertexId,
       reason: r.reason,
+      replayable: isReplayable(r.reason, r.submissionBody),
       missingFields: r.submissionBody ? missingForReplay(r.submissionBody) : ['submissionBody'],
       idempotencyKey: r.idempotencyKey,
       model: typeof r.submissionBody?.model === 'string' && r.submissionBody.model ? r.submissionBody.model : null,
@@ -284,10 +291,11 @@ export class DroppedLlmUsageService {
     const body = record.submissionBody;
     const isConnector = isConnectorSubmissionBody(body);
     const missing = missingForReplay(body);
-    if (missing.length > 0) {
+    if (!isReplayable(record.reason, body)) {
+      const why = missing.length > 0 ? `is missing ${missing.join(', ')}` : 'is the sum of several calls';
       throw new UnprocessableEntityException(
-        `record ${id} is not replayable as-is: its stored submission body is missing ${missing.join(', ')} (reason=${record.reason}). ` +
-          `Rows traced as '${DROPPED_USAGE_REASON.RETRY_AGE_OUT_UNREPLAYABLE}' aggregate several billable calls and carry no single provider/model — ` +
+        `record ${id} is not replayable as-is: its stored submission body ${why} (reason=${record.reason}). ` +
+          `Rows traced as '${DROPPED_USAGE_REASON.RETRY_AGE_OUT_UNREPLAYABLE}' aggregate several billable calls, some of which may have been billed — ` +
           `re-bill them by submitting the run's per-record usage to token-svc directly, not by replaying this row.`,
       );
     }
