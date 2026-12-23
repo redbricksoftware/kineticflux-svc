@@ -206,8 +206,8 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       const jobs = usageQueue.addBulk.mock.calls[0][0];
       expect(jobs.map(({ data }) => data)).toEqual([
         expect.objectContaining({ type: 'llm', orgId: 'org-123', flowRunId: 'fr-1', vertexId: 'v-abc', eventSeq: EVENT_SEQ }),
-        expect.objectContaining({ type: 'connector', orgId: 'org-123', flowRunId: 'fr-1', vertexId: 'v-abc' }),
-        expect.objectContaining({ type: 'connector', orgId: 'org-123', flowRunId: 'fr-1', vertexId: 'v-abc' }),
+        // A key of its own for each call, or only the first would be billed (svc-950-03).
+        ...[0, 1].map((callSeq) => expect.objectContaining({ type: 'connector', orgId: 'org-123', flowRunId: 'fr-1', vertexId: 'v-abc', body: expect.objectContaining({ idempotencyKey: `fr-1:v-abc:${callSeq}` }) as unknown }) as unknown),
       ]);
       expect(jobs[0].opts).toMatchObject({ attempts: 6, backoff: { type: 'exponential', delay: 60_000 } });
       expect(jobs[0].opts).not.toHaveProperty('delay');
