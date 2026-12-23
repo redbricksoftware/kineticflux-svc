@@ -547,6 +547,21 @@ export class AdminTokenSvcController {
     return row;
   }
 
+  @Delete('billing/organizations/:orgId/enterprise-terms')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({
+    summary: "End an org's Enterprise plan",
+    description:
+      'The org gets the terms of the Team plan and is cancelled until it subscribes; until this is done, it cannot subscribe to Team online. No change for an org on Team. 409 SUBSCRIPTION_EXISTS while Stripe still bills a subscription: cancel that one first.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiNoContentResponse({ description: 'The org is on the Team plan.' })
+  async endEnterprisePlan(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/billing/organizations/${orgId}/enterprise-terms`);
+    this.events.emit('token_svc.enterprise_plan.ended', { orgId, ...auditActorFields(auditActorOf(user)) });
+  }
+
   @Post('billing/promo-codes')
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)

@@ -6,15 +6,16 @@ import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import type { PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/flowCompute.dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
-import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
+import { isOrgNotProvisioned, isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 
 /**
  * The two failure arms are distinct because the sweep batches oldest-first: a
  * permanently-rejected run sits at the head of every future batch forever, so
  * breaking the batch on it would starve every run behind it. Only a transient
- * failure means "token-svc is down, stop trying this tick".
+ * failure means "token-svc is down, stop trying this tick". `failed_unknown_org`
+ * is permanent for every run of the organization until it is provisioned.
  */
-export type FlowComputeChargeOutcome = 'charged' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'failed_permanent' | 'failed_transient';
+export type FlowComputeChargeOutcome = 'charged' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'failed_permanent' | 'failed_unknown_org' | 'failed_transient';
 
 /**
  * The statuses a run can be charged in. Exported because the catch-up sweep
@@ -113,7 +114,7 @@ export class FlowComputeChargeService {
         // the marker NULL so the run stays visibly uncharged rather than being
         // written off silently, and log loudly enough to be found.
         this.log.error(`flow-compute charge REJECTED by token-svc (permanent — run stays uncharged) ${detail}`);
-        return 'failed_permanent';
+        return isOrgNotProvisioned(err) ? 'failed_unknown_org' : 'failed_permanent';
       }
       this.log.warn(`flow-compute charge failed (transient — sweep will retry) ${detail}`);
       return 'failed_transient';

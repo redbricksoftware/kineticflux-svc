@@ -137,7 +137,7 @@ export class ConsentEvaluationService {
    * call within the same request (SVC-PERF-003) — see callerRoleCache.
    */
   async assertFeatureConsent(featureKey: ConsentFeatureKeyENUM, organizationId: string, userId: string, requestScope?: object): Promise<void> {
-    await this.assertClear(organizationId, userId, (notice) => notice.gateType === ConsentGateTypeENUM.FEATURE && notice.featureKey === featureKey, requestScope);
+    await this.assertClear(organizationId, userId, (notice) => notice.gateType === ConsentGateTypeENUM.FEATURE && notice.featureKey === featureKey, requestScope, true);
   }
 
   async assertAppWideConsent(organizationId: string, userId: string, requestScope?: object): Promise<void> {
@@ -200,8 +200,12 @@ export class ConsentEvaluationService {
     await this.events.sendMessage(CONSENT_ACKNOWLEDGED, payload);
   }
 
+  /**
+   * Without a role in the organization nobody is asked: they could never sign, and
+   * staff would be locked out of the support routes (svc-045-01). But that does not
+   * stand for an acceptance, so a feature stays closed to them (D89).
+   */
   private isTargeted(notice: ConsentNotice, callerRole: RoleENUM | null): boolean {
-    // Whoever has no role in the organization, such as staff, could never sign. (svc-045-01)
     if (callerRole === null) return false;
     return notice.targetRoles.length === 0 || notice.targetRoles.includes(callerRole);
   }
@@ -261,8 +265,8 @@ export class ConsentEvaluationService {
     return evaluated;
   }
 
-  private async assertClear(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean, requestScope?: object): Promise<void> {
-    const evaluated = await this.evaluate(organizationId, userId, (notice, callerRole) => this.isTargeted(notice, callerRole), predicate, requestScope);
+  private async assertClear(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean, requestScope?: object, closedToOutsiders = false): Promise<void> {
+    const evaluated = await this.evaluate(organizationId, userId, (notice, callerRole) => (closedToOutsiders && callerRole === null) || this.isTargeted(notice, callerRole), predicate, requestScope);
     const blocking = evaluated.filter(({ satisfied }) => !satisfied).map(({ notice, callerRole, satisfied }) => this.toDTO(notice, callerRole, satisfied));
     if (blocking.length > 0) {
       throw new ConsentRequiredException(blocking);

@@ -4,7 +4,7 @@ import { ThrottlerException } from '@nestjs/throttler';
 import { AssistToolNameENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 import { redactSecretsFromText } from './secret-pattern-detector.js';
-import { resolveCredsRefs, type VariableRefResolverLike } from './resolve-creds-refs.js';
+import { resolveCredsRefs, secretRefused, type VariableRefResolverLike } from './resolve-creds-refs.js';
 
 // A field value is `string | number` (numbers accommodate numeric schema fields like
 // SFTP `port: 22`) OR a `{ variableName }` reference returned by
@@ -59,7 +59,7 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
       // perform the authenticated read; the references exist only to keep raw secrets
       // out of the model. Resolved plaintext is never returned to the model.
       const resolver = ctx.services.secretRefs as VariableRefResolverLike;
-      const resolvedFields = (await resolveCredsRefs(ctx.organizationId, args.fields, resolver)) as Record<string, string | number>;
+      const resolvedFields = (await resolveCredsRefs(ctx, args.fields, resolver)) as Record<string, string | number>;
       // Mirror the HTTP controller: `validateAndRun` gates on schema-driven
       // shape validation BEFORE invoking the test adapter. This catches
       // missing required fields and per-field type errors with a clean
@@ -85,6 +85,8 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
         ...(safeReason !== undefined ? { reason: safeReason } : {}),
       };
     } catch (err) {
+      const refused = secretRefused(err);
+      if (refused) return refused;
       if (isRateLimitError(err)) {
         return {
           error: true as const,

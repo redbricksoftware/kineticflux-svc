@@ -884,6 +884,27 @@ describe('AdminTokenSvcController — catalog routes', () => {
     });
   });
 
+  describe('DELETE billing/organizations/:orgId/enterprise-terms (D74 c, token-svc-006-06)', () => {
+    const orgId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+    it('ends the plan at token-svc, and emits an event of its own that names the acting admin', async () => {
+      await controller.endEnterprisePlan(orgId, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminDelete).toHaveBeenCalledWith(`/v1/admin/billing/organizations/${orgId}/enterprise-terms`);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.enterprise_plan.ended', { orgId, ...ACTOR_FIELDS });
+    });
+
+    it('emits nothing when token-svc refuses', async () => {
+      clientMock.adminDelete.mockRejectedValueOnce(new Error('409'));
+      await expect(controller.endEnterprisePlan(orgId, PLATFORM_ADMIN_USER)).rejects.toThrow('409');
+      expect(eventsMock.emit).not.toHaveBeenCalled();
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      expect(new Reflector().get<PermissionENUM[]>(PERMISSIONS_KEY, proto.endEnterprisePlan)).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
   // ─── CSV stream pass-through: svc-34-F1 teardown branches ──────────────────
   // Driven through a REAL node:http server so `res` is a genuine ServerResponse
   // over a real socket: header buffering, `headersSent`, and the client's view

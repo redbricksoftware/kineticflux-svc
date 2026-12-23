@@ -1,8 +1,10 @@
+import { NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM, RerunVersionModeENUM } from '@kineticflux/shared-dto';
 import { describeRunInputs } from '../mutation/config-secrets.js';
 import { resolveFlowLabel } from '../org/flow-label.js';
 import type { AssistToolDefinition } from '../types.js';
+import { refusedIfReplaced } from './refused-if-replaced.js';
 
 const inputSchema = z.object({
   flowRunId: z.string().uuid(),
@@ -20,6 +22,15 @@ export const rerunRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, { f
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
   consequence: 'confirm',
+  confirmsVersionOf: async (a, ctx) => {
+    if (a.versionMode === RerunVersionModeENUM.ORIGINAL) return undefined;
+    // The handler refuses a run that does not exist.
+    const run = await ctx.services.runsQuery.get(ctx.organizationId, a.flowRunId).catch((e: unknown) => {
+      if (e instanceof NotFoundException) return null;
+      throw e;
+    });
+    return run ? { flowId: run.flowId, which: 'published' } : undefined;
+  },
   resolveConfirmationSummary: async (a, ctx) => {
     // Without the run the card names what is known; the handler then refuses a run that does not exist.
     const run = await ctx.services.runsQuery.get(ctx.organizationId, a.flowRunId).catch(() => null);
@@ -29,9 +40,12 @@ export const rerunRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, { f
     return { title: 'Re-run in production', detail: `Run ${flow} again in production, after run ${a.flowRunId}${ran}. It uses ${version}.${describeRunInputs(a.inputs)}` };
   },
   handler: async (args, ctx) => {
-    const r = await ctx.services.runsRerun.rerun(ctx.organizationId, args.flowRunId, { inputs: args.inputs, versionMode: args.versionMode }, ctx.actorUserId, {
-      autoRetry: false, // the assistant and the person in the chat wait for the result
-    });
+    const r = await refusedIfReplaced(
+      ctx.services.runsRerun.rerun(ctx.organizationId, args.flowRunId, { inputs: args.inputs, versionMode: args.versionMode }, ctx.actorUserId, {
+        autoRetry: false, // the assistant and the person in the chat wait for the result
+        expectedVersionId: ctx.confirmedVersionId,
+      }),
+    );
     return { flowRunId: r.flowRunId, status: r.status };
   },
 };

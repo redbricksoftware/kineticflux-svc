@@ -267,6 +267,7 @@ const BASE_DTO: CreateSecretRefDTO = {
   kind: SecretKindENUM.API_KEY,
   value: 'super-secret-value',
 };
+const REISSUED = { ...BASE_DTO, madeFor: SecretMadeForENUM.OAUTH };
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -1905,7 +1906,7 @@ describe('SecretRefService', () => {
     it('no prior active ref → opens its own txn and plain-creates (no markInactive)', async () => {
       h.em.findOne.mockResolvedValue(null);
 
-      const ref = await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
+      const ref = await h.service.reissueActive(ORG_ID, REISSUED, USER_ID, (_em, secret) => Promise.resolve(secret));
 
       // Opened its own transaction.
       expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
@@ -1919,7 +1920,7 @@ describe('SecretRefService', () => {
     it('the (org, name) lookup keys on the EXACT partial-unique-index columns', async () => {
       h.em.findOne.mockResolvedValue(null);
 
-      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
+      await h.service.reissueActive(ORG_ID, REISSUED, USER_ID, (_em, secret) => Promise.resolve(secret));
 
       expect(h.em.findOne).toHaveBeenCalledWith(SecretRef, {
         where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
@@ -1927,10 +1928,10 @@ describe('SecretRefService', () => {
     });
 
     it('prior active ref present → markInactive(old) + create(new) atomically, markInactive BEFORE the new insert', async () => {
-      const prior = { secretRefId: 'old-ref-id', organizationId: ORG_ID, name: BASE_DTO.name, isActive: true } as SecretRef;
+      const prior = { secretRefId: 'old-ref-id', organizationId: ORG_ID, name: BASE_DTO.name, madeFor: SecretMadeForENUM.OAUTH, isActive: true } as SecretRef;
       h.em.findOne.mockResolvedValue(prior);
 
-      const ref = await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
+      const ref = await h.service.reissueActive(ORG_ID, REISSUED, USER_ID, (_em, secret) => Promise.resolve(secret));
 
       // Old ref flipped inactive on the SAME em (joins the create txn).
       expect(h.em.update).toHaveBeenCalledWith(SecretRef, { secretRefId: 'old-ref-id', organizationId: ORG_ID }, { isActive: false });
@@ -1942,11 +1943,20 @@ describe('SecretRefService', () => {
       expect(ref.secretRefId).toBeDefined();
     });
 
+    it.each([null, SecretMadeForENUM.CONNECTION])('svc-994-01: a secret that is not of an OAuth sign-in (%s) keeps its name and stays active; the new one gets another name', async (madeFor) => {
+      h.em.findOne.mockResolvedValue({ secretRefId: 'of-a-person', organizationId: ORG_ID, name: BASE_DTO.name, madeFor, isActive: true });
+
+      const ref = await h.service.reissueActive(ORG_ID, REISSUED, USER_ID, (_em, secret) => Promise.resolve(secret));
+
+      expect(h.em.update).not.toHaveBeenCalled();
+      expect(ref.name).toBe(`${BASE_DTO.name} (${ref.secretRefId})`);
+    });
+
     it('the caller does its part in the same transaction, after the new row, and its failure undoes both', async () => {
       h.em.findOne.mockResolvedValue(null);
       const part = jest.fn((_em: EntityManager, _secret: SecretRef) => Promise.reject(new Error('repoint failed')));
 
-      await expect(h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, part)).rejects.toThrow('repoint failed');
+      await expect(h.service.reissueActive(ORG_ID, REISSUED, USER_ID, part)).rejects.toThrow('repoint failed');
 
       expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
       expect(part).toHaveBeenCalledWith(h.em, expect.objectContaining({ name: BASE_DTO.name }));
@@ -1974,7 +1984,7 @@ describe('SecretRefService', () => {
     it('emits exactly one secretref.created AFTER the transaction commits', async () => {
       h.em.findOne.mockResolvedValue(null);
 
-      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
+      await h.service.reissueActive(ORG_ID, REISSUED, USER_ID, (_em, secret) => Promise.resolve(secret));
 
       expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID, actorUserId: USER_ID }));
       expect(createdEmits()).toHaveLength(1);
@@ -1988,7 +1998,7 @@ describe('SecretRefService', () => {
         throw new Error('commit failed');
       });
 
-      await expect(h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret))).rejects.toThrow('commit failed');
+      await expect(h.service.reissueActive(ORG_ID, REISSUED, USER_ID, (_em, secret) => Promise.resolve(secret))).rejects.toThrow('commit failed');
 
       expect(createdEmits()).toHaveLength(0);
     });

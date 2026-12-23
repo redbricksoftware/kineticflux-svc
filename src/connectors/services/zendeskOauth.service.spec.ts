@@ -1,5 +1,5 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
-import { Connector, ConnectorInstance, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, SecretMadeForENUM } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
@@ -326,7 +326,9 @@ describe('ZendeskOauthService', () => {
     it('reconnect (existing instance): routes secret through reissueActive + updates the instance in place (no 500) — SVC-BUG-244', async () => {
       const { svc, secretRefService, instanceWrite, events } = build();
       // Simulate a prior connect: an instance already exists for (org, subdomain).
-      instanceWrite.find.mockResolvedValue([{ connectorId: CONNECTOR_ID, connectorInstanceId: 'existing-instance-id', secretRefId: 'old-secret-id', name: `Zendesk — ${SUBDOMAIN}`, metadata: { oauthAccountId: SUBDOMAIN } }]);
+      instanceWrite.find.mockResolvedValue([
+        { connectorId: CONNECTOR_ID, connectorInstanceId: 'existing-instance-id', secretRefId: 'old-secret-id', secretRef: { madeFor: SecretMadeForENUM.OAUTH }, name: `Zendesk — ${SUBDOMAIN}`, metadata: { oauthAccountId: SUBDOMAIN } },
+      ]);
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,

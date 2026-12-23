@@ -1,4 +1,5 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { isDeepStrictEqual } from 'node:util';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   Connector,
@@ -29,6 +30,8 @@ import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
+import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
+import { assertSecretsForNewAddress, changedAddress } from '../utils/newAddress.util.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
@@ -43,6 +46,29 @@ const AUTH_TYPE_BY_AUTH_MODE: Readonly<Record<string, Readonly<Record<string, Co
   snowflake: { keypair: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, password: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD },
   github: { pat: ConnectorAuthTypeENUM.GITHUB_PAT, app: ConnectorAuthTypeENUM.GITHUB_APP },
 };
+
+/** How often an update begins again because somebody else changed the connection meanwhile. */
+const MAX_UPDATE_ATTEMPTS = 5;
+
+class ConnectionChangedMeanwhile extends Error {}
+
+/** The columns that an update writes, or decides by. */
+const savedByUpdate = (i: ConnectorInstance) => ({
+  name: i.name,
+  secretRefId: i.secretRefId ?? null,
+  authType: i.authType ?? null,
+  enabled: i.enabled,
+  metadata: i.metadata ?? null,
+  environment: i.environment,
+  lastTestStatus: i.lastTestStatus ?? null,
+  lastTestedAt: i.lastTestedAt ?? null,
+});
+
+/** What the person who changes a connection may do besides. */
+export interface ConnectionCaller {
+  /** Holds SECRET_MANAGE in the organization. */
+  managesSecrets?: boolean;
+}
 
 // Wall-clock bound for the best-effort provider-side OAuth token revocation on
 // instance delete. Revocation is fire-and-forget — a hung provider must NOT
@@ -95,6 +121,11 @@ function withOAuthAccountId(metadata: Record<string, unknown> | null, accountId:
   const rest = { ...metadata };
   delete rest[OAUTH_ACCOUNT_ID_KEY];
   return accountId === undefined ? rest : { ...rest, [OAUTH_ACCOUNT_ID_KEY]: accountId };
+}
+
+/** The rule of a vendor whose hosts are known. For the others the guard at egress decides. */
+function assertVendorAddress(vendor: string, metadata: Record<string, unknown> | null): void {
+  if (vendor === 'dynamics365' && metadata?.dataverseUrl !== undefined) validDataverseUrl(metadata.dataverseUrl);
 }
 
 function instanceSecretRefName(instanceName: string): string {
@@ -230,7 +261,7 @@ export class ConnectorInstanceService {
     return connectors.length === 1 && connectors[0].allowedAuthTypes.length > 1 ? connectors[0].allowedAuthTypes : [];
   }
 
-  async create(organizationId: string, dto: CreateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
+  async create(organizationId: string, dto: CreateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller = {}): Promise<ConnectorInstance> {
     if (StringUtil.isUndefinedOrBlank(dto.name)) {
       throw new BadRequestException('name is required');
     }
@@ -296,7 +327,7 @@ export class ConnectorInstanceService {
     // persists silently and only surfaces much later as an opaque 404 when the
     // runner resolves credentials mid-run.
     if (dto.secretRefId !== undefined) {
-      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId, null);
+      await this.assertMayLinkSecret(organizationId, dto.secretRefId, null, caller);
     }
 
     // Persist credsJson to Vault and derive metadata split.
@@ -321,6 +352,8 @@ export class ConnectorInstanceService {
       const { metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
       resolvedMetadata = { ...metadata, ...(resolvedMetadata ?? {}) };
     }
+
+    assertVendorAddress(connector.vendor, resolvedMetadata);
 
     // Only multi-auth connectors persist instance.authType — single-auth instances
     // leave the column NULL and the resolver falls back to connector.authType.
@@ -386,8 +419,12 @@ export class ConnectorInstanceService {
    * indistinguishable from one that does not exist — both 404, and neither
    * discloses that the id is real elsewhere. One that svc made for something else
    * is refused, unless it is what the connection has already (`current`).
+   *
+   * Whoever links one decides which address its value is sent to, so they need the
+   * right to manage secrets, and not only connections (svc-994-04).
    */
-  private async assertSecretRefBelongsToOrg(organizationId: string, secretRefId: string, current: string | null): Promise<void> {
+  private async assertMayLinkSecret(organizationId: string, secretRefId: string, current: string | null, caller: ConnectionCaller): Promise<void> {
+    if (secretRefId !== current && !caller.managesSecrets) throw new ForbiddenException({ code: 'SECRET_MANAGE_REQUIRED', message: 'Linking a secret to a connection also requires SECRET_MANAGE' });
     const ref = await this.secretRefService.findActiveInOrg(organizationId, secretRefId);
     if (!ref) {
       throw new NotFoundException(`SecretRef ${secretRefId} not found in this organization`);
@@ -426,14 +463,42 @@ export class ConnectorInstanceService {
     return this.instanceWrite.existsBy({ organizationId, secretRefId, connectorInstanceId: Not(connectorInstanceId) });
   }
 
-  async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
+  /**
+   * Changes a connection. When somebody else changes it while this one checks and reads
+   * the stored credentials, it begins again with what is there then: the row that it
+   * loaded could have the secret of the old address, which must not get to the new one
+   * (svc-994-03).
+   */
+  async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller = {}): Promise<ConnectorInstance> {
+    for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+      try {
+        return await this.updateFromStored(organizationId, connectorInstanceId, dto, actorUserId, caller);
+      } catch (err) {
+        if (!(err instanceof ConnectionChangedMeanwhile)) throw err;
+      }
+    }
+    throw new ConflictException({ code: 'CONNECTOR_INSTANCE_CHANGED', message: 'This connection is being changed by somebody else. Nothing was saved. Try again.' });
+  }
+
+  /** Throws when the row is not what the update began with. In a transaction it is locked until that ends. */
+  private async assertUnchanged(before: ConnectorInstance, em?: EntityManager): Promise<void> {
+    const { connectorInstanceId, organizationId } = before;
+    const where = { connectorInstanceId, organizationId };
+    const now = em ? await em.findOne(ConnectorInstance, { where, lock: { mode: 'pessimistic_write' } }) : await this.instanceWrite.findOne({ where });
+    if (!now) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    if (!isDeepStrictEqual(savedByUpdate(now), savedByUpdate(before))) throw new ConnectionChangedMeanwhile();
+  }
+
+  private async updateFromStored(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller): Promise<ConnectorInstance> {
     const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId }, relations: { connector: true } });
     if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    // Below, `metadata` is only ever replaced as a whole.
+    const before = { ...instance };
 
     // Same org-ownership gate as create(): never bind an instance to a ref we
     // cannot see in this org.
     if (dto.secretRefId !== undefined) {
-      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId, instance.secretRefId ?? null);
+      await this.assertMayLinkSecret(organizationId, dto.secretRefId, instance.secretRefId ?? null, caller);
     }
 
     // Name the instance carries into this call, before any rename is applied —
@@ -457,6 +522,7 @@ export class ConnectorInstanceService {
       instance.name = dto.name;
     }
 
+    const previousMetadata = instance.metadata ?? {};
     // Capture old secretRefId before potentially overwriting it
     const oldSecretRefId: string | null = instance.secretRefId ?? null;
 
@@ -520,6 +586,8 @@ export class ConnectorInstanceService {
     // when the instance is saved twice in a row. See secretRef.service.ts
     // for the EntityManager-aware path.
     let pendingRotation: { vaultJson: Record<string, unknown> } | null = null;
+    // What the rotation above started from, when it read it.
+    let storedVaultJson: Record<string, unknown> | undefined;
 
     // No-op detection for a metadata-only fast-path PATCH. The canvas auth modal
     // re-PATCHes the whole field set on a routine save; when every patched value
@@ -653,17 +721,20 @@ export class ConnectorInstanceService {
             const existingVaultJsonRaw = await this.readStoredCredentials(organizationId, instance.secretRefId);
             existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
           } catch (err) {
-            // Vault 404 = secret missing (e.g. dev-vault reset). Treat the stored
+            // Secret missing (e.g. dev-vault reset). Treat the stored
             // vault as empty so the caller's patch can fully repopulate the secret
             // instead of blocking the re-save with an opaque 500.
-            if (isVaultValueMissing(err)) {
-              this.logger.warn(`update: Vault 404 on credsJsonPatch path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
+            if (isSecretMissing(err)) {
+              await this.assertUnchanged(before); // it can be missing because a new one took its place
+              this.logger.warn(`update: secret missing on credsJsonPatch path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
               existingVaultJson = {};
             } else {
               throw err;
             }
           }
         }
+
+        storedVaultJson = existingVaultJson;
 
         // Reconstruct full credsJson: metadata fields first, vault fields override
         // (vault is authoritative for fields that appear in both halves, e.g. SFTP host).
@@ -727,15 +798,17 @@ export class ConnectorInstanceService {
           const existingEnvelopeRaw = await this.readStoredCredentials(organizationId, instance.secretRefId);
           existingEnvelope = JSON.parse(existingEnvelopeRaw) as Record<string, unknown>;
         } catch (err) {
-          // Vault 404 = secret missing. Treat stored vault as empty so the
+          // Secret missing. Treat stored vault as empty so the
           // caller can re-save credentials without an opaque 500 blocking them.
-          if (isVaultValueMissing(err)) {
-            this.logger.warn(`update: Vault 404 on credsJson path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
+          if (isSecretMissing(err)) {
+            await this.assertUnchanged(before); // it can be missing because a new one took its place
+            this.logger.warn(`update: secret missing on credsJson path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
             existingEnvelope = {};
           } else {
             throw err;
           }
         }
+        storedVaultJson = existingEnvelope;
         const storedVault = this.storedCreds(connector, effectiveAuthType, existingEnvelope);
         undeclaredVault = withoutTokenExpiry(storedVault.undeclared);
         effectiveCredsJson = { ...storedMetadata.declared, ...storedVault.declared, ...supplied.credsJson };
@@ -798,6 +871,12 @@ export class ConnectorInstanceService {
     if (dto.enabled !== undefined) instance.enabled = dto.enabled;
     if (dto.metadata !== undefined) instance.metadata = dto.metadata;
 
+    if (instance.metadata?.dataverseUrl !== previousMetadata.dataverseUrl) assertVendorAddress(instance.connector.vendor, instance.metadata);
+    if (oldSecretRefId !== null && (pendingRotation !== null || instance.secretRefId === oldSecretRefId)) {
+      const rotated = await this.secretsForNewAddress(instance, previousMetadata, storedVaultJson, pendingRotation?.vaultJson, dto.credsJson ?? dto.credsJsonPatch ?? {}, oldSecretRefId);
+      if (rotated) pendingRotation = { vaultJson: rotated };
+    }
+
     // Task 14 — env + lastTest fields. These are label/audit columns, no rotation
     // semantics. Caller passes them explicitly; omit = keep existing.
     if (dto.environment !== undefined) instance.environment = dto.environment;
@@ -837,7 +916,9 @@ export class ConnectorInstanceService {
     //
     //   - Non-rotation path (any other update — enabled, environment,
     //     lastTestStatus, rename, fast-path credsJsonPatch that only mutates
-    //     metadata, etc.): simple instanceWrite.save as today.
+    //     metadata, etc.): saves the row alone.
+    //
+    // Both save only if nobody else has changed the row (assertUnchanged).
     //
     // The value is in Vault before the transaction begins, so an outage of Vault
     // changes nothing here.
@@ -873,9 +954,13 @@ export class ConnectorInstanceService {
           // 2. Insert the new SecretRef (row + audit; the value is in Vault already).
           // 3. Repoint the in-memory instance at the new secret and save.
           instance.secretRefId = await store();
+          // After the secrets: a reconnect takes them in that order too.
+          await this.assertUnchanged(before, em);
           return em.save(ConnectorInstance, instance);
         });
       } catch (err) {
+        if (err instanceof ConnectionChangedMeanwhile) throw err;
+        await this.assertUnchanged(before); // the old secret can be gone because of the other change
         // Txn rolled back: the old ref is still active, and the new value is swept.
         this.logger.error(`ConnectorInstanceService.update: rotation txn failed; old SecretRef ${oldSecretRefId} remains active. Error: ${(err as Error).message}`, {
           connectorInstanceId,
@@ -903,7 +988,10 @@ export class ConnectorInstanceService {
       // Non-rotation path. Includes the credsJson NONE-mode arm (which set
       // instance.secretRefId = null and produced no pendingRotation): if the
       // old ref existed, soft-delete it after the save as today.
-      saved = await this.instanceWrite.save(instance);
+      saved = await this.dataSource.transaction(async (em) => {
+        await this.assertUnchanged(before, em);
+        return em.save(ConnectorInstance, instance);
+      });
 
       const noneModeRotation = dto.credsJson !== undefined && oldSecretRefId !== null && oldSecretRefIsOurs && oldSecretRefId !== saved.secretRefId;
       if (noneModeRotation) {
@@ -1327,23 +1415,25 @@ export class ConnectorInstanceService {
     // (same merge order as the rotate arm in update()). The caller patch wins
     // over both so user-typed overrides take effect.
     let mergedCredsJson: Record<string, unknown>;
+    let storedVaultJson: Record<string, unknown> = {};
 
     if (instance.secretRefId) {
       let vaultRaw: string;
       try {
         vaultRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
       } catch (err) {
-        // A Vault 404 means the SecretRef row exists in Postgres but Vault holds
-        // no value at that path (e.g. dev-vault reset, or a failed create that
-        // wrote the DB row before the Vault write completed). Surface this as a
+        // The secret is missing (e.g. dev-vault reset). Surface this as a
         // 404 NotFoundException so the caller gets a meaningful error instead of
-        // an opaque 500. Any other Vault fault is a genuine error and must propagate.
-        if (isVaultValueMissing(err)) {
+        // an opaque 500, but let new credentials be tried, as update() lets them be saved.
+        // Any other Vault fault is a genuine error and must propagate.
+        if (!isSecretMissing(err)) throw err;
+        if (Object.keys(credsJsonPatch).length === 0) {
           throw new NotFoundException(`Stored credentials for connector instance ${connectorInstanceId} are missing from Vault — re-configure the connector to restore the secret.`);
         }
-        throw err;
+        vaultRaw = '{}';
       }
       const vaultJson = JSON.parse(vaultRaw) as Record<string, unknown>;
+      storedVaultJson = vaultJson;
       const stored = { ...(instance.metadata ?? {}), ...vaultJson };
       mergedCredsJson = mergeCredsPatch(this.storedCreds(connector, authType, stored).declared, credsJsonPatch);
     } else {
@@ -1366,6 +1456,17 @@ export class ConnectorInstanceService {
     // error. The registry's dispatch is the backstop for callers that do not
     // pre-guard; this one owns the precedence on the merged-payload path.
     await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendor, mergedCredsJson);
+
+    if (instance.secretRefId) {
+      const fields = new Map((this.connectorRegistry.tryGetSchema(vendor)?.fields ?? []).map((f) => [f.key, f]));
+      const isSecret = ([key]: [string, unknown]): boolean => isVaultField(fields.get(key));
+      const merged = Object.entries(mergedCredsJson);
+      const next = { metadata: Object.fromEntries(merged.filter((e) => !isSecret(e))), vault: Object.fromEntries(merged.filter(isSecret)) };
+      const stored = { metadata: this.storedCreds(connector, authType, instance.metadata ?? {}).declared, vault: storedVaultJson };
+      if (changedAddress(fields, stored.metadata, next.metadata).length > 0) {
+        assertSecretsForNewAddress(fields, stored, next, credsJsonPatch, await this.isServiceOwnedSecretRef(organizationId, instance.secretRefId, [SecretMadeForENUM.OAUTH]));
+      }
+    }
 
     // validateAndRun shape-validates then dispatches to the runner adapter.
     // The merged payload is NEVER logged (every field is a candidate secret).
@@ -1644,7 +1745,7 @@ export class ConnectorInstanceService {
     } catch (err) {
       this.logger.warn(`update: could not read the credentials of instance ${instance.connectorInstanceId} to check its authType: ${(err as Error).message}`);
       // A missing secret is an answer, not a failed read: retrying would not help.
-      const missing = err instanceof NotFoundException || isVaultValueMissing(err);
+      const missing = isSecretMissing(err);
       return { authType: current, unreadable: missing ? undefined : (err as Error) };
     }
   }
@@ -1668,8 +1769,42 @@ export class ConnectorInstanceService {
   }
 
   /**
+   * Refuses to go on using a stored secret with another address (D70), see
+   * assertSecretsForNewAddress. Returns what a rotation is to store: without what svc
+   * wrote beside the entered fields, such as an access token, when the address changed.
+   */
+  private async secretsForNewAddress(
+    instance: ConnectorInstance,
+    previousMetadata: Record<string, unknown>,
+    storedVaultJson: Record<string, unknown> | undefined,
+    rotatedVaultJson: Record<string, unknown> | undefined,
+    supplied: Record<string, unknown>,
+    secretRefId: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    const metadata = instance.metadata ?? {};
+    const { vendor } = instance.connector;
+    const schema = this.connectorRegistry.tryGetSchema(vendor);
+    const fields = schema && new Map(schema.fields.map((f) => [f.key, f]));
+    if (changedAddress(fields, previousMetadata, metadata).length === 0) return rotatedVaultJson;
+
+    let vault = storedVaultJson;
+    if (vault === undefined) {
+      try {
+        vault = JSON.parse(await this.readStoredCredentials(instance.organizationId, secretRefId)) as Record<string, unknown>;
+      } catch (err) {
+        if (!isSecretMissing(err)) throw err;
+        vault = {}; // nothing is stored that could be sent anywhere
+      }
+    }
+    const entered = rotatedVaultJson && Object.fromEntries(Object.entries(rotatedVaultJson).filter(([key]) => supplied[key] !== undefined || fields === null || fields.has(key)));
+    const madeByOAuth = await this.isServiceOwnedSecretRef(instance.organizationId, secretRefId, [SecretMadeForENUM.OAUTH]);
+    const changed = assertSecretsForNewAddress(fields, { metadata: previousMetadata, vault }, { metadata, vault: entered ?? vault }, supplied, madeByOAuth);
+    return changed ? entered : rotatedVaultJson;
+  }
+
+  /**
    * The stored credentials, for an update that builds on them. A refusal by Vault
-   * becomes a retryable 503. A 404 from Vault stays as it is, because the callers
+   * becomes a retryable 503. That it is missing stays as it is, because the callers
    * treat it as "nothing stored", and so does an answer that a retry cannot change.
    */
   private async readStoredCredentials(organizationId: string, secretRefId: string): Promise<string> {
@@ -1683,6 +1818,9 @@ export class ConnectorInstanceService {
     }
   }
 }
+
+/** Whether a connection has no credentials any more: Vault has no value, or the secret itself is gone or not active (svc-994-01). */
+const isSecretMissing = (err: unknown): boolean => err instanceof NotFoundException || isVaultValueMissing(err);
 
 /** The retryable error for a check that needed stored credentials. A locked vault (409) keeps its own answer. */
 function credentialsUnreadable(cause: Error): Error {

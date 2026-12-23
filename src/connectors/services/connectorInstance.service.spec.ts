@@ -384,7 +384,8 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
         if (where.connectorInstanceId) ok = ok && i.connectorInstanceId === where.connectorInstanceId;
         return ok;
       });
-      return Promise.resolve(match ?? null);
+      // An object of its own for each read, as from the database.
+      return Promise.resolve(match ? { ...match } : null);
     }),
     findOneOrFail: jest.fn(),
     existsBy: jest.fn().mockResolvedValue(false),
@@ -821,7 +822,7 @@ describe('ConnectorInstanceService', () => {
       instanceWrite.findOne.mockResolvedValue(null); // no existing
       (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
       const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION };
-      const result = await svc.create(ORG_A, dto, ACTOR);
+      const result = await svc.create(ORG_A, dto, ACTOR, { managesSecrets: true });
       expect(instanceWrite.save).toHaveBeenCalled();
       expect(result.connectorInstanceId).toBeDefined();
     });
@@ -1174,7 +1175,7 @@ describe('ConnectorInstanceService', () => {
           secretRefId: SECRET_REF_ID,
           environment: ConnectorEnvironmentENUM.SANDBOX,
         };
-        await svc.create(ORG_A, dto, ACTOR);
+        await svc.create(ORG_A, dto, ACTOR, { managesSecrets: true });
         const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
         // lastTestStatus and lastTestedAt are server-managed — always null on create
@@ -1192,7 +1193,7 @@ describe('ConnectorInstanceService', () => {
           secretRefId: SECRET_REF_ID,
           // environment intentionally omitted — service must default
         } as CreateConnectorInstanceDTO;
-        await svc.create(ORG_A, dto, ACTOR);
+        await svc.create(ORG_A, dto, ACTOR, { managesSecrets: true });
         const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
         expect(saved.lastTestStatus).toBeNull();
@@ -1343,10 +1344,98 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  // ─── A new address needs the secret again (D70: svc-034-10, runner-062-03) ─
+  describe('another address with the stored secret', () => {
+    const VAULT = JSON.stringify({ password: 'stored', accessToken: 'cached' });
+    const buildSftp = (vault: string = VAULT) => {
+      const instance = { ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector: buildSftpConnector(), authType: ConnectorAuthTypeENUM.SFTP, metadata: { host: 'sftp.example.com', port: 22, username: 'u', authMode: 'password' } };
+      const built = build([instance], [buildSftpConnector()]);
+      built.secretRefService.resolve.mockResolvedValue(vault);
+      return built;
+    };
+    const REFUSED = { status: 400, response: { code: 'SECRET_REENTRY_REQUIRED', changedFields: ['host'], requiredFields: ['password'], reconnect: false } };
+
+    it.each<[string, UpdateConnectorInstanceDTO]>([
+      ['a patch', { credsJsonPatch: { host: 'evil.invalid' } }],
+      ['a patch that touches the auth mode', { credsJsonPatch: { host: 'evil.invalid', authMode: 'password' } }],
+      ['full credentials without the secret', { credsJson: { host: 'evil.invalid', port: 22, username: 'u', authMode: 'password' } }],
+      ['metadata', { metadata: { host: 'evil.invalid', port: 22, username: 'u', authMode: 'password' } }],
+      ['metadata that names the stored secret', { metadata: { host: 'evil.invalid', port: 22, username: 'u', authMode: 'password' }, secretRefId: SECRET_REF_ID }],
+    ])('is refused in %s, and nothing is saved', async (_name, dto) => {
+      const { svc, instanceWrite, secretRefService } = buildSftp();
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toMatchObject(REFUSED);
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+      expect(secretRefService.create).not.toHaveBeenCalled();
+    });
+
+    it('is refused in a test of the connection, before anything is sent', async () => {
+      const { svc, connectorRegistry } = buildSftp();
+      const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ ok: true } as never);
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, { host: 'evil.invalid' })).rejects.toMatchObject(REFUSED);
+      expect(run).not.toHaveBeenCalled();
+      await svc.testInstance(ORG_A, INSTANCE_ID, { host: 'new.example.com', password: 'entered' });
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it('says that the connection has to be made again when a sign-in made the secret', async () => {
+      const { svc, secretRefService } = buildSftp();
+      secretRefService.findActiveInOrg.mockResolvedValue(buildSecretRefRow({ madeFor: SecretMadeForENUM.OAUTH }));
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'evil.invalid' } }, ACTOR)).rejects.toMatchObject({ response: { reconnect: true } });
+    });
+
+    it('is saved with the secret, without the token that was made at the old address', async () => {
+      const { svc, instanceWrite, secretRefService } = buildSftp();
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'new.example.com', password: 'entered' } }, ACTOR);
+      expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toMatchObject({ host: 'new.example.com' });
+      const { value } = callArg<{ value: string }>(secretRefService.create, 1);
+      expect(JSON.parse(value)).toEqual({ password: 'entered' });
+    });
+
+    it('another spelling of the address, or another user, is saved without it', async () => {
+      const { svc, instanceWrite } = buildSftp();
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'SFTP.example.com', username: 'v' } }, ACTOR);
+      expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toMatchObject({ host: 'SFTP.example.com', username: 'v' });
+    });
+  });
+
+  // ─── The hosts of Dataverse are known (svc-986-01) ────────────────────────
+  describe('dynamics365 is saved with an address of Dataverse only', () => {
+    const connector = buildConnector({ vendor: 'dynamics365', authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, allowedAuthTypes: [ConnectorAuthTypeENUM.MICROSOFT_OAUTH2] });
+    const ids = { tenantId: '11111111-1111-4111-8111-111111111111', clientId: '22222222-2222-4222-8222-222222222222' };
+    const secrets = { clientSecret: 'cs', accessToken: 'at', refreshToken: 'rt' };
+    const dataverseUrl = 'https://vm1.cloud.dynamics.com';
+    const REFUSED = { response: { code: 'DYNAMICS365_DATAVERSE_URL_INVALID' } };
+
+    it.each<[string, UpdateConnectorInstanceDTO]>([
+      ['credsJsonPatch', { credsJsonPatch: { dataverseUrl, ...secrets } }],
+      ['credsJson', { credsJson: { ...ids, dataverseUrl, ...secrets } }],
+      ['metadata', { metadata: { ...ids, dataverseUrl } }],
+    ])('in an update by %s', async (_name, dto) => {
+      const { svc, instanceWrite, secretRefService } = build([buildInstance({ connector, metadata: { ...ids, dataverseUrl: 'https://contoso.crm.dynamics.com' } })], [connector]);
+      secretRefService.resolve.mockResolvedValue(JSON.stringify(secrets));
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toMatchObject(REFUSED);
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('in a new connection, from credentials and from metadata', async () => {
+      const { svc, secretRefService } = build([], [connector]);
+      secretRefService.findActiveInOrg.mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'mine' }));
+      const base = { connectorId: CONNECTOR_ID, name: 'CRM', environment: ConnectorEnvironmentENUM.PRODUCTION };
+      await expect(svc.create(ORG_A, { ...base, credsJson: { ...ids, dataverseUrl, ...secrets } }, ACTOR)).rejects.toMatchObject(REFUSED);
+      await expect(svc.create(ORG_A, { ...base, secretRefId: SECRET_REF_ID, metadata: { ...ids, dataverseUrl } }, ACTOR, { managesSecrets: true })).rejects.toMatchObject(REFUSED);
+    });
+
+    it('an old row with another address can still be renamed', async () => {
+      const { svc, instanceWrite } = build([buildInstance({ connector, metadata: { ...ids, dataverseUrl } })], [connector]);
+      await svc.update(ORG_A, INSTANCE_ID, { enabled: false }, ACTOR);
+      expect(instanceWrite.save).toHaveBeenCalled();
+    });
+  });
+
   // ─── update — credsJsonPatch ──────────────────────────────────────────────
   describe('update — credsJsonPatch', () => {
-    it('fast-path: S3 patch of region + bucket merges metadata without rotating Vault', async () => {
-      // S3 instance: region + bucket are non-secret schema fields (type:'text').
+    it('fast-path: S3 patch of accessKeyId + bucket merges metadata without rotating Vault', async () => {
+      // S3 instance: accessKeyId + bucket are non-secret schema fields (type:'text').
       // Post-Task-4 the fast path fires — no vault read, no SecretRef create,
       // no soft-delete. The patch lands on instance.metadata and the existing
       // secretRefId is preserved.
@@ -1357,7 +1446,7 @@ describe('ConnectorInstanceService', () => {
       };
       const { svc, instanceWrite, secretRefService } = build([existing], [buildS3Connector()]);
 
-      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'eu-west-1', bucket: 'new-bucket' } }, ACTOR);
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'AKIAIOSFODNN7NEWKEY1', bucket: 'new-bucket' } }, ACTOR);
 
       expect(secretRefService.create).not.toHaveBeenCalled();
       expect(secretRefService.resolve).not.toHaveBeenCalled();
@@ -1365,8 +1454,7 @@ describe('ConnectorInstanceService', () => {
 
       const saved = callArg<ConnectorInstance>(instanceWrite.save);
       expect(saved.secretRefId).toBe(SECRET_REF_ID);
-      expect((saved.metadata as Record<string, unknown>).region).toBe('eu-west-1');
-      expect((saved.metadata as Record<string, unknown>).bucket).toBe('new-bucket');
+      expect(saved.metadata).toMatchObject({ region: 'us-east-1', accessKeyId: 'AKIAIOSFODNN7NEWKEY1', bucket: 'new-bucket' });
     });
 
     // C2: ADP/MTLS_OAUTH2 — clientId is declared non-secret in the runner schema
@@ -1735,9 +1823,9 @@ describe('ConnectorInstanceService', () => {
 
         it('S3 PATCH with a valid endpoint URL succeeds (instance.metadata updated)', async () => {
           const { svc, instanceWrite, secretRefService } = build([buildS3FastPathInstance()], [buildS3Connector()]);
-          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { endpoint: 'https://minio.example.com' } }, ACTOR);
-          expect(secretRefService.resolve).not.toHaveBeenCalled();
-          expect(secretRefService.create).not.toHaveBeenCalled();
+          secretRefService.resolve.mockResolvedValue(JSON.stringify({ secretAccessKey: 'x'.repeat(40) }));
+          // Another address, so with the secret (D70).
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { endpoint: 'https://minio.example.com', secretAccessKey: 'y'.repeat(40) } }, ACTOR);
           const saved = callArg<ConnectorInstance>(instanceWrite.save);
           expect((saved.metadata as Record<string, unknown>).endpoint).toBe('https://minio.example.com');
         });
@@ -1855,13 +1943,12 @@ describe('ConnectorInstanceService', () => {
             };
             const { svc, instanceWrite, secretRefService, ssrfGuard } = build([sftpInstance], [buildSftpConnector()]);
             const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
-            await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5' } }, ACTOR);
+            secretRefService.resolve.mockResolvedValue(JSON.stringify({ password: 'old' }));
+            // Another address, so with the secret (D70).
+            await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5', password: 'new' } }, ACTOR);
             const saved = callArg<ConnectorInstance>(instanceWrite.save);
             expect((saved.metadata as Record<string, unknown>).host).toBe('10.0.0.5');
             expect(guardSpy).not.toHaveBeenCalled();
-            // Non-secret patch stays on the fast path — vault is untouched either way.
-            expect(secretRefService.resolve).not.toHaveBeenCalled();
-            expect(secretRefService.create).not.toHaveBeenCalled();
           });
 
           it('SFTP PATCH with public host succeeds when assertPublicUrlAsync resolves', async () => {
@@ -1978,10 +2065,15 @@ describe('ConnectorInstanceService', () => {
         expect(secretRefService.softDelete).not.toHaveBeenCalled();
       });
 
-      it.each([
-        ['a locked vault', new ConflictException('VAULT_LOCKED')],
-        ['a missing secret', new NotFoundException('SecretRef not found')],
-      ])('passes on %s, which a retry does not solve', async (_label, cause) => {
+      it('says what is still to enter when the secret is missing (svc-994-01)', async () => {
+        const adpInstance = buildInstance({ connectorId: CONNECTOR_ID, secretRefId: SECRET_REF_ID, metadata: { clientId: 'old-cid' } });
+        const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+        (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new NotFoundException('SecretRef not found'));
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret' } }, ACTOR)).rejects.toMatchObject({ status: 400 });
+      });
+
+      it('passes on a locked vault, which a retry does not solve', async () => {
+        const cause = new ConflictException('VAULT_LOCKED');
         const adpInstance = buildInstance({ connectorId: CONNECTOR_ID, secretRefId: SECRET_REF_ID, metadata: { clientId: 'old-cid' } });
         const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
         (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(cause);
@@ -3888,6 +3980,14 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
     });
 
+    it('new credentials can be tried when the stored ones are gone (svc-994-01)', async () => {
+      const { svc, secretRefService, connectorRegistry } = build([buildStripeInstance()], [buildStripeConnector()]);
+      (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new NotFoundException('SecretRef x not found or inactive'));
+      const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+      await svc.testInstance(ORG_A, INSTANCE_ID, { apiKey: 'sk_test_new' });
+      expect(run).toHaveBeenCalledWith('stripe', expect.objectContaining({ apiKey: 'sk_test_new' }));
+    });
+
     it('non-404 Vault errors (e.g. 503) propagate as-is — not swallowed', async () => {
       // Only "secret missing" (404) is mapped to NotFoundException. A 503 outage
       // or auth failure must still propagate so the caller sees the real error.
@@ -4669,7 +4769,7 @@ describe('ConnectorInstanceService', () => {
       // Org-scoped lookup misses → the ref belongs to another org (or is gone).
       (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValueOnce(null);
 
-      await expect(svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Borrowed', secretRefId: FOREIGN_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Borrowed', secretRefId: FOREIGN_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR, { managesSecrets: true })).rejects.toBeInstanceOf(NotFoundException);
 
       expect(instanceWrite.save).not.toHaveBeenCalled();
     });
@@ -4679,7 +4779,7 @@ describe('ConnectorInstanceService', () => {
       instanceWrite.findOne.mockResolvedValue(null);
       (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
 
-      await svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Own ref', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR);
+      await svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Own ref', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR, { managesSecrets: true });
 
       expect(secretRefService.findActiveInOrg).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID);
     });
@@ -4688,9 +4788,30 @@ describe('ConnectorInstanceService', () => {
       const { svc, instanceWrite, secretRefService } = build();
       (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValueOnce(null);
 
-      await expect(svc.update(ORG_A, INSTANCE_ID, { secretRefId: FOREIGN_REF_ID }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.update(ORG_A, INSTANCE_ID, { secretRefId: FOREIGN_REF_ID }, ACTOR, { managesSecrets: true })).rejects.toBeInstanceOf(NotFoundException);
 
       expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    describe('svc-994-04: who may not manage secrets cannot link one', () => {
+      const REFUSED = { status: 403, response: { code: 'SECRET_MANAGE_REQUIRED' } };
+
+      it('to a new connection, and learns nothing about it', async () => {
+        const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        await expect(svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Own ref', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR)).rejects.toMatchObject(REFUSED);
+        expect(secretRefService.findActiveInOrg).not.toHaveBeenCalled();
+        expect(instanceWrite.save).not.toHaveBeenCalled();
+      });
+
+      it('to a connection that is there, but may send the one that it has', async () => {
+        const { svc, instanceWrite, secretRefService } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+        secretRefService.findActiveInOrg.mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'mine' }));
+        await expect(svc.update(ORG_A, INSTANCE_ID, { secretRefId: FOREIGN_REF_ID }, ACTOR)).rejects.toMatchObject(REFUSED);
+        expect(instanceWrite.save).not.toHaveBeenCalled();
+        await svc.update(ORG_A, INSTANCE_ID, { secretRefId: SECRET_REF_ID, enabled: false }, ACTOR);
+        expect(instanceWrite.save).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('create without a caller-supplied secretRefId performs no ref lookup', async () => {

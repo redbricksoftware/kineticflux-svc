@@ -5,7 +5,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { AssistMessageRoleENUM, Flow, type FlowGraph, FlowRun, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, Flow, type FlowGraph, FlowRun, PermissionENUM, RoleENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
@@ -931,17 +931,28 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
         await personSaves(change);
         await flows().publish(orgId, flowId, users.at(-1)!.user.userId);
       };
-      const versionsRun = async () => (await servers[0].ds.getRepository(FlowRun).findBy({ organizationId: orgId })).map((r) => r.flowVersionId);
+      const versionsRun = async () => (await servers[0].ds.getRepository(FlowRun).findBy({ organizationId: orgId })).filter((r) => r.flowRunId !== earlier).map((r) => r.flowVersionId);
+      let earlier: string | undefined;
+      afterEach(() => (earlier = undefined));
+      /** A run of the live version that has ended. */
+      const earlierRun = async (versionMode?: string) => {
+        const run = await servers[0].app.get(RunsEnqueueService).enqueue({ organizationId: orgId, flowId, actorUserId: users.at(-1)!.user.userId, triggeredBy: RunTriggerENUM.MANUAL_UI, inputs: {} });
+        await servers[0].ds.getRepository(FlowRun).update({ flowRunId: run.flowRunId }, { status: RunStatusENUM.SUCCEEDED });
+        earlier = run.flowRunId;
+        return { flowRunId: earlier, versionMode };
+      };
       const live = async () => (await servers[0].ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId })).publishedVersionId;
       const resultOf = async (callId: string) => (await answers()).flatMap((m) => m.blocks).find((b) => b.kind === 'tool-result' && b.callId === callId);
 
       describe.each([
         ['the panel of a flow', () => panel(), 'run_flow', () => ({ mode: 'prod' })],
         ['the assistant of the organization', () => 'assist/messages', 'run_flow_by_id', () => ({ mode: 'prod', flowId })],
+        ['a re-run in the panel (svc-016-06)', () => panel(), 'rerun_run', () => earlierRun()],
+        ['a re-run in the assistant of the organization (svc-016-06)', () => 'assist/messages', 'rerun_run', () => earlierRun('CURRENT')],
       ])('%s', (_surface, path, name, input) => {
         const askAndSayYes = async (meanwhile: () => Promise<void>, late?: () => Promise<void>) => {
           await goLive({ method: 'POST' });
-          servers[0].model.scripts.push(calls({ type: 'tool-call', id: 'toolu_prod', name, input: input() }));
+          servers[0].model.scripts.push(calls({ type: 'tool-call', id: 'toolu_prod', name, input: await input() }));
           const question = open(path(), { text: 'run it' });
           await until('the question', question.ended);
           expect(question.text()).toContain('confirmation-required');
