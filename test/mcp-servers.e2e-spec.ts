@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { FlowRunKindENUM, FLOW_OUTPUTS_KIND, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRunKindENUM, FLOW_OUTPUTS_KIND, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
@@ -372,6 +372,27 @@ describe('Virtual MCP servers (e2e)', () => {
     const res = await fetch(`http://127.0.0.1:${address.port}/organizations/${orgId}/mcp/${serverSel.slug}`, { headers, signal: AbortSignal.timeout(5_000) });
     expect([res.status, res.headers.get('allow')]).toEqual([405, 'POST']);
     await res.body?.cancel();
+  });
+
+  it('a disabled flow is no tool, the picker says why, and it comes back with the flow (svc-064-01)', async () => {
+    const names = async (): Promise<string[]> => {
+      const client = await makeClient(serverFast, await mintUserToken(serverFast));
+      try {
+        return (await client.listTools()).tools.map((t) => t.name);
+      } finally {
+        await client.close();
+      }
+    };
+    const { flowId } = fixture.flow;
+    await ds.getRepository(Flow).update({ flowId, organizationId: orgId }, { isActive: false });
+    try {
+      expect(await names()).not.toContain('run_onboarding');
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/mcp-servers/${serverFast.mcpServerId}/eligible-flows`).set('Authorization', `Bearer ${manager.accessToken}`).expect(200);
+      expect(jsonBody<Array<{ flowId: string }>>(res).find((f) => f.flowId === flowId)).toMatchObject({ eligible: false, reason: 'FLOW_DISABLED' });
+    } finally {
+      await ds.getRepository(Flow).update({ flowId, organizationId: orgId }, { isActive: true });
+    }
+    expect(await names()).toContain('run_onboarding');
   });
 
   // ───────────────────────────────────────────────────────────────────────────
