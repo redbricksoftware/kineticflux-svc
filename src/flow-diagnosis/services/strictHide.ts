@@ -7,12 +7,16 @@ import { isRow } from '../../shared/hideInError.js';
  * and in the path of an address. What is hidden too much costs a diagnosis a detail, never more.
  *
  * Long texts are cut first. The filters need time for each character, and nobody sends the model more than
- * that anyway. Never inside a word: half a credential would not be recognised. Of an object its small
+ * that anyway. Never inside a word: half a credential would not be recognised. JSON in a text is read and not cut,
+ * since only its structure says what some of its values are; what cannot be read is left out. Of an object its small
  * fields come first, so that a large body does not push out the method and the address beside it.
  */
 const MAX_TEXT = 12_000;
 /** Of all that one hider is given. */
 const MAX_TOTAL = 300_000;
+/** Of JSON in one text, and in all texts together. It is read as a whole, however little of it is shown. */
+const MAX_JSON = 300_000;
+const MAX_JSON_TOTAL = 3_000_000;
 const MAX_DEPTH = 32;
 
 /** Named as a password: whatever its value is, it is one. */
@@ -151,8 +155,45 @@ function sizeOf(value: unknown, most: number): number {
 /** What a field gets at least, as long as there is something left. */
 const LEAST_SHARE = 500;
 
+/** `[12:30] failed` and `{{an.expression}}` begin with a bracket too. */
+const LOOKS_LIKE_JSON = /^\s*(?:\{\s*"|\[\s*["{[])/;
+
+/** Expressions as strings where they stand for a value: `{"n": {{form.count}}}` cannot be read otherwise. */
+function withQuotedExpressions(text: string): string {
+  let out = '';
+  let from = 0;
+  let isInString = false;
+  for (let i = 0; i < text.length; i++) {
+    if (isInString && text[i] === '\\') i++;
+    else if (text[i] === '"') isInString = !isInString;
+    else if (!isInString && text.startsWith('{{', i)) {
+      const end = text.indexOf('}}', i);
+      if (end === -1) break;
+      out += text.slice(from, i) + JSON.stringify(text.slice(i, end + 2));
+      from = end + 2;
+      i = end + 1;
+    }
+  }
+  return out + text.slice(from);
+}
+
+/** `text` read as JSON, and the text itself if it says no more than that. Of two values of one name only the last is read. */
+function readJson(text: string): { value: object; asWritten: string } | undefined {
+  for (const candidate of text.includes('{{') ? [text, withQuotedExpressions(text)] : [text]) {
+    const value = parsed(candidate);
+    if (value) {
+      const short = JSON.stringify(value);
+      return { value, asWritten: candidate.replace(/\s+/g, '') === short.replace(/\s+/g, '') ? text : short };
+    }
+  }
+  return undefined;
+}
+
 class Pass {
-  constructor(private left: number) {}
+  constructor(
+    private left: number,
+    private readonly json: { left: number },
+  ) {}
 
   get charactersLeft(): number {
     return Math.max(0, this.left);
@@ -168,10 +209,15 @@ class Pass {
   }
 
   private text(text: string, depth: number): string {
-    const json = depth < MAX_DEPTH && text.length <= this.left && /^\s*[{[]/.test(text) ? parsed(text) : undefined;
-    if (json !== undefined) {
-      const hidden = JSON.stringify(this.walk(json, depth + 1));
-      return hidden === JSON.stringify(json) ? text : hidden;
+    if (/^\s*[{[]/.test(text)) {
+      const mayRead = depth < MAX_DEPTH && text.length <= Math.min(MAX_JSON, this.json.left);
+      if (mayRead) this.json.left -= text.length;
+      const json = mayRead ? readJson(text) : undefined;
+      if (json) {
+        const hidden = JSON.stringify(this.walk(json.value, depth + 1));
+        return hidden === JSON.stringify(json.value) ? json.asWritten : hidden;
+      }
+      if (LOOKS_LIKE_JSON.test(text)) return `… (JSON of ${text.length} characters left out)`;
     }
     const short = shortened(text, Math.min(MAX_TEXT, Math.max(0, this.left)));
     this.left -= short.length;
@@ -281,8 +327,9 @@ function parsed(text: string): object | undefined {
 /** Makes a value fit for a model provider: without credentials, and of at most `max` characters, as long as the total lasts. */
 export function hiderForModel(): { hide: <T>(value: T, max?: number) => T; isSpent: () => boolean } {
   let left = MAX_TOTAL;
+  const json = { left: MAX_JSON_TOTAL };
   const hide = <T>(value: T, max = MAX_TOTAL): T => {
-    const pass = new Pass(Math.min(max, left));
+    const pass = new Pass(Math.min(max, left), json);
     const before = pass.charactersLeft;
     const hidden = pass.walk(value) as T;
     left -= before - pass.charactersLeft;

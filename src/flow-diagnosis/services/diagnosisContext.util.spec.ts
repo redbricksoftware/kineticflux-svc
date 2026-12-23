@@ -232,14 +232,67 @@ describe('buildDiagnosisContext', () => {
         else expect(config).toHaveProperty('leftOut');
       });
 
+      describe('and JSON in a text, of which only the structure says what is a credential', () => {
+        const secret = 'plainwordsecret';
+        const holders: Array<[string, unknown]> = [
+          ['a header in a row', [{ header: 'X-Api-Key', val: secret }]],
+          ['a pair', [['X-Api-Key', secret]]],
+          ['a group of secrets', { secrets: { crm: secret } }],
+          ['a way to sign in', { auth: { user: 'b', value: secret } }],
+          ['a list of keys', { apiKeys: ['x', secret] }],
+        ];
+        const large = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`large${i}`, 'some words '.repeat(1000)]));
+        const filler = Array.from({ length: 60 }, (_, i) => ({ id: i, note: 'some words again' }));
+
+        it.each(holders)('hides %s when its share is small', (_what, value) => {
+          const text = JSON.stringify([...filler.slice(0, 20), value, ...filler]);
+          expect(JSON.stringify(configOf({ text, ...large }))).not.toContain(secret);
+          expect(JSON.stringify(configOf({ text: JSON.stringify([value, ...filler]), ...large }))).not.toContain(secret);
+        });
+
+        it.each(holders)('hides %s in a long text, in one that is too long, and in one that cannot be read', (_what, value) => {
+          const long = JSON.stringify([value, ...Array.from({ length: 1000 }, () => filler[0])]);
+          const tooLong = JSON.stringify([value, 'some words '.repeat(40_000)]);
+          for (const text of [long, tooLong, JSON.stringify([value, 1]).slice(0, -3), `${JSON.stringify([value])}\n${JSON.stringify([value])}`]) {
+            const config = configOf({ text });
+            expect(JSON.stringify(config)).not.toContain(secret);
+            expect(config.text).toEqual(expect.stringMatching(/^\[\{|^\[\[|left out/));
+          }
+          expect(configOf({ text: tooLong }).text).toBe(`… (JSON of ${tooLong.length} characters left out)`);
+        });
+
+        it('reads it with expressions in it, and shows it as it is when there is nothing to hide', () => {
+          const text = '{ "to": "{{form.to}}",\n  "count": {{form.count}}, "list": [{{a.b}}] }';
+          expect(configOf({ text }).text).toBe(text);
+          const hidden = configOf({ text: `{ "count": {{form.count}}, "secrets": { "crm": "${secret}" } }` }).text as string;
+          expect(hidden).toContain('{{form.count}}');
+          expect(hidden).not.toContain(secret);
+        });
+
+        it('hides the first of two values of one name', () => {
+          expect(JSON.stringify(configOf({ text: `{"secrets":{"crm":"${secret}"},"secrets":null}` }))).not.toContain(secret);
+        });
+
+        it('takes no text for JSON that only begins with a bracket', () => {
+          for (const text of ['[12:30] the step failed', '{{a.b}} and more', '[ERROR] no answer', '{a} is missing']) expect(configOf({ text }).text).toBe(text);
+        });
+
+        it('reads only so much of it in all', () => {
+          const one = JSON.stringify([{ header: 'X-Api-Key', val: secret }, ...Array.from({ length: 5500 }, () => filler[0])]);
+          const started = performance.now();
+          expect(JSON.stringify(configOf(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`f${i}`, one]))))).not.toContain(secret);
+          expect(performance.now() - started).toBeLessThan(2000);
+        });
+      });
+
       it('keeps the order of the fields', () => {
         expect(Object.keys(configOf({ url: 'https://a.example.com/x', body: 'some words '.repeat(6000), ...small }))).toEqual(['componentId', 'url', 'body', 'method', 'timeout', 'contentType']);
       });
 
       it('keeps the beginning of a long text without blanks, but no half of a credential', () => {
-        const { japanese, json } = configOf({ japanese: 'これは長い文章です。'.repeat(2000), json: `[${'{"id":1,"name":"x"},'.repeat(1000)}` }) as Record<string, string>;
+        const { japanese, json } = configOf({ japanese: 'これは長い文章です。'.repeat(2000), json: JSON.stringify(Array.from({ length: 1000 }, () => ({ id: 1, name: 'x' }))) }) as Record<string, string>;
         expect(japanese).toMatch(/^これは長い文章です。.*… \(\d+ characters left out\)$/);
-        expect(json).toMatch(/^\[\{"id":1,"name":"x"\},.*… \(\d+ characters left out\)$/);
+        expect(json).toMatch(/^\[\{"id":1,"name":"x"\},.*… \(\d+ (?:characters left out\)$|more\)"\])/);
         // The text is cut in the middle of this one, wherever that is.
         const secret = 'Zq7'.repeat(3000);
         expect(JSON.stringify(configOf({ text: `${'長い'.repeat(5000)}${secret}${'長い'.repeat(5000)}` }))).not.toContain('Zq7');
