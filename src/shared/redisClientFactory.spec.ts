@@ -122,7 +122,8 @@ describe.each<[string, (url: string) => Redis]>([
         socket.on('data', (data) => {
           for (const command of data.toString().split(/(?=\*\d+\r\n)/)) {
             const name = command.split('\r\n')[2]?.toLowerCase();
-            if (name === 'auth') socket.write('-WRONGPASS invalid username-password pair or user is disabled.\r\n');
+            if (name === 'auth' || (name === 'hello' && /\bauth\b/i.test(command))) socket.write('-WRONGPASS invalid username-password pair or user is disabled.\r\n');
+            else if (name === 'hello') socket.write('%1\r\n$5\r\nproto\r\n:3\r\n');
             else if (name === 'set') socket.write('-OOM command not allowed\r\n');
             else if (name === 'info') socket.write('$9\r\nloading:0\r\n');
             else socket.write('+OK\r\n');

@@ -16,7 +16,7 @@ function makeWorker(main: unknown, blocking: unknown) {
   const close = jest.fn().mockResolvedValue(undefined);
   const connection = { client: main, close: jest.fn().mockResolvedValue(undefined) };
   const blockingConnection = { client: blocking, close: jest.fn().mockResolvedValue(undefined) };
-  return { close, connection, blockingConnection, worker: { connection, blockingConnection, close } as unknown as Worker };
+  return { close, connection, blockingConnection, worker: { getBackend: () => ({ connection, blockingConnection }), close } as unknown as Worker };
 }
 
 describe('workerCloseable', () => {
@@ -91,7 +91,7 @@ describe('workerCloseable', () => {
 describe('queueCloseable', () => {
   const makeQueue = (c: unknown) => {
     const close = jest.fn().mockResolvedValue(undefined);
-    return { close, queue: { name: 'q', client: c, close } as unknown as Queue };
+    return { close, queue: { name: 'q', getBackend: () => ({ client: c }), close } as unknown as Queue };
   };
 
   it('closes gracefully while Redis is ready', async () => {
@@ -115,7 +115,7 @@ describe('bullmqQueueShutdownGuardProvider', () => {
   it("replaces every queue's own shutdown hook with the shared producer phase", async () => {
     const coordinator = new ShutdownCoordinator();
     const libraryHook = jest.fn();
-    const queues = ['a', 'b'].map((name) => ({ name, client: Promise.resolve(client('ready')), close: jest.fn().mockResolvedValue(undefined), onApplicationShutdown: libraryHook as () => Promise<void> }));
+    const queues = ['a', 'b'].map((name) => ({ name, getBackend: () => ({ client: Promise.resolve(client('ready')) }), close: jest.fn().mockResolvedValue(undefined), onApplicationShutdown: libraryHook as () => Promise<void> }));
     const provider = bullmqQueueShutdownGuardProvider(['a', 'b']) as unknown as { useFactory: (...args: unknown[]) => unknown };
     provider.useFactory(coordinator, ...queues);
 
