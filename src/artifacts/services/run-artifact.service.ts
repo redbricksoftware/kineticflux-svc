@@ -87,9 +87,8 @@ export function internalArtifactLockKey(organizationId: string, flowRunId: strin
 
 /**
  * `pg_advisory_xact_lock` BLOCKS FOREVER by default, and so does every statement
- * behind it. createInternal's caller (StepTraceFlushService) runs inside the
- * strictly-serial run-events consumer, so an unbounded wait there stalls every
- * later event for every later run — the BUG-QA-5 failure mode. Bound both waits
+ * behind it. createInternal's caller (StepTraceFlushService) has a few places
+ * for all runs, and an unbounded wait would keep one. Bound both waits
  * so the loser fails fast, releases the lock, and the winner proceeds; the
  * consumer leaves its entry un-ACKed and the reaper redelivers.
  *

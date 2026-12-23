@@ -512,21 +512,23 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
           }
         }
 
-        // On run-finished: flush content-block events to S3 JSONL artifact. If that fails, the
-        // entry is not acknowledged: the reaper brings it again, and in the end it is kept as a
-        // dead letter and can be put back. The row above is written then, and what is repeated
+        // At the end of a run its content is stored as a step trace, behind this loop: every
+        // later event would wait for the bucket (svc-1014-01). The entry is acknowledged when
+        // that is done. If it fails, the reaper brings the entry again, and in the end it is
+        // kept as a dead letter and can be put back. The row above is written then, and what is repeated
         // changes nothing: the upsert goes by the sequence, the usage by its keys, and the flush
         // by its own row. (svc-1011-01)
         if (event.type === 'run-finished') {
           try {
-            const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
-            if (orgId) {
-              const flowId = await this.stepTraceFlush.resolveFlowId(orgId, event.runId);
-              await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '', id);
+            const organizationId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+            if (organizationId && (await this.stepTraceFlush.hasContent(event.runId, id))) {
+              this.stepTraceFlush.storeLater({ runId: event.runId, organizationId, entryId: id });
+              outcome = 'ok';
+              return;
             }
           } catch (err) {
             outcome = 'failed';
-            this.logger.warn(`step-trace flush failed for run ${event.runId}, tried again later: ${(err as Error).message}`);
+            this.logger.warn(`the content of a finished run could not be looked up, run ${event.runId}, tried again later: ${(err as Error).message}`);
             return;
           }
         }

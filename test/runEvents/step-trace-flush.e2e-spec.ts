@@ -147,6 +147,9 @@ describe('StepTraceFlushService e2e', () => {
         }),
       ]);
 
+      // It is stored behind the consumer, and the index of its content goes last. (svc-1014-01)
+      for (let i = 0; i < 100 && (await redis.exists(`${RUN_EVENTS_STREAM_KEY}:content:${runId}`)); i++) await new Promise((r) => setTimeout(r, 50));
+
       // 3. Assert one run_artifacts row exists with metadataJson.kind === 'step-trace'
       const row = await artifactRepo.findOne({
         where: { flowRunId: runId, organizationId: org.organizationId },
