@@ -1,15 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
 import { parseEpochMs } from '../helpers.js';
 
 /**
- * Reuse a stored Square access token only when it has at least this much
- * validity left. Square's tokens live 30 days, so a 24-hour margin is generous
- * — comfortably past the runner's 15-minute resolver cache, and past any single
- * long-running flow — while still meaning the refresh happens roughly once a
- * month rather than on every resolve.
+ * Square's tokens live 30 days, so a 24-hour margin is generous: past any single
+ * long-running flow, while the refresh still happens roughly once a month.
  */
 const SQUARE_TOKEN_EXPIRY_SAFETY_MS = 24 * 60 * 60 * 1000;
 
@@ -45,7 +42,7 @@ export interface ResolvedSquareOAuth2Credentials {
  * is multi-use and non-expiring, so unlike Gusto a concurrent double-refresh is
  * harmless here — last write wins and both tokens stay valid.
  */
-async function materialiseSquareOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, deps: MaterialiserDeps): Promise<ResolvedSquareOAuth2Credentials> {
+async function materialiseSquareOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, deps: RenewingMaterialiseContext['deps']): Promise<ResolvedSquareOAuth2Credentials> {
   // merchantId + environment + locationId are non-secret → instance.metadata.
   // accessToken and refreshToken (type=password) live in Vault. Merge defensively;
   // Vault wins on any collision so a regression that double-stores a token can
@@ -123,6 +120,8 @@ async function materialiseSquareOAuth2(connectorInstanceId: string, instance: Co
 export const squareEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.SQUARE_OAUTH2,
+    renewsStoredToken: true,
+    renewalMarginMs: SQUARE_TOKEN_EXPIRY_SAFETY_MS,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.SQUARE_OAUTH2, creds: await materialiseSquareOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
   },
 ];

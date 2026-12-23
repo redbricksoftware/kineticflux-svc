@@ -1,4 +1,5 @@
 import type { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
+import type { RenewingMaterialiseContext } from '../internal/credentials/context.js';
 import { BadRequestException, ConflictException, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { QueryFailedError } from 'typeorm';
 import type { Repository, DataSource, EntityManager } from 'typeorm';
@@ -581,7 +582,7 @@ describe('ConnectorInstanceService', () => {
       const entry = [...snowflakeEntries, ...githubEntries].find((e) => e.authType === saved.authType);
       if (!entry) throw new Error(`no materialiser for ${saved.authType}`);
       const ctx = { connectorInstanceId: INSTANCE_ID, instance: saved, parsed: vault, deps: { connectorRegistry } };
-      const envelope = await entry.materialise(ctx as unknown as Parameters<(typeof snowflakeEntries)[number]['materialise']>[0]);
+      const envelope = await entry.materialise(ctx as unknown as RenewingMaterialiseContext);
       return (envelope as unknown as { creds: Record<string, unknown> }).creds;
     }
 

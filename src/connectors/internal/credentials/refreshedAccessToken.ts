@@ -1,14 +1,38 @@
 import { BadRequestException } from '@nestjs/common';
 import type { OauthRefreshVendor } from '../../services/oauthRefreshToken.service.js';
-import type { MaterialiseContext } from './context.js';
-import { parseEpochMs, throwClassifiedMintError } from './helpers.js';
+import type { MaterialiserDeps, RenewingMaterialiseContext } from './context.js';
+import { parseEpochMs, throwClassifiedMintError, TOKEN_EXPIRY_SAFETY_MS } from './helpers.js';
 
-/** Longer than the runner keeps a resolved credential (15 minutes), so a token cannot expire while a run holds it. */
-const EXPIRY_SAFETY_MS = 20 * 60 * 1000;
+interface RefreshClient {
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+}
 
-const VENDORS: Readonly<Record<OauthRefreshVendor, { label: string; envPrefix: string }>> = {
-  airtable: { label: 'Airtable', envPrefix: 'AIRTABLE' },
-  linear: { label: 'Linear', envPrefix: 'LINEAR' },
+interface VendorOfTokens {
+  readonly label: string;
+  /** Prefix of the variables with the OAuth app of this deployment: `<prefix>_CLIENT_ID` and `<prefix>_CLIENT_SECRET`. */
+  readonly appEnv: string;
+  readonly safetyMs?: number;
+  readonly refresh?: (deps: MaterialiserDeps, client: RefreshClient) => Promise<{ accessToken: string; refreshToken: string; expiresInSec: number }>;
+}
+
+/**
+ * RingCentral ends the old access token as soon as there is a new one, so renewing early would stop the runs that
+ * still hold it. https://developers.ringcentral.com/guide/authentication/refresh-tokens
+ */
+const RINGCENTRAL = { label: 'RingCentral', appEnv: 'RINGCENTRAL_OAUTH', safetyMs: 5 * 60 * 1000 };
+
+const VENDORS: Readonly<Record<OauthRefreshVendor | 'jira' | 'quickbooks' | 'xero' | 'zoom', VendorOfTokens>> = {
+  airtable: { label: 'Airtable', appEnv: 'AIRTABLE_OAUTH' },
+  linear: { label: 'Linear', appEnv: 'LINEAR_OAUTH' },
+  ringcentral: RINGCENTRAL,
+  'ringcentral-sandbox': RINGCENTRAL,
+  adroll: { label: 'AdRoll', appEnv: 'ADROLL' },
+  jira: { label: 'Jira', appEnv: 'JIRA_OAUTH', refresh: (deps, client) => deps.jiraToken.refresh(client) },
+  quickbooks: { label: 'QuickBooks', appEnv: 'QUICKBOOKS_OAUTH', refresh: (deps, client) => deps.quickbooksToken.refresh(client) },
+  xero: { label: 'Xero', appEnv: 'XERO_OAUTH', refresh: (deps, client) => deps.xeroToken.refresh(client) },
+  zoom: { label: 'Zoom', appEnv: 'ZOOM_OAUTH', refresh: (deps, client) => deps.zoomToken.refresh(client) },
 };
 
 /**
@@ -16,8 +40,8 @@ const VENDORS: Readonly<Record<OauthRefreshVendor, { label: string; envPrefix: s
  * or when its expiry is unknown (connections made before the expiry was stored). The
  * new pair goes back to the vault. Only the access token may leave svc.
  */
-export async function refreshedAccessToken(vendor: OauthRefreshVendor, ctx: MaterialiseContext): Promise<string> {
-  const { label, envPrefix } = VENDORS[vendor];
+export async function refreshedAccessToken(vendor: keyof typeof VENDORS, ctx: RenewingMaterialiseContext): Promise<string> {
+  const { label, appEnv, safetyMs = TOKEN_EXPIRY_SAFETY_MS, refresh } = VENDORS[vendor];
   const { connectorInstanceId, parsed, deps } = ctx;
   const { accessToken, refreshToken } = parsed;
   if (typeof accessToken !== 'string' || !accessToken) {
@@ -29,16 +53,17 @@ export async function refreshedAccessToken(vendor: OauthRefreshVendor, ctx: Mate
 
   const now = Date.now();
   const expiresAt = parseEpochMs(parsed.accessTokenExpiresAt);
-  if (expiresAt !== undefined && now < expiresAt - EXPIRY_SAFETY_MS) return accessToken;
+  if (expiresAt !== undefined && now < expiresAt - safetyMs) return accessToken;
 
-  const clientId = process.env[`${envPrefix}_OAUTH_CLIENT_ID`];
-  const clientSecret = process.env[`${envPrefix}_OAUTH_CLIENT_SECRET`];
+  const clientId = process.env[`${appEnv}_CLIENT_ID`];
+  const clientSecret = process.env[`${appEnv}_CLIENT_SECRET`];
   if (!clientId || !clientSecret) {
-    deps.logger.warn(`${label} token refresh skipped for ConnectorInstance ${connectorInstanceId}: ${envPrefix}_OAUTH_CLIENT_ID/${envPrefix}_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
+    deps.logger.warn(`${label} token refresh skipped for ConnectorInstance ${connectorInstanceId}: ${appEnv}_CLIENT_ID/${appEnv}_CLIENT_SECRET not configured — serving stored token (may be stale)`);
     return accessToken;
   }
 
-  const refreshed = await deps.oauthRefreshToken.refresh(vendor, { clientId, clientSecret, refreshToken }).catch((err: unknown) => throwClassifiedMintError(label, connectorInstanceId, err));
+  const client = { clientId, clientSecret, refreshToken };
+  const refreshed = await (refresh ? refresh(deps, client) : deps.oauthRefreshToken.refresh(vendor as OauthRefreshVendor, client)).catch((err: unknown) => throwClassifiedMintError(label, connectorInstanceId, err));
   const value = JSON.stringify({ ...parsed, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken, accessTokenExpiresAt: now + refreshed.expiresInSec * 1000 });
   try {
     await deps.secretRefService.update(ctx.instance.organizationId, ctx.secretRef.secretRefId, { value }, 'system-oauth-refresh');

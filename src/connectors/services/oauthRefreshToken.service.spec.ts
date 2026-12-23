@@ -38,6 +38,25 @@ describe('OauthRefreshTokenService', () => {
     expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value', client_id: 'client-id', client_secret: 'client-secret-value' });
   });
 
+  it.each([
+    ['ringcentral', 'https://platform.ringcentral.com/restapi/oauth/token'],
+    ['ringcentral-sandbox', 'https://platform.devtest.ringcentral.com/restapi/oauth/token'],
+  ] as const)('%s: HTTP Basic, and the refresh token stays when no new one comes (svc-031-05, svc-040-07)', async (vendor, expected) => {
+    fetchSpy.mockResolvedValue(answer(200, { access_token: 'new-access', expires_in: 3600 }));
+    await expect(service.refresh(vendor, OPTS)).resolves.toEqual({ accessToken: 'new-access', refreshToken: 'old-refresh-value', expiresInSec: 3600 });
+    const { url, headers } = sent();
+    expect(url).toBe(expected);
+    expect(headers.Authorization).toMatch(/^Basic /);
+  });
+
+  it('AdRoll: client credentials in the body, 24 hours (svc-032-08)', async () => {
+    fetchSpy.mockResolvedValue(answer(200, { access_token: 'new-access', refresh_token: 'new-refresh' }));
+    await expect(service.refresh('adroll', OPTS)).resolves.toEqual({ accessToken: 'new-access', refreshToken: 'new-refresh', expiresInSec: 86_400 });
+    const { url, body } = sent();
+    expect(url).toBe('https://services.adroll.com/auth/token');
+    expect(body).toMatchObject({ client_id: 'client-id', client_secret: 'client-secret-value' });
+  });
+
   it('uses the documented lifetime when the answer has none', () => {
     expect(oauthExpiresInSec('airtable', undefined)).toBe(3600);
     expect(oauthExpiresInSec('linear', undefined)).toBe(86_400);

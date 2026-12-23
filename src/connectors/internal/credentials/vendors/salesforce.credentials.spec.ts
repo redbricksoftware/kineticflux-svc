@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiseContext } from '../context.js';
+import type { RenewingMaterialiseContext } from '../context.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../envelope.js';
 import { salesforceEntries } from './salesforce.credentials.js';
 
@@ -32,23 +32,23 @@ const INSTANCE_URL = 'https://acme.my.salesforce.com';
 
 const entry = salesforceEntries[0];
 
-async function materialise(ctx: MaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
+async function materialise(ctx: RenewingMaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
   return entry.materialise(ctx);
 }
 
-function ctxOf(opts: { metadata: Record<string, unknown> | null; parsed: Record<string, unknown>; mintToken: jest.Mock; warn?: jest.Mock }): MaterialiseContext {
+function ctxOf(opts: { metadata: Record<string, unknown> | null; parsed: Record<string, unknown>; mintToken: jest.Mock; warn?: jest.Mock }): RenewingMaterialiseContext {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: 'org-1',
     instance: { metadata: opts.metadata } as ConnectorInstance,
     parsed: opts.parsed,
-    secretRef: {} as MaterialiseContext['secretRef'],
+    secretRef: {} as RenewingMaterialiseContext['secretRef'],
     vendor: 'salesforce',
     authType: ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS,
     deps: {
       logger: { warn: opts.warn ?? jest.fn(), debug: jest.fn(), log: jest.fn(), error: jest.fn() },
       salesforceToken: { mintToken: opts.mintToken },
-    } as unknown as MaterialiseContext['deps'],
+    } as unknown as RenewingMaterialiseContext['deps'],
   };
 }
 

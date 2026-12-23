@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiseContext } from '../context.js';
+import type { RenewingMaterialiseContext } from '../context.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../envelope.js';
 import { gustoEntries } from './gusto.credentials.js';
 
@@ -35,28 +35,26 @@ interface CtxOpts {
   logger?: { warn: jest.Mock; error: jest.Mock };
 }
 
-function ctxOf(opts: CtxOpts = {}): MaterialiseContext {
+function ctxOf(opts: CtxOpts = {}): RenewingMaterialiseContext {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_ID,
     instance: { organizationId: ORG_ID, metadata: opts.metadata ?? { companyUuid: COMPANY_UUID, environment: 'production' } } as ConnectorInstance,
     parsed: opts.parsed ?? { accessToken: 'at-stored', refreshToken: 'rt-stored' },
-    secretRef: { secretRefId: SECRET_REF_ID } as MaterialiseContext['secretRef'],
+    secretRef: { secretRefId: SECRET_REF_ID } as RenewingMaterialiseContext['secretRef'],
     vendor: 'gusto',
     authType: ConnectorAuthTypeENUM.GUSTO_OAUTH2,
     deps: {
       logger: opts.logger ?? { warn: jest.fn(), error: jest.fn() },
       secretRefService: { update: opts.update ?? jest.fn().mockResolvedValue(undefined) },
       gustoToken: {
-        refresh:
-          opts.refresh ??
-          jest.fn().mockResolvedValue({ accessToken: 'at-fresh', refreshToken: 'rt-rotated', expiresInSec: 7200 }),
+        refresh: opts.refresh ?? jest.fn().mockResolvedValue({ accessToken: 'at-fresh', refreshToken: 'rt-rotated', expiresInSec: 7200 }),
       },
-    } as unknown as MaterialiseContext['deps'],
+    } as unknown as RenewingMaterialiseContext['deps'],
   };
 }
 
-function materialise(ctx: MaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
+function materialise(ctx: RenewingMaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
   return Promise.resolve(entry.materialise(ctx));
 }
 
@@ -114,9 +112,7 @@ describe('gusto GUSTO_OAUTH2 materialiser', () => {
   it('refreshes once the stored token is inside the safety margin', async () => {
     const refresh = jest.fn().mockResolvedValue({ accessToken: 'at-fresh', refreshToken: 'rt-rotated', expiresInSec: 7200 });
     // 5 minutes left — inside the 20-minute margin.
-    const env = await materialise(
-      ctxOf({ parsed: { accessToken: 'at-stored', refreshToken: 'rt-stored', accessTokenExpiresAt: Date.now() + 5 * 60 * 1000 }, refresh }),
-    );
+    const env = await materialise(ctxOf({ parsed: { accessToken: 'at-stored', refreshToken: 'rt-stored', accessTokenExpiresAt: Date.now() + 5 * 60 * 1000 }, refresh }));
 
     expect(refresh).toHaveBeenCalledWith({
       environment: 'production',

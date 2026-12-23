@@ -31,7 +31,7 @@ import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { SUPPORTED_AUTH_TYPES, type ResolvedConnectorCredentialsEnvelope } from './credentials/envelope.js';
-import { readMetadataString } from './credentials/helpers.js';
+import { parseEpochMs, readMetadataString, TOKEN_EXPIRY_SAFETY_MS } from './credentials/helpers.js';
 import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
 import { materialiseGenericHttpApiKey, materialiseGenericHttpBasic, materialiseGenericHttpBearer, materialiseGenericHttpOAuth2 } from './credentials/vendors/generic-http.credentials.js';
 import type { ResolvedMcpBearerCredentials, ResolvedMcpNoneCredentials } from './credentials/vendors/mcp.credentials.js';
@@ -40,8 +40,8 @@ import { readingForRun } from '../../orgVault/vaultRunContext.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
-import { ConnectorRefreshLeaseService, type StillLeased } from './credentials/refreshLease.service.js';
-import type { MaterialiserDeps } from './credentials/context.js';
+import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
+import type { MaterialiserDeps, MaterialiserEntry, RenewingMaterialiseContext } from './credentials/context.js';
 
 /**
  * Internal service used exclusively by the runner-facing endpoint
@@ -132,7 +132,6 @@ export class ConnectorInstanceInternalService {
   ) {
     this.materialiserDeps = {
       logger: this.logger,
-      secretRefService,
       connectorRegistry,
       marketoToken,
       paypalToken,
@@ -339,53 +338,59 @@ export class ConnectorInstanceInternalService {
     }
     const secretRefId = instance.secretRefId;
 
-    // ── Single-flight lease over the Vault-backed path ───────────────────────
-    // Everything below is a read-modify-write on ONE SecretRef for the OAuth2
-    // materialisers: read `{accessToken, refreshToken}`, redeem the refresh
-    // grant, write the rotated pair back. Two runs resolving the same instance
-    // at once used to read the same refresh token and both redeem it — a
-    // double-spend that STRANDS the connection for a vendor whose refresh token
-    // is single-use with no reuse grace window (Gusto; xero / quickbooks / zoom
-    // / jira / square carry the same shape with longer-lived tokens).
+    // generic_http and mcp have their own dispatch in materialiseSecret and store nothing.
+    const entry = vendor === 'generic_http' || vendor === 'mcp' ? undefined : resolveMaterialiser(authType, vendor);
+    const materialise = (secret: ReadSecret, secretRefService: RenewingMaterialiseContext['deps']['secretRefService']) => this.materialiseSecret(connectorInstanceId, instance, authType, vendor, entry, secret, secretRefService);
+
+    const secret = await this.readSecret(connectorInstanceId, instance, secretRefId);
+    if (!this.isAboutToRenew(entry, connectorInstanceId, secret) && (!entry?.renewsStoredToken || (await this.rotatedSecrets.newest(secretRefId, secret.value)) === secret.value)) {
+      return materialise(secret, NOTHING_TO_STORE);
+    }
+
+    // ── Single-flight lease over the renewal of a stored token ───────────────
+    // Read `{accessToken, refreshToken}`, redeem the refresh token, write the new pair
+    // back: two runs that do it at once redeem the same refresh token, which STRANDS the
+    // connection for a vendor whose refresh token can be used once.
     //
-    // The lease wraps the WHOLE block rather than the refresh call so it stays
-    // vendor-agnostic: no materialiser knows it exists, and a vendor added later
-    // is covered without an edit. It is also what makes the loser correct — it
-    // re-executes this block after waiting, so it re-reads the SecretRef the
-    // winner just wrote and either short-circuits on the fresh expiry or mints
-    // against the CURRENT refresh token (a sequential rotation, not a race).
+    // The lease wraps the read too: the one that waited reads what the winner has
+    // written, and finds a token that needs no renewal.
     //
     // Fail-open on Redis unavailability, argued on ConnectorRefreshLeaseService:
     // this sits on the run critical path, and failing closed would trade a rare
     // token race for every connector-using run failing during a Redis blip.
     return this.refreshLease.runExclusive(secretRefId, async (stillLeased) => {
       const renewal = { superseded: false };
-      const materialise = () => this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor, stillLeased, renewal);
-      const envelope = await materialise();
+      const renew = async () => {
+        const current = await this.readSecret(connectorInstanceId, instance, secretRefId);
+        // A token renewed earlier may not have reached the vault.
+        const { value, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, current.value, stillLeased);
+        return materialise(
+          { ...current, value },
+          {
+            update: async (organizationId, refId, { value: renewed }, actor) => {
+              renewal.superseded = (await this.rotatedSecrets.save(organizationId, refId, stored, renewed, actor, stillLeased)) !== renewed;
+            },
+          },
+        );
+      };
+      const envelope = await renew();
       // This server was so slow that the lease ran out and another one has renewed
       // the token since: the one in this envelope may be dead (svc-919-02).
-      return renewal.superseded ? materialise() : envelope;
+      return renewal.superseded ? renew() : envelope;
     });
   }
 
-  /**
-   * The Vault-backed half of {@link resolveCredentialsEnvelope}: resolve the
-   * SecretRef, decrypt, parse, SSRF-guard, and dispatch to the materialiser.
-   *
-   * Extracted as its own method solely so the single-flight lease can wrap it
-   * as a unit — the loser must RE-READ the SecretRef after waiting, not reuse a
-   * payload it decrypted before the winner rotated it, and that is only true if
-   * the read lives inside the leased region.
-   */
-  private async materialiseFromVault(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    secretRefId: string,
-    authType: ConnectorAuthTypeENUM,
-    vendor: string | undefined,
-    stillLeased: StillLeased,
-    renewal: { superseded: boolean },
-  ): Promise<ResolvedConnectorCredentialsEnvelope> {
+  /** Whether to materialise this secret will redeem its refresh token. The margin has a minute more than the materialisers have, so that none decides otherwise a moment later. */
+  private isAboutToRenew(entry: MaterialiserEntry | undefined, connectorInstanceId: string, { value }: ReadSecret): boolean {
+    if (!entry?.renewsStoredToken) return false;
+    const parsed = parseSecret(connectorInstanceId, value);
+    if (typeof entry.renewsStoredToken === 'function' && !entry.renewsStoredToken(parsed)) return false;
+    const expiresAt = parseEpochMs(parsed.accessTokenExpiresAt);
+    return !parsed.accessToken || expiresAt === undefined || Date.now() >= expiresAt - (entry.renewalMarginMs ?? TOKEN_EXPIRY_SAFETY_MS) - 60_000;
+  }
+
+  /** The SecretRef of the instance and what the vault has for it. */
+  private async readSecret(connectorInstanceId: string, instance: ConnectorInstance, secretRefId: string): Promise<ReadSecret> {
     // Resolve the SecretRef. Include organizationId in the predicate even
     // though secretRefId is a PK — the dev MissingOrgFilterError guard requires
     // every tenant-scoped query to scope by orgId (defense-in-depth so a stale
@@ -416,24 +421,22 @@ export class ConnectorInstanceInternalService {
       throw err;
     }
 
-    // A token renewed earlier may not have reached the vault.
-    const { value: rawValue, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, resolved, stillLeased);
-    const deps: MaterialiserDeps = {
-      ...this.materialiserDeps,
-      secretRefService: {
-        update: async (organizationId, refId, { value }, actor) => {
-          renewal.superseded = (await this.rotatedSecrets.save(organizationId, refId, stored, value, actor, stillLeased)) !== value;
-        },
-      },
-    };
+    return { secretRef, value: resolved };
+  }
 
-    // Parse Vault JSON (common — each auth-type does its own shape check below)
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(rawValue) as Record<string, unknown>;
-    } catch {
-      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`);
-    }
+  /** Parse, SSRF-guard, and dispatch to the materialiser. */
+  private async materialiseSecret(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    authType: ConnectorAuthTypeENUM,
+    vendor: string | undefined,
+    entry: MaterialiserEntry | undefined,
+    { secretRef, value }: ReadSecret,
+    secretRefService: RenewingMaterialiseContext['deps']['secretRefService'],
+  ): Promise<ResolvedConnectorCredentialsEnvelope> {
+    const deps = { ...this.materialiserDeps, secretRefService };
+    // Vault JSON (common — each auth-type does its own shape check below)
+    const parsed = parseSecret(connectorInstanceId, value);
 
     // E4: the single dispatch covering every vault-backed arm below (generic_http
     // modes, mcp BEARER, and the whole materialiser registry). A vendor's
@@ -500,7 +503,6 @@ export class ConnectorInstanceInternalService {
     // vendor, each exporting a MaterialiserEntry keyed by (authType[, vendor]) and
     // aggregated in credentials/vendors/index.ts. resolveMaterialiser resolves the
     // vendor-specific entry first, then falls back to the generic authType entry.
-    const entry = resolveMaterialiser(authType, vendor);
     if (!entry) {
       // Unreachable in practice: SUPPORTED_AUTH_TYPES gate above keeps us in a
       // handled case. A newly-added-but-unwired authType lands here instead of
@@ -517,5 +519,23 @@ export class ConnectorInstanceInternalService {
       authType,
       deps,
     });
+  }
+}
+
+interface ReadSecret {
+  readonly secretRef: SecretRef;
+  readonly value: string;
+}
+
+/** For a materialiser that is not expected to store anything: what it stores without the lease could replace a newer token. */
+const NOTHING_TO_STORE = {
+  update: () => Promise.reject(new Error('a token was renewed without the lease for it')),
+};
+
+function parseSecret(connectorInstanceId: string, value: string): Record<string, unknown> {
+  try {
+    return JSON.parse(value) as Record<string, unknown>;
+  } catch {
+    throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`);
   }
 }

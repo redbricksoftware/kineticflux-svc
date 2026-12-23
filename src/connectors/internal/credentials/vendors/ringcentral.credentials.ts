@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiserEntry } from '../context.js';
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
+import { readMetadataString } from '../helpers.js';
+import { refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * RingCentral OAuth2 (authType=RINGCENTRAL_OAUTH2). Four-field envelope:
@@ -9,13 +10,10 @@ import type { MaterialiserEntry } from '../context.js';
  * (live on instance.metadata, discovered via /restapi/v1.0/account/~/extension/~
  * immediately after the OAuth callback); accessToken lives in Vault via SecretRef.
  * Access tokens expire in ~1 hour.
- * v1 deferred-refresh: stale token forces re-connect via the OAuth modal.
+ * svc renews them, see refreshedAccessToken.
  *
  * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
- * on-prem agents. Under v1 deferred-refresh NOTHING consumes it (neither svc nor the
- * runner), so forwarding a ~7-day rolling credential was pure exposure
- * (SVC-SEC-190 / RUN-SEC-071). It remains Vault-side for the v2 refresh path. Same
- * withhold bar as AdRoll (the matched deferred-refresh control).
+ * on-prem agents (SVC-SEC-190 / RUN-SEC-071).
  */
 export interface ResolvedRingcentralOAuth2Credentials {
   readonly environment: 'sandbox' | 'production';
@@ -24,52 +22,28 @@ export interface ResolvedRingcentralOAuth2Credentials {
   readonly accessToken: string;
 }
 
-/**
- * RingCentral OAuth2 (authorization-code) materialiser.
- *
- * environment ('sandbox'|'production'), accountId, and extensionId are non-secret
- * → live on instance.metadata (written by the OAuth callback after calling
- * GET /restapi/v1.0/account/~/extension/~).
- * accessToken and refreshToken (both type=password) live in Vault.
- * For authz-code: tokens pass through directly — NOT minted JIT.
- *
- * Merge defensively; Vault wins on any collision.
- */
-function materialiseRingcentralOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedRingcentralOAuth2Credentials {
-  const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
-
-  if (typeof merged.environment !== 'string' || !['sandbox', 'production'].includes(merged.environment)) {
+/** The ids and the environment come from the sign-in and are not secret, so they are in the metadata. */
+async function materialiseRingcentralOAuth2(ctx: RenewingMaterialiseContext): Promise<ResolvedRingcentralOAuth2Credentials> {
+  const { connectorInstanceId, instance } = ctx;
+  const environment = readMetadataString(instance.metadata, 'environment');
+  if (environment !== 'sandbox' && environment !== 'production') {
     throw new BadRequestException(`RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing or invalid \`environment\` on metadata (must be "sandbox" or "production")`);
   }
-  const environment = merged.environment as 'sandbox' | 'production';
-
-  if (typeof merged.accountId !== 'string' || !merged.accountId) {
+  const accountId = readMetadataString(instance.metadata, 'accountId');
+  if (!accountId) {
     throw new BadRequestException(`RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing accountId on metadata`);
   }
-  if (typeof merged.extensionId !== 'string' || !merged.extensionId) {
+  const extensionId = readMetadataString(instance.metadata, 'extensionId');
+  if (!extensionId) {
     throw new BadRequestException(`RingCentral OAuth2 ConnectorInstance ${connectorInstanceId} is missing extensionId on metadata`);
   }
-  if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-    throw new BadRequestException(`RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
-  }
-  // Validate the refresh token is present (confirms a complete OAuth handshake was
-  // persisted) but do NOT forward it to the runner — see the withhold note on
-  // ResolvedRingcentralOAuth2Credentials. It stays Vault-side for v2 refresh.
-  if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-    throw new BadRequestException(`RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
-  }
-
-  return {
-    environment,
-    accountId: merged.accountId,
-    extensionId: merged.extensionId,
-    accessToken: merged.accessToken,
-  };
+  return { environment, accountId, extensionId, accessToken: await refreshedAccessToken(environment === 'sandbox' ? 'ringcentral-sandbox' : 'ringcentral', ctx) };
 }
 
 export const ringcentralEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2,
-    materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, creds: materialiseRingcentralOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
+    renewsStoredToken: true,
+    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, creds: await materialiseRingcentralOAuth2(ctx) }),
   },
 ];

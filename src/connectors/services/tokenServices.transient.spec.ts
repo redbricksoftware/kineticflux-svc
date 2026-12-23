@@ -19,7 +19,7 @@ const CALLS: Record<string, () => Promise<unknown>> = {
   jira: () => new JiraTokenService().refresh(app),
   microsoft: () => new MicrosoftTokenService().refresh({ ...app, tenantId: 'tenant', scope: 'scope' }),
   monday: () => new MondayTokenService().exchangeCode({ clientId: 'id', clientSecret: 'secret', code: 'code', redirectUri }),
-  paypal: () => new PaypalTokenService().mintToken('id', 'secret', 'sandbox'),
+  paypal: () => new PaypalTokenService().mintToken('sandbox', 'id', 'secret'),
   quickbooks: () => new QuickbooksTokenService().refresh(app),
   square: () => new SquareTokenService().refresh({ ...app, environment: 'sandbox' }),
   xero: () => new XeroTokenService().refresh(app),

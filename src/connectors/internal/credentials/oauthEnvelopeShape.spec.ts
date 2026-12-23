@@ -18,7 +18,7 @@
  * → agentRuntime.service.ts), so every field here is a field that lands on a
  * host we do not control.
  *
- * Materialisers are invoked directly with a synthetic MaterialiseContext — this
+ * Materialisers are invoked directly with a synthetic RenewingMaterialiseContext — this
  * spec pins the envelope CONTRACT, not the service's org-scoping/IDOR binding
  * (those are covered in connectorInstanceInternal.service.spec.ts).
  */
@@ -27,7 +27,7 @@ import { jest } from '@jest/globals';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { ALL_MATERIALISER_ENTRIES } from './vendors/index.js';
-import type { MaterialiseContext, MaterialiserDeps } from './context.js';
+import type { RenewingMaterialiseContext } from './context.js';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const INSTANCE_ID = '22222222-2222-4222-8222-222222222222';
@@ -40,16 +40,18 @@ const SECRET_REF_ID = '33333333-3333-4333-8333-333333333333';
  * catch a regression rather than pass vacuously.
  */
 function makeRefreshStub(prefix: string) {
-  return jest.fn(async () => ({
-    accessToken: `${prefix}-fresh-access`,
-    refreshToken: `${prefix}-rotated-refresh`,
-    expiresInSec: 3600,
-  }));
+  return jest.fn(() =>
+    Promise.resolve({
+      accessToken: `${prefix}-fresh-access`,
+      refreshToken: `${prefix}-rotated-refresh`,
+      expiresInSec: 3600,
+    }),
+  );
 }
 
-function makeDeps(): MaterialiserDeps {
+function makeDeps(): RenewingMaterialiseContext['deps'] {
   const logger = { warn: jest.fn(), debug: jest.fn(), log: jest.fn(), error: jest.fn() };
-  const secretRefService = { update: jest.fn(async () => undefined) };
+  const secretRefService = { update: jest.fn(() => Promise.resolve()) };
   return {
     logger,
     secretRefService,
@@ -67,10 +69,10 @@ function makeDeps(): MaterialiserDeps {
     // two fields are simply absent), so a stub that resolves is what pins the
     // SUCCESS shape — the degrade shape is pinned in salesforce.credentials.spec.ts.
     salesforceToken: { mintToken: jest.fn(() => Promise.resolve({ accessToken: 'sf-fresh-access', instanceUrl: 'https://acme.my.salesforce.com' })) },
-  } as unknown as MaterialiserDeps;
+  } as unknown as RenewingMaterialiseContext['deps'];
 }
 
-function makeCtx(opts: { authType: ConnectorAuthTypeENUM; vendor: string; metadata: Record<string, unknown>; vault: Record<string, unknown> }): MaterialiseContext {
+function makeCtx(opts: { authType: ConnectorAuthTypeENUM; vendor: string; metadata: Record<string, unknown>; vault: Record<string, unknown> }): RenewingMaterialiseContext {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_ID,
