@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
-import { ApiAcceptedResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { ApiAcceptedResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -55,12 +55,15 @@ export class OrgVaultController {
     description:
       'Creates the per-org Transit key in Vault, derives K_derived from the supplied (or generated) T_org, ' +
       'encrypts the canary, and optionally splits T_org into Shamir recovery shares. ' +
-      'Idempotent if vault is already ACTIVE — returns 409 instead. Requires MANAGE_ORG_VAULT.',
+      'If the vault exists already, returns 409. If the answer was lost, send the same request with the same Idempotency-Key: ' +
+      'the same person gets the same token again, and recovery shares that work, for ten minutes and until the token has been used once. Requires MANAGE_ORG_VAULT.',
   })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'A new random key of at least 32 bytes, base64url (43 to 128 characters). It gives access to the token: keep it like one.' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiCreatedResponse({ description: 'Vault initialized. generatedToken present only when no orgToken was supplied.' })
-  async initialize(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: InitOrgVaultDTO, @CurrentUser() user: RequestUser) {
-    return this.orgVaultService.initialize(orgId, dto, user.sub);
+  async initialize(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: InitOrgVaultDTO, @CurrentUser() user: RequestUser, @Headers('idempotency-key') retryKey?: string) {
+    if (retryKey !== undefined && !/^[\w-]{43,128}$/.test(retryKey)) throw new BadRequestException('Idempotency-Key must be 43 to 128 characters of base64url: a random key of at least 32 bytes');
+    return this.orgVaultService.initialize(orgId, dto, user.sub, retryKey);
   }
 
   @Post('rotate')

@@ -143,8 +143,12 @@ describe('OrgVaultController — actor threaded via @CurrentUser (orgvaultcont-1
   it('initialize passes user.sub to the service', async () => {
     const { ctrl, service, mockUser } = build();
     const dto = {} as Parameters<OrgVaultController['initialize']>[1];
-    await ctrl.initialize(ORG_ID, dto, mockUser);
-    expect(service.initialize).toHaveBeenCalledWith(ORG_ID, dto, USER_ID);
+    const key = 'k'.repeat(43);
+    await ctrl.initialize(ORG_ID, dto, mockUser, key);
+    expect(service.initialize).toHaveBeenCalledWith(ORG_ID, dto, USER_ID, key);
+    // web-910-02: a key that can be guessed would give the token away.
+    for (const bad of ['short', '', `${key} `]) await expect(ctrl.initialize(ORG_ID, dto, mockUser, bad)).rejects.toMatchObject({ status: 400 });
+    expect(service.initialize).toHaveBeenCalledTimes(1);
   });
 
   it('rotate passes user.sub to the service', async () => {

@@ -358,7 +358,8 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   // `query` to the SAME jest.fn — the exclusive rotation lock (SVC-BUG-143) runs
   // its pg_try_advisory_lock / pg_advisory_unlock on a pinned runner now, and
   // existing specs assert on / override `dataSource.query` for that SQL.
-  const query = jest.fn().mockImplementation((sql: string) => {
+  const query = jest.fn().mockImplementation((sql: string, params?: string[][]) => {
+    if (sql.includes('pg_try_advisory_xact_lock')) return Promise.resolve(params![0].map((id) => ({ id })));
     if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
     if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
     return Promise.resolve([]);

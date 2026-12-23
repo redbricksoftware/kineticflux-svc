@@ -715,8 +715,9 @@ export class VaultClient {
   // Identity + Token methods
   // ---------------------------------------------------------------------------
 
+  /** Makes the entity, or finds it when an earlier attempt has made it: Vault answers then with 204 and no body (web-910-02). */
   async identityCreateEntity(name: string, metadata: Record<string, string>): Promise<{ entityId: string }> {
-    const res = await this.serviceTokenFetch(
+    let res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/identity/entity`,
       (token) => ({
         method: 'POST',
@@ -725,6 +726,9 @@ export class VaultClient {
       }),
       'identityCreateEntity',
     );
+    if (res.status === 204) {
+      res = await this.serviceTokenFetch(`${this.deps.baseUrl}/v1/identity/entity/name/${encodeURIComponent(name)}`, (token) => ({ method: 'GET', headers: { 'X-Vault-Token': token } }), 'identityCreateEntity');
+    }
     if (!res.ok) throw this.statusFailure('identityCreateEntity', res.status);
     const data = this.assertObject(this.assertObject(await res.json(), 'identityCreateEntity', 'root').data, 'identityCreateEntity', 'data');
     return { entityId: this.assertString(data.id, 'identityCreateEntity', 'data.id') };

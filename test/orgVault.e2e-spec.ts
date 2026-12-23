@@ -25,6 +25,7 @@
  * 10. sensitive-value leak check — no cipherblobs appear in non-init/non-internal responses
  */
 
+import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -137,12 +138,16 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // Step 1 — Initialize vault with 3-of-5 recovery shares
   // ---------------------------------------------------------------------------
   it('step 1: POST /vault/initialize — creates vault + returns generatedToken + 5 shares', async () => {
-    const res = await request(httpServer(app))
-      .post(`/organizations/${fixture.org.organizationId}/vault/initialize`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({
-        recovery: { totalShares: 5, threshold: 3 },
-      });
+    const retryKey = randomBytes(32).toString('base64url');
+    const initialize = (key: string) =>
+      request(httpServer(app))
+        .post(`/organizations/${fixture.org.organizationId}/vault/initialize`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .set('Idempotency-Key', key)
+        .send({
+          recovery: { totalShares: 5, threshold: 3 },
+        });
+    const res = await initialize(retryKey);
 
     expect(res.status).toBe(201);
     const body = jsonBody<{ status: string; kekVersion: number; sharesGenerated: number; recoveryShares: string[]; generatedToken: string }>(res);
@@ -155,6 +160,13 @@ describeVault('OrgVault happy-path (e2e)', () => {
     expect(body.generatedToken.length).toBeGreaterThanOrEqual(32);
 
     capturedToken = body.generatedToken;
+
+    // The answer was lost: the same request gets it again (web-910-02).
+    const again = await initialize(retryKey);
+    expect(again.status).toBe(201);
+    expect(again.body).toMatchObject({ generatedToken: capturedToken, sharesGenerated: 5 });
+    expect((await initialize(randomBytes(32).toString('base64url'))).status).toBe(409);
+    expect((await initialize('too-short')).status).toBe(400);
 
     // Verify row in DB
     const vaultRow = await ds.getRepository(OrganizationVault).findOneOrFail({

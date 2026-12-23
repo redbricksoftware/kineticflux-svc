@@ -32,7 +32,7 @@ import { buildCanary, verifyCanary } from '../utils/canary.util.js';
 import { decryptToken, decryptValue, encryptValue, openUnderKey, removeTransitLayer, sealUnderKey, isSameValue, isSameVault } from '../utils/envelope.util.js';
 import { generatePlatformOrgToken } from '../utils/tokenGenerator.util.js';
 import { assertOrgTokenEntropy } from '../utils/tokenEntropy.util.js';
-import { computeAdvisoryLockKey } from '../utils/advisoryLock.util.js';
+import { computeAdvisoryLockKey, lockValues, tryLockValues } from '../utils/advisoryLock.util.js';
 import { split, combine } from 'shamir-secret-sharing';
 
 /**
@@ -229,8 +229,15 @@ interface ExclusiveRotationLockHandle {
 
 /** How many secrets are encrypted at the same time, and then stored in one transaction. */
 const REWRAP_BATCH = 10;
-/** After so many passes a key change makes those who write secrets wait for its end. */
-const PASSES_BESIDE_WRITERS = 4;
+/** The same at the end of a key change, which others wait for. */
+const END_BATCH = 50;
+/** With so few secrets left, the end of a key change does them itself. */
+const LAST_SECRETS = 2 * END_BATCH;
+/** How long the end of a key change may keep others from writing secrets before it lets them in again, not counting its last batch (svc-930-02). */
+const END_HOLD_MS = 500;
+/** How often, and how many times in all, the end of a key change looks again at a secret that an earlier version of svc is just writing. */
+const BUSY_PAUSE_MS = 100;
+const BUSY_ATTEMPTS = 300;
 const MIGRATE_BATCH = 10;
 /**
  * How many wrong keys may be tried for a lost answer (svc-921-02), within the
@@ -459,8 +466,48 @@ export class OrgVaultService {
    * supplied (or generated) T_org, encrypt the canary, and optionally split
    * T_org into Shamir recovery shares.
    * Spec §4.3.
+   *
+   * `retryKey` is a random key of the caller. If the answer is lost, the same
+   * person with the same key gets the token again, and shares that work, for ten
+   * minutes and until somebody has shown the token (web-910-02, as after rotate).
    */
-  async initialize(orgId: string, dto: InitOrgVaultDTO, userId: string): Promise<InitOrgVaultResult> {
+  async initialize(orgId: string, dto: InitOrgVaultDTO, userId: string, retryKey?: string): Promise<InitOrgVaultResult> {
+    const kRetry = retryKey === undefined ? undefined : deriveKDerived(`initialize:${retryKey}`, orgId);
+    try {
+      return await this.initializeOnce(orgId, dto, userId, kRetry);
+    } finally {
+      kRetry?.fill(0);
+    }
+  }
+
+  /** The answer of an initialize whose own answer was lost, to the same person with the same key (web-910-02). */
+  private async initializedAlready(orgId: string, dto: InitOrgVaultDTO, userId: string, kRetry: Buffer | undefined): Promise<InitOrgVaultResult | undefined> {
+    if (!kRetry) return undefined;
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
+    const done = orgVault && (await this.lostResult(orgVault, kRetry, [`init:${userId}`, `init-own:${userId}`], this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_INIT)));
+    if (!done) return undefined;
+    try {
+      const shares = await this.splitKey(done.kNew, await this.shareRows(orgId));
+      return this.initResult(orgVault, done.newToken === dto.orgToken ? undefined : done.newToken, shares);
+    } finally {
+      done.kNew.fill(0);
+    }
+  }
+
+  private initResult(orgVault: OrganizationVault, generatedToken: string | undefined, shares: string[]): InitOrgVaultResult {
+    return {
+      orgVaultId: orgVault.orgVaultId,
+      organizationId: orgVault.organizationId,
+      status: orgVault.status,
+      kekVersion: orgVault.kekVersion,
+      sharesGenerated: shares.length,
+      generatedToken,
+      recoveryShares: shares.length > 0 ? shares : undefined,
+      warning: shares.length > 0 ? undefined : 'No recovery shares configured. Loss of the org vault token cannot be recovered. Consider re-initializing with recovery shares.',
+    };
+  }
+
+  private async initializeOnce(orgId: string, dto: InitOrgVaultDTO, userId: string, kRetry: Buffer | undefined): Promise<InitOrgVaultResult> {
     // Step 1 — Verify no existing ACTIVE/LOCKED/STRANDED vault for this org.
     // STRANDED rows MUST be cleared via the operator runbook before re-init;
     // silently overwriting would orphan PHASE2 secret_refs without a paper
@@ -468,6 +515,8 @@ export class OrgVaultService {
     const existing = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
     this.assertNotStranded(existing);
     if (existing && (existing.status === OrgVaultStatusENUM.ACTIVE || existing.status === OrgVaultStatusENUM.LOCKED)) {
+      const again = await this.initializedAlready(orgId, dto, userId, kRetry);
+      if (again) return again;
       throw new ConflictException(`Organization vault already exists for org "${orgId}" with status "${existing.status}". ` + 'Use the rotate endpoint to change the org token.');
     }
 
@@ -532,6 +581,8 @@ export class OrgVaultService {
       this.logger.warn(`initialize: failed to seal K_derived for org ${orgId} (continuing without auto-unseal convergence): ${err instanceof Error ? err.message : String(err)}`);
     }
 
+    const lostAnswer = kRetry && { fromCanaryCiphertext: buildCanary(kRetry, canaryExpected), sealedToken: await sealUnderKey(this.vaultClient, transitKeyName, Buffer.from(orgToken, 'utf8'), kRetry) };
+
     // Step 8 — The vault row, the share metadata (NO share material) and the
     // audit entry, all or nothing: an org whose vault exists but whose caller got
     // an error would not have its token. autoUnsealEnabled is set explicitly (not
@@ -551,12 +602,15 @@ export class OrgVaultService {
           ...(sealedKDerived != null ? { sealedKDerived, sealedKekVersion: 1, sealTransitKeyName } : {}),
         } as OrganizationVault);
         if (dto.recovery) await this.replaceShareRows(em, orgId, dto.recovery);
+        if (lostAnswer) await this.handovers.recordInitialized(em, orgId, { kekVersion: 1, canaryCiphertext }, lostAnswer, generatedToken ? `init:${userId}` : `init-own:${userId}`);
         await em.save(SecretAccessLog, this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_INIT));
         return row;
       });
     } catch (err) {
       // Two at once: the other one has the vault, and its token is the one that counts.
       if (err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505') {
+        const again = await this.initializedAlready(orgId, dto, userId, kRetry);
+        if (again) return again;
         throw new ConflictException(`Organization vault already exists for org "${orgId}"`);
       }
       throw err;
@@ -566,17 +620,7 @@ export class OrgVaultService {
     this.kDerivedCache.put(orgId, 1, kDerived);
     kDerived.fill(0);
 
-    // Step 11 — Build response.
-    return {
-      orgVaultId: saved.orgVaultId,
-      organizationId: saved.organizationId,
-      status: saved.status,
-      kekVersion: saved.kekVersion,
-      sharesGenerated: dto.recovery?.totalShares ?? 0,
-      generatedToken,
-      recoveryShares: shareStrings,
-      warning: dto.recovery ? undefined : 'No recovery shares configured. Loss of the org vault token cannot be recovered. Consider re-initializing with recovery shares.',
-    };
+    return this.initResult(saved, generatedToken, shareStrings ?? []);
   }
 
   /**
@@ -1313,6 +1357,7 @@ export class OrgVaultService {
     return this.dataSource.transaction(async (em) => {
       const now = await em.findOne(OrganizationVault, { where: { organizationId }, lock: { mode: 'pessimistic_read' } });
       if (now?.status !== OrgVaultStatusENUM.ACTIVE || now.kekVersion !== orgVault.kekVersion) throw new Error('VAULT_CHANGED_DURING_MIGRATION');
+      await lockValues(em, [secretRefId]);
       await this.values.allowMove(em, organizationId);
       const { affected } = await em.update(
         SecretRef,
@@ -1873,10 +1918,15 @@ export class OrgVaultService {
    * as it was, and the next call continues.
    *
    * Secrets that are written meanwhile are still written under the old key, so
-   * after a pass it looks again, until the end finds none left while it holds the
-   * vault row. Where secrets are written all the time that never happens, so after
-   * {@link PASSES_BESIDE_WRITERS} passes the end does the last ones itself, and the
-   * writers wait for it.
+   * after a pass it looks again. The end holds the vault row, does the last few
+   * itself while the writers wait, and has then found none left.
+   *
+   * It does not hold that row for longer than {@link END_HOLD_MS} at a time
+   * (svc-930-02): what it has done by then stays done, the writers who wait get
+   * in, and it goes on. Once a pass has not halved what is left, secrets are
+   * written faster than it works beside the writers. Then it does only that, so
+   * that it ends whatever is written: each time, each writer who waits stores one
+   * secret, and it does some hundred.
    */
   private async completeKeyChange(change: KeyChange, userId: string, opts: { label: string; reason?: KeyChangeReason; returnTo?: ReturnTo; onProgress?: (rewrapped: number) => void }): Promise<Date> {
     const { orgVault, toKekVersion } = change;
@@ -1887,10 +1937,18 @@ export class OrgVaultService {
 
       let rewrapped = 0;
       let rotatedAt: Date | undefined;
-      for (let pass = 1; !rotatedAt; pass++) {
+      let before = Infinity;
+      let besideWriters = true;
+      let busy = 0;
+      while (!rotatedAt) {
         // From the WRITER: a ref that a lagging replica does not show would not be
         // done, and its key version is retired in the end.
-        const refs = await this.secretRefWrite.find({ where: this.refsBelow(orgId, toKekVersion) });
+        let refs = besideWriters ? await this.secretRefWrite.find({ where: this.refsBelow(orgId, toKekVersion) }) : [];
+        if (refs.length > before / 2) {
+          besideWriters = false;
+          refs = [];
+        }
+        before = refs.length;
         const unreadable: UnreadableSecret[] = [];
         for (const batch of this.chunks(refs, REWRAP_BATCH)) {
           const skipped = await this.rewrapBatch(change, batch);
@@ -1899,7 +1957,12 @@ export class OrgVaultService {
           opts.onProgress?.(rewrapped);
         }
         if (unreadable.length > 0) throw this.unreadableSecrets(unreadable);
-        rotatedAt = await this.finalizeKeyChange(change, userId, opts, pass >= PASSES_BESIDE_WRITERS);
+        const end = await this.finalizeKeyChange(change, userId, opts, besideWriters ? LAST_SECRETS : Infinity);
+        if (end === 'busy') {
+          // Its session hangs. What is done stays done, and the same call continues it.
+          if (++busy === BUSY_ATTEMPTS) throw new ConflictException('SECRET_WRITE_IN_PROGRESS — another process has been writing a secret for a long time; try again');
+          await new Promise((resolve) => setTimeout(resolve, BUSY_PAUSE_MS));
+        } else rotatedAt = end;
       }
 
       this.kDerivedCache.put(orgId, toKekVersion, change.kNew);
@@ -1927,16 +1990,16 @@ export class OrgVaultService {
 
   /**
    * Re-encrypt the DEKs of some secrets, and store them all in one transaction
-   * that checks that the change is still this one, or in the one of `holder`,
-   * which holds the vault row. Returns the secrets that cannot be decrypted,
-   * which stay as they are.
+   * that checks that the change is still this one, or in the one of `end`, which
+   * holds the vault row. Returns the secrets that cannot be decrypted, which stay
+   * as they are.
    */
-  private async rewrapBatch(change: KeyChange, refs: SecretRef[], holder?: EntityManager): Promise<UnreadableSecret[]> {
+  private async rewrapBatch(change: KeyChange, refs: SecretRef[], end?: { em: EntityManager; childToken: string }): Promise<UnreadableSecret[]> {
     const { orgVault, kOld, kNew, toKekVersion } = change;
     const organizationId = orgVault.organizationId;
     // A wrong key here would encrypt what nobody can decrypt.
     if (!verifyCanary(change.pendingCanary, orgVault.canaryExpected, kNew)) throw new InternalServerErrorException('ROTATION_KEY_DAMAGED');
-    const childToken = await decryptToken(this.vaultClient, organizationId);
+    const childToken = end?.childToken ?? (await decryptToken(this.vaultClient, organizationId));
     // allSettled: the keys are zeroed when this method has returned, so nothing may still use them.
     const results = await Promise.allSettled(
       refs.map(async (ref) => {
@@ -1975,10 +2038,14 @@ export class OrgVaultService {
           await em.update(SecretRef, { secretRefId: ref.secretRefId, organizationId, migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: ref.wrappedDek }, { wrappedDek, kekVersion: toKekVersion });
         }
       };
-      if (holder) await store(holder);
+      if (end) await store(end.em);
       else {
         await this.dataSource.transaction(async (em) => {
           await this.lockVaultInChange(em, change, 'pessimistic_read');
+          await lockValues(
+            em,
+            done.map(({ ref }) => ref.secretRefId),
+          );
           await store(em);
         });
       }
@@ -1999,27 +2066,45 @@ export class OrgVaultService {
 
   /**
    * Make the new key the current one, in one transaction with its seal
-   * (RES-X-4 C3), its audit entry and the end of the handover. Returns undefined,
-   * having done nothing, when some secret is still under the old key, unless it
-   * may also do the `last` ones.
+   * (RES-X-4 C3), its audit entry and the end of the handover. When some secrets
+   * are still under the old key and they are `atMost` so many, it does them
+   * first. Returns undefined when there are more, or when it could not do all of
+   * them in {@link END_HOLD_MS}, and 'busy' when an earlier version of svc is just
+   * writing one of them; those that it has done stay done.
    *
    * It does not end without a seal when the current key has one: only the
    * instance that did the change could then open the vault, until somebody
    * enters the token. Not ended, every instance can read everything.
    */
-  private async finalizeKeyChange(change: KeyChange, userId: string, { reason, returnTo }: { reason?: KeyChangeReason; returnTo?: ReturnTo }, last: boolean): Promise<Date | undefined> {
+  private async finalizeKeyChange(change: KeyChange, userId: string, { reason, returnTo }: { reason?: KeyChangeReason; returnTo?: ReturnTo }, atMost: number): Promise<Date | 'busy' | undefined> {
     const { orgVault, kNew, toKekVersion, pendingCanary } = change;
     const orgId = orgVault.organizationId;
     // From this change's own key, not from a cache (svc-077-09).
     const sealFields = await this.orgVaultUnseal.buildSealFields(orgId, kNew, toKekVersion, { autoUnsealEnabled: orgVault.autoUnsealEnabled });
+    const childToken = await decryptToken(this.vaultClient, orgId);
     return this.dataSource.transaction(async (em) => {
       const now = await this.lockVaultInChange(em, change, 'pessimistic_write');
+      const until = performance.now() + END_HOLD_MS;
       if (now.autoUnsealEnabled && now.sealedKDerived != null && sealFields.sealedKDerived == null) throw new VaultUnavailableException('VAULT_SEAL_FAILED', 0);
       const left = await em.find(SecretRef, { where: this.refsBelow(orgId, toKekVersion) });
-      if (left.length > 0 && !last) return undefined;
+      if (left.length > atMost) return undefined;
       const unreadable: UnreadableSecret[] = [];
-      for (const batch of this.chunks(left, REWRAP_BATCH)) unreadable.push(...(await this.rewrapBatch(change, batch, em)));
+      for (const batch of this.chunks(left, END_BATCH)) {
+        if (performance.now() > until) return undefined;
+        const free = await tryLockValues(
+          em,
+          batch.map((ref) => ref.secretRefId),
+        );
+        unreadable.push(
+          ...(await this.rewrapBatch(
+            change,
+            batch.filter((ref) => free.has(ref.secretRefId)),
+            { em, childToken },
+          )),
+        );
+      }
       if (unreadable.length > 0) throw this.unreadableSecrets(unreadable);
+      if (left.length > 0 && (await em.count(SecretRef, { where: this.refsBelow(orgId, toKekVersion) })) > 0) return 'busy';
       const rotatedAt = new Date();
       await this.handovers.complete(em, orgVault, { kekVersion: toKekVersion, canaryCiphertext: pendingCanary }, returnTo);
       await em.update(OrganizationVault, { organizationId: orgId }, { kekVersion: toKekVersion, canaryCiphertext: pendingCanary, pendingCanaryCiphertext: () => 'NULL', pendingKekVersion: () => 'NULL', rotatedAt, ...sealFields });
