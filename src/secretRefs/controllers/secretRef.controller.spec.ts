@@ -119,7 +119,7 @@ describe('SecretRefController', () => {
 
       const result = await ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ);
 
-      expect(service.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, 'user-1', '127.0.0.1');
+      expect(service.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, 'user-1', '127.0.0.1', expect.objectContaining({ userId: 'user-1' }));
       expect(result).toEqual({ hardDeleted: true });
     });
   });

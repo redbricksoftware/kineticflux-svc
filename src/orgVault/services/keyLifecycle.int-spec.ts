@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
-import { Connector, ConnectorAuthTypeENUM, FlowRun, OrganizationVault, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, FlowRun, OrganizationVault, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { ConnectorCategoryENUM } from '@kineticflux/shared-dto/enums/connectorCategory.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
@@ -449,6 +449,32 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     await expectAllReadable(o, NEW);
   });
 
+  it('the unreadable Assist key of a person who has left can be deleted, and then the key can be changed (svc-944-01)', async () => {
+    const o = await org(1);
+    const { secretRefId } = await a.secrets.create(o.orgId, { name: `__assist_user_key__${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: 'v' }, o.userId);
+    await damage(`UPDATE "secret_refs" SET "wrappedDek" = 'vault:v1:bm90IGEga2V5' WHERE "secretRefId" = $1`, [secretRefId]);
+    await expect(a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).rejects.toMatchObject({ status: 422 });
+    const owner = { userId: randomUUID(), may: (p: PermissionENUM) => p === PermissionENUM.ASSIST_ORG_CONFIGURE };
+    await expect(b.secrets.setValue(o.orgId, secretRefId, 'mine', owner)).rejects.toMatchObject({ status: 403 });
+    await b.secrets.softDelete(o.orgId, secretRefId, owner.userId, undefined, owner);
+    await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+    await expectAllReadable(o, NEW);
+  });
+
+  it.each(['token-svc/billing-webhook-secret/x', '__assist_org_key__x', '__assist_user_key__x', 'connector-instance:x', 'an OAuth connection'])('a run does not get a secret of svc itself: %s (svc-944-05)', async (name) => {
+    const o = await org(1);
+    const { secretRefId } = await a.secrets.create(o.orgId, { name, kind: SecretKindENUM.API_KEY, value: 'v' }, o.userId);
+    if (name === 'an OAuth connection') {
+      const connector = await ds.getRepository(Connector).save({ vendor: `c-${randomUUID()}`, displayName: 'c', category: ConnectorCategoryENUM.OTHER, authType: ConnectorAuthTypeENUM.OAUTH2, allowedAuthTypes: [ConnectorAuthTypeENUM.OAUTH2] });
+      await ds.query(`INSERT INTO "connector_instances" ("organizationId", "connectorId", "name", "secretRefId", "metadata") VALUES ($1, $2, 'c', $3, '{"oauthAccountId":"1"}')`, [o.orgId, connector.connectorId, secretRefId]);
+    }
+    const run = await runningRun(o);
+    const own = [...o.values.keys()];
+    await expect(b.vault.resolveSecretsForRun(run, own, {})).resolves.toEqual({ secrets: Object.fromEntries(o.values) });
+    await expect(b.vault.resolveSecretsForRun(run, [...own, secretRefId], {})).rejects.toMatchObject({ status: 403, response: { code: 'SECRET_RESERVED' } });
+    await ds.query(`DELETE FROM "connector_instances" WHERE "organizationId" = $1`, [o.orgId]);
+  });
+
   it('while Vault is down, no secret is called unreadable', async () => {
     const o = await org(2);
     a.setHook(({ kind, what }) => {
@@ -807,6 +833,18 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         const wait = await longestWait(Promise.all(paths.map((path) => purges.purge(o.orgId, path))));
         expect(wait).toBeLessThan(3000);
         expect(await deletes(o.orgId)).toHaveLength(30);
+      });
+
+      it('the old values of an organization that is gone: destroyed, with an audit entry, and off the list (svc-944-06)', async () => {
+        const purges = new SecretValuePurgeService(audited.ds, audited.client, new SecretAccessLogService(audited.ds.getRepository(SecretAccessLog)));
+        const gone = randomUUID();
+        const path = await purges.reserve(gone);
+        await audited.client.kvWriteVersion(path, 'left behind');
+        const before = new Date();
+        await expect(purges.purge(gone, path)).resolves.toBe('done');
+        expect(await ds.query(`SELECT 1 FROM "secret_value_purges" WHERE "organizationId" = $1`, [gone])).toEqual([]);
+        expect(await stored(gone).catch(() => [])).toEqual([]);
+        expect(await ds.query(`SELECT "succeeded" FROM "secret_access_logs" WHERE "organizationId" IS NULL AND "action" = 'DELETE' AND "createdAt" >= $1`, [before])).toEqual([{ succeeded: true }]);
       });
 
       it('an old value that Vault does not destroy: the failure is in the audit log too, and it is tried again', async () => {

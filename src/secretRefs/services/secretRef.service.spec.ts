@@ -154,6 +154,7 @@ async function createHarness(): Promise<Harness> {
   const query = jest.fn().mockImplementation((sql: string) => {
     if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
     if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
+    if (sql.includes('"assist_org_configs"')) return Promise.resolve([{}]); // nothing uses the secret
     return Promise.resolve([]);
   });
   // Mock EntityManager threaded through the reissueActive / markInactive txn.
@@ -161,7 +162,8 @@ async function createHarness(): Promise<Harness> {
   // update reports one affected row; findOne defaults to "no prior active ref".
   // Rows that a transaction locks or writes come from and go to the writer repos.
   const em = {
-    query: jest.fn().mockResolvedValue([]),
+    query: jest.fn().mockImplementation((sql: string, params: unknown[]) => (sql.includes('"assist_org_configs"') ? (query(sql, params) as Promise<unknown[]>) : Promise.resolve([]))),
+    count: bindingRepo.count,
     findOne: jest.fn().mockImplementation((entity: unknown, options: { lock?: unknown }) => {
       if (entity === OrganizationVault) return orgVaultWrite.findOne(options as never);
       return options.lock ? secretRefWrite.findOne(options as never) : Promise.resolve(null);
@@ -205,7 +207,6 @@ async function createHarness(): Promise<Harness> {
       { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
       { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
-      { provide: getRepositoryToken(FlowSecretBinding), useValue: bindingRepo },
       { provide: getRepositoryToken(SecretAccessLog), useValue: secretAccessLogWrite },
       { provide: getDataSourceToken(), useValue: dataSource },
     ],
@@ -2058,7 +2059,7 @@ describe('SecretRefService', () => {
 
     it('hard branch — destroys the value the row has when it is locked, not the one it had before', async () => {
       const moved = { ...makeRef(), vaultPath: `orgs/${ORG_ID}/moved` };
-      h.repos.secretRefWrite.findOne.mockResolvedValueOnce(makeRef()).mockResolvedValue(moved);
+      h.repos.secretRefWrite.findOne.mockImplementation((options) => Promise.resolve(options.lock ? moved : makeRef()));
       h.repos.bindingRepo.count.mockResolvedValue(0);
 
       await h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID);
@@ -2092,6 +2093,28 @@ describe('SecretRefService', () => {
     it('throws NotFoundException when the ref does not exist', async () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue(null);
       await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toThrow(/not found/i);
+    });
+
+    it.each(['connection', 'trigger', 'flow', 'assist', 'billing'])('in use (%s): refused, with and without a flow that has it, whoever asks (svc-944-03)', async (use) => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.dataSource.query.mockResolvedValue([{ [use]: true }]);
+      for (const bindings of [0, 1]) {
+        h.repos.bindingRepo.count.mockResolvedValue(bindings);
+        for (const caller of [undefined, { userId: USER_ID, may: () => true }]) {
+          await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, undefined, caller)).rejects.toMatchObject({ status: 409, response: { code: 'SECRET_IN_USE' } });
+        }
+      }
+      expect(h.em.update).not.toHaveBeenCalled();
+      expect(h.em.remove).not.toHaveBeenCalled();
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('the Assist key of a person who has left: whoever manages the Assist of the organization can delete it (svc-944-01)', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue({ ...makeRef(), name: '__assist_user_key__1' });
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+      const may = (...rights: PermissionENUM[]) => ({ userId: USER_ID, may: (p: PermissionENUM) => rights.includes(p) });
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, undefined, may(PermissionENUM.CONNECTOR_MANAGE))).rejects.toMatchObject({ status: 403 });
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, undefined, may(PermissionENUM.ASSIST_ORG_CONFIGURE))).resolves.toEqual({ hardDeleted: true });
     });
 
     // F3: all versions at the path are destroyed, and that is repeated until it
@@ -2372,7 +2395,7 @@ describe('SecretRefService', () => {
     const caller = { userId: USER_ID, may: () => false, ipAddress: '10.0.0.1' };
     const named = (name: string) => h.repos.secretRefWrite.findOne.mockImplementation(() => Promise.resolve(phase1Ref(name)));
     /** What the database says about who uses the secret. The real one is asked in the e2e spec. */
-    const usedBy = (used: object) => h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('connector_instances') ? [used] : []));
+    const usedBy = (used: object) => h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"assist_org_configs"') ? [used] : []));
     beforeEach(() => usedBy({}));
 
     it.each([
@@ -2403,6 +2426,14 @@ describe('SecretRefService', () => {
       usedBy({ ownAssist: true });
       await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).resolves.toMatchObject({ secretRefId: 'ref-1' });
       expect(h.dataSource.query).toHaveBeenCalledWith(expect.stringContaining('assist_user_configs'), ['ref-1', ORG_ID, USER_ID]);
+    });
+
+    it('is asked again in the transaction that moves the secret (svc-944-04)', async () => {
+      named('x');
+      h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"assist_org_configs"') ? [{ connection: h.vault.write.mock.calls.length > 0 }] : []));
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).rejects.toMatchObject({ status: 403 });
+      expect(h.em.update).not.toHaveBeenCalled();
+      expect(h.values.abandon).toHaveBeenCalled(); // what was written is destroyed
     });
 
     it.each([false, true])('the audit says who did it, from where and what it was (encrypted: %s)', async (encrypted) => {

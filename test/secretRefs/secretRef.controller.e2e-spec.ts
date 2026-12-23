@@ -4,9 +4,11 @@ import { Test } from '@nestjs/testing';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Flow, FlowSecretBinding, FlowVersion, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { AppModule } from '../../src/app.module.js';
 import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client.js';
+import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -342,6 +344,81 @@ describe('SecretRef CRUD (e2e)', () => {
       ],
     ];
 
+    const bind = (secretRefId: string) => ds.getRepository(FlowSecretBinding).save({ organizationId: org.org.organizationId, flowId: org.flow.flowId, flowVersionId: org.flow.draftVersionId!, nodeId: secretRefId, fieldPath: 'data.x', secretRefId });
+
+    it('a connection that begins to use it while the new value is on its way to Vault counts (svc-944-04)', async () => {
+      const orgId = org.org.organizationId;
+      const { secretRefId } = await app.get(SecretRefService).create(orgId, { name: 'linked late', kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId);
+      vaultWriteMock.mockImplementationOnce(() => uses[0][2](orgId, secretRefId));
+      await request(httpServer(app)).put(`/organizations/${orgId}/secret-refs/${secretRefId}/value`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ value: 'mine' }).expect(403);
+      expect(await ds.query(`SELECT "valueVersion" FROM "secret_refs" WHERE "secretRefId" = $1`, [secretRefId])).toEqual([{ valueVersion: 0 }]);
+      await ds.query(`DELETE FROM "connector_instances" WHERE "secretRefId" = $1`, [secretRefId]);
+    });
+
+    it('the Assist key of a person: only they can set it, but whoever manages the Assist of the organization can delete it (svc-944-01)', async () => {
+      const orgId = org.org.organizationId;
+      const { secretRefId } = await app.get(SecretRefService).create(orgId, { name: `__assist_user_key__${orgId}`, kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId);
+      await ds.query(`INSERT INTO "assist_user_configs" ("organizationId", "userId", "provider", "modelId", "apiKeySecretRefId") VALUES ($1, $2, 'ANTHROPIC', 'm', $3)`, [orgId, userEdit.user.userId, secretRefId]);
+      const manager = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.SECRET_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE]);
+      const other = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.SECRET_MANAGE]);
+      try {
+        const path = `/organizations/${orgId}/secret-refs/${secretRefId}`;
+        await request(httpServer(app)).put(`${path}/value`).set('Authorization', `Bearer ${manager.accessToken}`).send({ value: 'mine' }).expect(403);
+        await request(httpServer(app)).delete(path).set('Authorization', `Bearer ${other.accessToken}`).expect(403);
+        await request(httpServer(app)).delete(path).set('Authorization', `Bearer ${manager.accessToken}`).expect(200);
+        // Their Assist goes back to that of the organization, and does not point to nothing.
+        expect(await ds.query(`SELECT 1 FROM "assist_user_configs" WHERE "organizationId" = $1`, [orgId])).toEqual([]);
+      } finally {
+        await ds.query(`DELETE FROM "assist_user_configs" WHERE "organizationId" = $1`, [orgId]);
+        for (const u of [manager, other]) await deleteBootstrappedUser(ds, u);
+      }
+    });
+
+    it.each(['connector-instance:x', '__assist_user_key__x', '__assist_org_key__x', 'token-svc/billing-webhook-secret/x'])('nobody can create one with a name that svc gives: %s (svc-944-02)', async (name) => {
+      await request(httpServer(app)).post(`/organizations/${org.org.organizationId}/secret-refs`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ name, kind: SecretKindENUM.API_KEY, value: 'v' }).expect(400);
+    });
+
+    describe('secrets of svc itself cannot be read through a flow or a connection (svc-944-05)', () => {
+      const isSecretInput = (i: { type: unknown }) => String(i.type) === String(InputTypeENUM.SECRET);
+      const component = ALL_MANIFESTS.find((m) => m.inputs.some(isSecretInput))!;
+      const create = async (name: string) => (await app.get(SecretRefService).create(org.org.organizationId, { name, kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId)).secretRefId;
+      const save = (secretRefId: string) =>
+        request(httpServer(app))
+          .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`)
+          .set('Authorization', `Bearer ${userEdit.accessToken}`)
+          .send({ data: { nodes: [{ id: 'n', type: 'component', position: { x: 0, y: 0 }, data: { componentId: component.componentId, [component.inputs.find(isSecretInput)!.name]: secretRefId } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } });
+
+      it.each(['token-svc/billing-webhook-secret/y', '__assist_org_key__y', '__assist_user_key__y', 'connector-instance:y'])('%s: a flow with it is not saved', async (name) => {
+        const id = await create(name);
+        const res = await save(id);
+        expect(res.status).toBe(422);
+        expect(res.body).toMatchObject({ invalidSecretRefIds: [id] });
+      });
+
+      it('nor one with the token of an OAuth connection, but one with a secret of the organization that a connection uses too', async () => {
+        const orgId = org.org.organizationId;
+        const id = await create('Slack OAuth — y');
+        await uses[0][2](orgId, id);
+        try {
+          await save(id).expect(200);
+          await ds.query(`UPDATE "connector_instances" SET "metadata" = '{"oauthAccountId":"T1"}' WHERE "secretRefId" = $1`, [id]);
+          await save(id).expect(422);
+        } finally {
+          await ds.query(`DELETE FROM "connector_instances" WHERE "secretRefId" = $1`, [id]);
+          await ds.getRepository(FlowSecretBinding).delete({ organizationId: orgId, secretRefId: id });
+        }
+      });
+
+      it.each(['token-svc/billing-webhook-secret/z', '__assist_org_key__z', '__assist_user_key__z'])('%s: no connection gets it, and nothing reads it for one', async (name) => {
+        const orgId = org.org.organizationId;
+        const id = await create(name);
+        const [{ connectorId }] = await ds.query<Array<{ connectorId: string }>>(`SELECT "connectorId" FROM "connectors" LIMIT 1`);
+        const instances = app.get(ConnectorInstanceService);
+        await expect(instances.create(orgId, { connectorId, name: 'thief', secretRefId: id } as never, userEdit.user.userId)).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_RESERVED' } });
+        await expect(app.get(SecretRefService).resolve(orgId, id, 'runner-credential-resolver')).rejects.toMatchObject({ status: 403 });
+      });
+    });
+
     it.each(uses)('%s', async (what, permission, use) => {
       const orgId = org.org.organizationId;
       const secret = await app.get(SecretRefService).create(orgId, { name: `Slack OAuth - ${what}`, kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId);
@@ -356,8 +433,14 @@ describe('SecretRef CRUD (e2e)', () => {
         await request(httpServer(app)).delete(path).set('Authorization', `Bearer ${without.accessToken}`).expect(403);
         expect(vaultWriteMock).not.toHaveBeenCalled();
         if (allowed) await request(httpServer(app)).put(`${path}/value`).set('Authorization', `Bearer ${allowed.accessToken}`).send({ value: 'theirs' }).expect(200);
-        // What the database keeps because it is in use is a conflict, not an error of svc.
-        if (what === 'an OAuth connection') await request(httpServer(app)).delete(path).set('Authorization', `Bearer ${allowed!.accessToken}`).expect(409);
+        // In use, it cannot be deleted by anybody, also when a flow has it too and it would only be marked (svc-944-03).
+        const service = app.get(SecretRefService);
+        const remove = () => service.softDelete(orgId, secret.secretRefId, userEdit.user.userId, undefined, { userId: userEdit.user.userId, may: () => true });
+        await expect(remove()).rejects.toMatchObject({ status: 409, response: { code: 'SECRET_IN_USE' } });
+        await bind(secret.secretRefId);
+        await expect(remove()).rejects.toMatchObject({ status: 409, response: { code: 'SECRET_IN_USE' } });
+        await ds.getRepository(FlowSecretBinding).delete({ organizationId: orgId, secretRefId: secret.secretRefId });
+        await expect(service.findActiveInOrg(orgId, secret.secretRefId)).resolves.not.toBeNull();
       } finally {
         await new Promise((r) => setTimeout(r, 150)); // the mock writes its audit row late
         await ds.query(`DELETE FROM "connector_instances" WHERE "secretRefId" = $1`, [secret.secretRefId]);

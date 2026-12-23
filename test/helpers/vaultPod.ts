@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FlowRun, FlowSecretBinding, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, type EntityTarget, type ObjectLiteral } from 'typeorm';
 import { buildPgConnection } from '../../src/shared/config/dbConnection.js';
 import { ENTITIES } from '../../src/entities.js';
@@ -190,7 +190,7 @@ export async function startVaultPod({ root, withoutLock, audit }: VaultPodOption
     keks,
   );
   const sweeper = new MigrationSweeperService(r(SecretRef), w(SecretRef), w(SecretAccessLog), client, { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService, handovers, purges, keks);
-  const secrets = new SecretRefService(r(SecretRef), w(SecretRef), w(FlowSecretBinding), w(OrganizationVault), w(SecretAccessLog), client, emitter, keys, values, ds, unseal, lock, purges);
+  const secrets = new SecretRefService(r(SecretRef), w(SecretRef), w(OrganizationVault), w(SecretAccessLog), client, emitter, keys, values, ds, unseal, lock, purges);
 
   const forget = (): void => {
     keys.dropAll();

@@ -21,6 +21,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
+import { ASSIST_ORG_KEY_PREFIX } from '../../secretRefs/secretRefNames.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { fetchPinned } from '../../shared/network/fetchPinned.js';
@@ -510,7 +511,7 @@ export class AssistConfigService {
           // New SecretRef: secretRefService.create() handles both the Vault write
           // and the row INSERT (Phase-aware) — persisted before we enter the tx.
           // Active secret names are unique per org, so each gets its own.
-          secretRef = await this.secretRefService.create(organizationId, { name: `__assist_org_key__${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: body.apiKey }, actorUserId);
+          secretRef = await this.secretRefService.create(organizationId, { name: `${ASSIST_ORG_KEY_PREFIX}${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: body.apiKey }, actorUserId);
         } else {
           // Existing SecretRef: Phase-aware value update (W0.12).
           await this.secretRefService.update(organizationId, secretRef.secretRefId, { value: body.apiKey }, actorUserId);

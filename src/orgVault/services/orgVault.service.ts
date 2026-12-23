@@ -6,6 +6,7 @@ import * as crypto from 'node:crypto';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, RunStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
+import { notForFlows, SecretReservedException } from '../../secretRefs/secretRefNames.js';
 import { VaultClient, VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { type OldValues, SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
@@ -1461,6 +1462,9 @@ export class OrgVaultService {
         throw new ForbiddenException('SecretRef does not belong to the run organization');
       }
     }
+
+    // A flow saved before that was refused, or whose secret has become the token of a connection since (svc-944-05).
+    if ((await notForFlows(this.dataSource, orgId, requestedIds)).size > 0) throw new SecretReservedException();
 
     // RES-SVC-13r: resolve with BOUNDED CONCURRENCY under ONE overall deadline.
     //

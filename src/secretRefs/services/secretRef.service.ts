@@ -18,7 +18,7 @@ import { currentVaultRunId } from '../../orgVault/vaultRunContext.js';
 import { lockValues } from '../../orgVault/utils/advisoryLock.util.js';
 import { decryptToken, decryptValue, encryptValue, openUnderKey, removeTransitLayer, sealUnderKey, isSameValue, isSameVault } from '../../orgVault/utils/envelope.util.js';
 import { SecretValuePurgeService } from './secretValuePurge.service.js';
-import { ASSIST_USER_KEY_PREFIX, INSTANCE_SECRET_REF_PREFIX } from '../secretRefNames.js';
+import { ASSIST_USER_KEY_PREFIX, INSTANCE_SECRET_REF_PREFIX, mayBeReadBy, notForFlows, SecretReservedException } from '../secretRefNames.js';
 
 export interface UpdateSecretRefPayload {
   name?: string;
@@ -32,6 +32,17 @@ export interface SecretCaller {
   userId: string;
   may: (permission: PermissionENUM, everywhere?: boolean) => boolean;
   ipAddress?: string;
+}
+
+/** What has a secret. */
+interface SecretUses {
+  connection: boolean;
+  trigger: boolean;
+  flow: boolean;
+  assist: boolean;
+  billing: boolean;
+  /** The Assist of the person who asks. */
+  ownAssist: boolean;
 }
 
 /** The secret has got a newer value while this one was on its way, and keeps it (svc-919-02). */
@@ -132,8 +143,6 @@ export class SecretRefService {
     @InjectRepository(SecretRef, 'read')
     private readonly readRepo: Repository<SecretRef>,
     @InjectRepository(SecretRef) private readonly repo: Repository<SecretRef>,
-    @InjectRepository(FlowSecretBinding)
-    private readonly bindingRepo: Repository<FlowSecretBinding>,
     // SVC-BUG-009 + SVC-SEC-131: EVERY org-vault read in this service comes from the
     // WRITER. Each one feeds a gate — create/update's LOCKED check and phase routing,
     // and (since SVC-SEC-131) resolve()'s LOCKED check — so read-your-write is a
@@ -489,8 +498,8 @@ export class SecretRefService {
    * The right to manage secrets is not always enough: {@link assertMayChange}.
    */
   async setValue(organizationId: string, secretRefId: string, value: string, caller: SecretCaller): Promise<SecretRef> {
-    await this.assertMayChange(organizationId, secretRefId, caller);
-    const saved = await this.replaceValue(organizationId, secretRefId, { value }, caller.userId, caller.ipAddress, true);
+    await this.assertMayChange(organizationId, secretRefId, caller, 'set');
+    const saved = await this.replaceValue(organizationId, secretRefId, { value }, caller.userId, caller.ipAddress, caller);
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
     await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
     return saved;
@@ -501,26 +510,44 @@ export class SecretRefService {
    * one. Who can do that decides what the things that use it do, so for those
    * they need the right to manage them too (svc-934-01). What the secret is
    * called says nothing about it, except for the names that only svc gives.
+   *
+   * The change itself asks again, in its transaction: something may have begun to
+   * use the secret since (svc-944-04).
    */
-  async assertMayChange(organizationId: string, secretRefId: string, caller: SecretCaller): Promise<void> {
+  async assertMayChange(organizationId: string, secretRefId: string, caller: SecretCaller, change: 'set' | 'delete'): Promise<void> {
     const ref = await this.repo.findOne({ where: { secretRefId, organizationId } });
     if (!ref) throw new NotFoundException('SecretRef not found');
-    const [used]: Array<{ connection: boolean; flow: boolean; assist: boolean; billing: boolean; ownAssist: boolean }> = await this.dataSource.query(
+    await this.checkMayChange(this.dataSource, ref, caller, change);
+  }
+
+  private async checkMayChange(m: Pick<EntityManager, 'query'>, ref: SecretRef, caller: SecretCaller, change: 'set' | 'delete'): Promise<void> {
+    const used = await this.usesOf(m, ref.organizationId, ref.secretRefId, caller.userId);
+    const { CONNECTOR_MANAGE, FLOW_EDIT, ASSIST_ORG_CONFIGURE, ASSIST_PLATFORM_CONFIGURE, SECRET_MANAGE } = PermissionENUM;
+    const managesAssist = caller.may(ASSIST_ORG_CONFIGURE) || caller.may(ASSIST_PLATFORM_CONFIGURE);
+    if ((used.connection || ref.name.startsWith(INSTANCE_SECRET_REF_PREFIX)) && !caller.may(CONNECTOR_MANAGE)) throw new ForbiddenException('These are the credentials of a connector instance: changing them also requires CONNECTOR_MANAGE');
+    if ((used.trigger || used.flow) && !caller.may(FLOW_EDIT)) throw new ForbiddenException('This is a webhook secret of a flow: changing it also requires FLOW_EDIT');
+    if (used.assist && !managesAssist) throw new ForbiddenException('This is the Assist key of the organization: changing it also requires ASSIST_ORG_CONFIGURE');
+    if (ref.name.startsWith(ASSIST_USER_KEY_PREFIX) && !used.ownAssist) {
+      if (change === 'set') throw new ForbiddenException('This is the Assist key of another person: only they can change it');
+      // They may have left, and an unreadable key stops every key change (svc-944-01).
+      if (!managesAssist) throw new ForbiddenException('This is the Assist key of another person: deleting it also requires ASSIST_ORG_CONFIGURE');
+    }
+    // Whoever knows it can report usage and payments to svc in the name of the billing service.
+    if (used.billing && !caller.may(SECRET_MANAGE, true)) throw new ForbiddenException('This secret belongs to billing: only platform staff can change it');
+  }
+
+  /** What has this secret, except versions of flows (FlowSecretBinding). Of what is deleted only the connections and signatures count: those keep a foreign key. */
+  private async usesOf(m: Pick<EntityManager, 'query'>, organizationId: string, secretRefId: string, userId: string | null = null): Promise<SecretUses> {
+    const [used]: SecretUses[] = await m.query(
       `SELECT EXISTS (SELECT 1 FROM "connector_instances" WHERE "organizationId" = $2 AND "secretRefId" = $1) AS "connection",
-              EXISTS (SELECT 1 FROM "triggers" WHERE "organizationId" = $2 AND ("signingSecretRefId" = $1 OR "pollingSecretRefId" = $1))
-                OR EXISTS (SELECT 1 FROM "flows" WHERE "organizationId" = $2 AND "webhookSecretRefId" = $1) AS "flow",
+              EXISTS (SELECT 1 FROM "triggers" WHERE "organizationId" = $2 AND ("signingSecretRefId" = $1 OR ("pollingSecretRefId" = $1 AND "deletedDate" IS NULL))) AS "trigger",
+              EXISTS (SELECT 1 FROM "flows" WHERE "organizationId" = $2 AND "webhookSecretRefId" = $1 AND "deletedDate" IS NULL) AS "flow",
               EXISTS (SELECT 1 FROM "assist_org_configs" WHERE "organizationId" = $2 AND "apiKeySecretRefId" = $1) AS "assist",
               EXISTS (SELECT 1 FROM "token_webhook_configs" WHERE "organizationId" = $2 AND ("alertWebhookSecretRefId" = $1 OR "billingWebhookSecretRefId" = $1)) AS "billing",
               EXISTS (SELECT 1 FROM "assist_user_configs" WHERE "organizationId" = $2 AND "apiKeySecretRefId" = $1 AND "userId" = $3) AS "ownAssist"`,
-      [secretRefId, organizationId, caller.userId],
+      [secretRefId, organizationId, userId],
     );
-    const { CONNECTOR_MANAGE, FLOW_EDIT, ASSIST_ORG_CONFIGURE, ASSIST_PLATFORM_CONFIGURE, SECRET_MANAGE } = PermissionENUM;
-    if ((used.connection || ref.name.startsWith(INSTANCE_SECRET_REF_PREFIX)) && !caller.may(CONNECTOR_MANAGE)) throw new ForbiddenException('These are the credentials of a connector instance: changing them also requires CONNECTOR_MANAGE');
-    if (used.flow && !caller.may(FLOW_EDIT)) throw new ForbiddenException('This is a webhook secret of a flow: changing it also requires FLOW_EDIT');
-    if (used.assist && !caller.may(ASSIST_ORG_CONFIGURE) && !caller.may(ASSIST_PLATFORM_CONFIGURE)) throw new ForbiddenException('This is the Assist key of the organization: changing it also requires ASSIST_ORG_CONFIGURE');
-    if (ref.name.startsWith(ASSIST_USER_KEY_PREFIX) && !used.ownAssist) throw new ForbiddenException('This is the Assist key of another person: only they can change it');
-    // Whoever knows it can report usage and payments to svc in the name of the billing service.
-    if (used.billing && !caller.may(SECRET_MANAGE, true)) throw new ForbiddenException('This secret belongs to billing: only platform staff can change it');
+    return used;
   }
 
   private async rename(organizationId: string, secretRefId: string, name: string | undefined): Promise<SecretRef> {
@@ -547,9 +574,9 @@ export class SecretRefService {
     return rows[0];
   }
 
-  private async replaceValue(organizationId: string, secretRefId: string, { value, name, replaces }: UpdateSecretRefPayload & { value: string }, actorUserId: string, ipAddress?: string, setByPerson = false): Promise<SecretRef> {
+  private async replaceValue(organizationId: string, secretRefId: string, { value, name, replaces }: UpdateSecretRefPayload & { value: string }, actorUserId: string, ipAddress?: string, person?: SecretCaller): Promise<SecretRef> {
     // setValue also repairs deleted ones.
-    const which = { secretRefId, organizationId, ...(setByPerson ? {} : { isActive: true }) };
+    const which = { secretRefId, organizationId, ...(person ? {} : { isActive: true }) };
     // Once, not at every attempt: whatever makes this start again, a value that
     // was stored since then is newer. And before anything else is read.
     const start = await this.valueState(this.dataSource, organizationId, secretRefId);
@@ -589,6 +616,7 @@ export class SecretRefService {
           if (!(await this.vaultUnchanged(m, orgVault, organizationId))) return undefined;
           await lockValues(m, [secretRefId]);
           const ref = await this.lockRef(m, which);
+          if (person) await this.checkMayChange(m, ref, person, 'set');
           // Migrated meanwhile: it must not become plaintext again.
           if (!encrypted && isPhase2Ref(ref)) return undefined;
           if ((await this.valueState(m, organizationId, secretRefId))?.valueVersion !== start?.valueVersion) return 'superseded';
@@ -608,7 +636,7 @@ export class SecretRefService {
           await this.values.discard(m, organizationId, left, leavesPlaintext);
           // F7: the audit row describes a re-wrap that landed, so it commits with it.
           const audit = this.dekWrapAudit(organizationId, secretRefId, actorUserId);
-          if (setByPerson) await m.save(SecretAccessLog, { ...audit, action: encrypted ? audit.action : SecretAccessActionENUM.WRITE, ipAddress, errorReason: 'value-set-by-person' });
+          if (person) await m.save(SecretAccessLog, { ...audit, action: encrypted ? audit.action : SecretAccessActionENUM.WRITE, ipAddress, errorReason: 'value-set-by-person' });
           else if (encrypted) await m.save(SecretAccessLog, audit);
           return { ref: Object.assign(ref, changes, { pendingKvDestroyVersion: undefined }) };
         });
@@ -701,6 +729,7 @@ export class SecretRefService {
     // and it does not have a ref that has just been created (F5).
     const ref = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
     if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found or inactive`);
+    if (!mayBeReadBy(ref.name, callerContext)) throw new SecretReservedException();
     return this.readCurrent(ref, callerContext);
   }
 
@@ -929,6 +958,8 @@ export class SecretRefService {
     // it moments later, and a name can have moved on to another ref.
     const ref = await this.repo.findOne({ where: { organizationId, name: variableName, isActive: true } });
     if (!ref) throw new NotFoundException(`SecretRef variable "${variableName}" not found or inactive`);
+    // Whoever names it could read it, as with a flow.
+    if ((await notForFlows(this.dataSource, organizationId, [ref.secretRefId])).size > 0) throw new SecretReservedException();
     return this.resolve(organizationId, ref.secretRefId, callerContext);
   }
 
@@ -968,74 +999,53 @@ export class SecretRefService {
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
   }
 
-  async softDelete(organizationId: string, secretRefId: string, actorUserId: string, ipAddress?: string): Promise<{ hardDeleted: boolean }> {
-    const ref = await this.repo.findOne({
-      where: { secretRefId, organizationId },
-    });
-    if (!ref) throw new NotFoundException('SecretRef not found');
-
-    const bindingCount = await this.bindingRepo.count({
-      where: { secretRefId, organizationId },
-    });
-
-    // SVC-SEC-011: a credential deletion — the most sensitive lifecycle op — MUST
-    // leave a durable DELETE SecretAccessLog row on BOTH branches. Previously only
-    // the sibling markInactive() audited; softDelete audited neither the retain
-    // branch nor the hard-delete branch, so audit completeness hinged on which entry
-    // point performed the deletion. Unlike the read hot-path (where an audit-write
-    // failure is logged-not-fatal, WS-4b), a delete is a destructive user mutation:
-    // an audit-write failure MUST FAIL THE DELETE. The mutation + audit therefore run
-    // in ONE transaction so a dropped audit row rolls the deletion back (retryable)
-    // rather than leaving an unaudited destructive change. Shape mirrors markInactive.
-    const deleteAudit = {
-      organizationId,
-      secretRefId,
-      actorType: SecretAccessActorTypeENUM.USER,
-      actorId: actorUserId,
-      ipAddress,
-      source: SecretAccessSourceENUM.SVC,
-      action: SecretAccessActionENUM.DELETE,
-      succeeded: true,
-    };
-
-    if (bindingCount > 0) {
-      // Retain branch: flip isActive=false + write the DELETE audit atomically.
-      await this.dataSource.transaction(async (m) => {
-        await m.update(SecretRef, { secretRefId, organizationId }, { isActive: false });
-        await m.save(SecretAccessLog, deleteAudit);
-      });
-      await this.events.sendMessage('secretref.deleted', {
-        secretRefId,
-        organizationId,
-        hardDeleted: false,
-      });
-      this.resolvedSecretCache.invalidate(organizationId, secretRefId);
-      return { hardDeleted: false };
-    }
-
-    // Hard branch: the DELETE audit, the removal of the row and the entry that
-    // has its value destroyed are one transaction. The sweep destroys the value
-    // when the time to keep it is over: all versions of it, the original
+  /**
+   * Delete a secret that nothing uses. When a version of a flow has it, it is only
+   * marked, so that the flow still names it. What needs its value is a refusal,
+   * whoever asks, also when a flow has it too: a mark alone would take the value
+   * away from that as well (svc-944-03).
+   *
+   * @param caller the person who asks for it; absent when svc removes a secret of its own that it has replaced.
+   */
+  async softDelete(organizationId: string, secretRefId: string, actorUserId: string, ipAddress?: string, caller?: SecretCaller): Promise<{ hardDeleted: boolean }> {
+    const inUse = () => new ConflictException({ code: 'SECRET_IN_USE', message: 'A connection, trigger, webhook, Assist or billing uses this secret' });
+    // SVC-SEC-011: the deletion and its audit row are one transaction, so that a
+    // lost audit row fails the delete. So is the entry that has the value
+    // destroyed when the time to keep it is over: all versions of it, the original
     // plaintext included (F3). A removal that is rolled back keeps its value.
     const removal = this.dataSource.transaction(async (m) => {
-      // Read under a lock: a write in progress may just have moved it.
-      const row = await m.findOne(SecretRef, { where: { secretRefId, organizationId }, lock: { mode: 'pessimistic_write' } });
-      if (!row) throw new NotFoundException('SecretRef not found');
-      await m.save(SecretAccessLog, deleteAudit);
+      // The lock also holds up whatever wants to begin to use it: a foreign key takes one too.
+      const row = await this.lockRef(m, { secretRefId, organizationId });
+      if (caller) await this.checkMayChange(m, row, caller, 'delete');
+      const { ownAssist: _own, ...uses } = await this.usesOf(m, organizationId, secretRefId);
+      if (Object.values(uses).some(Boolean)) throw inUse();
+      // The Assist of a person without their key is that of the organization.
+      await m.query(`DELETE FROM "assist_user_configs" WHERE "organizationId" = $1 AND "apiKeySecretRefId" = $2`, [organizationId, secretRefId]);
+      await m.save(SecretAccessLog, {
+        organizationId,
+        secretRefId,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: actorUserId,
+        ipAddress,
+        source: SecretAccessSourceENUM.SVC,
+        action: SecretAccessActionENUM.DELETE,
+        succeeded: true,
+      });
+      if ((await m.count(FlowSecretBinding, { where: { secretRefId, organizationId } })) > 0) {
+        await m.update(SecretRef, { secretRefId, organizationId }, { isActive: false });
+        return false;
+      }
       await this.values.discard(m, organizationId, row.vaultPath, !isPhase2Ref(row));
       await m.remove(SecretRef, row);
+      return true;
     });
-    await removal.catch((err: unknown) => {
-      // A foreign key: a connection, a trigger or a new binding has it. From Postgres 18 on, ON DELETE RESTRICT has a code of its own, 23001.
-      if (err instanceof QueryFailedError && ['23001', '23503'].includes((err as QueryFailedError & { code?: string }).code ?? '')) throw new ConflictException({ code: 'SECRET_IN_USE', message: 'A connection, trigger or flow uses this secret' });
+    const hardDeleted = await removal.catch((err: unknown) => {
+      // A foreign key that is not known here. From Postgres 18 on, ON DELETE RESTRICT has a code of its own, 23001.
+      if (err instanceof QueryFailedError && ['23001', '23503'].includes((err as QueryFailedError & { code?: string }).code ?? '')) throw inUse();
       throw err;
     });
-    await this.events.sendMessage('secretref.deleted', {
-      secretRefId,
-      organizationId,
-      hardDeleted: true,
-    });
+    await this.events.sendMessage('secretref.deleted', { secretRefId, organizationId, hardDeleted });
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
-    return { hardDeleted: true };
+    return { hardDeleted };
   }
 }

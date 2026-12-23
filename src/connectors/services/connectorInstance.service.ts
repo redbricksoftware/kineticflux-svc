@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   Connector,
@@ -22,7 +22,7 @@ import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { INSTANCE_SECRET_REF_PREFIX } from '../../secretRefs/secretRefNames.js';
+import { INSTANCE_SECRET_REF_PREFIX, mayBeReadBy } from '../../secretRefs/secretRefNames.js';
 import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
@@ -385,6 +385,8 @@ export class ConnectorInstanceService {
     if (!ref) {
       throw new NotFoundException(`SecretRef ${secretRefId} not found in this organization`);
     }
+    // It would be sent to whatever the connection points to (svc-944-05).
+    if (!mayBeReadBy(ref.name, 'connection')) throw new UnprocessableEntityException({ code: 'SECRET_RESERVED', message: 'This secret belongs to Assist or billing: a connection cannot use it' });
   }
 
   /**

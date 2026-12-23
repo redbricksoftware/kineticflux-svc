@@ -1,4 +1,4 @@
-import { Body, ConflictException, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateSecretRefDTO, DependentFlowDTO, NodeTypeENUM, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
@@ -8,6 +8,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
 import { SetSecretValueDTO } from '../dtos/setSecretValue.dto.js';
+import { isReservedName } from '../secretRefNames.js';
 import { type SecretCaller, SecretRefService } from '../services/secretRef.service.js';
 
 @ApiTags('SecretRefs')
@@ -89,9 +90,11 @@ export class SecretRefController {
       required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive'],
     },
   })
-  @ApiBadRequestResponse({ description: 'Validation failure (missing field, value too long, etc.).' })
+  @ApiBadRequestResponse({ description: 'Validation failure (missing field, value too long, etc.), or a name that only svc gives (SECRET_NAME_RESERVED).' })
   @ApiConflictResponse({ description: 'A secret ref with the same name already exists in this organization.' })
   async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateSecretRefDTO, @Req() req: Request) {
+    // The name says that svc made it, and what for (svc-944-02).
+    if (isReservedName(body.name)) throw new BadRequestException({ code: 'SECRET_NAME_RESERVED', message: 'Names that begin like this are for the secrets that svc makes itself' });
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     const created = await this.service.create(organizationId, body, userId, req.ip);
     return {
@@ -140,7 +143,7 @@ export class SecretRefController {
       'Marks the SecretRef inactive. If no flow bindings reference it, the row and Vault path are hard-deleted. ' +
       'If dependent flows exist (via the org dependency graph), returns 409 DEPENDENT_FLOWS_EXIST with vertex-level detail. ' +
       'Pass ?force=true with ORG_DEPENDENCY_GRAPH_ADMIN permission to bypass the graph guard. ' +
-      'Audit-logged via SecretAccessLog. Requires SECRET_MANAGE, and the right to manage what uses the secret, as for a new value.',
+      'Audit-logged via SecretAccessLog. Requires SECRET_MANAGE, and the right to manage what uses the secret, as for a new value; the Assist key of another person can be deleted with ASSIST_ORG_CONFIGURE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id to delete.' })
@@ -156,9 +159,10 @@ export class SecretRefController {
     },
   })
   @ApiNotFoundResponse({ description: 'Secret ref not found in this organization.' })
-  @ApiConflictResponse({ description: 'Secret ref is still referenced by one or more flows (DEPENDENT_FLOWS_EXIST), or in use by a connection or trigger (SECRET_IN_USE).' })
+  @ApiConflictResponse({ description: 'Secret ref is still referenced by one or more flows (DEPENDENT_FLOWS_EXIST), or in use by a connection, trigger, webhook, Assist or billing (SECRET_IN_USE).' })
   async remove(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Query('force') force: string | undefined, @CurrentUser() user: RequestUser, @Req() req: Request) {
-    await this.service.assertMayChange(organizationId, secretRefId, this.caller(user, organizationId, req));
+    const caller = this.caller(user, organizationId, req);
+    await this.service.assertMayChange(organizationId, secretRefId, caller, 'delete');
     const inbound = await this.dependencyGraph.findInboundEdgesFresh({
       organizationId,
       targetType: NodeTypeENUM.SECRET_REF,
@@ -181,8 +185,7 @@ export class SecretRefController {
       }
     }
 
-    const userId = user.sub;
-    return this.service.softDelete(organizationId, secretRefId, userId, req.ip);
+    return this.service.softDelete(organizationId, secretRefId, user.sub, req.ip, caller);
   }
 
   @Get(':secretRefId/dependents')
