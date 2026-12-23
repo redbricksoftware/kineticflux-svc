@@ -147,6 +147,12 @@ export class McpServerToolsetService {
       }));
   }
 
+  /** By flow, the names that this server has given out, also of flows that are no tool at the moment. */
+  async reservedNames(server: McpServer): Promise<Map<string, string>> {
+    const rows = await this.toolNameRead.find({ where: { mcpServerId: server.mcpServerId } });
+    return new Map(rows.map((r) => [r.flowId, r.toolName]));
+  }
+
   /**
    * Assign every eligible flow its tool name, PINNING any name the pairing
    * already owns.

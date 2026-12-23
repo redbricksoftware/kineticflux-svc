@@ -14,6 +14,7 @@ const InstanceItem = z.object({
   vendor: z.string(),
   connectorDisplayName: z.string(),
   lastUsedAt: z.string().nullable(),
+  enabled: z.boolean(),
 });
 
 const Output = z.object({ instances: z.array(InstanceItem) });
@@ -22,6 +23,7 @@ interface ConnectorInstanceRow {
   connectorInstanceId: string;
   name: string;
   lastUsedAt: Date | null;
+  enabled: boolean;
   connector: {
     vendor: string;
     displayName: string;
@@ -34,7 +36,8 @@ interface ConnectorInstancesServiceLike {
 
 export const listConnectorInstancesTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.LIST_CONNECTOR_INSTANCES,
-  description: "List connector instances available in the current organization, optionally filtered by vendor (e.g. 's3', 'slack', 'sftp'). Use this BEFORE create_connector_instance to check for an existing connection the user may want to reuse.",
+  description:
+    "List connector instances available in the current organization, optionally filtered by vendor (e.g. 's3', 'slack', 'sftp'). Use this BEFORE create_connector_instance to check for an existing connection the user may want to reuse. One with `enabled: false` is switched off and every run with it fails: never put it into a flow. Tell the user that it is off, so that they can switch it on or choose another.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,
@@ -68,6 +71,7 @@ export const listConnectorInstancesTool: AssistToolDefinition<z.infer<typeof Inp
       vendor: r.connector.vendor,
       connectorDisplayName: r.connector.displayName,
       lastUsedAt: r.lastUsedAt ? r.lastUsedAt.toISOString() : null,
+      enabled: r.enabled,
     }));
 
     return { instances };

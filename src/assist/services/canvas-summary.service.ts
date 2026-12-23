@@ -22,8 +22,8 @@ export function xmlEscape(s: string): string {
 
 // ASMISC-8: cap the canvas summary so a large flow can't blow the Anthropic
 // context window (a 400 that surfaced as an unhandled 500). Render at most
-// MAX_NODES vertices (with a "… and N more" sentinel) and clamp the whole
-// assembled string to MAX_SUMMARY_CHARS (~2000 tokens) as a final backstop.
+// MAX_NODES vertices (with a "… and N more" sentinel) and keep the whole
+// assembled string within MAX_SUMMARY_CHARS (~2000 tokens).
 const MAX_NODES = 50;
 const MAX_SUMMARY_CHARS = 8000;
 
@@ -43,36 +43,37 @@ export class CanvasSummaryService {
     const nodes = f.nodes ?? [];
     const edges = f.edges ?? [];
     if (nodes.length === 0 && edges.length === 0) return '<canvas_data>Flow is empty.</canvas_data>';
-    const lines: string[] = [];
-    lines.push(`Vertices (${nodes.length}):`);
-    // ASMISC-8: render at most MAX_NODES vertices; a larger graph gets a sentinel.
-    const renderedNodes = nodes.slice(0, MAX_NODES);
-    for (const n of renderedNodes) {
-      const data = n.data ?? {};
-      const componentId = typeof data.componentId === 'string' ? xmlEscape(data.componentId) : '(unknown)';
-      const fields = Object.entries(data)
-        .filter(([k]) => k !== 'componentId')
+    const shown = nodes.slice(0, MAX_NODES).map((n) => {
+      const { componentId, ...fields } = n.data ?? {};
+      const settings = Object.entries(fields)
         .slice(0, 4)
         .map(([k, val]) => `${xmlEscape(k)}=${xmlEscape(this.stringifyValue(val))}`)
         .join(', ');
-      lines.push(`  - ${xmlEscape(n.id)} [${componentId}]${fields ? ` (${fields})` : ''}`);
-    }
-    if (nodes.length > MAX_NODES) {
-      lines.push(`  ... and ${nodes.length - MAX_NODES} more nodes`);
-    }
-    lines.push(`Edges (${edges.length}):`);
-    for (const e of edges) {
-      lines.push(`  - ${xmlEscape(e.source)}.${xmlEscape(e.sourceHandle ?? '')} -> ${xmlEscape(e.target)}.${xmlEscape(e.targetHandle ?? '')}`);
-    }
+      return { id: xmlEscape(n.id), type: typeof componentId === 'string' ? xmlEscape(componentId) : '(unknown)', settings: settings && ` (${settings})` };
+    });
+    const moreNodes = nodes.length > MAX_NODES ? [`  ... and ${nodes.length - MAX_NODES} more nodes`] : [];
+    const edgeLine = (e: (typeof edges)[number], nameOf: (id: string) => string) => `  - ${nameOf(e.source)}.${xmlEscape(e.sourceHandle ?? '')} -> ${nameOf(e.target)}.${xmlEscape(e.targetHandle ?? '')}`;
 
-    // ASMISC-8: final length backstop. Clamp the assembled body so even many
-    // edges or wide field rows can't overflow the context window. The closing
-    // delimiter is always preserved so the XML wrapper stays well-formed.
-    let body = lines.join('\n');
-    if (body.length > MAX_SUMMARY_CHARS) {
-      body = `${body.slice(0, MAX_SUMMARY_CHARS)}\n... (canvas summary truncated)`;
-    }
-    return `<canvas_data>\n${body}\n</canvas_data>`;
+    // Too long: how the flow is wired matters more than the settings, so they get what the vertices and edges leave.
+    const shortened = () => {
+      const numbers = new Map(shown.map((n, i) => [n.id, `#${i + 1}`]));
+      const nameOf = (id: string) => numbers.get(xmlEscape(id)) ?? xmlEscape(id);
+      let left = MAX_SUMMARY_CHARS - 300;
+      const fitting = (lines: string[]) => lines.slice(0, lines.findIndex((line) => (left -= line.length + 1) < 0) >>> 0);
+      const vertexLines = fitting(shown.map((n, i) => `  - #${i + 1} ${n.id} [${n.type}]`));
+      const edgeLines = fitting(edges.map((e) => edgeLine(e, nameOf)));
+      const settings = fitting(shown.map((n) => n.settings));
+      return [
+        `Vertices (${nodes.length}); #1, #2 … only name them in the edges below, tools take the id:`,
+        ...vertexLines.map((line, i) => line + (settings[i] ?? '')),
+        ...moreNodes,
+        `Edges (${edges.length}):`,
+        ...edgeLines,
+        `... not shown: ${edges.length - edgeLines.length} edges, the settings of ${nodes.length - settings.length} vertices (canvas summary truncated)`,
+      ].join('\n');
+    };
+    const full = [`Vertices (${nodes.length}):`, ...shown.map((n) => `  - ${n.id} [${n.type}]${n.settings}`), ...moreNodes, `Edges (${edges.length}):`, ...edges.map((e) => edgeLine(e, xmlEscape))].join('\n');
+    return `<canvas_data>\n${full.length <= MAX_SUMMARY_CHARS ? full : shortened()}\n</canvas_data>`;
   }
 
   private stringifyValue(v: unknown): string {

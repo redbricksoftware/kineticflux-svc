@@ -1,13 +1,22 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { DataMapperConfigDTO } from '@kineticflux/shared-dto';
+import { DataMapperConfigDTO, InputTypeENUM } from '@kineticflux/shared-dto';
 import { addNodeTool, unknownComponentError } from '../add-node.tool.js';
 import type { AssistToolContext } from '../../types.js';
 
 const MANIFESTS = [
-  { componentId: 'http_request', displayName: 'HTTP Request' },
-  { componentId: 'slack.send_message', displayName: 'Slack: Send Message' },
-  { componentId: 'core.data-mapper', displayName: 'Data Mapper' },
+  {
+    componentId: 'http_request',
+    displayName: 'HTTP Request',
+    inputs: [
+      { name: 'url', type: InputTypeENUM.STRING },
+      { name: 'method', type: InputTypeENUM.DROPDOWN, options: ['GET', 'POST'] },
+      { name: 'timeout', type: InputTypeENUM.INTEGER },
+      { name: 'apiKey', type: InputTypeENUM.SECRET },
+    ],
+  },
+  { componentId: 'slack.send_message', displayName: 'Slack: Send Message', inputs: [] },
+  { componentId: 'core.data-mapper', displayName: 'Data Mapper', inputs: [{ name: 'config', type: InputTypeENUM.DATA_MAPPER_CONFIG }] },
 ];
 
 function buildCtx(overrides?: Partial<AssistToolContext>, resolveForComponent?: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>): AssistToolContext {
@@ -51,6 +60,23 @@ describe('addNodeTool', () => {
     const ctx = buildCtx();
     await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { url: 'https://x.test' } }, ctx);
     expect((ctx.workingFlowData!.nodes[0] as { data: Record<string, unknown> }).data.url).toBe('https://x.test');
+  });
+
+  it.each([
+    ['a field that the component does not have', { urll: 'https://x.test' }, /"urll" is not a valid input for http_request.*url/],
+    ['another component', { componentId: 'slack.send_message' }, /"componentId" is not a valid input/],
+    ['a value of the wrong type', { timeout: 'soon' }, /"timeout" expects an integer/],
+    ['a value that is no option', { method: 'FETCH' }, /"method" expects one of \[GET, POST\]/],
+  ])('refuses %s and adds nothing (svc-015-06)', async (_what, initialConfig, message) => {
+    const ctx = buildCtx();
+    await expect(addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { url: 'https://x.test', ...initialConfig } }, ctx)).rejects.toThrow(message);
+    expect(ctx.workingFlowData!.nodes).toHaveLength(0);
+  });
+
+  it('sets a value as set_field_value does, whatever the order (svc-015-06)', async () => {
+    const ctx = buildCtx();
+    await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { timeout: '30' } }, ctx);
+    expect(ctx.workingFlowData!.nodes[0].data).toMatchObject({ componentId: 'http_request', timeout: 30 });
   });
 
   // svc-06-F1: initialConfig must be scanned for secret-shaped values before
@@ -97,7 +123,7 @@ describe('addNodeTool', () => {
       mode: 'manual',
       source: { kind: 'sample', data: null, inferred: { kind: 'object', optional: false, fields: {} } },
       target: { kind: 'manual', inferred: { kind: 'object', optional: false, fields: {} } },
-      mappings: [{ id: 'm1' }],
+      mappings: [],
       dynamicFields: [],
       outputMode: 'wrapInArray',
       errorMode: 'fail',

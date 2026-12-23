@@ -19,6 +19,9 @@ interface FlowsServiceLike {
 
 const EMPTY_GRAPH = { nodes: [], edges: [] } as unknown as FlowGraph;
 
+/** Before the hash of a snapshot whose turn waits for an answer. It equals no hash, so an earlier svc does not offer it either. */
+const PAUSED = 'paused:';
+
 /** A stopped turn that finishes its last action is waited for, one that still answers is not. */
 const UNDO_WAIT_MS = 5_000;
 
@@ -38,21 +41,36 @@ export class AssistUndoService {
    * Capture the pre-turn graph as the single-slot undo snapshot for this
    * conversation — but ONLY when the turn actually changed the graph (pre/post
    * hashes differ). Best-effort: a failure here must never fail the turn.
+   *
+   * `paused`: the turn waits for an answer. Half a turn is not offered; the turn that goes
+   * on with the answer takes the graph from here (`graphBeforePause`).
    */
-  async captureIfChanged(orgId: string, flowId: string, conversationId: string, messageId: string, preGraph: FlowGraph, postGraph: FlowGraph): Promise<void> {
+  async captureIfChanged(orgId: string, flowId: string, conversationId: string, messageId: string, preGraph: FlowGraph, postGraph: FlowGraph, paused = false): Promise<void> {
     try {
       const postGraphHash = stableGraphHash(postGraph);
       if (stableGraphHash(preGraph) === postGraphHash) return; // read-only / all-failed turn
-      await this.snapRepo.upsert({ conversationId, organizationId: orgId, flowId, messageId, preGraph, postGraphHash } as unknown as QueryDeepPartialEntity<AssistUndoSnapshot>, ['conversationId']);
+      await this.snapRepo.upsert({ conversationId, organizationId: orgId, flowId, messageId, preGraph, postGraphHash: (paused ? PAUSED : '') + postGraphHash } as unknown as QueryDeepPartialEntity<AssistUndoSnapshot>, ['conversationId']);
     } catch (e) {
       this.logger.warn(`captureIfChanged failed conv=${conversationId}: ${String(e)} — undo unavailable for this turn`);
+    }
+  }
+
+  /** The graph before a turn that paused for an answer, or null when it changed nothing, or somebody has changed the flow since. */
+  async graphBeforePause(orgId: string, conversationId: string, currentGraph: FlowGraph): Promise<FlowGraph | null> {
+    try {
+      const snap = await this.snapRepo.findOne({ where: { conversationId, organizationId: orgId } });
+      return snap?.postGraphHash === PAUSED + stableGraphHash(currentGraph) ? snap.preGraph : null;
+    } catch (e) {
+      this.logger.warn(`graphBeforePause failed conv=${conversationId}: ${String(e)} — undo covers this turn from its pause`);
+      return null;
     }
   }
 
   /** From the writer, as the rest here: this is asked for as soon as a turn has ended. */
   private async snapshotOf(orgId: string, flowId: string): Promise<AssistUndoSnapshot | null> {
     const conv = await this.convRepo.findOne({ where: { organizationId: orgId, flowId, archived: false } });
-    return conv && this.snapRepo.findOne({ where: { conversationId: conv.id, organizationId: orgId } });
+    const snap = conv && (await this.snapRepo.findOne({ where: { conversationId: conv.id, organizationId: orgId } }));
+    return snap?.postGraphHash.startsWith(PAUSED) ? null : snap;
   }
 
   async getAvailability(orgId: string, flowId: string): Promise<AssistUndoAvailabilityDTO> {

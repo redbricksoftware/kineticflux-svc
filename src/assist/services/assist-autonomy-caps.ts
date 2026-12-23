@@ -67,7 +67,7 @@ export function isSafeAutoApplyFix(args: unknown): boolean {
 export interface SelfDrivenRunAssessment {
   /** test-mode run_flow calls since the last fresh USER text message (history + current turn). */
   count: number;
-  /** ms elapsed since the earliest such run in history (0 if none). */
+  /** ms that the assistant has worked since the earliest such run in history (0 if none): not the time in which it waited for an answer. */
   elapsedMs: number;
 }
 
@@ -82,6 +82,23 @@ function isTestRunFlowBlock(b: AssistMessageBlock): boolean {
   return mode === undefined || mode === 'test'; // both default to test
 }
 
+/** When a question was put to the user: from then on the assistant only waits. Questions from before this was stored do not have it. */
+type Question = AssistMessageBlock & { askedAt?: string };
+
+/** How long the user took for the answers in this message. */
+function waitedMs(answer: AssistMessage, history: AssistMessage[]): number {
+  let ms = 0;
+  for (const b of answer.blocks) {
+    if (b.kind !== 'form-submission') continue;
+    const asked = history.find((m) => m.blocks.some((q) => (q.kind === 'form-prompt' || q.kind === 'confirmation-required') && q.callId === b.callId));
+    if (!asked) continue;
+    const question = asked.blocks.find((q): q is Question => (q.kind === 'form-prompt' || q.kind === 'confirmation-required') && q.callId === b.callId);
+    // Without the time of the question, the whole turn that asked it counts as waiting.
+    ms += Math.max(0, blockTimeMs(answer) - (question?.askedAt ? Date.parse(question.askedAt) : blockTimeMs(asked)));
+  }
+  return ms;
+}
+
 function blockTimeMs(m: AssistMessage): number {
   return m.createdAt instanceof Date ? m.createdAt.getTime() : new Date(m.createdAt).getTime();
 }
@@ -89,28 +106,33 @@ function blockTimeMs(m: AssistMessage): number {
 /**
  * Assess the current self-driven fix-loop: count test `run_flow` calls since the
  * most recent fresh USER text message (turn-chain scope — a confirmation
- * submission is a TOOL message and does NOT reset it) and the wall-clock elapsed
- * from the earliest such run. `currentBlocks` are this turn's not-yet-persisted
+ * submission is a TOOL message and does NOT reset it) and the time it has
+ * worked since the earliest such run. `currentBlocks` are this turn's not-yet-persisted
  * blocks (the in-flight run_flow is already pushed there before dispatch, so
  * `count` INCLUDES the attempt being gated). `nowMs` is injected for testability.
  */
 export function assessSelfDrivenRuns(history: AssistMessage[], currentBlocks: AssistMessageBlock[], nowMs: number): SelfDrivenRunAssessment {
   let count = 0;
   let earliestMs: number | null = null;
+  // Going back in time: the waiting so far seen, and that after the earliest run.
+  let waited = 0;
+  let waitedSince = 0;
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i];
     if (m.role === AssistMessageRoleENUM.USER) break; // fresh-instruction boundary
+    if (m.role === AssistMessageRoleENUM.TOOL) waited += waitedMs(m, history);
     if (m.role !== AssistMessageRoleENUM.ASSISTANT) continue;
     for (const b of m.blocks) {
       if (isTestRunFlowBlock(b)) {
         count++;
         const t = blockTimeMs(m);
         if (earliestMs === null || t < earliestMs) earliestMs = t;
+        waitedSince = waited;
       }
     }
   }
   for (const b of currentBlocks) if (isTestRunFlowBlock(b)) count++;
-  return { count, elapsedMs: earliestMs === null ? 0 : Math.max(0, nowMs - earliestMs) };
+  return { count, elapsedMs: earliestMs === null ? 0 : Math.max(0, nowMs - earliestMs - waitedSince) };
 }
 
 /**
@@ -120,4 +142,9 @@ export function assessSelfDrivenRuns(history: AssistMessage[], currentBlocks: As
  */
 export function isOverAutonomyCap(a: SelfDrivenRunAssessment, caps: AssistAutonomyCaps): boolean {
   return a.count > caps.maxSelfDrivenRuns || a.elapsedMs > caps.maxLoopWallClockMs;
+}
+
+/** Which limit it was, for the message to the model. */
+export function reachedLimit(a: SelfDrivenRunAssessment, caps: AssistAutonomyCaps): string {
+  return a.count > caps.maxSelfDrivenRuns ? `the automatic test-run limit (${caps.maxSelfDrivenRuns})` : `the time limit (${caps.maxLoopWallClockMs / 1000} seconds of work)`;
 }

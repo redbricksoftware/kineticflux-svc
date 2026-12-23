@@ -2,11 +2,13 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import { DataSource } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { DataSource, IsNull, Not } from 'typeorm';
+import { ConnectorAuthTypeENUM, ConnectorInstance, FlowSecretBinding, InputTypeENUM, PermissionENUM, RoleENUM, SecretRef, uuidv7 } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
+import { isTriggerComponentId } from '../src/assist/tools/trigger/trigger-catalog.js';
+import { ComponentService } from '../src/components/services/component.service.js';
 import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
 import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
@@ -89,5 +91,28 @@ describe('Assist creates a connection (e2e)', () => {
 
     const kept = await ds.getRepository(AssistMessage).find({ where: { organizationId: orgId } });
     for (const seen of [turn.text, JSON.stringify(kept), JSON.stringify(model)]) expect(seen).not.toContain(BOT_TOKEN);
+  });
+
+  it('gives a step the secret that the user typed, so that the flow can be saved with it (svc-015-08)', async () => {
+    const component = app
+      .get(ComponentService)
+      .listManifests()
+      .find((c) => !isTriggerComponentId(c.componentId) && c.inputs.some((i) => i.type === InputTypeENUM.SECRET && !i.activeWhen))!;
+    const fieldName = component.inputs.find((i) => i.type === InputTypeENUM.SECRET && !i.activeWhen)!.name;
+    const secrets = app.get(SecretRefService);
+    const { variableName, secretRefId } = await secrets.createFromForm(orgId, flowId, user.user.userId, 'made-up-for-this-test', 'step');
+    // A secret that svc made for itself is not for flows.
+    const own = await ds.getRepository(SecretRef).findOneByOrFail({ organizationId: orgId, madeFor: Not(IsNull()) });
+    expect(await secrets.idsForFlowsByName(orgId, [variableName, own.name, 'KF_VAR_none'])).toEqual(new Map([[variableName, secretRefId]]));
+    expect(await secrets.idsForFlowsByName(uuidv7(), [variableName])).toEqual(new Map());
+
+    model.enqueue([toolUse('step', 'add_node', { componentId: component.componentId, position: { x: 0, y: 0 }, initialConfig: { [fieldName]: { variableName } } }), stop()]);
+    model.enqueue([textDelta('Added.'), stop()]);
+    const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${user.accessToken}`).send({ text: 'add the step' });
+    expect(turn.text).not.toContain('flow_persist_failed');
+
+    const flow = await request(httpServer(app)).get(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${user.accessToken}`);
+    expect(JSON.stringify(flow.body)).toContain(`"${fieldName}":"${secretRefId}"`);
+    expect(await ds.getRepository(FlowSecretBinding).countBy({ flowId, secretRefId })).toBeGreaterThan(0);
   });
 });
