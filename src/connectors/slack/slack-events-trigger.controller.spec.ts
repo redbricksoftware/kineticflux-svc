@@ -822,12 +822,29 @@ describe('SlackEventsTriggerController', () => {
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
     });
 
-    it('the DEFAULT config (app_mention + message) keeps both firing — no behaviour change', async () => {
+    it('answers a mention once, though Slack sends it as a message and as an app_mention (svc-042-02)', async () => {
       triggersRead.findOne.mockResolvedValue(chatRow(['app_mention', 'message']));
+      const claims = new Set<string>();
+      ds.query.mockImplementation((sql: string, [, key]: [string, string]) => {
+        if (sql.startsWith('SELECT')) return Promise.resolve([{ enqueuedAt: new Date() }]);
+        if (!sql.startsWith('INSERT') || claims.has(key)) return Promise.resolve([]);
+        claims.add(key);
+        return Promise.resolve([{ eventId: key }]);
+      });
 
       await deliver(chatBodyOfType('message'));
       await deliver(chatBodyOfType('app_mention'));
-      expect(runs.enqueue).toHaveBeenCalledTimes(2);
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+
+      await deliver(chatBodyOfType('message').replace('1717000000.123456', '1717000000.123457'));
+      await deliver(chatBodyOfType('message').replace('C_CHAN1', 'C_CHAN2'));
+      expect(runs.enqueue).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['message', 'app_mention'])('the DEFAULT config (app_mention + message) fires for %s', async (type) => {
+      triggersRead.findOne.mockResolvedValue(chatRow(['app_mention', 'message']));
+      await deliver(chatBodyOfType(type));
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
     });
 
     it('an EMPTY eventTypes array is accept-all, not a filter nothing matches', async () => {
@@ -1301,6 +1318,9 @@ describe('SlackEventsTriggerController', () => {
       return makeTriggerRow({ config: { sessionKeyStrategy: 'THREAD', eventTypes: ['app_mention', 'message'] } });
     }
 
+    /** The message of chatBody(): its claim is on the message, not on the event_id. */
+    const CHAT_CLAIM = 'message:T_TEAM1:C_CHAN1:1717000000.123456';
+
     function chatBody(): string {
       return JSON.stringify({
         type: 'event_callback',
@@ -1514,7 +1534,7 @@ describe('SlackEventsTriggerController', () => {
         const first = deliver(body);
         await parked.started;
 
-        const key = `${TRIGGER_ID}|Ev_RACE_001`;
+        const key = `${TRIGGER_ID}|${CHAT_CLAIM}`;
         expect(table.rows.get(key)?.enqueuedAt).toBeNull();
         expect(table.rows.get(key)?.processedAt).toEqual(expect.any(Number));
 
@@ -1535,13 +1555,13 @@ describe('SlackEventsTriggerController', () => {
         runs.enqueue.mockImplementationOnce(() => new Promise(() => undefined));
         void deliver(body);
         await new Promise((r) => setImmediate(r));
-        expect(table.rows.get(`${TRIGGER_ID}|Ev_RACE_001`)?.enqueuedAt).toBeNull();
+        expect(table.rows.get(`${TRIGGER_ID}|${CHAT_CLAIM}`)?.enqueuedAt).toBeNull();
 
         // Inside the window the retry is still asked to come back…
         await expect(deliver(body)).rejects.toBeInstanceOf(ServiceUnavailableException);
 
         // …and past it, the retry takes the claim over and runs.
-        table.age('Ev_RACE_001', 3 * 60 * 1000);
+        table.age(CHAT_CLAIM, 3 * 60 * 1000);
         runs.enqueue.mockResolvedValueOnce({ flowRunId: 'run-takeover', status: 'QUEUED', enqueuedAt: new Date() });
         await expect(deliver(body)).resolves.toBeUndefined();
         expect(runs.enqueue).toHaveBeenCalledTimes(2);
@@ -1554,7 +1574,7 @@ describe('SlackEventsTriggerController', () => {
         runs.enqueue.mockImplementationOnce(() => new Promise(() => undefined));
         void deliver(body);
         await new Promise((r) => setImmediate(r));
-        table.age('Ev_RACE_001', 3 * 60 * 1000);
+        table.age(CHAT_CLAIM, 3 * 60 * 1000);
 
         runs.enqueue.mockResolvedValue({ flowRunId: 'run-7', status: 'QUEUED', enqueuedAt: new Date() });
         const outcomes = await Promise.allSettled([deliver(body), deliver(body)]);
@@ -1590,7 +1610,7 @@ describe('SlackEventsTriggerController', () => {
         await expect(deliver(body)).resolves.toBeUndefined();
 
         // The claim was CONFIRMED, not released: the row survives with enqueuedAt set.
-        const claim = table.rows.get(`${TRIGGER_ID}|Ev_RACE_001`);
+        const claim = table.rows.get(`${TRIGGER_ID}|${CHAT_CLAIM}`);
         expect(claim).toBeDefined();
         expect(claim?.enqueuedAt).toEqual(expect.any(Number));
 

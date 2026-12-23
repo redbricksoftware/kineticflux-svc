@@ -107,13 +107,14 @@ function triggerRow(): Trigger {
   };
 }
 
+/** `eventId`: what is claimed, which names the message. */
 function body(eventId: string): string {
   return JSON.stringify({
     type: 'event_callback',
     team_id: 'T_INT',
     event_id: eventId,
     authorizations: [{ user_id: 'U_BOT' }],
-    event: { type: 'app_mention', user: 'U_HUMAN', channel: 'C_INT', ts: '1717000000.123456', text: 'hello', channel_type: 'channel' },
+    event: { type: 'app_mention', user: 'U_HUMAN', channel: 'C_INT', ts: eventId.split(':')[3], text: 'hello', channel_type: 'channel' },
   });
 }
 
@@ -181,7 +182,7 @@ async function backdate(eventId: string, interval: string): Promise<void> {
 describe('Slack delivery claim against real Postgres', () => {
   it('claims, enqueues, and confirms — the row ends CONFIRMED', async () => {
     const h = makeHarness();
-    const eventId = 'Ev_INT_HAPPY';
+    const eventId = 'message:T_INT:C_INT:HAPPY';
 
     await expect(h.deliver(eventId)).resolves.toBeUndefined();
 
@@ -191,7 +192,7 @@ describe('Slack delivery claim against real Postgres', () => {
 
   it('a retry after a confirmed claim is answered 200 with no second run', async () => {
     const h = makeHarness();
-    const eventId = 'Ev_INT_DUP';
+    const eventId = 'message:T_INT:C_INT:DUP';
 
     await h.deliver(eventId);
     await expect(h.deliver(eventId)).resolves.toBeUndefined();
@@ -204,7 +205,7 @@ describe('Slack delivery claim against real Postgres', () => {
     // with $3::interval. A malformed literal would throw HERE, not in the unit
     // spec's stand-in.
     const h = makeHarness();
-    const eventId = 'Ev_INT_INFLIGHT';
+    const eventId = 'message:T_INT:C_INT:INFLIGHT';
 
     // Claim it and leave it unconfirmed, exactly as a delivery still inside
     // enqueue() (or one whose process died) would.
@@ -218,7 +219,7 @@ describe('Slack delivery claim against real Postgres', () => {
 
   it('takes over a claim abandoned past the window and runs it', async () => {
     const h = makeHarness();
-    const eventId = 'Ev_INT_TAKEOVER';
+    const eventId = 'message:T_INT:C_INT:TAKEOVER';
 
     await ds.query('INSERT INTO "slack_processed_events" ("triggerId","eventId") VALUES ($1,$2)', [TRIGGER_ID, eventId]);
     await backdate(eventId, '10 minutes');
@@ -233,7 +234,7 @@ describe('Slack delivery claim against real Postgres', () => {
     // delivery whose run already exists, or the 2h retention window would
     // become a duplicate-run window.
     const h = makeHarness();
-    const eventId = 'Ev_INT_OLD_CONFIRMED';
+    const eventId = 'message:T_INT:C_INT:OLD_CONFIRMED';
 
     await ds.query('INSERT INTO "slack_processed_events" ("triggerId","eventId","enqueuedAt") VALUES ($1,$2, now())', [TRIGGER_ID, eventId]);
     await backdate(eventId, '10 minutes');
@@ -244,7 +245,7 @@ describe('Slack delivery claim against real Postgres', () => {
 
   it('two racing retries cannot BOTH take over one abandoned claim', async () => {
     const h = makeHarness();
-    const eventId = 'Ev_INT_RACE';
+    const eventId = 'message:T_INT:C_INT:RACE';
 
     await ds.query('INSERT INTO "slack_processed_events" ("triggerId","eventId") VALUES ($1,$2)', [TRIGGER_ID, eventId]);
     await backdate(eventId, '10 minutes');
@@ -269,7 +270,7 @@ describe('Slack delivery claim against real Postgres', () => {
 
   it('two racing FIRST deliveries: the PK arbitrates, one enqueues', async () => {
     const h = makeHarness();
-    const eventId = 'Ev_INT_FIRST_RACE';
+    const eventId = 'message:T_INT:C_INT:FIRST_RACE';
 
     const parked = h.parkNextEnqueue();
     const winner = h.deliver(eventId);
@@ -288,7 +289,7 @@ describe('Slack delivery claim against real Postgres', () => {
 
   it('a released claim (enqueue failed) lets the next delivery run', async () => {
     const h = makeHarness();
-    const eventId = 'Ev_INT_RELEASE';
+    const eventId = 'message:T_INT:C_INT:RELEASE';
     h.enqueue.mockRejectedValueOnce(new Error('budget gate closed'));
 
     await expect(h.deliver(eventId)).rejects.toThrow('budget gate closed');
@@ -300,7 +301,7 @@ describe('Slack delivery claim against real Postgres', () => {
 
   it('each trigger dedupes independently (svc-15-F2 composite PK)', async () => {
     const h = makeHarness();
-    const eventId = 'Ev_INT_SHARED';
+    const eventId = 'message:T_INT:C_INT:SHARED';
     const otherTrigger = randomUUID();
 
     await h.deliver(eventId);
