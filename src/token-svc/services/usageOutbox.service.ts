@@ -23,10 +23,11 @@ const BACK_OFF_SECONDS = { outage: [60, 3_600], refused: [900, 21_600] } as cons
 const ALERT_AFTER_MS = 3_600_000;
 const ALERT_EVERY_SECONDS = 86_400;
 
-/** Whether the next row would fail just the same. */
-function isOutage(err: unknown): boolean {
+/** Which rows would fail just the same: all, those of the organization (suspended, or too many a second), or none. */
+function failsFor(err: unknown): 'all' | 'organization' | 'row' {
   const status = tokenSvcStatus(err);
-  return status === undefined || status >= 500 || [401, 403, 408, 429].includes(status);
+  if (status === 403 || status === 429) return 'organization';
+  return status === undefined || status >= 500 || status === 401 || status === 408 ? 'all' : 'row';
 }
 
 /**
@@ -81,14 +82,17 @@ export class UsageOutboxService {
     this.sweeping = true;
     try {
       const until = Date.now() + SWEEP_BUDGET_MS;
+      const later: string[] = [];
       while (Date.now() < until) {
-        const row = await this.claim();
+        const row = await this.claim(later);
         if (!row) return;
         try {
           await this.tokenSvc.recordUsageAdmin(row.body);
         } catch (err) {
           await this.postpone(row.body, err, row.createdAt);
-          if (isOutage(err)) return;
+          const others = failsFor(err);
+          if (others === 'all') return;
+          if (others === 'organization') later.push(row.organizationId);
           continue;
         }
         await this.forget(row.body);
@@ -113,13 +117,13 @@ export class UsageOutboxService {
     );
   }
 
-  private async claim(): Promise<UnsentUsage | undefined> {
+  private async claim(exceptOrganizations: string[]): Promise<UnsentUsage | undefined> {
     const [claimed]: [UnsentUsage[], number] = await this.rows.query(
       `/* @cross-org: sends the unsent usage of every org */
        UPDATE "unsent_usage" SET "nextAttemptAt" = now() + $1 * interval '1 second'
-        WHERE ("organizationId", "idempotencyKey") = (SELECT "organizationId", "idempotencyKey" FROM "unsent_usage" WHERE "nextAttemptAt" <= now() ORDER BY "nextAttemptAt" LIMIT 1 FOR UPDATE SKIP LOCKED)
+        WHERE ("organizationId", "idempotencyKey") = (SELECT "organizationId", "idempotencyKey" FROM "unsent_usage" WHERE "nextAttemptAt" <= now() AND "organizationId" <> ALL($2::uuid[]) ORDER BY "nextAttemptAt" LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING *`,
-      [LEASE_SECONDS],
+      [LEASE_SECONDS, exceptOrganizations],
     );
     return claimed[0];
   }

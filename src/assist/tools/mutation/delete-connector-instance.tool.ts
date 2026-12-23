@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { cardName } from '../card-name.js';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 
@@ -35,7 +36,7 @@ interface ConnectorInstancesServiceLike {
 async function resolveInstanceLabel(ctx: { organizationId: string; services: { connectorInstances: unknown } }, connectorInstanceId: string): Promise<string> {
   try {
     const { name } = await (ctx.services.connectorInstances as ConnectorInstancesServiceLike).findById(ctx.organizationId, connectorInstanceId);
-    return `"${name}" (${connectorInstanceId})`;
+    return `${cardName(name)} (${connectorInstanceId})`;
   } catch {
     return connectorInstanceId;
   }

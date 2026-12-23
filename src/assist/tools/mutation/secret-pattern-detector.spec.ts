@@ -7,6 +7,7 @@
  *   svc-04-F6: deepScanForSecret rejects raw AKIA… / sk_live_… values in credsJson-style objects
  *   Regression: a normal {variableName} / KF_VAR_* reference survives unredacted
  */
+import { hideInMessage } from '../../../shared/hideInError.js';
 import { deepScanForSecret, redactSecretsDeep, redactSecretsFromText, looksLikeSecret, isSensitiveKey, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
 
 // ---------------------------------------------------------------------------
@@ -359,6 +360,88 @@ describe('deepScanForSecret class-instance symmetry', () => {
 // redactSecretsFromText — token-level scrubbing for free-form strings
 // ---------------------------------------------------------------------------
 describe('redactSecretsFromText', () => {
+  it.each([
+    ['connect to postgres://app:pw-1@db.example.com:5432/shop failed', 'connect to postgres://app:[REDACTED]@db.example.com:5432/shop failed'],
+    ['redis://:pw-1@cache.example.com', 'redis://:[REDACTED]@cache.example.com'],
+    ['https://app:p@ss:1@example.com/a', 'https://app:[REDACTED]@example.com/a'],
+    ['mysql://app:pw-1/x?y#z@db.example.com/shop', 'mysql://app:[REDACTED]@db.example.com/shop'],
+    ['mysql://app:x/p@pw-1@db.example.com/shop', 'mysql://app:[REDACTED]@db.example.com/shop'],
+    [`postgres://app:db.example.com:5432/?Action=connect&X-Amz-Signature=${'k'.repeat(1500)}pw-1@db.example.com/shop`, 'postgres://app:[REDACTED]@db.example.com/shop'],
+    ['smtp://a@example.com:pw-1@smtp.example.com:587', 'smtp://a@example.com:[REDACTED]@smtp.example.com:587'],
+    ['amqp://a:pw-1@h1.example.com,amqp://b:pw-1@h2.example.com', 'amqp://a:[REDACTED]@h1.example.com,amqp://b:[REDACTED]@h2.example.com'],
+    ['https://app:a"pw-1@example.com', 'https://app:[REDACTED]@example.com'],
+    [String.raw`{"url":"postgres:\/\/app:pw-1@db.example.com\/shop"}`, String.raw`{"url":"postgres:\/\/app:[REDACTED]@db.example.com\/shop"}`],
+    ['http://app:8080pw-1@example.com', 'http://app:[REDACTED]@example.com'],
+    ['{"url":"https://app:pw-1@example.com","mail":"a@example.com"}', '{"url":"https://app:[REDACTED]@example.com","mail":"a@example.com"}'],
+    ['postgres://app:my pw-1@db.example.com/shop is down, ask a@example.com', 'postgres://app:[REDACTED]@db.example.com/shop is down, ask a@example.com'],
+    ['redis://:one two  pw-1@x@cache.example.com:6379', 'redis://:[REDACTED]@cache.example.com:6379'],
+    ['mongodb:\\/\\/app:my pw-1@db.example.com\\/shop', 'mongodb:\\/\\/app:[REDACTED]@db.example.com\\/shop'],
+    ['https://Key4pw-1:@api.example.com/v1', 'https://[REDACTED]:@api.example.com/v1'],
+    ['clone https://tok3npw-1@git.example.com/a.git failed', 'clone https://[REDACTED]@git.example.com/a.git failed'],
+    ['git+https://tok3npw-1@git.example.com/a.git', 'git+https://[REDACTED]@git.example.com/a.git'],
+    ['app:x@pw-1@tcp(db.example.com:3306)/shop', 'app:[REDACTED]@tcp(db.example.com:3306)/shop'],
+    ['dsn="app:pw-1@unix(/tmp/mysql.sock)/shop"', 'dsn="app:[REDACTED]@unix(/tmp/mysql.sock)/shop"'],
+  ])('hides the password inside an address, and only that (svc-997-01): %s', (text, shown) => {
+    expect(redactSecretsFromText(text)).toBe(shown);
+    expect(redactSecretsFromText(shown)).toBe(shown);
+    expect(hideInMessage(text)).not.toMatch(/pw-1|ss:1/);
+  });
+
+  it.each([
+    'https://example.com:443?mail=a@example.com',
+    'https://example.com:443#a@example.com',
+    'http://h.example.com:80,a@example.com',
+    "'http://h.example.com:80','a@example.com'",
+    'http://a@example.com:8080/b@example.com',
+    'http://[::1]:8080/users/a@example.com',
+    'https://a@example.com/x:y',
+    'mongodb://user:password@host',
+    'http://localhost:8080/users/a@example.com',
+    'https://example.com: write to a@example.com',
+    'mailto:a@example.com',
+    'open http://app:web, or write to a@example.com',
+    'open http://app:web and look. Then write to a@example.com',
+    'https://git@git.example.com/a.git',
+    'https://api.example.com:443 mail a@example.com',
+    'https://alice@example.com/',
+    'app:pw@example.com',
+  ])('leaves %s as it is (svc-997-01)', (text) => {
+    expect(redactSecretsFromText(text)).toBe(text);
+  });
+
+  it('is fast for a text made of beginnings of addresses (svc-997-01)', () => {
+    const started = performance.now();
+    for (const part of [
+      'a://b:',
+      'a:\\/\\/b:',
+      'a:\\/\\/b:c ',
+      'a://b:c d ',
+      'a://b:c d',
+      'https://',
+      'https://b',
+      'https:\\/\\/b',
+      'a:b ',
+      'a:',
+      'a:b@tcp',
+      'a:b@tcp(',
+      ' ',
+      'c ',
+      'a://b:c@d',
+      'x:',
+      ':@',
+      'a',
+      'a://',
+      'a://b:c@',
+      'a://b:c/',
+      '@',
+      ':',
+      `a://${'b'.repeat(200)}:${'c'.repeat(300)}`,
+      `a://b:${'c@'.repeat(100)}/`,
+    ])
+      redactSecretsFromText(`${part.repeat(400_000 / part.length)} `);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it('redacts a secret token embedded in a longer sentence (svc-05-F4 / svc-06-F4)', () => {
     const scrubbed = redactSecretsFromText('HTTP 401: invalid token AKIAIOSFODNN7EXAMPLE — check credentials');
     expect(scrubbed).not.toContain('AKIAIOSFODNN7EXAMPLE');

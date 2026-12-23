@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
+import { IsNull, MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../llm/provider.factory.js';
 import { stopReasonError } from '../llm/stop-reason-message.js';
@@ -25,6 +25,7 @@ import {
   StartAssistMessageDTO,
   UserPermissionEntryDTO,
   uuidv7,
+  ImpersonationSession,
 } from '@kineticflux/shared-dto';
 import type { AssistConfirmationSubmission } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -57,7 +58,19 @@ import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, reachedLi
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
 import { hasEntered } from './entered-here.js';
-import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel, takePositions } from './flow-changed-meanwhile.js';
+import {
+  changesMissing,
+  connectionChangedSinceQuestion,
+  FLOW_CHANGED_MEANWHILE_CODE,
+  flowChangedMeanwhile,
+  flowChangedSinceQuestion,
+  flowNotSeen,
+  isFlowChangedMeanwhile,
+  isSameFlow,
+  isStaleVersion,
+  noteForModel,
+  takePositions,
+} from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
@@ -278,7 +291,7 @@ interface SavedFlow {
 }
 
 /** The question, as it is stored, with the version of the flow that it is about. Older ones have none. */
-type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null; askedAt: string };
+type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null; isAboutDraft?: boolean; connections?: string; askedAt: string };
 
 type Written = Awaited<ReturnType<FlowsServiceLike['updateData']>> & Pick<SavedFlow, 'moved'>;
 type SavedByPerson = SavedFlow & { byPerson: true };
@@ -308,6 +321,8 @@ interface ConnectorInstanceServiceLike {
   create: (organizationId: string, dto: unknown, actorUserId: string) => Promise<unknown>;
   update: (organizationId: string, connectorInstanceId: string, dto: unknown, actorUserId: string) => Promise<unknown>;
   delete: (organizationId: string, connectorInstanceId: string, actorUserId: string) => Promise<void>;
+  /** Another one when a connection gets another target or sign-in, but not when its token is renewed. */
+  fingerprintOf: (organizationId: string, connectorInstanceIds: string[]) => Promise<string>;
 }
 
 interface ConnectorRegistryServiceLike {
@@ -320,7 +335,6 @@ interface ConnectorRegistryServiceLike {
 // working graph, the SSE sink, the accumulating blocks array, and the loaded
 // message history used by the confirmation gate). `blocks` is mutated in place.
 interface DispatchContext {
-  turnPerms: UserPermissionEntryDTO[];
   orgId: string;
   actorUserId: string;
   /** Set for the FLOW surface; undefined for the ORG surface (not flow-scoped). */
@@ -371,7 +385,6 @@ interface RunTurnParams {
   body: StartAssistMessageDTO;
   sink: SseSink;
   abortCtrl: AbortController;
-  turnPerms: UserPermissionEntryDTO[];
   autonomyOverrides: AssistAutonomyOverrides;
   /** From openTurn; taken already when the turn answers a form or confirmation. */
   holds: TurnSpendHolds;
@@ -758,13 +771,16 @@ export class AssistService {
   }
 
   /**
-   * What the tools of a turn may do. During impersonation the rights of the target in the organization
+   * What a tool may do now, by the primary. During impersonation the rights of the target in the organization
    * of the session, as for a request over HTTP; the administrator stays the one who did it. (svc-1003-02)
+   * None when that session is over (svc-1008-02).
    */
   private async actingPermissions(actorUserId: string): Promise<UserPermissionEntryDTO[]> {
+    const em = this.msgRepo.manager;
     const session = getImpersonationContext();
-    if (!session) return this.userService.computeUserPermissions(actorUserId);
-    return (await this.userService.computeUserPermissions(session.effectiveUserId)).filter((entry) => entry.organizationId === session.effectiveOrgId);
+    if (!session) return this.userService.computeUserPermissions(actorUserId, em);
+    if (!(await em.existsBy(ImpersonationSession, { id: session.sessionId, endedAt: IsNull(), expiresAt: MoreThan(new Date()) }))) return [];
+    return (await this.userService.computeUserPermissions(session.effectiveUserId, em)).filter((entry) => entry.organizationId === session.effectiveOrgId);
   }
 
   private async runOrgTurn(
@@ -779,9 +795,6 @@ export class AssistService {
     provider: LlmProvider,
     lease: TurnLease,
   ): Promise<void> {
-    // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
-    const turnPerms = await this.actingPermissions(actorUserId);
-
     const history = await this.loadMessagesForTurn(conv, orgId);
     const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
     const opened = await this.openTurn('org', conv.id, orgId, actorUserId, body, resolved.modelId, sink);
@@ -808,7 +821,6 @@ export class AssistService {
       body,
       sink,
       abortCtrl,
-      turnPerms,
       autonomyOverrides,
       holds,
       orgId,
@@ -900,11 +912,6 @@ export class AssistService {
       return isSeen;
     };
 
-    // Compute the actor's permissions ONCE per turn (not per tool call). This is
-    // the RBAC spine: tool handlers call svc services directly, bypassing the
-    // controller @RequirePermissions guard, so we gate them here before dispatch.
-    const turnPerms = await this.actingPermissions(actorUserId);
-
     // Build LLM context: system prompt + the full message history.
     const tplCtx = await this.flowTemplateContext.buildContext(orgId, flowId, this.flowsService, this.templatesService);
     const tpls = await this.templatesService.listForOrg(orgId);
@@ -946,7 +953,6 @@ export class AssistService {
       body,
       sink,
       abortCtrl,
-      turnPerms,
       autonomyOverrides,
       holds,
       orgId,
@@ -970,7 +976,7 @@ export class AssistService {
       },
       onSuspendPersist: async () => {
         // The question is about the flow as this turn knows it: what a person changed meanwhile is not in the yes.
-        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.toolName === (AssistToolNameENUM.PUBLISH_FLOW as string));
+        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && (b as ConfirmationQuestion).isAboutDraft === true);
         if (question) question.flowVersionId = saved.versionId;
         // Before a form-prompt pause, so the resumed turn re-reads any mid-turn mutations.
         try {
@@ -1044,7 +1050,6 @@ export class AssistService {
       body,
       sink,
       abortCtrl,
-      turnPerms,
       autonomyOverrides,
       holds,
       orgId,
@@ -1182,7 +1187,6 @@ export class AssistService {
           pendingMessages = [...pendingMessages, { role: 'user', content: [{ kind: 'tool_result', toolUseId: suspended.id, content: JSON.stringify(err), isError: true }] }];
         } else if (suspended) {
           const dctx: DispatchContext = {
-            turnPerms,
             orgId,
             actorUserId,
             flowId,
@@ -1457,7 +1461,6 @@ export class AssistService {
 
         // Dispatch each tool call.
         const dctx: DispatchContext = {
-          turnPerms,
           orgId,
           actorUserId,
           flowId,
@@ -2056,7 +2059,7 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, onFlowShown, stopped, saveWorkingFlow } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, autonomyOverrides, onFlowShown, stopped, saveWorkingFlow } = dctx;
     // Every call that fails ends here: the history needs a result for each call, and so does the browser, whose card would say "running" until a reload.
     const failed = (code: string, message: string): DispatchOutcome => {
       const err = toToolFailure(code, message);
@@ -2075,15 +2078,22 @@ export class AssistService {
     }
     // Per-tool RBAC gate: tools call svc services directly, bypassing the
     // controller @RequirePermissions guard. We enforce `requiredPermissions`
-    // here using the per-turn snapshot so we don't repeat the DB round-trip
-    // on every tool call within the same turn.
+    // here with the rights of this moment: a turn can last for minutes, and a person can lose
+    // them, or staff their session, between two calls (svc-1008-02).
     const required = normalizePerms(tool.requiredPermissions);
+    let permissions: UserPermissionEntryDTO[];
+    try {
+      permissions = await this.actingPermissions(actorUserId);
+    } catch (err) {
+      this.logger.error(`dispatch: could not read the rights of ${actorUserId} for ${tu.name}: ${(err as Error).message}`);
+      return failed('tool_error', `${tu.name} was not run: svc could not check whether you may use it. Try again.`);
+    }
     // SVC-SEC-154: fail-closed. A registered tool with NO declared requiredPermissions must
     // NOT dispatch — the prior normalizePerms(undefined)=[] → actorHolds([])=true vacuously
     // PASSED, so deleting the field (or a new tool omitting it) silently stripped all per-tool
     // RBAC (Assist tools bypass the controller PermissionsRESTGuard). The type now requires the
     // field; this backstops a runtime object that casts around it.
-    if (required.length === 0 || !this.actorHolds(turnPerms, orgId, required)) {
+    if (required.length === 0 || !this.actorHolds(permissions, orgId, required)) {
       const message = required.length === 0 ? `${tu.name} cannot be dispatched: it declares no required permissions (configuration error).` : `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
       // Deliberately structured `{ error: { code, message } }` (NOT a flat
       // error string like the other dispatch error paths): the nested
@@ -2101,13 +2111,39 @@ export class AssistService {
       // quotes the org-resolved cap, not the platform default. Reused by the
       // self-driven-run backstop below.
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow, turnPerms);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow, permissions);
+
+      const answer = this.confirmationStatus(history, tu.id);
+
+      // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
+      // Bound runaway self-driven test re-runs. A test-mode run_flow initiated as
+      // part of an ongoing run→fix→run loop (no fresh user instruction since the
+      // last USER message) counts toward the cap. Outside an autonomous session the
+      // user approves every fix via propose_flow_fix's confirmation gate; inside one
+      // (begin_autonomous_fix consented) safe set_field fixes auto-apply and THIS cap
+      // is the primary bound. Prod runs are gated by the confirmation block below, not
+      // here. It comes before that block: nobody is asked about a run that is refused anyway. `blocks` already contains this run's tool-call block (pushed before
+      // dispatch), so the assessment count includes the attempt. The cap is per-org
+      // configurable (autonomyOverrides), clamped to safe bounds in resolveAutonomyCaps.
+      // SVC-SEC-171: gate BOTH run_flow (flow surface) and run_flow_by_id (org surface)
+      // against the self-driven-run cap. The org by-id variant enqueues real executions and
+      // previously escaped the count + this backstop entirely. Prod runs are gated by the
+      // confirmation block below, not here (hence the mode !== 'prod' guard).
+      if ((tu.name === (AssistToolNameENUM.RUN_FLOW as string) || tu.name === (AssistToolNameENUM.RUN_FLOW_BY_ID as string)) && (parsed as { mode?: string }).mode !== 'prod' && answer !== 'declined') {
+        const caps = autonomyCaps;
+        const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
+        if (isOverAutonomyCap(assessment, caps)) {
+          const message = `Reached ${reachedLimit(assessment, caps)} for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
+          return failed('autonomy_cap_reached', message);
+        }
+      }
 
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
       // typed args) and BEFORE invoke. A tool is consequential when
-      // consequenceFor(args) (or the static `consequence`) resolves to 'confirm'.
-      const consequence = tool.consequenceFor ? tool.consequenceFor(parsed) : tool.consequence;
+      // consequenceFor(args, ctx) (or the static `consequence`) resolves to 'confirm'.
+      // A call that was asked about stays one, whatever the flow holds by now: the answer counts.
+      const consequence = answer !== undefined ? 'confirm' : tool.consequenceFor ? await tool.consequenceFor(parsed, ctx) : tool.consequence;
       // B1: under an active autonomous-fix consent, a propose_flow_fix whose changes
       // are all safe `set_field` edits skips the per-fix confirmation card and applies
       // directly. Any other tool, any non-set_field change, or no active consent →
@@ -2131,9 +2167,11 @@ export class AssistService {
         // actually matches what the code enforces.
         !fixTargetsSecretField(parsed, workingFlowData, ctx.services.components);
       if (consequence === 'confirm' && !autoApplyFix) {
-        const status = this.confirmationStatus(history, tu.id);
         const confirms = await tool.confirmsVersionOf?.(parsed, ctx);
-        if (status === undefined) {
+        // Before the card reads their names, so a change in between is one after the question.
+        const used = answer === 'declined' ? undefined : await tool.confirmsConnections?.(parsed, ctx);
+        const connections = used?.length ? await this.connectorInstanceService.fingerprintOf(orgId, used) : undefined;
+        if (answer === undefined) {
           // First time we see this consequential call this conversation: suspend
           // with a confirmation-required block instead of invoking. Mirrors the
           // form-deferral suspend — the caller finalizes + returns.
@@ -2143,12 +2181,14 @@ export class AssistService {
           const summary = tool.resolveConfirmationSummary ? await tool.resolveConfirmationSummary(parsed, ctx) : tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
           const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary, askedAt: new Date().toISOString() };
           // For the draft of the FLOW surface onSuspendPersist corrects it, after the save.
-          if (confirms) question.flowVersionId = (await this.flowsService.currentVersion(orgId, confirms.flowId, confirms.which))?.flowVersionId ?? null;
+          if (confirms) question.flowVersionId = confirms.flowVersionId !== undefined ? confirms.flowVersionId : ((await this.flowsService.currentVersion(orgId, confirms.flowId, confirms.which))?.flowVersionId ?? null);
+          if (confirms?.which === 'draft') question.isAboutDraft = true;
+          if (connections) question.connections = connections;
           blocks.push(question);
           this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
           return { kind: 'suspend' };
         }
-        if (status === 'declined') {
+        if (answer === 'declined') {
           // The user cancelled: DO NOT invoke. Feed the model a { declined: true }
           // tool_result so it can acknowledge and move on. (Same callId so the
           // tool_use ⇄ tool_result pairing across the suspend turn is satisfied.)
@@ -2157,31 +2197,10 @@ export class AssistService {
           this.stream.emitToolResult(sink, assistantMessageId, tu.id, declined);
           return { kind: 'result', content: JSON.stringify(declined) };
         }
-        // status === 'confirmed' → fall through and invoke exactly once below.
+        // answer === 'confirmed' → fall through and invoke exactly once below.
         if (confirms) ctx.confirmedVersionId = await this.versionOfYes(orgId, confirms, history, tu.id);
-      }
-
-      // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
-      // Bound runaway self-driven test re-runs. A test-mode run_flow initiated as
-      // part of an ongoing run→fix→run loop (no fresh user instruction since the
-      // last USER message) counts toward the cap. Outside an autonomous session the
-      // user approves every fix via propose_flow_fix's confirmation gate; inside one
-      // (begin_autonomous_fix consented) safe set_field fixes auto-apply and THIS cap
-      // is the primary bound. Prod runs are gated by the confirmation block above, not
-      // here. `blocks` already contains this run's tool-call block (pushed before
-      // dispatch), so the assessment count includes the attempt. The cap is per-org
-      // configurable (autonomyOverrides), clamped to safe bounds in resolveAutonomyCaps.
-      // SVC-SEC-171: gate BOTH run_flow (flow surface) and run_flow_by_id (org surface)
-      // against the self-driven-run cap. The org by-id variant enqueues real executions and
-      // previously escaped the count + this backstop entirely. Prod runs are gated by the
-      // confirmation block above, not here (hence the mode !== 'prod' guard).
-      if ((tu.name === (AssistToolNameENUM.RUN_FLOW as string) || tu.name === (AssistToolNameENUM.RUN_FLOW_BY_ID as string)) && (parsed as { mode?: string }).mode !== 'prod') {
-        const caps = autonomyCaps;
-        const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
-        if (isOverAutonomyCap(assessment, caps)) {
-          const message = `Reached ${reachedLimit(assessment, caps)} for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
-          return failed('autonomy_cap_reached', message);
-        }
+        const asked = this.questionOf(history, tu.id)?.connections;
+        if (asked !== undefined && asked !== connections) throw connectionChangedSinceQuestion();
       }
 
       let result = await tool.handler(parsed, ctx);
@@ -2297,20 +2316,23 @@ export class AssistService {
     return undefined;
   }
 
+  private questionOf(history: AssistMessage[], callId: string): ConfirmationQuestion | undefined {
+    return history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
+  }
+
   /**
    * The version that a yes is for: the draft or the live version as it is now, if it is still the flow that the question was
    * about. Otherwise it throws, for nobody was asked about the change (svc-955-06). A step that was only moved does not
    * count. Undefined for a question that was stored without a version.
    */
-  private async versionOfYes(orgId: string, { flowId, which }: ConfirmedVersion, history: AssistMessage[], callId: string): Promise<string | undefined> {
-    const question = history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
-    const asked = question?.flowVersionId;
+  private async versionOfYes(orgId: string, { flowId, which, forTest }: ConfirmedVersion, history: AssistMessage[], callId: string): Promise<string | undefined> {
+    const asked = this.questionOf(history, callId)?.flowVersionId;
     if (asked === undefined) return undefined;
     const now = await this.flowsService.currentVersion(orgId, flowId, which);
     if (!now) return undefined;
     if (now.flowVersionId !== asked) {
       const before = asked && (await this.flowsService.graphOfVersion(orgId, flowId, asked));
-      if (!before || !isSameFlow(before, now.graph)) throw flowChangedSinceQuestion(which);
+      if (!before || !isSameFlow(before, now.graph)) throw flowChangedSinceQuestion({ which, forTest });
     }
     return now.flowVersionId;
   }

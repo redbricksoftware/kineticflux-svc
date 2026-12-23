@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { isDeepStrictEqual } from 'node:util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef } from '@kineticflux/shared-dto';
@@ -134,6 +135,11 @@ export class ConnectorInstanceInternalService {
     // Single-flight lease over credential materialisation. Deliberately LAST so
     // adding a vendor token service above it stays a one-line change.
     private readonly refreshLease: ConnectorRefreshLeaseService,
+    // What a person has just saved may not have reached the replica yet.
+    @InjectRepository(ConnectorInstance)
+    private readonly instancePrimary: Repository<ConnectorInstance>,
+    @InjectRepository(SecretRef)
+    private readonly secretRefPrimary: Repository<SecretRef>,
   ) {
     this.materialiserDeps = {
       logger: this.logger,
@@ -277,22 +283,44 @@ export class ConnectorInstanceInternalService {
     // cross-org id now misses the predicate and 404s instead of leaking creds.
     // (Also closes the find-by-PK-on-a-tenant-table anti-pattern that trips
     // MissingOrgFilterError in dev.)
-    const instance = await this.instanceRead.findOne({
+    const found = await this.instanceRead.findOne({
       where: { connectorInstanceId, organizationId },
       relations: {
         connector: true,
       },
     });
 
-    if (!instance) {
+    if (!found) {
       throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
     }
 
-    try {
-      return await this.resolveInstance(instance, onlyAuthType);
-    } catch (err) {
-      throw withTextForUser(err, instance.connector?.displayName ?? instance.connector?.vendor ?? 'saved', instance.name);
+    let instance: ConnectorInstance = found;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.resolveInstance(instance, onlyAuthType);
+      } catch (err) {
+        const changed: ConnectorInstance | undefined = attempt < MAX_ATTEMPTS ? await this.changedSince(instance, err) : undefined;
+        if (!changed) throw withTextForUser(err, instance.connector?.displayName ?? instance.connector?.vendor ?? 'saved', instance.name);
+        instance = changed;
+      }
     }
+  }
+
+  /** The connection as it is now, if a person has saved it since it was read: then what failed was about the old one (svc-1009-02). */
+  private async changedSince(instance: ConnectorInstance, err: unknown): Promise<ConnectorInstance | undefined> {
+    if (err instanceof ServiceUnavailableException && !(err instanceof ConnectionChangedException)) return undefined;
+    const now = await this.currentInstance(instance);
+    return now && !isSameConnection(now, instance) ? now : undefined;
+  }
+
+  private currentInstance({ connectorInstanceId, organizationId }: ConnectorInstance): Promise<ConnectorInstance | null> {
+    return this.instancePrimary.findOne({ where: { connectorInstanceId, organizationId }, relations: { connector: true } });
+  }
+
+  private async assertUnchanged(instance: ConnectorInstance): Promise<void> {
+    const now = await this.currentInstance(instance);
+    if (!now) throw new NotFoundException(`ConnectorInstance ${instance.connectorInstanceId} not found`);
+    if (!isSameConnection(now, instance)) throw new ConnectionChangedException();
   }
 
   /** All of {@link resolveCredentialsEnvelope} that can refuse a connection, so that each refusal gets its text there (runner-238-01). */
@@ -363,7 +391,13 @@ export class ConnectorInstanceInternalService {
     const authType = instance.authType ?? instance.connector?.authType;
     const vendor = instance.connector?.vendor;
     if (!instance.secretRefId || !authType || !materialiserOf(authType, vendor)?.renewsStoredToken) return;
-    await this.materialiseRenewed(instance, instance.secretRefId, authType, vendor);
+    try {
+      await this.materialiseRenewed(instance, instance.secretRefId, authType, vendor);
+    } catch (err) {
+      const changed = await this.changedSince(instance, err);
+      if (!changed) throw err;
+      await this.renewStoredToken(changed);
+    }
   }
 
   private async materialiseRenewed(instance: ConnectorInstance, secretRefId: string, authType: ConnectorAuthTypeENUM, vendor: string | undefined): Promise<ResolvedConnectorCredentialsEnvelope> {
@@ -387,37 +421,65 @@ export class ConnectorInstanceInternalService {
     // Fail-open on Redis unavailability, argued on ConnectorRefreshLeaseService:
     // this sits on the run critical path, and failing closed would trade a rare
     // token race for every connector-using run failing during a Redis blip.
-    return this.refreshLease.runExclusive(secretRefId, async (stillLeased) => {
-      const renewal = { superseded: false };
-      const renew = async () => {
-        const current = await this.readSecret(connectorInstanceId, instance, secretRefId);
-        // A token renewed earlier may not have reached the vault.
-        const { value, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, current.value, stillLeased);
-        return materialise(
-          { ...current, value },
-          {
-            update: async (organizationId, refId, { value: renewed }, actor) => {
-              renewal.superseded = (await this.rotatedSecrets.save(organizationId, refId, stored, renewed, actor, stillLeased)) !== renewed;
+    const whileWaiting = async () => {
+      await this.assertUnchanged(instance);
+      const current = await this.readSecret(connectorInstanceId, instance, secretRefId);
+      const newest = { ...current, value: await this.rotatedSecrets.newest(secretRefId, current.value) };
+      return this.isAboutToRenew(entry, instance, newest, 5_000) ? undefined : materialise(newest, NOTHING_TO_STORE);
+    };
+    return this.refreshLease.runExclusive(
+      secretRefId,
+      async (stillLeased, isAlone) => {
+        // Whoever has waited may hold a connection that was changed meanwhile.
+        await this.assertUnchanged(instance);
+        const renewal = { superseded: false };
+        let inVault = '';
+        const renew = async () => {
+          const current = await this.readSecret(connectorInstanceId, instance, secretRefId);
+          // A token renewed earlier may not have reached the vault.
+          const { value, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, current.value, stillLeased);
+          inVault = current.value;
+          return materialise(
+            { ...current, value },
+            {
+              update: async (organizationId, refId, { value: renewed }, actor) => {
+                renewal.superseded = (await this.rotatedSecrets.save(organizationId, refId, stored, renewed, actor, stillLeased)) !== renewed;
+              },
             },
-          },
-        );
-      };
-      const envelope = await renew();
-      // This server was so slow that the lease ran out and another one has renewed
-      // the token since: the one in this envelope may be dead (svc-919-02).
-      return renewal.superseded ? renew() : envelope;
-    });
+          );
+        };
+        const envelope = await renew().catch(async (err: unknown) => {
+          // The vendor may refuse a refresh token because another server has just used it (svc-1009-04).
+          if (!(err instanceof BadRequestException) || !(await this.isReplaced(instance, secretRefId, inVault, isAlone))) throw err;
+          return renew();
+        });
+        // This server was so slow that the lease ran out and another one has renewed
+        // the token since: the one in this envelope may be dead (svc-919-02).
+        return renewal.superseded ? renew() : envelope;
+      },
+      whileWaiting,
+    );
   }
 
-  /** Whether to materialise this secret will redeem its refresh token. The margin has a minute more than the materialisers have, so that none decides otherwise a moment later. */
-  private isAboutToRenew(entry: MaterialiserEntry | undefined, instance: ConnectorInstance, { value }: ReadSecret): boolean {
-    if (!entry?.renewsStoredToken) return false;
+  /** Whether the secret has another value now. Without the lease the other server may still be about to store it. */
+  private async isReplaced(instance: ConnectorInstance, secretRefId: string, before: string, isAlone: boolean): Promise<boolean> {
+    for (const delay of isAlone ? [0] : [0, ...REPLACED_WITHIN_MS]) {
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      const { value } = await this.readSecret(instance.connectorInstanceId, instance, secretRefId);
+      if (value !== before) return true;
+    }
+    return false;
+  }
+
+  /** Whether to materialise this secret will redeem its refresh token. The margin has a minute more than the materialisers have, so that none decides otherwise a moment later. Those who wait add only seconds, or all would wait for each other in that minute. */
+  private isAboutToRenew(entry: MaterialiserEntry | undefined, instance: ConnectorInstance, { value }: ReadSecret, earlierMs = 60_000): boolean {
+    if (!entry?.renewsStoredToken || entry.hasApp?.() === false) return false;
     const { connectorInstanceId } = instance;
     const parsed = parseSecret(connectorInstanceId, value);
     if (typeof entry.renewsStoredToken === 'function' && !entry.renewsStoredToken(parsed)) return false;
     if (entry.storedTokenFits?.({ connectorInstanceId, instance, parsed }) === false) return true;
     const expiresAt = parseEpochMs(parsed.accessTokenExpiresAt);
-    return !parsed.accessToken || expiresAt === undefined || Date.now() >= expiresAt - (entry.renewalMarginMs ?? TOKEN_EXPIRY_SAFETY_MS) - 60_000;
+    return !parsed.accessToken || expiresAt === undefined || Date.now() >= expiresAt - (entry.renewalMarginMs ?? TOKEN_EXPIRY_SAFETY_MS) - earlierMs;
   }
 
   /** The SecretRef of the instance and what the vault has for it. */
@@ -429,9 +491,11 @@ export class ConnectorInstanceInternalService {
     // Filter `isActive: true` so a soft-deleted / rotated-out SecretRef can
     // never be decrypted for a run (H3). This matches SecretRefService.resolve()
     // semantics — an inactive ref is treated as not-found.
-    const secretRef = await this.secretRefRead.findOne({
-      where: { secretRefId, organizationId: instance.organizationId, isActive: true },
-    });
+    const secretRef = await findWithReplicaFallback('connector_secret_ref', this.secretRefRead, this.secretRefPrimary, (repo) =>
+      repo.findOne({
+        where: { secretRefId, organizationId: instance.organizationId, isActive: true },
+      }),
+    );
     if (!secretRef) {
       throw new NotFoundException(`SecretRef ${secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
     }
@@ -552,6 +616,20 @@ export class ConnectorInstanceInternalService {
     });
   }
 }
+
+/** How often a connection that people keep saving is read again. */
+const MAX_ATTEMPTS = 3;
+/** The pauses in which another server gets its new token into the vault. */
+const REPLACED_WITHIN_MS = [250, 500, 1_000];
+
+/** Somebody has saved the connection while this run waited for its token. */
+class ConnectionChangedException extends ServiceUnavailableException {
+  constructor() {
+    super({ code: 'CREDENTIALS_BEING_RENEWED', message: 'This connection was changed just now. Try again in a moment.', retryAfterSeconds: 5 });
+  }
+}
+
+const isSameConnection = (a: ConnectorInstance, b: ConnectorInstance): boolean => a.secretRefId === b.secretRefId && a.authType === b.authType && a.enabled === b.enabled && isDeepStrictEqual(a.metadata ?? {}, b.metadata ?? {});
 
 interface ReadSecret {
   readonly secretRef: SecretRef;

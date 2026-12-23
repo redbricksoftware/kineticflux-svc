@@ -263,10 +263,12 @@ function build(
     }
     return Promise.resolve(instance);
   });
-  const instanceRead = { findOne: instanceFindOne } as unknown as Repository<ConnectorInstance>;
+  // One database, so that nothing is looked up a second time.
+  const manager = { connection: {} };
+  const instanceRead = { findOne: instanceFindOne, manager } as unknown as Repository<ConnectorInstance>;
 
   const secretRefFindOne = jest.fn().mockResolvedValue(secretRef);
-  const secretRefRead = { findOne: secretRefFindOne } as unknown as Repository<SecretRef>;
+  const secretRefRead = { findOne: secretRefFindOne, manager } as unknown as Repository<SecretRef>;
 
   // SecretRefService.resolve() is now the canonical Phase-aware decrypt path
   // (XC-secrets-F1 fix). Mock it at the service boundary; vault.read is no
@@ -378,7 +380,7 @@ function build(
   // lease's own behaviour — including that the resolver actually takes it — is
   // covered in credentials/refreshLease.service.spec.ts and by the
   // concurrent-resolve tests at the bottom of this file.
-  const runExclusiveFn = jest.fn(<T>(_connectorInstanceId: string, work: (stillLeased: () => Promise<boolean>) => Promise<T>): Promise<T> => work(() => Promise.resolve(true)));
+  const runExclusiveFn = jest.fn(<T>(_connectorInstanceId: string, work: (stillLeased: () => Promise<boolean>, isAlone: boolean) => Promise<T>): Promise<T> => work(() => Promise.resolve(true), true));
   const refreshLease = opts.refreshLease ?? ({ runExclusive: runExclusiveFn } as unknown as ConnectorRefreshLeaseService);
 
   const svc = new ConnectorInstanceInternalService(
@@ -418,6 +420,8 @@ function build(
     ssrfGuard,
     rotatedSecrets,
     refreshLease,
+    instanceRead,
+    secretRefRead,
   );
   return {
     svc,
@@ -1372,6 +1376,7 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({
         clientSecret: 'ms-secret',
         accessToken: 'cached-valid-access',
+        accessTokenFor: JSON.stringify(['tenant-abc', 'client-xyz']),
         refreshToken: 'rt-original',
         accessTokenExpiresAt: farFuture,
       });
@@ -1506,6 +1511,7 @@ describe('ConnectorInstanceInternalService', () => {
         refreshToken: 'rt-byo',
         clientSecret: 'g-secret',
         accessToken: 'cached-valid-google',
+        accessTokenFor: 'byo-client',
         accessTokenExpiresAt: farFuture,
       });
       const { svc, googleRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue });
@@ -3231,6 +3237,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
       return entry;
     };
     const redis = {
+      get: (key: string): Promise<string | null> => Promise.resolve(live(key)?.value ?? null),
       set: (key: string, value: string, _px: string, ttlMs: number, _nx: string): Promise<'OK' | null> => {
         if (live(key)) return Promise.resolve(null);
         keys.set(key, { value, expiresAt: Date.now() + ttlMs });
@@ -3314,6 +3321,181 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
     expect(creds.accessToken).toMatch(/^fresh-/);
   });
 
+  it.each([
+    ['google', ConnectorAuthTypeENUM.GOOGLE_OAUTH2, { clientId: 'c', grantedScopes: ['s'] }, { clientId: 'c2' }],
+    ['m365', ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, { clientId: 'c', tenantId: 't' }, { clientId: 'c2' }],
+    ['m365', ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, { clientId: 'c', tenantId: 't' }, { tenantId: 't2' }],
+    ['dynamics365', ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, { clientId: 'c', tenantId: 't', dataverseUrl: 'https://a.crm.dynamics.com' }, { dataverseUrl: 'https://b.crm.dynamics.com' }],
+  ])('%s %#: a token is kept until what it was made for is changed (svc-1009-03)', async (vendor, authType, metadata, change) => {
+    const vaultStore = { value: JSON.stringify({ clientSecret: 'cs', refreshToken: 'rt' }) };
+    const { svc, googleRefreshFn, microsoftRefreshFn, instanceFindOne } = build({ vaultStore });
+    const instanceIs = (now: object) => instanceFindOne.mockImplementation(() => Promise.resolve(buildGustoInstance({ metadata: { ...now }, connector: connectorStub(vendor, authType) })));
+    const renewals = () => googleRefreshFn.mock.calls.length + microsoftRefreshFn.mock.calls.length;
+    instanceIs(metadata);
+    await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+    await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+    expect(renewals()).toBe(1);
+    instanceIs({ ...metadata, ...change });
+    await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+    // The new one was stored.
+    await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+    expect(renewals()).toBe(2);
+  });
+
+  it('60 runs that wait for one renewal go on as soon as it is over (svc-1009-01)', async () => {
+    const vaultStore = { value: expiredGustoPayload() };
+    const { svc, gustoRefreshFn, secretRefResolveFn } = build({ instance: buildGustoInstance(), vaultStore, refreshLease: realLease() });
+    // One after the other they would need 60 of these.
+    secretRefResolveFn.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(vaultStore.value), 50)));
+    gustoRefreshFn.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return { accessToken: 'fresh-gusto-token', refreshToken: 'rotated-gusto-rt', expiresInSec: 7200 };
+    });
+    const start = Date.now();
+    const all = await Promise.all(Array.from({ length: 60 }, () => svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)));
+    expect(all.every((e) => (e as { creds: { accessToken: string } }).creds.accessToken === 'fresh-gusto-token')).toBe(true);
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
+    expect(Date.now() - start).toBeLessThan(2_000);
+  });
+
+  describe('what can be stored again, and when all wait for it (svc-1009-08)', () => {
+    const env = { ...process.env };
+    afterEach(() => {
+      process.env = { ...env };
+    });
+
+    it.each([
+      ['docusign', ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2, 'DOCUSIGN_OAUTH', { accountId: 'a', baseUrl: 'https://demo.docusign.net' }],
+      ['ringcentral', ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, 'RINGCENTRAL_OAUTH', { environment: 'production', accountId: 'a', extensionId: 'e' }],
+      ['adroll', ConnectorAuthTypeENUM.ADROLL_OAUTH2, 'ADROLL', { advertisableEid: 'a' }],
+      ['airtable', ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, 'AIRTABLE_OAUTH', {}],
+      ['linear', ConnectorAuthTypeENUM.LINEAR_OAUTH2, 'LINEAR_OAUTH', {}],
+    ])('%s: the refresh token that replaces the spent one reaches the vault, with the lease', async (vendor, authType, app, metadata) => {
+      Object.assign(process.env, { [`${app}_CLIENT_ID`]: 'id', [`${app}_CLIENT_SECRET`]: 'secret' });
+      const vaultStore = { value: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() - 1 }) };
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance({ metadata, connector: connectorStub(vendor, authType) }), vaultStore });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(JSON.parse(vaultStore.value)).toMatchObject({ accessToken: 'fresh-oauth-token', refreshToken: 'rotated-oauth-rt' });
+      expect(runExclusiveFn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['20.5 minutes before the expiry the lease is taken, for the materialiser may renew a moment later', 20.5, 1],
+      ['22 minutes before, it is not', 22, 0],
+    ])('%s', async (_name, minutes, leases) => {
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultValue: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + minutes * 60_000 }) });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(runExclusiveFn).toHaveBeenCalledTimes(leases);
+    });
+
+    it('a good token in the vault is not used when a newer one is still in Redis', async () => {
+      const good = (accessToken: string) => JSON.stringify({ accessToken, refreshToken: 'rt', accessTokenExpiresAt: Date.now() + 3_600_000 });
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultValue: good('replaced') });
+      const { rotatedSecrets } = svc as unknown as { rotatedSecrets: RotatedSecretStore };
+      jest.spyOn(rotatedSecrets, 'newest').mockResolvedValue(good('newer'));
+      jest.spyOn(rotatedSecrets, 'latest').mockResolvedValue({ value: good('newer'), stored: good('newer') });
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'newer' } });
+      expect(runExclusiveFn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('RingCentral (svc-1009-01)', () => {
+    const ENV = ['RINGCENTRAL_OAUTH_CLIENT_ID', 'RINGCENTRAL_OAUTH_CLIENT_SECRET'] as const;
+    const saved = ENV.map((key) => process.env[key]);
+    afterEach(() => {
+      ENV.forEach((key, i) => {
+        if (saved[i] === undefined) delete process.env[key];
+        else process.env[key] = saved[i];
+      });
+    });
+
+    it.each([
+      ['ten minutes before the expiry', 10, 'id', 0],
+      ['four minutes before the expiry', 4, 'id', 1],
+      ['without the OAuth app of this deployment', -1, '', 0],
+    ])('%s', async (_name, minutes, clientId, leases) => {
+      Object.assign(process.env, { RINGCENTRAL_OAUTH_CLIENT_ID: clientId, RINGCENTRAL_OAUTH_CLIENT_SECRET: 'secret' });
+      const instance = buildGustoInstance({ metadata: { environment: 'production', accountId: 'a', extensionId: 'e' }, connector: connectorStub('ringcentral', ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2) });
+      const { svc, runExclusiveFn } = build({ instance, vaultValue: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + minutes * 60_000 }) });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(runExclusiveFn).toHaveBeenCalledTimes(leases);
+    });
+  });
+
+  describe('a connection that is saved while a run waits for its token (svc-1009-02)', () => {
+    const NEW_REF = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+    /** A run that waits for another renewal, `change` during that, and the end of the renewal. */
+    async function waitThrough(change: (built: ReturnType<typeof build>) => void, vaultStore = { value: expiredGustoPayload() }) {
+      const refreshLease = realLease();
+      const built = build({ instance: buildGustoInstance(), vaultStore, refreshLease });
+      let end!: () => void;
+      const other = refreshLease.runExclusive(SECRET_REF_ID, () => new Promise<void>((resolve) => (end = resolve)));
+      const run = built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      change(built);
+      end();
+      await other;
+      return { ...built, envelope: (await run) as { creds: { accessToken: string; companyUuid: string } } };
+    }
+
+    it('with a new secret: the run takes that one, not the old one that is gone', async () => {
+      const { envelope, gustoRefreshFn } = await waitThrough(({ instanceFindOne, secretRefFindOne, secretRefResolveFn }) => {
+        instanceFindOne.mockImplementation(() => Promise.resolve(buildGustoInstance({ secretRefId: NEW_REF })));
+        secretRefFindOne.mockImplementation(({ where }: { where: { secretRefId: string } }) => Promise.resolve(where.secretRefId === NEW_REF ? { secretRefId: NEW_REF, organizationId: ORG_ID, isActive: true } : null));
+        secretRefResolveFn.mockImplementation(() => Promise.resolve(JSON.stringify({ accessToken: 'new-sign-in', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + 3_600_000 })));
+      });
+      expect(envelope.creds.accessToken).toBe('new-sign-in');
+      expect(gustoRefreshFn).not.toHaveBeenCalled();
+    });
+
+    it('with another setting: the run has the new one', async () => {
+      const { envelope } = await waitThrough(({ instanceFindOne }) => {
+        instanceFindOne.mockImplementation(() => Promise.resolve(buildGustoInstance({ metadata: { companyUuid: 'company-2', environment: 'demo' } })));
+      });
+      expect(envelope.creds.companyUuid).toBe('company-2');
+    });
+
+    it.each(['with the lease', 'without it'])('%s nothing of the connection as it was is used', async (how) => {
+      const { svc, runExclusiveFn, instanceFindOne } = build({ vaultStore: { value: expiredGustoPayload() } });
+      instanceFindOne.mockResolvedValueOnce(buildGustoInstance()).mockResolvedValue(buildGustoInstance({ metadata: { companyUuid: 'company-2', environment: 'demo' } }));
+      if (how === 'without it') runExclusiveFn.mockImplementationOnce((async (_id: string, _work: unknown, whileWaiting: () => Promise<unknown>) => (await whileWaiting()) ?? 'still old') as never);
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { companyUuid: 'company-2' } });
+    });
+
+    it('and the renewal ahead of time goes on with the new secret as well', async () => {
+      const { svc, instanceFindOne, secretRefFindOne, gustoRefreshFn } = build({ vaultStore: { value: expiredGustoPayload() } });
+      instanceFindOne.mockImplementation(() => Promise.resolve(buildGustoInstance({ secretRefId: NEW_REF })));
+      secretRefFindOne.mockImplementation(({ where }: { where: { secretRefId: string } }) => Promise.resolve(where.secretRefId === NEW_REF ? { secretRefId: NEW_REF, organizationId: ORG_ID, isActive: true } : null));
+      await svc.renewStoredToken(buildGustoInstance());
+      expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('and one that is gone is not found', async () => {
+      await expect(waitThrough(({ instanceFindOne }) => void instanceFindOne.mockImplementation(() => Promise.resolve(null)))).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  it('while Redis is away, a refusal because another server has renewed the token is none of the connection (svc-1009-04)', async () => {
+    const redis = { set: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')), eval: jest.fn() } as unknown as Redis;
+    const vaultStore = { value: expiredGustoPayload() };
+    const { svc, gustoRefreshFn } = build({ instance: buildGustoInstance(), vaultStore, refreshLease: new ConnectorRefreshLeaseService(redis) });
+    gustoRefreshFn.mockImplementation(() => {
+      setTimeout(() => (vaultStore.value = JSON.stringify({ accessToken: 'of-the-other', refreshToken: 'rt-2', accessTokenExpiresAt: Date.now() + 3_600_000 })), 100);
+      return Promise.reject(new BadRequestException('invalid_grant'));
+    });
+    const envelope = (await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)) as { creds: { accessToken: string } };
+    expect(envelope.creds.accessToken).toBe('of-the-other');
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refusal stays one when the secret is still the same', async () => {
+    const { svc, gustoRefreshFn } = build({ instance: buildGustoInstance(), vaultStore: { value: expiredGustoPayload() }, refreshLease: realLease() });
+    gustoRefreshFn.mockRejectedValue(new BadRequestException('invalid_grant'));
+    await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
+  });
+
   it('renewStoredToken renews as a run does, also for a connection that is switched off', async () => {
     const vaultStore = { value: expiredGustoPayload() };
     const instance = buildGustoInstance({ enabled: false });
@@ -3335,7 +3517,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
 
     await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-    expect(runExclusiveFn).toHaveBeenCalledWith(SECRET_REF_ID, expect.any(Function));
+    expect(runExclusiveFn).toHaveBeenCalledWith(SECRET_REF_ID, expect.any(Function), expect.any(Function));
   });
 
   it('a Redis outage degrades to today’s lock-free behaviour rather than failing the resolve', async () => {

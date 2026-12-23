@@ -1,21 +1,20 @@
-import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Trigger, RunTriggerENUM, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
-import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { verifyGitHubWebhook } from './github-webhook-verifier.js';
-import { GITHUB_DELIVERY_DEDUP_KEY_PREFIX, GITHUB_DELIVERY_DEDUP_TTL_SECONDS } from './github-webhook.constants.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { VendorWebhookDeliveries, vendorWebhookRequest } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
+import { vendorEventIdOf } from '../../triggers/services/vendorEventId.js';
 
 /**
  * The componentId `TriggerSyncService` stamps onto every GitHub webhook trigger
@@ -86,9 +85,8 @@ function payloadJson(rawBody: string, contentType: string | undefined): string {
  * Note: GitHub does NOT include a timestamp in its signature scheme, unlike
  * Zendesk. Replay protection relies on the unique payload content
  * (delivery ID, event-specific payload) rather than a time window. The
- * `X-GitHub-Delivery` UUID is additionally deduped via a short-TTL Redis key
- * (claimed post-signature) so a GitHub redelivery does not enqueue a duplicate
- * run.
+ * `X-GitHub-Delivery` UUID is claimed in `webhook_deliveries` (post-signature),
+ * so a GitHub redelivery does not enqueue a duplicate run.
  *
  * On valid signature + matching eventType: enqueues a FlowRun via
  * RunsEnqueueService and returns 204. A trigger with NO selected event type
@@ -118,7 +116,6 @@ export class GitHubWebhookTriggerController {
     @InjectRepository(Trigger) private readonly triggersWrite: Repository<Trigger>,
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
-    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
     private readonly deliveries: VendorWebhookDeliveries,
   ) {}
 
@@ -287,36 +284,20 @@ export class GitHubWebhookTriggerController {
     //
     // Before the dedup claim below: once the author has selected the type, the same
     // delivery sent again must start a run (svc-1001-03).
-    if (!matchesEventTypeFilter(await this.deliveries.filterSettings(trigger), payloadEventType)) {
+    if (!matchesEventTypeFilter(await this.deliveries.filterSettings(trigger, request, payloadEventType), payloadEventType)) {
       await this.deliveries.ignore(trigger, request, payloadEventType);
       // 204 so GitHub does not retry.
       return;
     }
 
-    // W10 — replay/redelivery dedup. GitHub re-sends the SAME X-GitHub-Delivery
-    // UUID when it retries a delivery; without this guard a retry after a
-    // successful-but-lost response would enqueue a duplicate run. We claim the
-    // delivery id atomically (SET NX EX) AFTER signature verification, so an
-    // unauthenticated caller cannot poison the dedup cache with forged ids.
-    // A failed NX (key already present) means we've already accepted this exact
-    // delivery — return 2xx (204) with no re-enqueue; GitHub expects a 2xx to
-    // stop retrying. If the header is absent (should not happen for real GitHub
-    // traffic), we skip dedup rather than block the delivery.
-    const dedupKey = deliveryId ? `${GITHUB_DELIVERY_DEDUP_KEY_PREFIX}${triggerId}:${deliveryId}` : null;
-    if (dedupKey) {
-      try {
-        const claimed = await this.redis.set(dedupKey, '1', 'EX', GITHUB_DELIVERY_DEDUP_TTL_SECONDS, 'NX');
-        if (claimed !== 'OK') {
-          this.logger.debug(`GitHub trigger ${triggerId}: duplicate delivery ${deliveryId} ignored (already processed).`);
-          return;
-        }
-      } catch (err) {
-        // Go on without dedup rather than fail the delivery. ioredis does not
-        // withdraw a timed-out command: this SET can still be applied when Redis
-        // recovers, and GitHub's redelivery would then be dropped as a duplicate
-        // of an event that never ran.
-        this.logger.warn(`GitHub trigger ${triggerId}: dedup check failed; enqueuing without dedup: ${(err as Error).message}`);
-      }
+    // GitHub sends the same X-GitHub-Delivery when somebody asks for a delivery again, for some
+    // days. The claim comes AFTER the signature, so that nobody else can take an id, and in the
+    // database, where the run is made too. A repeat gets a 2xx and no second run. Without the
+    // header, which GitHub always sends, there is nothing to compare.
+    const claim = await this.deliveries.claim(trigger, request, payloadEventType, vendorEventIdOf(GITHUB_TRIGGER_COMPONENT_ID, payload, { 'x-github-delivery': deliveryId ?? '' }));
+    if (claim === null) {
+      this.logger.debug(`GitHub trigger ${triggerId}: duplicate delivery ignored (already processed).`);
+      return;
     }
 
     // The runner's GitHubWebhookTrigger normalizes. It gets GitHub's payload as
@@ -329,6 +310,7 @@ export class GitHubWebhookTriggerController {
       ({ flowRunId } = await this.runs.enqueue({
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
+        flowRunId: claim.flowRunId,
         triggeredBy: RunTriggerENUM.WEBHOOK,
         triggerId: trigger.triggerId,
         triggerVertexId: trigger.vertexId,
@@ -337,19 +319,19 @@ export class GitHubWebhookTriggerController {
         },
       }));
     } catch (err) {
-      if (!(err instanceof PostCommitEnqueueError)) {
+      // With RunAlreadyExistsError a server made the run for this event, and stopped before it could say so.
+      if (!(err instanceof PostCommitEnqueueError || err instanceof RunAlreadyExistsError)) {
         // No run was created: release the claim so a redelivery can create it.
-        if (dedupKey) await this.redis.del(dedupKey).catch(() => undefined);
-        await this.deliveries.failed(trigger, request, payloadEventType, err);
+        await this.deliveries.failed(trigger, request, payloadEventType, err, claim.webhookDeliveryId);
         throw err;
       }
       // The run exists and the runs reconciler re-enqueues it. Answering 5xx or
       // releasing the claim would let a redelivery create a second one.
-      this.logger.warn(`GitHub trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);
+      this.logger.warn(`GitHub trigger ${triggerId}: ${err.message}; the reconciler sees to a run that is not in the queue`);
       flowRunId = err.flowRunId;
     }
 
-    await this.deliveries.accepted(trigger, request, payloadEventType, flowRunId);
+    await this.deliveries.started(claim.webhookDeliveryId, request, flowRunId);
     await this.stampLastTriggeredAt(trigger);
   }
 

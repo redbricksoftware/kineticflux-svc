@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BadGatewayException, BadRequestException, Logger, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ForbiddenException, HttpException, Logger, NotFoundException } from '@nestjs/common';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
@@ -168,6 +168,23 @@ describe('UsageOutboxService (int, D105)', () => {
     expect(await rows()).toHaveLength(3);
   });
 
+  it.each([
+    ['suspended', new ForbiddenException('Organization is suspended')],
+    ['sends too many a second', new HttpException('Too many requests', 429)],
+  ])('leaves out an organization that %s, and sends what the others have', async (_what, refused) => {
+    const [busy, other] = [randomUUID(), randomUUID()];
+    const service = outbox();
+    post.mockRejectedValue(new BadGatewayException('down'));
+    for (const orgId of [busy, busy, busy, other]) await settle(service, usage({ orgId }));
+    await ds.query(`UPDATE "unsent_usage" SET "nextAttemptAt" = "createdAt" - interval '1 hour'`);
+    post.mockReset().mockImplementation(({ orgId }) => (orgId === busy ? Promise.reject(refused) : Promise.resolve({ creditHoldStatus: null })));
+    await service.sweep();
+    expect(post.mock.calls.map(([{ orgId }]) => orgId)).toEqual([busy, other]);
+    expect((await rows()).map((r) => r.organizationId)).toEqual([busy, busy, busy]);
+    // Only the one that was tried waits longer.
+    expect((await rows()).filter((r) => r.nextAttemptAt.getTime() > Date.now())).toHaveLength(1);
+  });
+
   it('posts also when the database is away, and says that the usage is lost if that fails, too', async () => {
     const away = { query: jest.fn().mockRejectedValue(new Error('no database')), delete: jest.fn() } as never;
     await expect(settle(outbox(away), usage())).resolves.toMatchObject({ outcome: 'posted' });
@@ -180,12 +197,16 @@ describe('UsageOutboxService (int, D105)', () => {
     const locked = ds.createQueryRunner();
     await locked.startTransaction();
     await locked.query(`LOCK TABLE "unsent_usage" IN ACCESS EXCLUSIVE MODE`);
+    // An answer that waits would wait for ever: the lock goes in any case.
+    const unlock = setTimeout(() => void locked.commitTransaction(), 5_000);
     const from = Date.now();
     const { settled } = await outbox().send(usage());
     await expect(settled).resolves.toMatchObject({ outcome: 'posted' });
-    expect(Date.now() - from).toBeLessThan(4_000);
-    await locked.commitTransaction();
+    const took = Date.now() - from;
+    clearTimeout(unlock);
+    if (locked.isTransactionActive) await locked.commitTransaction();
     await locked.release();
+    expect(took).toBeLessThan(4_000);
     // The row came after the post, and is removed all the same.
     await new Promise((r) => setTimeout(r, 200));
     expect(await rows()).toEqual([]);

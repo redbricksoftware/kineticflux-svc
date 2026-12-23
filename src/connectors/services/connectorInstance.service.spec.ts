@@ -111,6 +111,8 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   verifyWebhookSignature: jest.fn().mockReturnValue(true),
   parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
 }));
+// The guard asks DNS for the reason of a refusal. No test here is about that.
+jestEsm.unstable_mockModule('../../shared/network/classifyPublicUrl.js', () => ({ classifyPublicUrl: () => Promise.resolve('blocked') }));
 
 // Mock node:dns/promises so enforceMongoConnectionStringSsrfGuard's SRV resolution
 // path (mongodb+srv://) can be exercised in unit tests without real DNS queries.
@@ -140,6 +142,7 @@ jestEsm.unstable_mockModule('../../shared/config/isDeployedEnv.js', () => ({
   isDeployedEnv: () => true,
 }));
 
+const { ReconnectException } = await import('../internal/credentials/helpers.js');
 const { ConnectorInstanceService, REVOCATION_ARMS } = await import('./connectorInstance.service.js');
 // Seed catalog for the revocation coverage invariant at the bottom of this file.
 // Dynamic like the rest: a static import would pull this module's graph in
@@ -647,6 +650,15 @@ describe('ConnectorInstanceService', () => {
       const { svc, instanceWrite } = build([], [buildSnowflakeConnector()]);
       await expect(svc.create(ORG_A, { connectorId: SNOWFLAKE_CONNECTOR_ID, name: 'Warehouse', environment: ConnectorEnvironmentENUM.PRODUCTION, ...body }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
       expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it.each(['credsJson', 'credsJsonPatch'] as const)('%s: builds on a renewed secret that has not reached the vault yet (svc-1009-06)', async (field) => {
+      const { svc, secretRefService, rotatedSecrets } = build([keypairInstance()], [buildSnowflakeConnector()]);
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ privateKey: PRIVATE_KEY, renewed: 'old' }));
+      jest.spyOn(rotatedSecrets, 'newest').mockResolvedValue(JSON.stringify({ privateKey: PRIVATE_KEY, renewed: 'new' }));
+      await svc.update(ORG_A, INSTANCE_ID, { [field]: { privateKey: PRIVATE_KEY } }, ACTOR);
+      expect(JSON.stringify(secretRefService.create.mock.calls)).toContain('new');
+      expect(JSON.stringify(secretRefService.create.mock.calls)).not.toContain('old');
     });
 
     describe('a save without credentials repairs a wrong stored authType', () => {
@@ -4121,8 +4133,13 @@ describe('ConnectorInstanceService', () => {
       it('and the answer says why, when that fails', async () => {
         const { svc, secretRefService, renewStoredToken, run } = setUp();
         (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
-        renewStoredToken.mockRejectedValue(new BadRequestException('Sign in again'));
-        await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).resolves.toMatchObject({ status: CredentialTestStatusENUM.FAILED, reason: 'Sign in again' });
+        renewStoredToken.mockRejectedValue(new ReconnectException(`token mint failed for ConnectorInstance ${INSTANCE_ID}: HTTP 400`, 'Sign in again.'));
+        const refused = await svc.testInstance(ORG_A, INSTANCE_ID, {});
+        expect(refused).toMatchObject({ status: CredentialTestStatusENUM.FAILED, reason: expect.stringMatching(/^The Stripe connection ".+" cannot be used\. Sign in again\.$/) as string });
+        // Neither the answer of the vendor nor an id (svc-1009-07).
+        renewStoredToken.mockRejectedValue(new ServiceUnavailableException(`token mint temporarily unavailable for ConnectorInstance ${INSTANCE_ID}: HTTP 503`));
+        const later = await svc.testInstance(ORG_A, INSTANCE_ID, {});
+        expect(later.reason).toBe('The access to Stripe could not be renewed just now. Try again in a moment.');
         expect(run).not.toHaveBeenCalled();
       });
 

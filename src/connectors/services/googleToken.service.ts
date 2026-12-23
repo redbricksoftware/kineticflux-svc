@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -64,7 +65,7 @@ export class GoogleTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(GOOGLE_TOKEN_URL, {
+      resp = await fetchNoRedirect(GOOGLE_TOKEN_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',

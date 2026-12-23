@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { PlatformAuditLog, type PlatformAuditActorRole } from '@kineticflux/shared-dto';
+import { PlatformAuditLog, type PlatformAuditActorRole, Role } from '@kineticflux/shared-dto';
 import { personOrNull } from '../../shared/events/personOrNull.js';
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
@@ -1381,8 +1381,7 @@ export class MutationAuditConsumer {
    * a vault-authority role (org ADMIN/OWNER). This is a privileged SECURITY event
    * — record who attempted it, in which org, and which role/permissions were
    * blocked. `targetUserId` is the intended grantee (often the attacker's own
-   * userId in a self-grant). Ordinary membership.created/updated/deleted stay in
-   * the drift-gate skip allowlist; the BLOCKED attempt is audited here.
+   * userId in a self-grant).
    */
   @OnEvent('membership.grant_blocked')
   async onMembershipGrantBlocked(p: Record<string, unknown>): Promise<void> {
@@ -1401,6 +1400,42 @@ export class MutationAuditConsumer {
         reason: p['reason'] ?? null,
         roleMembershipId: p['roleMembershipId'] ?? null,
       },
+    });
+  }
+
+  // ─── membership.* while staff act as somebody (svc-1010-01) ──────────────────
+
+  /**
+   * Who got which role by staff that acted as a member. The request itself has a row too, but only with
+   * its route, and the event log is emptied after some weeks. What members do themselves is activity of
+   * the organization, and has no row here.
+   */
+  @OnEvent('membership.created')
+  onMembershipCreated(p: Record<string, unknown>): Promise<void> {
+    return this.membershipByStaff('membership.created', p);
+  }
+
+  @OnEvent('membership.updated')
+  onMembershipUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.membershipByStaff('membership.updated', p);
+  }
+
+  @OnEvent('membership.deleted')
+  onMembershipDeleted(p: Record<string, unknown>): Promise<void> {
+    return this.membershipByStaff('membership.deleted', p);
+  }
+
+  private async membershipByStaff(action: string, p: Record<string, unknown>): Promise<void> {
+    if (!getImpersonationContext()) return;
+    const roleId = asStringOrNull(p['roleId']);
+    const role = roleId && (await this.auditWrite.manager.findOneBy(Role, { roleId }).catch(() => null));
+    await this.write({
+      ...this.actorStrict(p),
+      action,
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'role_membership',
+      targetResourceId: asStringOrNull(p['userId']),
+      metadata: { roleENUM: (role && role.roleENUM) ?? null, roleId, isActive: p['isActive'] ?? null, roleMembershipId: p['roleMembershipId'] ?? null },
     });
   }
 

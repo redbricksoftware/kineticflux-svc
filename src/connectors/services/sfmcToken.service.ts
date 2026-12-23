@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { SFMC_SUBDOMAIN_PATTERN } from '@kineticflux/shared-dto';
 
 /**
@@ -59,7 +60,7 @@ export class SfmcTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(tokenUrl, {
+      resp = await fetchNoRedirect(tokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

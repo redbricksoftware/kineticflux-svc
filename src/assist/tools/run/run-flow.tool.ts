@@ -3,6 +3,7 @@ import { AssistToolNameENUM, PermissionENUM, RunTriggerENUM } from '@kineticflux
 import { describeRunInputs, runInputsProblem } from '../mutation/config-secrets.js';
 import type { AssistToolDefinition } from '../types.js';
 import { refusedIfReplaced } from './refused-if-replaced.js';
+import { connectionsOfTestRun, describeTestRun, testRunConsequence } from './test-run.js';
 import { withSavedFlow } from '../with-saved-flow.js';
 
 const inputSchema = z
@@ -18,14 +19,18 @@ const inputSchema = z
 export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { flowRunId: string; status: string }> = {
   name: AssistToolNameENUM.RUN_FLOW,
   description:
-    'Run (execute) the current flow. Mode "test" runs the draft; "prod" runs the published version and requires confirmation. A test run is real: it runs the draft with the live connections of its steps, so what a step sends, creates or deletes really happens. If a step does that, tell the user which one before you start the test.',
+    'Run (execute) the current flow. Mode "test" runs the draft; "prod" runs the published version and requires confirmation. A test run is real: it runs the draft with the live connections of its steps, so what a step sends, creates or deletes really happens. When a step may do that, the user is asked first: the card names those steps and their connections.',
   inputSchema,
   surfaces: ['flow'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
-  consequenceFor: (a) => (a.mode === 'prod' ? 'confirm' : undefined),
-  confirmsVersionOf: (a, ctx) => (a.mode === 'prod' ? { flowId: ctx.flowId!, which: 'published' } : undefined),
-  confirmationSummary: (a) => ({ title: 'Run flow', detail: `Run this flow against ${a.mode === 'prod' ? 'production' : 'test'}.${describeRunInputs(a.inputs)}` }),
+  consequenceFor: (a, ctx) => (a.mode === 'prod' ? 'confirm' : testRunConsequence(ctx.workingFlowData!, a.inputs, ctx)),
+  confirmsVersionOf: (a, ctx) => ({ flowId: ctx.flowId!, ...(a.mode === 'prod' ? { which: 'published' } : { which: 'draft', forTest: true }) }),
+  confirmsConnections: (a, ctx) => (a.mode === 'prod' ? [] : connectionsOfTestRun(ctx.workingFlowData!, ctx)),
+  resolveConfirmationSummary: async (a, ctx) =>
+    a.mode === 'prod'
+      ? { title: 'Run flow', detail: `Run this flow against production.${describeRunInputs(a.inputs)}` }
+      : { title: 'Test flow', detail: `Run the draft of this flow as a test.${await describeTestRun(ctx.workingFlowData!, ctx)}${describeRunInputs(a.inputs)}` },
   handler: async (args, ctx) => {
     const start = (expectedVersionId?: string | null) =>
       ctx.services.runsEnqueue.enqueue({

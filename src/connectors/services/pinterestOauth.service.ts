@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -209,7 +210,7 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
       continuous_refresh: 'true',
     });
 
-    const resp = await fetch('https://api.pinterest.com/v5/oauth/token', {
+    const resp = await fetchNoRedirect('https://api.pinterest.com/v5/oauth/token', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -240,7 +241,7 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
    * a stable foreign key. This is a Pinterest API limitation with no workaround.
    */
   private async fetchAccount(accessToken: string): Promise<{ id: string; username: string }> {
-    const resp = await fetch('https://api.pinterest.com/v5/user_account', {
+    const resp = await fetchNoRedirect('https://api.pinterest.com/v5/user_account', {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',

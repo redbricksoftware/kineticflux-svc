@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -145,7 +146,7 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('SLACK_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetch(SLACK_OAUTH_ACCESS_URL, {
+    const resp = await fetchNoRedirect(SLACK_OAUTH_ACCESS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),

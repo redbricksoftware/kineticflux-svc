@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 
 /**
  * Domo data-platform JIT token minting service.
@@ -37,7 +38,7 @@ export class DomoTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(DomoTokenService.TOKEN_URL, {
+      resp = await fetchNoRedirect(DomoTokenService.TOKEN_URL, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,

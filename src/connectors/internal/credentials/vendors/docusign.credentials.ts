@@ -1,7 +1,7 @@
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from '../context.js';
 import { readMetadataString, ReconnectException } from '../helpers.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 import { docusignApiAddress } from '../../../utils/docusignApiAddress.util.js';
 
 /**
@@ -18,6 +18,7 @@ export const docusignEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('docusign'),
     materialise: async (ctx) => {
       const metadata = ctx.instance.metadata;
       const accountId = readMetadataString(metadata, 'accountId');

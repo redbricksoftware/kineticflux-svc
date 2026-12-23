@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 
 /**
  * Paylocity Web Link API JIT token minting service.
@@ -39,7 +40,7 @@ export class PaylocityTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(PaylocityTokenService.TOKEN_URL, {
+      resp = await fetchNoRedirect(PaylocityTokenService.TOKEN_URL, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,

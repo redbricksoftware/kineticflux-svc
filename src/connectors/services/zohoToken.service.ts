@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { TOKEN_EXPIRY_SAFETY_MS } from '../internal/credentials/helpers.js';
@@ -118,7 +119,7 @@ export class ZohoTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(tokenUrl, {
+      resp = await fetchNoRedirect(tokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),

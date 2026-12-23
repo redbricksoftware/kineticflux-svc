@@ -36,8 +36,8 @@ export function initTracing(serviceName: string): void {
     register('@opentelemetry/instrumentation/hook.mjs', import.meta.url, { data: { include: [/\/node_modules\/(@nestjs\/core|express)\//] } });
     sdk.start();
   } catch (err) {
-    // eslint-disable-next-line no-console -- initTracing() runs before Nest's DI container exists (called pre-bootstrap in main.ts), so there is no Logger to use.
-    console.warn('[tracing] OTEL SDK start() failed — telemetry disabled', err);
+    // Loaded only now: with telemetry, the logger must not be there before the SDK has started.
+    void import('@kineticflux/logger').then(({ KFLogger }) => new KFLogger({ service: serviceName }).warn('[tracing] OTEL SDK start() failed — telemetry disabled', { err }));
     return;
   }
 

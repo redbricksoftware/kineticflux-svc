@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
+import { DnsUnavailableError, fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
-import { MAX_TOKEN_ANSWER_BYTES, readTokenAnswer } from '../internal/tokenAnswer.js';
+import { MAX_TOKEN_ANSWER_BYTES, readTokenText } from '../internal/tokenAnswer.js';
 
 /**
  * generic_http (BYO) OAuth2 client-credentials token service.
@@ -44,10 +44,10 @@ export class GenericHttpTokenService {
     // redirect:'manual' ensures a 3xx never forwards the client_secret to an
     // attacker-controlled redirect target. OAuth2 token endpoints never legitimately
     // redirect; fail closed on any 3xx.
-    let body: Record<string, unknown>;
+    let answer: unknown;
     let status: number;
     try {
-      [body, status] = await fetchPinned(
+      [answer, status] = await fetchPinned(
         tokenUrl,
         {
           method: 'POST',
@@ -70,13 +70,22 @@ export class GenericHttpTokenService {
             // Reject 3xx — token endpoints do not redirect; a redirect here is
             // suspicious and must not follow, as it could carry client_secret to
             // an unexpected host.
-            throw new BadRequestException(`OAuth2 token endpoint returned a redirect (${resp.status.toString()}) — token endpoints must not redirect.`);
+            throw new BadRequestException(`The token URL answers with a redirect (${resp.status.toString()}), which a token endpoint does not do. Check the token URL.`);
           }
-          return [await readTokenAnswer(resp), resp.status] as [Record<string, unknown>, number];
+          // Outside of the try: an answer that breaks off is no wrong answer.
+          const text = await readTokenText(resp);
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            parsed = undefined;
+          }
+          return [parsed, resp.status] as [unknown, number];
         },
         { field: 'tokenUrl', maxResponseBytes: MAX_TOKEN_ANSWER_BYTES },
       );
     } catch (err) {
+      if (err instanceof DnsUnavailableError) throw new TransientMintError('Unable to reach the OAuth2 token endpoint: its name could not be looked up just now.');
       if (err instanceof SsrfPolicyError) {
         throw new BadRequestException(`OAuth2 token endpoint URL is not allowed: ${err.message}`);
       }
@@ -85,7 +94,8 @@ export class GenericHttpTokenService {
       throw new TransientMintError(`Unable to reach the OAuth2 token endpoint: ${msg}`);
     }
 
-    if (status !== undefined && status >= 400) {
+    const body = (answer ?? {}) as Record<string, unknown>;
+    if (status >= 400) {
       // XC-secrets-F2: log vendor error_description server-side; never forward to user.
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const errorCode = typeof body.error === 'string' ? body.error : undefined;
@@ -94,9 +104,11 @@ export class GenericHttpTokenService {
       if (status === 401 || status === 400) {
         throw new BadRequestException(`OAuth2 client_credentials grant was rejected — verify the client ID, client secret, and scopes.`);
       }
+      if (status === 404) throw new BadRequestException('Nothing was found at the token URL (404). Check the token URL.');
       throw mintErrorForStatus(status, `OAuth2 token endpoint returned an error (${status.toString()}) — check your token URL and credentials.`);
     }
 
+    if (answer === undefined) throw new BadRequestException('The token URL did not answer with JSON, as a token endpoint does. Check the token URL.');
     if (typeof body.access_token !== 'string' || !body.access_token) {
       throw new BadRequestException('OAuth2 token response did not include an access_token');
     }

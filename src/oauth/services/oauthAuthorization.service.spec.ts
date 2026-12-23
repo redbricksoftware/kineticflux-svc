@@ -1,4 +1,5 @@
 // svc/src/oauth/services/oauthAuthorization.service.spec.ts
+import { withImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 import { Test } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -352,6 +353,19 @@ describe('OAuthAuthorizationService', () => {
       hydrateTicketRelations();
       const result = await service.getConsentRequest(raw, makeUser([]));
       expect(result.eligible).toBe(false);
+    });
+
+    it('nobody can connect an app while staff act as that person, also not where the consent is there already (svc-1008-03)', async () => {
+      const raw = await createTicket();
+      hydrateTicketRelations();
+      seedGrant({ scopes: ['mcp', 'extra'] });
+      const session = { sessionId: 's1', adminUserId: 'staff', effectiveUserId: USER_ID, effectiveOrgId: ORG };
+      await withImpersonationContext(session, async () => {
+        expect(await service.getConsentRequest(raw, makeUser())).toMatchObject({ eligible: false, autoApprovable: false });
+        await expect(service.approve(raw, makeUser())).rejects.toThrow(/while you act as another person/);
+      });
+      expect(codeStore.size).toBe(0);
+      expect((await service.getConsentRequest(raw, makeUser())).autoApprovable).toBe(true);
     });
 
     it('reports autoApprovable=true when an unrevoked grant covers the requested scopes', async () => {

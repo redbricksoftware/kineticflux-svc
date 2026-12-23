@@ -3,7 +3,7 @@ import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
 import type { MaterialiserDeps, MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
 import { readMetadataString, requireFieldFromMerged } from '../helpers.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * Jira API Token credentials (authType=JIRA_API_TOKEN). Three-field envelope:
@@ -70,6 +70,7 @@ export const jiraEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.JIRA_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('jira'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds: await materialiseJiraOAuth2(ctx) }),
   },
 ];

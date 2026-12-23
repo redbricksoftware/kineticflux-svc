@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -228,7 +229,7 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
     });
 
     const baseUrl = this.platformBaseUrl(environment);
-    const resp = await fetch(`${baseUrl}/restapi/oauth/token`, {
+    const resp = await fetchNoRedirect(`${baseUrl}/restapi/oauth/token`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -257,7 +258,7 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
    */
   private async fetchIdentity(accessToken: string, environment: RingcentralEnvironment): Promise<{ accountId: string; extensionId: string }> {
     const baseUrl = this.platformBaseUrl(environment);
-    const resp = await fetch(`${baseUrl}/restapi/v1.0/account/~/extension/~`, {
+    const resp = await fetchNoRedirect(`${baseUrl}/restapi/v1.0/account/~/extension/~`, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',

@@ -41,8 +41,9 @@ export const WEBHOOK_REPLAY_KEY_PREFIX = process.env['KF_WEBHOOK_REPLAY_KEY_PREF
  *    delivery id and the genuine delivery carrying it is dropped. Signed
  *    delivery ids DO exist (Stripe's `evt_…` lives inside the body) but reading
  *    them is per-vendor body parsing, which is the opposite of the chokepoint
- *    this file implements. Left as a possible per-vendor refinement, never as
- *    the base identity.
+ *    this file implements. The database knows an event by that id as well, for as
+ *    long as vendors repeat one (`vendorEventIdOf`); that comes on top of the body
+ *    here and never instead of it, so a replay with a new id gains nothing.
  */
 export function webhookReplayKey(triggerId: string, bodyHash: string): string {
   return `${WEBHOOK_REPLAY_KEY_PREFIX}${triggerId}:${bodyHash}`;
@@ -76,3 +77,15 @@ export const WEBHOOK_REPLAY_TTL_SECONDS = requirePosIntEnv('WEBHOOK_REPLAY_TTL_S
  * a NULL `flowRunId`.
  */
 export const WEBHOOK_REPLAY_PENDING = 'pending';
+
+/**
+ * How long to retain body-hash dedup state. Within this window a second
+ * delivery with the same bodyHash from the same trigger is suppressed and
+ * the prior run id is returned — preventing duplicate flow runs when the
+ * sender retries on timeout. Defaults to 5 minutes; override via env.
+ *
+ * Number(env)-fail-open sweep: a malformed value used to silently resolve to
+ * NaN, which would make every dedup-window comparison degrade unpredictably.
+ * Refuse to boot on a bad operator-set value instead.
+ */
+export const WEBHOOK_DEDUP_WINDOW_MS = requirePosIntEnv('WEBHOOK_DEDUP_WINDOW_MS', process.env.WEBHOOK_DEDUP_WINDOW_MS, 5 * 60 * 1000);

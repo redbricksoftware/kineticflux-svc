@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from '../context.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * Linear API key credentials (authType=LINEAR_API_KEY).
@@ -43,6 +43,7 @@ export const linearEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('linear'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2, creds: { accessToken: await refreshedAccessToken('linear', ctx) } satisfies ResolvedLinearOAuth2Credentials }),
   },
 ];

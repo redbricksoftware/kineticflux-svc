@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -198,7 +199,7 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('QUICKBOOKS_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetch('https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer', {
+    const resp = await fetchNoRedirect('https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer', {
       method: 'POST',
       headers: {
         Authorization: `Basic ${basicCredential}`,

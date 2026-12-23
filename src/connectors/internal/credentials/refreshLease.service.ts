@@ -84,18 +84,25 @@ export class ConnectorRefreshLeaseService {
    * lease for longer than the wait budget.
    *
    * A server that stands still longer than the lease lives can wake up beside its
-   * successor. `work` must therefore ask `stillLeased` just before it writes.
+   * successor. `work` must therefore ask `stillLeased` just before it writes. `isAlone`
+   * is false when Redis is away, so that others may be doing the same.
+   *
+   * `whileWaiting` is asked whenever another one has let go of the lease: what it gives is
+   * the answer, without the lease. So those who wait do not go through it one by one when
+   * the first has done the work for all (svc-1009-01).
    */
-  async runExclusive<T>(secretRefId: string, work: (stillLeased: StillLeased) => Promise<T>): Promise<T> {
+  async runExclusive<T>(secretRefId: string, work: (stillLeased: StillLeased, isAlone: boolean) => Promise<T>, whileWaiting?: () => Promise<T | undefined>): Promise<T> {
     const key = connectorRefreshLeaseKey(secretRefId);
     // Fencing token: proves at release time that the lease we are dropping is
     // still the one we took, and not a successor's after an overrun expiry.
     const token = randomUUID();
-    const acquired = await this.acquire(key, token, secretRefId);
+    const got = await this.acquire(key, token, secretRefId, whileWaiting);
+    if (typeof got === 'object') return got.answer;
+    const acquired = got;
     const stopRenewing = acquired ? this.keepRenewing(key, token) : undefined;
 
     try {
-      return await work(() => (acquired ? this.isOwned(key, token) : Promise.resolve(true)));
+      return await work(() => (acquired ? this.isOwned(key, token) : Promise.resolve(true)), acquired);
     } finally {
       stopRenewing?.();
       if (acquired) await this.release(key, token);
@@ -119,20 +126,30 @@ export class ConnectorRefreshLeaseService {
 
   /**
    * Acquire the lease, waiting out a current holder within a bounded budget.
-   * Returns false when we are proceeding WITHOUT the lease, because Redis is unavailable.
+   * Returns false when we are proceeding WITHOUT the lease, because Redis is unavailable,
+   * and an answer when `whileWaiting` has given one.
    */
-  private async acquire(key: string, token: string, secretRefId: string): Promise<boolean> {
+  private async acquire<T>(key: string, token: string, secretRefId: string, whileWaiting?: () => Promise<T | undefined>): Promise<boolean | { answer: T }> {
     const deadline = Date.now() + CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS;
     let backoff = CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS;
     let contended = false;
+    let holder: string | null | undefined;
+    const ask = async (): Promise<{ answer: T } | undefined> => {
+      const answer = await whileWaiting?.();
+      return answer === undefined ? undefined : { answer };
+    };
 
     for (;;) {
+      let isOver: boolean;
       try {
         const set = await this.redis.set(key, token, 'PX', CONNECTOR_REFRESH_LEASE_TTL_MS, 'NX');
         if (set === 'OK') {
           if (contended) KFMetrics.connectorRefreshLeaseContended.add(1);
           return true;
         }
+        const now = await this.redis.get(key);
+        isOver = holder !== undefined && now !== holder;
+        holder = now;
       } catch (err) {
         KFMetrics.connectorRefreshLeaseDegraded.add(1);
         this.logger.warn(`Connector refresh lease Redis error — resolving credentials WITHOUT the single-flight lease (pre-lease behaviour): ${(err as Error).message}`, { secretRefId });
@@ -142,7 +159,10 @@ export class ConnectorRefreshLeaseService {
       }
 
       contended = true;
-      if (Date.now() >= deadline) {
+      const isLate = Date.now() >= deadline;
+      const got = isOver || isLate ? await ask() : undefined;
+      if (got) return got;
+      if (isLate) {
         KFMetrics.connectorRefreshLeaseDegraded.add(1);
         this.logger.warn('Connector refresh lease not acquired within its wait budget — another run is still renewing this token', { secretRefId });
         throw new ServiceUnavailableException({ code: 'CREDENTIALS_BEING_RENEWED', message: 'Another run is renewing the access token of this connection. Try again in a moment.', retryAfterSeconds: 5 });

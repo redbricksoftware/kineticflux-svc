@@ -32,6 +32,9 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
 }));
 
+// The guard asks DNS for the reason of a refusal. No test here is about that.
+jestEsm.unstable_mockModule('../../shared/network/classifyPublicUrl.js', () => ({ classifyPublicUrl: () => Promise.resolve('blocked') }));
+
 // Credential probes are mocked at the F4 entries the registry now imports:
 // the driver-free `/credentials` entry for the light ones, and the per-vendor
 // `/credentials/probes/<vendor>` subpath for the SDK-backed ones (which the
@@ -901,7 +904,7 @@ describe('ConnectorRegistryService', () => {
     function adapterFor(vendor: string): TestAdapter {
       const inner = INNER_PROBE_MOCK[vendor];
       if (!inner) throw new Error(`no probe mock registered for ${vendor}`);
-      return withSsrfGate(vendor, inner as unknown as TestAdapter);
+      return withSsrfGate(vendor, inner);
     }
 
     /** A public-looking value of the right shape for the field's kind. */
@@ -1028,13 +1031,13 @@ describe('ConnectorRegistryService', () => {
       assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: not a valid URL'));
       // C-F2: `entries()` no longer exposes the raw adapter; exercise the same
       // adapter-level gate via the exported factory over the mocked inner probe.
-      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials as unknown as TestAdapter)({ baseUrl: 'htp://typo' });
+      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials)({ baseUrl: 'htp://typo' });
       expect(result).toEqual({ ok: false, reason: 'baseUrl is not a valid URL' });
     });
 
     it('reports a blocked host as unreachable', async () => {
       assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: host not allowed'));
-      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials as unknown as TestAdapter)({ baseUrl: 'https://10.0.0.1:9200' });
+      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials)({ baseUrl: 'https://10.0.0.1:9200' });
       expect(result).toEqual({ ok: false, reason: 'baseUrl is not reachable from this host' });
     });
 
@@ -1045,7 +1048,7 @@ describe('ConnectorRegistryService', () => {
     // message. This test pins the corrected kind.
     it('wraps a bare-host gate field before validating (connectwise siteUrl)', async () => {
       connectwiseTestCredentials.mockResolvedValue({ ok: true });
-      const result = await withSsrfGate('connectwise', connectwiseTestCredentials as unknown as TestAdapter)({ siteUrl: 'api-na.myconnectwise.net' });
+      const result = await withSsrfGate('connectwise', connectwiseTestCredentials)({ siteUrl: 'api-na.myconnectwise.net' });
       expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://api-na.myconnectwise.net', 'siteUrl');
       expect(result).toEqual({ ok: true });
     });
