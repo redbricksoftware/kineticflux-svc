@@ -27,6 +27,7 @@
  * Connects to the configured, already-migrated `kineticflux_svc_test` DB.
  * Mirrors flow.service.roulette.int-spec.ts.
  */
+import type { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { config as loadEnv } from 'dotenv';
 loadEnv();
 
@@ -131,7 +132,7 @@ beforeEach(() => {
     realSecretRefService,
     events as unknown as KFEventEmitterV2,
     ds,
-    null, // pollScheduler
+    {} as unknown as TriggerPollScheduler,
     orgRepo,
   );
   sync = new TriggerSyncService(triggerRepo, crud, events as unknown as KFEventEmitterV2);

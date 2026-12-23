@@ -142,6 +142,7 @@ describe('TriggerCrudService', () => {
       secretRefsService as unknown as SecretRefService,
       events as unknown as KFEventEmitterV2,
       dataSource as unknown as DataSource,
+      {} as unknown as TriggerPollScheduler,
     );
   });
 
@@ -915,8 +916,8 @@ describe('TriggerCrudService', () => {
 
   // ─── trig-2: POLLING scheduler wiring in update()/softDelete() ──────────────
   //
-  // Every other spec constructs the service with pollScheduler=null, so the
-  // `&& this.pollScheduler` branches in update() (schedule on enable /
+  // Every other spec constructs the service with an empty pollScheduler, so the
+  // POLLING branches in update() (schedule on enable /
   // unschedule on disable) and softDelete() (unschedule on delete) were never
   // exercised. This block builds the service WITH a mocked TriggerPollScheduler
   // and drives a POLLING-kind loaded row to close that regression gap. The

@@ -1,3 +1,4 @@
+import type { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { plainToInstance } from 'class-transformer';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { CreateTriggerDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SignatureStrategyENUM, Trigger, TriggerKindENUM, UpdateTriggerDTO } from '@kineticflux/shared-dto';
@@ -132,6 +133,7 @@ describe('TriggerCrudService — stored-config merge does not wipe unsent fields
       } as unknown as SecretRefService,
       { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2,
       { transaction: jest.fn((cb: (em: EntityManager) => Promise<unknown>) => cb(em as unknown as EntityManager)) } as unknown as DataSource,
+      { scheduleTrigger: jest.fn().mockResolvedValue(undefined) } as unknown as TriggerPollScheduler,
     );
   });
 
