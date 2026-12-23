@@ -87,6 +87,8 @@ interface UnchargedRunRow {
  * reason rejected rows do not count towards the size of a pass, which goes on
  * behind them, and an organization that token-svc does not know is asked for once
  * in a pass and then left out: it can have more stuck runs than a batch holds.
+ * Rejections have a limit of their own (svc-992-05); the next pass goes on where
+ * this one stopped, and starts over once it has seen the last row.
  */
 @Injectable()
 export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
@@ -94,6 +96,8 @@ export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
   private readonly sweptCounter: Counter;
   /** Guards against a slow tick overlapping the next one on a long backlog. */
   private running = false;
+  /** The last row that was dealt with, until a pass reaches the end. */
+  private after: UnchargedRunRow | undefined;
 
   constructor(
     @InjectRepository(FlowRun, 'read') private readonly runsRead: Repository<FlowRun>,
@@ -142,24 +146,31 @@ export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
 
   private async sweep(): Promise<void> {
     const unknownOrgs = new Set<string>();
-    let after: UnchargedRunRow | undefined;
     let left = SWEEP_BATCH_SIZE;
+    let rejectionsLeft = SWEEP_BATCH_SIZE;
     for (;;) {
-      const rows = await this.pickUncharged(after, [...unknownOrgs]);
+      const rows = await this.pickUncharged(this.after, [...unknownOrgs]);
       if (rows.length > 0) this.log.log(`flow-compute sweep: ${rows.length} uncharged terminal runs`);
       for (const row of rows) {
-        if (unknownOrgs.has(row.organizationId)) continue;
+        if (unknownOrgs.has(row.organizationId)) {
+          this.after = row;
+          continue;
+        }
         const outcome = await this.charges.chargeForRun(row.flowRunId, row.organizationId);
         this.sweptCounter.add(1, { outcome });
         if (this.shouldBreak(outcome)) {
           this.log.warn(`flow-compute sweep: token-svc unreachable at run ${row.flowRunId} — deferring the rest of the batch to the next tick`);
           return;
         }
+        this.after = row;
         if (outcome === 'failed_unknown_org') unknownOrgs.add(row.organizationId);
-        else if (outcome !== 'failed_permanent' && --left === 0) return;
+        const rejected = outcome === 'failed_unknown_org' || outcome === 'failed_permanent';
+        if (rejected ? --rejectionsLeft === 0 : --left === 0) return;
       }
-      if (rows.length < SWEEP_BATCH_SIZE) return;
-      after = rows.at(-1);
+      if (rows.length < SWEEP_BATCH_SIZE) {
+        this.after = undefined;
+        return;
+      }
     }
   }
 
