@@ -162,6 +162,7 @@ describe('FlowComputeSweepSchedule', () => {
       h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce([{ flowRunId: RUN_1, organizationId: ORG_A, finishedAt: '2026-08-01 00:01:00+00' }]);
       h.chargeForRun.mockImplementation((run: string) => Promise.resolve(run === RUN_1 ? 'charged' : 'failed_permanent'));
       await h.sweep.runOnce();
+      await h.sweep.runOnce(); // one pass takes 200 of them
       expect(h.chargeForRun).toHaveBeenLastCalledWith(RUN_1, ORG_A);
     });
 
