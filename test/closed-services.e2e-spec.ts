@@ -12,4 +12,11 @@ describe('the services beside svc in the tests (svc-952-04)', () => {
       expect(process.env[name]).toBe(env[name]);
     }
   });
+
+  it('do not include svc on its own port, which the health page asks', () => {
+    const env: NodeJS.ProcessEnv = { PORT: '3000' };
+    useClosedServices(env);
+    expect(env.PORT).toBe('9');
+    expect(process.env.PORT).toBe('9');
+  });
 });

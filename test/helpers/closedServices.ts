@@ -9,4 +9,6 @@ export function useClosedServices(env: NodeJS.ProcessEnv): void {
   env.TOKEN_SVC_CALLBACK_BASE_URL = 'http://svc.invalid';
   // svc itself, for the runner, which goes to port 3000 when it is not set and takes plain HTTP on loopback only.
   env.SVC_INTERNAL_URL = 'http://127.0.0.1:9';
+  // And for its own health probe, which asks port 3000 when this is not set.
+  env.PORT = '9';
 }
