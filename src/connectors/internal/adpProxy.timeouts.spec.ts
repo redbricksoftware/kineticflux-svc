@@ -79,6 +79,9 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
   });
 
   describe('a resource call that fails', () => {
+    /** What the service told about the call, for the runner. */
+    const reached: boolean[] = [];
+
     /** The service with a cached token, its resource host replaced by a local one. */
     function call(url: string, method: string): Promise<unknown> {
       const run = { flowRunId: 'run', organizationId: 'org' };
@@ -94,14 +97,17 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
         { getSchema: () => ({ fields: ['clientId', 'clientSecret', 'certificatePem', 'privateKeyPem'].map((k) => ({ key: k, type: 'text' })) }) } as unknown as ConnectorRegistryService,
       );
       service.tokenCache.set('inst', { token: 't', expiresAt: Date.now() + 3_600_000 });
+      reached.length = 0;
       const port = Number(new URL(url).port);
       https.globalAgent.options.lookup = (_host, _options, callback) => callback(null, [{ address: '127.0.0.1', family: 4 }]);
       https.globalAgent.options.port = port;
       https.globalAgent.options.servername = 'localhost';
       https.globalAgent.options.checkServerIdentity = () => undefined;
-      return service.executeForRun('inst', 'run', { method, path: '/x', body: {} } as AdpProxyRequestDTO).finally(() => {
-        for (const option of ['lookup', 'port', 'servername', 'checkServerIdentity'] as const) delete https.globalAgent.options[option];
-      });
+      return service
+        .executeForRun('inst', 'run', { method, path: '/x', body: {} } as AdpProxyRequestDTO, (value) => void reached.push(value))
+        .finally(() => {
+          for (const option of ['lookup', 'port', 'servername', 'checkServerIdentity'] as const) delete https.globalAgent.options[option];
+        });
     }
 
     /** Takes the request, then resets the connection. */
@@ -122,6 +128,7 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
       const refused = call(await resetting(), 'POST');
       await expect(refused).rejects.toBeInstanceOf(BadRequestException);
       await expect(refused).rejects.toThrow(/may have been carried out/);
+      expect(reached).toEqual([true]);
     });
 
     // Node says "socket hang up" and "aborted"; only the code tells what it was. (svc-028-03)
@@ -144,6 +151,14 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
       const refused = call(url, 'POST');
       await expect(refused).rejects.toBeInstanceOf(ServiceUnavailableException);
       await expect(refused).rejects.toThrow(/ECONNREFUSED/);
+      expect(reached).toEqual([]);
+    });
+
+    it('counts a write that ADP refused with 401 as not done, until it is sent again', async () => {
+      // Every answer is 401: the call, the new token, and so the end.
+      const url = await answering((_req, res) => void res.writeHead(401).end('{}'));
+      await expect(call(url, 'POST')).resolves.toMatchObject({ statusCode: 401 });
+      expect(reached).toEqual([true, false]);
     });
   });
 });

@@ -49,33 +49,34 @@ export const ADP_TOKEN_EXPIRY_SAFETY_MS = 10 * 60 * 1000;
 export const ADP_RESPONSE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
 /**
- * Whole-request timeout (ms) for a SINGLE leg — the token mint or the resource call.
- */
-export const ADP_REQUEST_TIMEOUT_MS = 30_000; // 30 s
-
-/**
- * Whole-CHAIN deadline (ms) across every leg of one proxied request.
+ * Whole-CHAIN deadline (ms) across every leg of one proxied request: mint + resource +
+ * (on a 401) re-mint + retry. Every leg takes what is left of it, and a leg that would
+ * start past it is refused (transient → 503) instead of being dispatched.
  *
- * The chain is mint + resource + (on a 401) re-mint + retry. Each leg was
- * bounded at 30 s and nothing bounded the sum, so the worst case held the
- * runner's inbound connection for ~120 s — four times what the per-leg constant
- * advertises, on a route the runner treats as a single call. Every leg now takes
- * `min(ADP_REQUEST_TIMEOUT_MS, remaining)` and a leg that would start past the
- * deadline is refused outright (transient → 503) instead of being dispatched.
+ * The runner gives up on this route after 30 s (`INTERNAL_REQUEST_TIMEOUT_MS` in its
+ * `svcInternalAgent.ts`). svc has to be done before that: work that goes on after it is
+ * a write that ADP does and the runner reports as failed, and may send again. The rest
+ * is for the way there and back, the guards included. (svc-028-02)
  *
  * The clock starts at the top of executeForRun, so the DB lookups and the Vault
  * credential resolve are inside the budget too: what this bounds is how long svc
  * holds the caller, not just how long it talks to ADP.
  */
-export const ADP_CHAIN_DEADLINE_MS = requirePosIntEnv('ADP_CHAIN_DEADLINE_MS', process.env['ADP_CHAIN_DEADLINE_MS'], 45_000, 1_000);
+export const ADP_CHAIN_DEADLINE_MS = requirePosIntEnv('ADP_CHAIN_DEADLINE_MS', process.env['ADP_CHAIN_DEADLINE_MS'], 25_000, 1_000, 28_000);
 
 /**
- * Connect-phase bound (ms), deliberately far below the per-leg timeout.
+ * On every answer of the adp-request route: `no` when ADP cannot have received the call,
+ * otherwise `maybe`. The runner may repeat a write only after `no`.
+ */
+export const ADP_REACHED_HEADER = 'X-KF-Adp-Reached';
+
+/**
+ * Connect-phase bound (ms), deliberately far below the chain deadline.
  *
  * A blackholed ADP host otherwise burns a full leg budget before anyone learns
  * the TCP/TLS handshake never completed — and with the 401 retry, two of them.
  * A host that is up answers the handshake in tens of milliseconds, so 5 s is
- * generous; a host that is down now costs 5 s instead of 30 s.
+ * generous; a host that is down now costs 5 s instead of the whole deadline.
  */
 export const ADP_CONNECT_TIMEOUT_MS = requirePosIntEnv('ADP_CONNECT_TIMEOUT_MS', process.env['ADP_CONNECT_TIMEOUT_MS'], 5_000, 100);
 
@@ -90,8 +91,7 @@ export const ADP_CONNECT_TIMEOUT_MS = requirePosIntEnv('ADP_CONNECT_TIMEOUT_MS',
 export const ADP_TOKEN_CACHE_MAX_ENTRIES = requirePosIntEnv('ADP_TOKEN_CACHE_MAX_ENTRIES', process.env['ADP_TOKEN_CACHE_MAX_ENTRIES'], 500, 1);
 
 /**
- * Budget for the next leg of the chain: the per-leg timeout, clamped to whatever
- * is left of the whole-chain deadline.
+ * Budget for the next leg of the chain: whatever is left of the whole-chain deadline.
  *
  * Throws `TransientMintError` when the deadline has already passed — the shared
  * classifier maps that to 503 (retryable), which is the honest answer: svc ran
@@ -104,7 +104,7 @@ export function legTimeoutMs(deadlineAt: number, now: number = Date.now()): numb
   if (remaining <= 0) {
     throw new TransientMintError(`ADP proxy exceeded its ${ADP_CHAIN_DEADLINE_MS}ms overall deadline before the next call could start`);
   }
-  return Math.min(ADP_REQUEST_TIMEOUT_MS, remaining);
+  return remaining;
 }
 
 // ─── Allowed HTTP methods ─────────────────────────────────────────────────────
@@ -166,8 +166,8 @@ export interface MtlsRequestOptions {
    * Content-Type and Content-Length in `headers`.
    */
   rawBody?: Buffer;
-  /** Whole-request bound for THIS leg. Defaults to {@link ADP_REQUEST_TIMEOUT_MS}. */
-  timeoutMs?: number;
+  /** Whole-request bound for THIS leg. */
+  timeoutMs: number;
   /** Connect-phase bound, clamped to `timeoutMs`. Defaults to {@link ADP_CONNECT_TIMEOUT_MS}. */
   connectTimeoutMs?: number;
   /** Called once the connection is up: from here on, ADP may have received the request. */
@@ -205,7 +205,7 @@ function transportError(what: string, err: NodeJS.ErrnoException): Error {
 export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(opts.url);
-    const timeoutMs = opts.timeoutMs ?? ADP_REQUEST_TIMEOUT_MS;
+    const { timeoutMs } = opts;
     // Never let the connect bound exceed the leg budget — with a nearly-spent
     // chain deadline the leg budget is the smaller of the two.
     const connectTimeoutMs = Math.min(opts.connectTimeoutMs ?? ADP_CONNECT_TIMEOUT_MS, timeoutMs);
@@ -363,8 +363,8 @@ interface AdpCreds {
  *  2. Token URL must pass the `ADP_ALLOWED_TOKEN_HOSTS` allowlist.
  *  3. Path is validated against a safe charset + traversal rejection.
  *  4. Method is restricted to GET/POST/PATCH/PUT/DELETE.
- *  5. Response capped at 10 MB, a 30s per-leg timeout, a 5s connect bound and
- *     a 45s deadline across the whole mint+resource+retry chain.
+ *  5. Response capped at 10 MB, a 5s connect bound and a 25s deadline
+ *     across the whole mint+resource+retry chain.
  *  6. Org binding: lookup is scoped to the org that owns the run (via
  *     X-KF-Run-Id → FlowRun.organizationId).
  *  7. cert/key/clientSecret/token are never logged (not even on errors).
@@ -404,10 +404,12 @@ export class AdpProxyService {
    * @param flowRunId            The current flow run id (X-KF-Run-Id). Used to
    *                             derive the owning org and scope the instance lookup.
    * @param spec                 The validated request spec from the runner.
+   * @param onReached            Told `true` as soon as ADP may have received the request,
+   *                             and `false` when ADP has refused it (401) without doing it.
    * @returns `{ statusCode, body }` — the raw ADP response. The runner decides
    *          `raise_on_status` and pagination; svc is a dumb single-request forwarder.
    */
-  async executeForRun(connectorInstanceId: string, flowRunId: string, spec: AdpProxyRequestDTO): Promise<{ statusCode: number; body: unknown }> {
+  async executeForRun(connectorInstanceId: string, flowRunId: string, spec: AdpProxyRequestDTO, onReached: (reached: boolean) => void = () => undefined): Promise<{ statusCode: number; body: unknown }> {
     // Start the whole-chain clock HERE, not at the first ADP call: the runner is
     // blocked on this request from this point, and the DB lookups plus the Vault
     // credential resolve below are part of what it waits for.
@@ -489,7 +491,7 @@ export class AdpProxyService {
     // ── 9. Execute the resource call ──────────────────────────────────────────
     let result: MtlsResponse;
     try {
-      result = await this.doResourceRequest(resourceUrl, spec.method, token, creds, deadlineAt, spec.body);
+      result = await this.doResourceRequest(resourceUrl, spec.method, token, creds, deadlineAt, onReached, spec.body);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'unknown error';
       this.logger.error(`ADP proxy resource call failed for instance=${connectorInstanceId}: ${msg}`);
@@ -505,6 +507,7 @@ export class AdpProxyService {
 
     // ── 10. 401 → re-mint once + retry ────────────────────────────────────────
     if (result.statusCode === 401) {
+      onReached(false);
       this.logger.debug(`ADP proxy: 401 received, re-minting token for instance=${connectorInstanceId}`);
       this.invalidateCachedToken(connectorInstanceId);
 
@@ -519,7 +522,7 @@ export class AdpProxyService {
       }
 
       try {
-        result = await this.doResourceRequest(resourceUrl, spec.method, freshToken, creds, deadlineAt, spec.body);
+        result = await this.doResourceRequest(resourceUrl, spec.method, freshToken, creds, deadlineAt, onReached, spec.body);
       } catch (retryErr) {
         const msg = retryErr instanceof Error ? retryErr.message : 'unknown error';
         this.logger.error(`ADP proxy retry resource call failed for instance=${connectorInstanceId}: ${msg}`);
@@ -541,7 +544,7 @@ export class AdpProxyService {
    * Build and execute the mTLS resource request to https://api.adp.com.
    * JSON-encodes `body` for write methods.
    */
-  private async doResourceRequest(url: string, method: string, token: string, creds: AdpCreds, deadlineAt: number, body?: unknown): Promise<MtlsResponse> {
+  private async doResourceRequest(url: string, method: string, token: string, creds: AdpCreds, deadlineAt: number, onReached: (reached: boolean) => void, body?: unknown): Promise<MtlsResponse> {
     // Throws (transient → 503) when the chain deadline is already spent, so an
     // over-budget leg is refused rather than dispatched.
     const timeoutMs = legTimeoutMs(deadlineAt);
@@ -568,7 +571,10 @@ export class AdpProxyService {
         key: creds.privateKeyPem,
         rawBody,
         timeoutMs,
-        onConnected: () => (connected = true),
+        onConnected: () => {
+          connected = true;
+          onReached(true);
+        },
       });
     } catch (err) {
       if (connected && method !== 'GET') throw new WriteOutcomeUnknownError(err);

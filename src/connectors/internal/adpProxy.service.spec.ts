@@ -310,7 +310,7 @@ jestEsm.unstable_mockModule('node:https', () => {
 });
 
 // Dynamic-import SUT after mocks are registered.
-const { AdpProxyService, assertSafePath, assertAllowedTokenUrl, ADP_TOKEN_EXPIRY_SAFETY_MS, ADP_CHAIN_DEADLINE_MS, ADP_CONNECT_TIMEOUT_MS, ADP_REQUEST_TIMEOUT_MS, ADP_TOKEN_CACHE_MAX_ENTRIES, legTimeoutMs } = await import('./adpProxy.service.js');
+const { AdpProxyService, assertSafePath, assertAllowedTokenUrl, ADP_TOKEN_EXPIRY_SAFETY_MS, ADP_CHAIN_DEADLINE_MS, ADP_CONNECT_TIMEOUT_MS, ADP_TOKEN_CACHE_MAX_ENTRIES, legTimeoutMs } = await import('./adpProxy.service.js');
 const { AdpProxyRequestDTO } = await import('./adpProxy.request.dto.js');
 
 // ─── Helper: build a service instance with arbitrary deps ─────────────────────
@@ -704,17 +704,17 @@ describe('AdpProxyService', () => {
 
     // ── RW-SVC: whole-chain deadline, connect bound, bounded token cache ──────
     //
-    // Each leg was bounded at 30s and nothing bounded the sum, so mint +
+    // Each leg was once bounded at 30s and nothing bounded the sum, so mint +
     // resource + re-mint + retry could hold the runner's connection ~120s on a
     // route it treats as one call. And nothing separated "the host never
     // answered the handshake" from "the host is thinking", so a blackholed ADP
     // cost a full leg budget to discover.
 
-    it('legTimeoutMs caps a fresh budget at the per-leg timeout', () => {
-      expect(legTimeoutMs(1_000_000 + ADP_CHAIN_DEADLINE_MS, 1_000_000)).toBe(ADP_REQUEST_TIMEOUT_MS);
+    it('svc is done before the runner gives up on the call, after 30 s (svc-028-02)', () => {
+      expect(ADP_CHAIN_DEADLINE_MS).toBeLessThanOrEqual(25_000);
     });
 
-    it('legTimeoutMs shrinks the leg to whatever is left of the chain deadline', () => {
+    it('legTimeoutMs gives the leg whatever is left of the chain deadline', () => {
       expect(legTimeoutMs(1_000_000 + 7_000, 1_000_000)).toBe(7_000);
     });
 
@@ -755,7 +755,7 @@ describe('AdpProxyService', () => {
       } finally {
         jest.useRealTimers();
       }
-      expect(ADP_CONNECT_TIMEOUT_MS).toBeLessThan(ADP_REQUEST_TIMEOUT_MS);
+      expect(ADP_CONNECT_TIMEOUT_MS).toBeLessThan(ADP_CHAIN_DEADLINE_MS);
     });
 
     it('bounds the token cache: at the cap, the oldest live entry is evicted', async () => {
