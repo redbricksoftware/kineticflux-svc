@@ -2121,7 +2121,7 @@ export class AssistService {
         !fixTargetsSecretField(parsed, workingFlowData, ctx.services.components);
       if (consequence === 'confirm' && !autoApplyFix) {
         const status = this.confirmationStatus(history, tu.id);
-        const confirms = tool.confirmsVersionOf?.(parsed, ctx);
+        const confirms = await tool.confirmsVersionOf?.(parsed, ctx);
         if (status === undefined) {
           // First time we see this consequential call this conversation: suspend
           // with a confirmation-required block instead of invoking. Mirrors the

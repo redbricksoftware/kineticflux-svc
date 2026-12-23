@@ -30,8 +30,11 @@ export class RunsRerunService {
     private readonly payloadOffload: PayloadOffloadService,
   ) {}
 
-  /** `options.autoRetry: false` is for a caller that waits for the result. Otherwise the new run does as the original did. */
-  async rerun(organizationId: string, flowRunId: string, body: RerunRunRequestDTO, actorUserId?: string, options: { autoRetry?: boolean } = {}): Promise<FlowRun> {
+  /**
+   * `options.autoRetry: false` is for a caller that waits for the result. Otherwise the new run does as the original did.
+   * `options.expectedVersionId`: run this published version or none (svc-016-06). It says nothing about the original version.
+   */
+  async rerun(organizationId: string, flowRunId: string, body: RerunRunRequestDTO, actorUserId?: string, options: { autoRetry?: boolean; expectedVersionId?: string } = {}): Promise<FlowRun> {
     // flowSnapshot is `select:false` (H5 perf) — addSelect it back so
     // versionMode=ORIGINAL can pin to the exact historical snapshot this run
     // executed. Deleted flows are out of scope here: a deleted flow's runs
@@ -122,6 +125,7 @@ export class RunsRerunService {
       autoRetry: options.autoRetry ?? original.autoRetry,
       maxRetries: original.maxRetries,
       versionSource,
+      expectedVersionId: versionSource ? undefined : options.expectedVersionId,
     });
   }
 

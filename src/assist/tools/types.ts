@@ -142,7 +142,7 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   /** Resolve consequence from args (e.g. run_flow is consequential only for mode='prod'). */
   consequenceFor?: (args: I) => 'confirm' | undefined;
   /** What the yes is for. The tool is refused when there is another draft, or another live version, by then (svc-955-06, svc-968-04). */
-  confirmsVersionOf?: (args: I, ctx: AssistToolContext) => ConfirmedVersion | undefined;
+  confirmsVersionOf?: (args: I, ctx: AssistToolContext) => ConfirmedVersion | undefined | Promise<ConfirmedVersion | undefined>;
   /** Human summary rendered in the confirmation card (synchronous — no I/O). */
   confirmationSummary?(args: I, ctx: AssistToolContext): { title: string; detail: string };
   /**
