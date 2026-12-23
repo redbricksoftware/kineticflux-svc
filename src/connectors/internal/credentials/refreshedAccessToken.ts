@@ -31,6 +31,7 @@ const VENDORS: Readonly<Record<OauthRefreshVendor | 'jira' | 'quickbooks' | 'xer
   'docusign-demo': { label: 'DocuSign', appEnv: 'DOCUSIGN_OAUTH' },
   ringcentral: RINGCENTRAL,
   'ringcentral-sandbox': RINGCENTRAL,
+  outreach: { label: 'Outreach', appEnv: 'OUTREACH_OAUTH' },
   adroll: { label: 'AdRoll', appEnv: 'ADROLL' },
   jira: { label: 'Jira', appEnv: 'JIRA_OAUTH', refresh: (deps, client) => deps.jiraToken.refresh(client) },
   quickbooks: { label: 'QuickBooks', appEnv: 'QUICKBOOKS_OAUTH', refresh: (deps, client) => deps.quickbooksToken.refresh(client) },

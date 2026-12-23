@@ -171,10 +171,14 @@ function rethrowInstanceNameCollision(err: unknown, name: string): never {
 /** Written by the token refresh, which renews the token at the next run when it is absent. */
 const TOKEN_EXPIRY_KEY = 'accessTokenExpiresAt';
 
-/** For a vault envelope that gets new credentials: the known expiry belonged to the old ones. */
-function withoutTokenExpiry(vault: Record<string, unknown>): Record<string, unknown> {
-  const { [TOKEN_EXPIRY_KEY]: _expiry, ...rest } = vault;
-  return rest;
+/**
+ * For a vault envelope that gets new credentials: the known expiry belonged to the old ones. So did the refresh
+ * token of a sign-in when somebody enters a token instead: the next run would put the old account's back (runner-104-03).
+ */
+function withoutOldToken(vault: Record<string, unknown>, authType: ConnectorAuthTypeENUM, supplied: Record<string, unknown>): Record<string, unknown> {
+  const { [TOKEN_EXPIRY_KEY]: _expiry, refreshToken, ...rest } = vault;
+  const isEntered = authType === ConnectorAuthTypeENUM.API_KEY && supplied.accessToken !== undefined && !isCredsFieldRemoval(supplied.accessToken);
+  return refreshToken === undefined || isEntered ? rest : { ...rest, refreshToken };
 }
 
 /**
@@ -812,7 +816,7 @@ export class ConnectorInstanceService {
         // txn block below so old.isActive=false and new INSERT land atomically
         // (the partial unique index would otherwise reject the new INSERT).
         const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, mergedAuthType, mergedCredsJson);
-        pendingRotation = { vaultJson: { ...withoutTokenExpiry(storedVault.undeclared), ...vaultJson } };
+        pendingRotation = { vaultJson: { ...withoutOldToken(storedVault.undeclared, mergedAuthType, credsJsonPatch), ...vaultJson } };
         instance.metadata = { ...storedMetadata.undeclared, ...metadata };
       }
     }
@@ -859,7 +863,7 @@ export class ConnectorInstanceService {
         }
         storedVaultJson = existingEnvelope;
         const storedVault = this.storedCreds(connector, effectiveAuthType, existingEnvelope);
-        undeclaredVault = withoutTokenExpiry(storedVault.undeclared);
+        undeclaredVault = withoutOldToken(storedVault.undeclared, effectiveAuthType, supplied.credsJson);
         effectiveCredsJson = { ...storedMetadata.declared, ...storedVault.declared, ...supplied.credsJson };
       }
       ({ authType: effectiveAuthType, creds: effectiveCredsJson } = this.resolveAuthMode(connector, {

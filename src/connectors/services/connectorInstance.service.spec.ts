@@ -1420,6 +1420,14 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  it.each(['credsJsonPatch', 'credsJson'] as const)('%s: a token pasted into a signed-in Outreach connection stays, without the refresh token of the old account (runner-104-03)', async (field) => {
+    const connector = buildSftpConnector({ vendor: 'outreach', authType: ConnectorAuthTypeENUM.API_KEY, allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY] });
+    const { svc, secretRefService } = build([{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType: connector.authType, metadata: {} }], [connector]);
+    secretRefService.resolve.mockResolvedValue(JSON.stringify({ accessToken: 'old', refreshToken: 'old-refresh', accessTokenExpiresAt: 1 }));
+    await svc.update(ORG_A, INSTANCE_ID, { [field]: { accessToken: 'pasted' } }, ACTOR);
+    expect(JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value)).toEqual({ accessToken: 'pasted' });
+  });
+
   // ─── A new address needs the secret again (D70: svc-034-10, runner-062-03) ─
   describe('another address with the stored secret', () => {
     const VAULT = JSON.stringify({ password: 'stored', accessToken: 'cached' });

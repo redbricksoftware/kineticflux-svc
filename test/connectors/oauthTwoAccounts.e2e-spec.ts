@@ -18,6 +18,7 @@ import { LinkedinOauthService } from '../../src/connectors/services/linkedinOaut
 import { MicrosoftOauthService } from '../../src/connectors/services/microsoftOauth.service.js';
 import { MondayOauthService } from '../../src/connectors/services/mondayOauth.service.js';
 import { NotionOauthService } from '../../src/connectors/services/notionOauth.service.js';
+import { OutreachOauthService } from '../../src/connectors/services/outreachOauth.service.js';
 import { PinterestOauthService } from '../../src/connectors/services/pinterestOauth.service.js';
 import { PowerBiOauthService } from '../../src/connectors/services/powerBiOauth.service.js';
 import { QuickbooksOauthService } from '../../src/connectors/services/quickbooksOauth.service.js';
@@ -61,6 +62,7 @@ const VENDORS: Record<string, Vendor> = {
   m365: { service: MicrosoftOauthService, ...microsoft },
   monday: { service: MondayOauthService, api: { 'api.monday.com/v2': (n) => ({ data: { me: { id: '1', account: { id: `${n}`, name: 'Same name' } } } }) } },
   notion: { service: NotionOauthService, token: (n) => ({ workspace_id: uuid(n), workspace_name: 'Same name', bot_id: uuid(n) }) },
+  outreach: { service: OutreachOauthService, token: (n) => ({ access_token: `e30.${Buffer.from(JSON.stringify({ org_user_id: 1, sub: `same@org${n}.test` })).toString('base64url')}.sig` }) },
   pinterest: { service: PinterestOauthService, api: { user_account: (n) => ({ id: `${n}`, username: 'same_name' }) } },
   'power-bi': { service: PowerBiOauthService, ...microsoft },
   quickbooks: { service: QuickbooksOauthService, callbackArgs: (n, state) => ['code', state, `100000${n}`] },
@@ -83,7 +85,7 @@ const VENDORS: Record<string, Vendor> = {
 
 const ENV = Object.fromEntries(
   [
-    ...['AIRTABLE', 'DOCUSIGN', 'INTERCOM', 'JIRA', 'LINEAR', 'LINKEDIN', 'MICROSOFT', 'MONDAY', 'NOTION', 'PINTEREST', 'QUICKBOOKS', 'RINGCENTRAL', 'SHOPIFY', 'XERO', 'ZENDESK', 'ZOOM'].map((v) => [v, `${v}_OAUTH`]),
+    ...['AIRTABLE', 'DOCUSIGN', 'INTERCOM', 'JIRA', 'LINEAR', 'LINKEDIN', 'MICROSOFT', 'MONDAY', 'NOTION', 'OUTREACH', 'PINTEREST', 'QUICKBOOKS', 'RINGCENTRAL', 'SHOPIFY', 'XERO', 'ZENDESK', 'ZOOM'].map((v) => [v, `${v}_OAUTH`]),
     ...['ADROLL', 'GOOGLE', 'GUSTO', 'SLACK', 'SQUARE'].map((v) => [v, v]),
   ].flatMap(([vendor, client]) => [
     [`${client}_CLIENT_ID`, 'client-id'],
