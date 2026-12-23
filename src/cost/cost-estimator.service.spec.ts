@@ -217,6 +217,11 @@ describe('CostEstimatorService', () => {
     });
   });
 
+  it('warns about a size that is only a lower bound (svc-047-08)', () => {
+    const r = svc.estimate({ flowData: flowAgentLlm(5, 'hi'), sampleSizesByVertexId: {}, atLimitVertexIds: ['agent', 'not in the graph'] });
+    expect(r.warnings).toEqual([expect.stringContaining('Vertex agent: its output had 10000 characters or more in the last run')]);
+  });
+
   it('emits warning when Agent has no upstream Llm', () => {
     const flowData: FlowGraph = {
       nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } }],

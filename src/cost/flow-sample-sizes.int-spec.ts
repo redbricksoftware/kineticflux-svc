@@ -6,7 +6,7 @@ loadEnv();
  * `getOne()`, which takes the first of all rows it is given, and cannot see how many.
  */
 import { DataSource } from 'typeorm';
-import { Flow, FlowRun, FlowRunVertexResult, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowRunVertexResult, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../app.module.js';
 import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 
@@ -62,5 +62,32 @@ describe('FlowSampleSizesService on Postgres', () => {
 
     await expect(service.compute(organizationId, flowId)).resolves.toMatchObject({ sourcedFromRunId: last.flowRunId });
     expect(loaded).toBe(1);
+  });
+
+  it('has one size for each step, the average of its iterations, and reads no vertex result as an entity (svc-047-09)', async () => {
+    const run = await ds.getRepository(FlowRun).save({
+      organizationId,
+      flowId,
+      status: RunStatusENUM.SUCCEEDED,
+      triggeredBy: RunTriggerENUM.MANUAL_UI,
+      priorityTier: RunPriorityTierENUM.DEFAULT,
+      flowSnapshot: {},
+      enqueuedAt: new Date(),
+      result: { outputs: {} },
+    } as unknown as FlowRun);
+    const row = (vertexId: string, outputSummary: unknown, iterationIndex: number | null = null) =>
+      ds.getRepository(FlowRunVertexResult).save({ organizationId, flowRunId: run.flowRunId, vertexId, componentId: 'x', status: VertexResultStatusENUM.BUILT, eventSeq: '1', iterationIndex, outputSummary } as unknown as FlowRunVertexResult);
+    await row('body', { keys: [], size: 100 }, 0);
+    await row('body', { keys: [], size: 9_000 }, 1);
+    await row('body', null, 2);
+    await row('large', { keys: [], size: 10_000 });
+    await row('none', null);
+
+    let loaded = 0;
+    ds.subscribers.push({ listenTo: () => FlowRunVertexResult, afterLoad: () => void loaded++ });
+    const service = new FlowSampleSizesService(ds.getRepository(FlowRun), ds.getRepository(FlowRunVertexResult));
+
+    await expect(service.compute(organizationId, flowId)).resolves.toMatchObject({ sourcedFromRunId: run.flowRunId, sampleSizesByVertexId: { body: 4_550, large: 10_000 }, atLimitVertexIds: ['large'] });
+    expect(loaded).toBe(0);
   });
 });

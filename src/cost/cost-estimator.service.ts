@@ -12,6 +12,7 @@ import { ModelSourceENUM } from '@kineticflux/shared-dto/enums/modelSource.enum'
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 import { withDefaultInputs } from './default-inputs.js';
+import { RUNNER_SIZE_LIMIT } from './flow-sample-sizes.service.js';
 import { asInt, maxOutputTokens, propagateSizes, type SizePropagationResult } from './size-propagation.js';
 import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers/index.js';
 import type { CostRangeStringified } from './handlers/types.js';
@@ -187,8 +188,9 @@ function clampIterations(n: number): number {
 /** Internal type used for Loop body tracking. */
 type LoopBody = { bodyVertexIds: ReadonlySet<string>; iterations: number; source: 'override' | 'sample' | 'default' };
 
-/** Extended input type that includes server-merged sampleArrayLengthsByLoopVertexId. */
+/** Extended input type that includes what the server adds from the last run. */
 type CostEstimateRequestWithArrayLengths = CostEstimateRequestDTO & {
+  atLimitVertexIds?: string[];
   sampleArrayLengthsByLoopVertexId?: Record<string, number>;
 };
 
@@ -226,6 +228,9 @@ export class CostEstimatorService {
     const perVertex: CostEstimateVertexDTO[] = [];
     const warnings: string[] = [];
     const budget = new TokenBudget();
+    for (const { id } of flowData.nodes) {
+      if (input.atLimitVertexIds?.includes(id)) warnings.push(`Vertex ${id}: its output had ${RUNNER_SIZE_LIMIT} characters or more in the last run, and more than that is not recorded; enter its size for a better estimate`);
+    }
     const warnUnsized = (vertexId: string, name: string, refs: string[]): void => {
       if (refs.length > 0) warnings.push(`${name} vertex ${vertexId}: the size of ${[...new Set(refs)].join(', ')} is not known; not counted`);
     };

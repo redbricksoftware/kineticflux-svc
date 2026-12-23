@@ -12,6 +12,14 @@ interface RunResult {
   outputs?: Record<string, unknown>;
 }
 
+/** `summarizeOutput` of the runner records no larger size (`SIZE_CAP`). (svc-047-08) */
+export const RUNNER_SIZE_LIMIT = 10_000;
+
+export type FlowSampleSizes = CostEstimateSampleSizesDTO & {
+  /** The vertices whose size is only a lower bound. */
+  atLimitVertexIds: string[];
+};
+
 @Injectable()
 export class FlowSampleSizesService {
   constructor(
@@ -19,7 +27,7 @@ export class FlowSampleSizesService {
     @InjectRepository(FlowRunVertexResult, 'read') private readonly resultRepo: Repository<FlowRunVertexResult>,
   ) {}
 
-  async compute(orgId: string, flowId: string, flowData?: FlowGraph): Promise<CostEstimateSampleSizesDTO> {
+  async compute(orgId: string, flowId: string, flowData?: FlowGraph): Promise<FlowSampleSizes> {
     // `result` is select:false (H5); we read lastRun.result below, so addSelect
     // it. `getOne()` sets no limit of its own: without one, the results of all runs
     // are loaded. The order is that of ix_flow_runs_org_flow_status_enqueued. (svc-047-02)
@@ -38,22 +46,8 @@ export class FlowSampleSizesService {
         sampleSizesByVertexId: {},
         sourcedFromRunId: null,
         sampleArrayLengthsByLoopVertexId: {},
+        atLimitVertexIds: [],
       };
-    }
-
-    // W3 (PATTERN-QUERYVALIDATE): include organizationId in the where clause so
-    // this query is org-scoped even though flowRunId is a FK into flow_runs.
-    // FlowRunVertexResult has its own organizationId column and the
-    // installMissingOrgFilterGuard would catch a missing predicate in dev/CI.
-    const rows = await this.resultRepo.find({
-      where: { flowRunId: lastRun.flowRunId, organizationId: orgId },
-    });
-
-    const sampleSizesByVertexId: Record<string, number> = {};
-    for (const row of rows) {
-      if (row.outputSummary && typeof row.outputSummary.size === 'number') {
-        sampleSizesByVertexId[row.vertexId] = row.outputSummary.size;
-      }
     }
 
     // Full per-vertex outputs live on FlowRun.result.outputs (spec §8.4 Option C).
@@ -68,12 +62,39 @@ export class FlowSampleSizesService {
       }
     }
 
+    // In SQL: a step in a Loop has a row for each iteration. The estimate multiplies by the
+    // iterations, so the average is the size it needs. (svc-047-09)
+    const rows = await this.resultRepo
+      .createQueryBuilder('r')
+      .select('r."vertexId"', 'vertexId')
+      .addSelect(`AVG((r."outputSummary"->>'size')::numeric)`, 'size')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect(`BOOL_OR((r."outputSummary"->>'size')::numeric >= ${RUNNER_SIZE_LIMIT})`, 'atLimit')
+      .where('r."flowRunId" = :flowRunId', { flowRunId: lastRun.flowRunId })
+      .andWhere('r."organizationId" = :orgId', { orgId })
+      .andWhere(`jsonb_typeof(r."outputSummary"->'size') = 'number'`)
+      .groupBy('r."vertexId"')
+      .getRawMany<{ vertexId: string; size: string; count: string; atLimit: boolean }>();
+
+    const sampleSizesByVertexId: Record<string, number> = {};
+    const atLimitVertexIds: string[] = [];
+    for (const { vertexId, size, count, atLimit } of rows) {
+      const output = priorRunOutputsByVertexId.get(vertexId);
+      if (atLimit && Number(count) === 1 && output !== undefined) {
+        sampleSizesByVertexId[vertexId] = JSON.stringify(output).length;
+        continue;
+      }
+      sampleSizesByVertexId[vertexId] = Math.round(Number(size));
+      if (atLimit) atLimitVertexIds.push(vertexId);
+    }
+
     const sampleArrayLengthsByLoopVertexId = flowData ? this.computeArrayLengths(flowData, priorRunOutputsByVertexId) : {};
 
     return {
       sampleSizesByVertexId,
       sourcedFromRunId: lastRun.flowRunId,
       sampleArrayLengthsByLoopVertexId,
+      atLimitVertexIds,
     };
   }
 

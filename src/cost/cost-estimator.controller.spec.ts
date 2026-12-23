@@ -24,7 +24,7 @@ describe('CostEstimatorController', () => {
 
   beforeEach(async () => {
     svc = { estimate: jest.fn<unknown, [{ sampleArrayLengthsByLoopVertexId?: Record<string, number> }, ...unknown[]]>(), computeMissingSampleVertexIds: jest.fn(), propagate: jest.fn() };
-    flowSampleSizesSvc = { compute: jest.fn().mockResolvedValue({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {} }) };
+    flowSampleSizesSvc = { compute: jest.fn().mockResolvedValue({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {}, atLimitVertexIds: [] }) };
     flowRepo = { findOne: jest.fn() };
     runRepo = { findOne: jest.fn() };
     resultRepo = { find: jest.fn() };
@@ -74,6 +74,7 @@ describe('CostEstimatorController', () => {
         sampleSizesByVertexId: {},
         sourcedFromRunId: 'r1',
         sampleArrayLengthsByLoopVertexId: { loop1: 42 },
+        atLimitVertexIds: [],
       });
       svc.propagate.mockReturnValue({ outputCharSize: new Map(), missingSampleVertexIds: [] });
       svc.estimate.mockReturnValue({ perVertex: [], total: { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' }, warnings: [] });
@@ -81,6 +82,14 @@ describe('CostEstimatorController', () => {
       // estimate should be called with the merged sampleArrayLengthsByLoopVertexId
       const estimateCall = svc.estimate.mock.calls[0][0];
       expect(estimateCall.sampleArrayLengthsByLoopVertexId).toEqual({ loop1: 42 });
+    });
+
+    it('names the sizes that are only a lower bound, unless the client has a size of its own for them (svc-047-08)', async () => {
+      flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
+      flowSampleSizesSvc.compute.mockResolvedValue({ sampleSizesByVertexId: { v1: 10_000, v2: 10_000 }, sourcedFromRunId: 'r1', sampleArrayLengthsByLoopVertexId: {}, atLimitVertexIds: ['v1', 'v2'] });
+      svc.propagate.mockReturnValue({ outputCharSize: new Map(), missingSampleVertexIds: [] });
+      await ctrl.estimate('o1', 'f1', { flowData, sampleSizesByVertexId: { v1: 10_000, v2: 400_000 } });
+      expect(svc.estimate.mock.calls[0][0]).toMatchObject({ atLimitVertexIds: ['v1'] });
     });
 
     it('throws NotFound for cross-org flow', async () => {
@@ -100,7 +109,7 @@ describe('CostEstimatorController', () => {
   describe('getSampleSizes', () => {
     it('returns empty record when no successful run exists', async () => {
       flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });
-      flowSampleSizesSvc.compute.mockResolvedValue({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {} });
+      flowSampleSizesSvc.compute.mockResolvedValue({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {}, atLimitVertexIds: ['v9'] });
       const r = await ctrl.getSampleSizes('o1', 'f1');
       expect(r).toEqual({ sampleSizesByVertexId: {}, sourcedFromRunId: null, sampleArrayLengthsByLoopVertexId: {} });
     });
