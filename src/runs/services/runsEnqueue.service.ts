@@ -16,6 +16,7 @@ import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
+import { assertNotRerun } from './rerunOnce.js';
 import { RunAlreadyExistsError } from '../exceptions/runAlreadyExists.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { withDeadline } from '../../shared/withDeadline.js';
@@ -169,6 +170,8 @@ export interface EnqueueRunInput {
   timeoutSeconds?: number;
   maxRetries?: number;
   parentFlowRunId?: string;
+  /** For a rerun: create nothing, and throw {@link RunAlreadyRerunError}, when `parentFlowRunId` was rerun already. */
+  rerunOnce?: boolean;
   /** Which version to run. Defaults to 'prod'. */
   mode?: 'test' | 'prod';
   /** Conversation session key — set by the Slack/chat ingress; null otherwise. */
@@ -262,6 +265,8 @@ export interface KickoffTransactionInput {
   triggerId?: string | null;
   actorUserId?: string;
   parentFlowRunId?: string;
+  /** See EnqueueRunInput.rerunOnce. */
+  rerunOnce?: boolean;
   inputs?: object;
   priorityTier: RunPriorityTierENUM;
   maxRetries: number;
@@ -530,6 +535,7 @@ export class RunsEnqueueService {
           triggerId: input.triggerId ?? null,
           actorUserId: input.actorUserId,
           parentFlowRunId: input.parentFlowRunId,
+          rerunOnce: input.rerunOnce,
           inputs: inputsForRun,
           priorityTier: tier,
           maxRetries,
@@ -660,6 +666,8 @@ export class RunsEnqueueService {
         throw new RunAlreadyExistsError(input.flowRunId);
       }
     }
+
+    if (input.rerunOnce && input.parentFlowRunId) await assertNotRerun(em, input.organizationId, input.parentFlowRunId);
 
     const run = await em.save(
       FlowRun,

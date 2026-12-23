@@ -7,6 +7,7 @@ import type { StandardFields } from '@kineticflux/shared-dto/shared/models/stand
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RunAlreadyRerunError } from './rerunOnce.js';
 import { QUEUE_ADD_TIMEOUT_MS, RunsEnqueueService } from './runsEnqueue.service.js';
 import { DeadlineExceededError } from '../../shared/withDeadline.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
@@ -1242,6 +1243,16 @@ describe('RunsEnqueueService', () => {
       expect(saved.timeoutSeconds).toBe(99);
       expect(saved.maxRetries).toBe(5);
       expect(saved.priorityTier).toBe(RunPriorityTierENUM.HIGH);
+    });
+
+    it('creates no second rerun of a run when it is to be rerun once, and any number otherwise (web-916-01)', async () => {
+      const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, parentFlowRunId: 'run-0', inputs: {} };
+      (mockTransactionEm.query as jest.Mock).mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'run-0' }] : [{}]));
+      await expect(service.enqueue({ ...rerun, rerunOnce: true })).rejects.toBeInstanceOf(RunAlreadyRerunError);
+      expect(mockTransactionEm.save).not.toHaveBeenCalled();
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+      await service.enqueue(rerun);
+      expect(savedFlowRun().parentFlowRunId).toBe('run-0');
     });
 
     it('defaults rootFlowRunId to null and autoRetry to true when omitted', async () => {

@@ -1,14 +1,23 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { FlowRun, FlowRunKindENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { In, Repository } from 'typeorm';
+import type { BulkRerunResponseDTO } from '../dto/bulkRerun.dto.js';
+import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { debitOrgRunRateLimit } from '../guards/org-run-rate-limit.util.js';
 
 const TERMINAL_STATUSES = [RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED];
+
+/** The code of the refusal, as a single run would have answered it. */
+function codeOf(err: unknown): string | undefined {
+  const body: unknown = err instanceof HttpException ? err.getResponse() : err;
+  const code = (body as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
 
 @Injectable()
 export class RunsBulkRerunService {
@@ -30,7 +39,7 @@ export class RunsBulkRerunService {
    * private method does the actual find/enqueue work WITHOUT debiting itself,
    * to avoid double-charging when rerunFailed already paid for its ids.
    */
-  private async processBulkRerun(organizationId: string, uniqueFlowRunIds: string[], actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
+  private async processBulkRerun(organizationId: string, uniqueFlowRunIds: string[], actorUserId?: string): Promise<BulkRerunResponseDTO> {
     const runs = await this.runsReadRepo.find({
       where: { flowRunId: In(uniqueFlowRunIds), organizationId },
       select: {
@@ -49,17 +58,17 @@ export class RunsBulkRerunService {
 
     const foundIds = new Set(runs.map((r) => r.flowRunId));
     const accepted: string[] = [];
-    const rejected: Array<{ flowRunId: string; reason: string }> = [];
+    const rejected: BulkRerunResponseDTO['rejected'] = [];
 
     for (const id of uniqueFlowRunIds) {
       if (!foundIds.has(id)) {
-        rejected.push({ flowRunId: id, reason: 'not found in organization' });
+        rejected.push({ flowRunId: id, reason: 'not found in organization', code: 'NOT_FOUND' });
       }
     }
 
     for (const run of runs) {
       if (!TERMINAL_STATUSES.includes(run.status)) {
-        rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun status=${run.status}` });
+        rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun status=${run.status}`, code: 'RUN_NOT_TERMINAL' });
         continue;
       }
       // Same FULL-only allowlist the single-run path enforces
@@ -69,7 +78,7 @@ export class RunsBulkRerunService {
       // as a WHOLE-GRAPH run, discarding the targetVertexId that defined it.
       // Rejected per-run (not thrown) so one bad id cannot fail the batch.
       if (run.kind !== FlowRunKindENUM.FULL) {
-        rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun kind=${run.kind}` });
+        rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun kind=${run.kind}`, code: 'RUN_KIND_NOT_RERUNNABLE' });
         continue;
       }
       try {
@@ -83,6 +92,7 @@ export class RunsBulkRerunService {
           inputs,
           triggeredBy: RunTriggerENUM.MANUAL_RERUN,
           parentFlowRunId: run.flowRunId,
+          rerunOnce: true,
           // rerun-ux D4: stamp/propagate the chain root + carry the original
           // run's knobs, same as the single-run rerun path (runsRerun.service.ts).
           rootFlowRunId: run.rootFlowRunId ?? run.flowRunId,
@@ -93,7 +103,9 @@ export class RunsBulkRerunService {
         });
         accepted.push(newRun.flowRunId);
       } catch (err) {
-        rejected.push({ flowRunId: run.flowRunId, reason: (err as Error).message });
+        // The run exists, and the reconciler puts it into the queue.
+        if (err instanceof PostCommitEnqueueError) accepted.push(err.flowRunId);
+        else rejected.push({ flowRunId: run.flowRunId, reason: (err as Error).message, code: codeOf(err) });
       }
     }
 
@@ -101,7 +113,7 @@ export class RunsBulkRerunService {
     return { accepted, rejected };
   }
 
-  async rerunBulk(organizationId: string, flowRunIds: string[], actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
+  async rerunBulk(organizationId: string, flowRunIds: string[], actorUserId?: string): Promise<BulkRerunResponseDTO> {
     // svc-32-F3: de-duplicate the caller-supplied ids before any processing so
     // a duplicate not-found id is only rejected once (not once per occurrence).
     // The In() find already de-dupes on the DB side (SQL IN de-dupes), but the
@@ -119,7 +131,7 @@ export class RunsBulkRerunService {
     return this.processBulkRerun(organizationId, uniqueFlowRunIds, actorUserId);
   }
 
-  async rerunFailed(organizationId: string, flowId: string, since: Date, until: Date, actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
+  async rerunFailed(organizationId: string, flowId: string, since: Date, until: Date, actorUserId?: string): Promise<BulkRerunResponseDTO> {
     // SECURITY (SVC-SEC-208 fix round 2): the resolution query below is a real
     // DB read (org+flow+status+window scan) — it is NOT free. Before this
     // floor, a call whose window matched ZERO rows debited weight=0 (a no-op

@@ -6,9 +6,13 @@ import { Repository } from 'typeorm';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
 import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
+import { rerunIdsOf } from './rerunOnce.js';
 import { LIST_ERRORS_SQL, type ListedError, shortErrorOf } from './listErrors.js';
 import { hasRequiredInterfaceInputs, hasStoredInputs } from './rerunGates.js';
 import { TERMINAL_STATUSES_ALL } from './runsRerun.service.js';
+
+/** `wasRerun` is there for failed and timed-out runs. */
+export type ListedRun = FlowRun & { wasRerun?: boolean };
 
 @Injectable()
 export class RunsQueryService {
@@ -151,7 +155,7 @@ export class RunsQueryService {
     'totalCostMicros',
   ];
 
-  async list(organizationId: string, q: ListRunsQueryDTO): Promise<FlowRun[]> {
+  async list(organizationId: string, q: ListRunsQueryDTO): Promise<ListedRun[]> {
     const qb = this.runsReadRepo.createQueryBuilder('run');
     qb.select(RunsQueryService.LIST_COLUMNS.map((c) => `run.${c}`));
     qb.andWhere('run.organizationId = :orgId', { orgId: organizationId });
@@ -168,13 +172,26 @@ export class RunsQueryService {
     qb.orderBy('run.enqueuedAt', 'DESC');
     qb.take(q.limit ?? 50);
     qb.skip(q.offset ?? 0);
-    const rows = await qb.getMany();
+    const rows: ListedRun[] = await qb.getMany();
     if (rows.length === 0) return rows;
 
     await this.attachChainCounts(organizationId, rows);
     await this.attachHasDiagnosis(organizationId, rows);
     await this.attachErrors(organizationId, rows);
+    await this.attachWasRerun(organizationId, rows);
     return rows;
+  }
+
+  /** So that "rerun all failed" does not offer runs that the bulk rerun refuses. */
+  private async attachWasRerun(organizationId: string, rows: ListedRun[]): Promise<void> {
+    const failed = rows.filter((r) => r.status === RunStatusENUM.FAILED || r.status === RunStatusENUM.TIMED_OUT);
+    if (failed.length === 0) return;
+    const rerun = await rerunIdsOf(
+      this.runsReadRepo,
+      organizationId,
+      failed.map((r) => r.flowRunId),
+    );
+    for (const r of failed) r.wasRerun = rerun.has(r.flowRunId);
   }
 
   /**
