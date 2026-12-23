@@ -140,6 +140,8 @@ describe('a suspended organization (e2e)', () => {
     'GET /organizations/:orgId/flows/:flowId/interface',
     'GET /organizations/:orgId/flows/:flowId/triggers',
     'GET /organizations/:orgId/flows/:flowId/triggers/:triggerId',
+    'GET /organizations/:orgId/flows/:flowId/triggers/:triggerId/deliveries',
+    'GET /organizations/:orgId/flows/:flowId/triggers/:triggerId/handshakes',
     'GET /organizations/:orgId/flows/:flowId/versions',
     'GET /organizations/:orgId/flows/:flowId/versions/:versionId',
     'DELETE /organizations/:orgId/flows/:flowId/ephemeral',
