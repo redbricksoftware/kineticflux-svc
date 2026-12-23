@@ -22,6 +22,7 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 import { forceDisconnectClient, isRedisReady } from '../../shared/redisShutdownGuard.js';
+import { withStorableText } from '../../shared/storableText.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { xreadgroup, xpendingIdle, xclaim, xack } from './redisStreamHelpers.js';
 
@@ -429,8 +430,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       }
 
       try {
+        // Postgres refuses a NUL character, so the row could never be written. (svc-950-02)
+        event = withStorableText(event);
         const eventSeq = parseEventSeqFromStreamId(id);
-        const billingSeq = billingSeqOf(fields) ?? eventSeq;
+        const billingSeq = billingSeqOf(id, fields);
         // Branch on whether the event carries LLM usage data. Supported on every
         // event that ends a vertex (METERED_EVENT_TYPES; spec §6.4 + 42-F1). `usage` is a LIST — one record per distinct billable
         // provider/model call on the vertex (e.g. RAG: an embedding model then a
@@ -438,27 +441,21 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         // persisted per-vertex row stores the aggregate. The handled-error path
         // (vertex-failed-handled) is metered identically so tokens spent by a
         // vertex whose error was caught by an error-edge are not billed to nobody.
-        const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO[]; vertexId?: string };
-        const usageRecords = usageEvent.usage;
-        const hasUsage = METERED_EVENT_TYPES.has(event.type) && Array.isArray(usageRecords) && usageRecords.length > 0 && this.isCostTrackingEnabled();
+        const used = this.billableOf(event);
 
         let usageResult: UsageResultInput | undefined;
         const billing: UsageRetryJobData[] = [];
-        if (hasUsage && usageRecords && usageEvent.vertexId) {
+        if (used.llm.length > 0) {
           // Resolve orgId from the snapshot cache (same lookup upsertFromEvent
           // will do internally): the submission to token-svc names it.
           const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
           if (orgId) {
             const flowId = await this.results.getSnapshotCache().getFlowId(event.runId);
-            const perRecord: UsageResultInput[] = [];
-            for (let i = 0; i < usageRecords.length; i++) {
-              const { result, job } = this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, billingSeq, i, orgId, flowId, event.ts);
-              perRecord.push(result);
-              billing.push(job);
-            }
-            usageResult = { ...aggregateUsageResults(perRecord), billingSeq };
+            const resolved = this.resolveAllUsage(event, used, billingSeq, orgId, flowId);
+            billing.push(...resolved.map((r) => r.job));
+            usageResult = { ...aggregateUsageResults(resolved.map((r) => r.result)), billingSeq };
           } else {
-            this.meterOrgUnresolved('llm', event.runId, eventType, usageRecords.length);
+            this.meterOrgUnresolved('llm', event.runId, eventType, used.llm.length);
           }
         }
 
@@ -477,13 +474,12 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         // the runner only emits connectorApiCalls on terminal vertex events today,
         // so metering off any event carrying them was a latent hazard, not a live
         // one — this closes it consistently with the two sibling branches.
-        const connectorEvent = event as RunEvent & { connectorApiCalls?: ConnectorApiCallWireDTO[] };
-        if (METERED_EVENT_TYPES.has(event.type) && connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0 && this.isCostTrackingEnabled()) {
+        if (used.connector.length > 0) {
           const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
           if (orgId) {
-            billing.push(...this.connectorUsageJobs(connectorEvent.connectorApiCalls, orgId, event.runId));
+            billing.push(...this.connectorUsageJobs(used.connector, orgId, event.runId));
           } else {
-            this.meterOrgUnresolved('connector', event.runId, eventType, connectorEvent.connectorApiCalls.length);
+            this.meterOrgUnresolved('connector', event.runId, eventType, used.connector.length);
           }
         }
 
@@ -491,7 +487,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         // every later event of every organization would wait. After the row, because the
         // job writes the id it gets onto it. When this fails the entry is not acknowledged;
         // the next delivery repeats the keys, so nothing is billed twice. (svc-092-02)
-        if (billing.length > 0) await this.usageRetryQueue.addBulk(billing.map((data) => ({ name: 'usage-retry', data, opts: USAGE_JOB_OPTIONS })));
+        await this.queueBilling(billing);
 
         // Persist any billable LLM calls the runner couldn't emit for want of
         // provider/model (spec 2026-07-10-metering-silent-drop-observability).
@@ -782,6 +778,55 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     return { result, job: { type: 'llm', body: usageBody, orgId, flowRunId: runId, vertexId, eventSeq: eventSeqToken(billingSeq, recordIndex) } };
   }
 
+  /** What svc submits to token-svc for this event; nothing while cost tracking is off. */
+  private billableOf(event: RunEvent): { vertexId: string; llm: LlmUsageWireDTO[]; connector: ConnectorApiCallWireDTO[] } {
+    const { vertexId = '', usage, connectorApiCalls } = event as { vertexId?: string; usage?: LlmUsageWireDTO[]; connectorApiCalls?: ConnectorApiCallWireDTO[] };
+    const metered = METERED_EVENT_TYPES.has(event.type) && this.isCostTrackingEnabled();
+    return { vertexId, llm: metered && vertexId && Array.isArray(usage) ? usage : [], connector: metered && Array.isArray(connectorApiCalls) ? connectorApiCalls : [] };
+  }
+
+  private resolveAllUsage(event: RunEvent, { vertexId, llm }: { vertexId: string; llm: LlmUsageWireDTO[] }, billingSeq: string, orgId: string, flowId: string | null): Array<{ result: UsageResultInput; job: UsageRetryJobData }> {
+    return llm.map((wire, i) => this.resolveUsage(wire, event.runId, vertexId, billingSeq, i, orgId, flowId, String(event.ts)));
+  }
+
+  private async queueBilling(jobs: UsageRetryJobData[]): Promise<void> {
+    if (jobs.length > 0) await this.usageRetryQueue.addBulk(jobs.map((data) => ({ name: 'usage-retry', data, opts: USAGE_JOB_OPTIONS })));
+  }
+
+  /**
+   * Bill an event whose row cannot be written: the provider charged for it all the same.
+   * The keys are those of a normal delivery, so nothing is billed twice. Throws while the
+   * database or the queue is away; usage that nobody can read is only logged. (svc-950-02)
+   */
+  private async billDeadLettered(id: string, fields: string[]): Promise<string> {
+    let event: RunEvent;
+    try {
+      event = withStorableText(JSON.parse(fields[fields.indexOf('event') + 1]) as RunEvent);
+    } catch {
+      return 'unknown';
+    }
+    const used = this.billableOf(event);
+    if (used.llm.length === 0 && used.connector.length === 0) return event.type;
+
+    const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+    if (!orgId) {
+      if (used.llm.length > 0) this.meterOrgUnresolved('llm', event.runId, event.type, used.llm.length);
+      if (used.connector.length > 0) this.meterOrgUnresolved('connector', event.runId, event.type, used.connector.length);
+      return event.type;
+    }
+    const flowId = await this.results.getSnapshotCache().getFlowId(event.runId);
+    const jobs: UsageRetryJobData[] = [];
+    for (const build of [() => this.resolveAllUsage(event, used, billingSeqOf(id, fields), orgId, flowId).map((r) => r.job), () => this.connectorUsageJobs(used.connector, orgId, event.runId)]) {
+      try {
+        jobs.push(...build());
+      } catch (err) {
+        this.logger.error(`usage of dead-lettered entry ${id} is not readable, so it is not billed: ${(err as Error).message}`);
+      }
+    }
+    await this.queueBilling(jobs);
+    return event.type;
+  }
+
   /** One job for each connector API call. The body is what is submitted, and what a parked reject record replays. */
   private connectorUsageJobs(calls: ConnectorApiCallWireDTO[], orgId: string, flowRunId: string): UsageRetryJobData[] {
     return calls.map((call) => ({
@@ -824,15 +869,14 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    * AFTER the XADD but BEFORE the XACK left the entry on the PEL while a DLQ record
    * already existed. The next reaper sweep re-claimed it (still over budget) and
    * dead-lettered it AGAIN: a duplicate DLQ record. A manual replay re-injects a
-   * DLQ record onto the run-events stream, where it earns a FRESH stream id. The
-   * usage of an event without an `id` field is billed by that stream id (see
-   * `billingSeqOf`), not by `origStreamId`, so the duplicate bills the usage
-   * twice. Wrapping both in MULTI means Redis applies them together or not at all:
+   * DLQ record onto the run-events stream. Wrapping both in MULTI means Redis applies them together or not at all:
    * a partial failure leaves the entry pending for one clean retry instead of
-   * minting a duplicate. `origStreamId` is still stamped for traceability.
+   * minting a duplicate. `origStreamId` is stamped because usage is billed by it
+   * when the record is put back (see `billingSeqOf`).
    */
   private async deadLetter(id: string, fields: string[]): Promise<void> {
     try {
+      const eventType = await this.billDeadLettered(id, fields);
       const results = await this.redis
         .multi()
         .xadd(RUN_EVENTS_DLQ_STREAM_KEY, '*', ...fields, 'origStreamId', id)
@@ -846,6 +890,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         if (cmdErr) throw cmdErr;
       }
       this.logger.error(`dead-lettered entry ${id} after ${MAX_REAPER_RETRIES} retries`);
+      this.meteringFailuresCounter.add(1, { reason: 'dead_lettered', type: eventType, org_id: '' });
     } catch (err) {
       this.logger.error(`dead-letter failed for ${id}: ${(err as Error).message}`);
     }
@@ -880,15 +925,17 @@ export function parseEventSeqFromStreamId(id: string): string {
  *
  * A bigint, because it takes the place of the stream sequence in `appliedEventSeqs` and
  * in the idempotency key. With bit 62 set it is above every sequence of a stream entry.
- * Null for an entry of a runner that gives no id: that one is billed by its stream id.
+ * An entry of a runner that gives no id is billed by its stream id, and by the one it had
+ * first when somebody puts it back from the DLQ: it was billed when it went there.
  */
-function billingSeqOf(fields: string[]): string | null {
-  const at = fields.findIndex((f, i) => i % 2 === 0 && f === 'id');
-  if (at === -1) return null;
-  const hash = createHash('sha256')
-    .update(fields[at + 1])
-    .digest()
-    .readBigUInt64BE();
+function billingSeqOf(streamId: string, fields: string[]): string {
+  const valueOf = (name: string): string | undefined => {
+    const at = fields.findIndex((f, i) => i % 2 === 0 && f === name);
+    return at === -1 ? undefined : fields[at + 1];
+  };
+  const eventId = valueOf('id');
+  if (eventId === undefined) return parseEventSeqFromStreamId(valueOf('origStreamId') ?? streamId);
+  const hash = createHash('sha256').update(eventId).digest().readBigUInt64BE();
   return (BigInt.asUintN(62, hash) + 2n ** 62n).toString();
 }
 

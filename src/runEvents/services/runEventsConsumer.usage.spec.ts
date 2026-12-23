@@ -215,6 +215,13 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       expect(usageQueue.addBulk.mock.invocationCallOrder[0]).toBeLessThan(redis.xack.mock.invocationCallOrder[0]);
     });
 
+    it('with text that Postgres takes, so that the entry does not end in the DLQ (svc-950-02)', async () => {
+      const summary = (text: string) => ({ outputSummary: { type: 'object', preview: text } });
+      await consumer.processEntry(...makeEntry({ ...event, ...summary('a\0b\ud800c') } as unknown as RunEvent));
+      expect(results.upsertFromEvent.mock.calls[0][0]).toMatchObject(summary('a\uFFFDb\uFFFDc'));
+      expect(redis.xack).toHaveBeenCalled();
+    });
+
     it('and does not acknowledge the entry when the queue does not take them', async () => {
       usageQueue.addBulk.mockRejectedValueOnce(new Error('OOM'));
 
