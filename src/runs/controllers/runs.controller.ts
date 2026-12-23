@@ -95,7 +95,8 @@ export class RunsController {
   @HttpCode(202)
   @ApiOperation({
     summary: 'Rerun all failed runs for a flow within a time window',
-    description: 'Finds all runs in a terminal status (FAILED, TIMED_OUT, CANCELLED) for the given flow within the time window and re-enqueues those that were not rerun already, the oldest first. Defaults to last 24 hours. Max 500 runs per call: call again for the rest. Requires FLOW_EXECUTE.',
+    description:
+      'Finds all runs in a terminal status (FAILED, TIMED_OUT, CANCELLED) for the given flow within the time window and re-enqueues those that were not rerun already, the oldest first. Defaults to last 24 hours. Max 500 runs per call: call again for the rest. Requires FLOW_EXECUTE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id to rerun failed runs for' })
