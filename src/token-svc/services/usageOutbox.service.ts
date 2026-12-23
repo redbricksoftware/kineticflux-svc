@@ -67,8 +67,10 @@ export class UsageOutboxService {
         void keeping.then(() => (kept ? this.forget(body) : undefined));
         return { outcome: 'posted', creditHoldStatus };
       },
-      (error: unknown): UsageSettlement => {
-        void keeping.then(() => (kept ? this.postpone(body, error, new Date()) : undefined));
+      async (error: unknown): Promise<UsageSettlement> => {
+        // It may still be on its way to a slow database. (svc-1014-05)
+        await keeping;
+        if (kept) void this.postpone(body, error, new Date());
         return { outcome: kept ? 'waiting' : 'lost', error };
       },
     );

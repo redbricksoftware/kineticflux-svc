@@ -6,6 +6,7 @@ import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { HealthStateService } from '../health/services/healthState.service.js';
 import { UsageOutboxService } from '../../token-svc/services/usageOutbox.service.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import { StepTraceFlushService } from '../../runEvents/services/stepTraceFlush.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 const mockMetrics: QueueMetric[] = [
@@ -17,7 +18,7 @@ const mockMetrics: QueueMetric[] = [
 function ownReaperGauge(): { addCallback: jest.Mock; removeCallback: jest.Mock } {
   const gauge = { addCallback: jest.fn(), removeCallback: jest.fn() };
   jest.replaceProperty(KFMetrics, 'reaperUp', gauge);
-  for (const other of ['partitionArchivalUp', 'partitionsOverdue', 'unsentUsage'] as const) jest.replaceProperty(KFMetrics, other, { addCallback: jest.fn(), removeCallback: jest.fn() });
+  for (const other of ['partitionArchivalUp', 'partitionsOverdue', 'unsentUsage', 'stepTraceBucketUp', 'stepTracesWaiting'] as const) jest.replaceProperty(KFMetrics, other, { addCallback: jest.fn(), removeCallback: jest.fn() });
   return gauge;
 }
 
@@ -27,6 +28,7 @@ describe('QueueMetricsExporterService', () => {
   let readState: jest.Mock;
   let archivalResult: jest.Mock;
   let waiting: jest.Mock;
+  let traces: { bucketUp: boolean; waiting: number };
 
   beforeEach(async () => {
     getMetrics = jest.fn<Promise<QueueMetric[]>, []>();
@@ -35,6 +37,7 @@ describe('QueueMetricsExporterService', () => {
     readState = jest.fn().mockResolvedValue({ status: 'up' });
     archivalResult = jest.fn().mockResolvedValue(null);
     waiting = jest.fn().mockResolvedValue([]);
+    traces = { bucketUp: true, waiting: 0 };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -43,6 +46,7 @@ describe('QueueMetricsExporterService', () => {
         { provide: HealthStateService, useValue: { readState } },
         { provide: SHARED_REDIS_CLIENT, useValue: { get: archivalResult } },
         { provide: UsageOutboxService, useValue: { waiting } },
+        { provide: StepTraceFlushService, useValue: { state: () => traces } },
         { provide: PricingCacheService, useValue: { isKnown: (m: string) => m.startsWith('priced') } },
       ],
     }).compile();
@@ -96,6 +100,14 @@ describe('QueueMetricsExporterService', () => {
       expect(loggerWarnSpy).toHaveBeenCalledWith(expect.stringContaining('queue_metrics_refresh_failed'), expect.anything());
       loggerWarnSpy.mockRestore();
     });
+  });
+
+  it('tells whether the bucket takes step traces, and how many wait (svc-1014-01)', async () => {
+    await service.refresh();
+    expect(await service.getMetricsText()).toMatch(/kf_step_trace_bucket_up 1\n[\s\S]*kf_step_traces_waiting 0\n/);
+    traces = { bucketUp: false, waiting: 7 };
+    await service.refresh();
+    expect(await service.getMetricsText()).toMatch(/kf_step_trace_bucket_up 0\n[\s\S]*kf_step_traces_waiting 7\n/);
   });
 
   describe('usage that token-svc has not taken (D105)', () => {

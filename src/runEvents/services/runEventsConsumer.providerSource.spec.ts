@@ -55,7 +55,7 @@ function makeConsumer() {
     upsertFromEvent: jest.fn<Promise<boolean>, [RunEvent, string, UsageResultInput | undefined]>().mockResolvedValue(true),
   };
   const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
-  const stepTraceFlush = { resolveFlowId: jest.fn().mockResolvedValue(null), noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined) };
+  const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn() };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
   const usageQueue = fakeUsageQueue();
 

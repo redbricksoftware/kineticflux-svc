@@ -1,7 +1,6 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { createHash } from 'node:crypto';
-import { hostname } from 'node:os';
 import { isUUID } from 'class-validator';
 import type { Redis } from 'ioredis';
 import type { BulkJobOptions, Queue } from 'bullmq';
@@ -21,7 +20,16 @@ import { connectorUsageIdempotencyKey, eventSeqToken, usageIdempotencyKey } from
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
-import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import {
+  REAPER_IDLE_THRESHOLD_MS,
+  RUN_EVENTS_CONSUMER_REDIS_CLIENT,
+  RUN_EVENTS_STREAM_KEY,
+  RUN_EVENTS_CONSUMER_GROUP,
+  RUN_EVENTS_DLQ_STREAM_KEY,
+  XGROUP_CREATE_TIMEOUT_MS,
+  isRunEventsConsumerEnabled,
+  runEventsConsumerName,
+} from '../runEvents.constants.js';
 import { forceDisconnectClient, isRedisReady } from '../../shared/redisShutdownGuard.js';
 import { withStorableText } from '../../shared/storableText.js';
 import { withTimeout } from '../../shared/withTimeout.js';
@@ -210,7 +218,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     // durable state — the reaper's retry budget lives on the group's own pending
     // list — so a rename (or an unset POD_NAME across a restart) costs nothing
     // beyond the entries this consumer still owned, which the next sweep claims.
-    this.consumerName = process.env.POD_NAME ?? hostname();
+    this.consumerName = runEventsConsumerName();
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
     this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
   }
@@ -247,7 +255,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     this.readLoop = this.runReadLoop().catch((err) => {
       this.logger.error(`read loop crashed: ${(err as Error).message}`);
     });
-    this.reaperTimer = setInterval(() => this.startReaperSweep(), REAPER_INTERVAL_MS);
+    this.reaperTimer = setInterval(() => {
+      this.startReaperSweep();
+      void this.stepTraceFlush.shareHealth();
+    }, REAPER_INTERVAL_MS);
     // Don't keep the event loop alive for the cron — process should exit
     // cleanly on SIGTERM regardless of timer state.
     this.reaperTimer.unref?.();
@@ -512,21 +523,24 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
           }
         }
 
-        // On run-finished: flush content-block events to S3 JSONL artifact. If that fails, the
-        // entry is not acknowledged: the reaper brings it again, and in the end it is kept as a
-        // dead letter and can be put back. The row above is written then, and what is repeated
+        // At the end of a run its content is stored as a step trace, behind this loop: every
+        // later event would wait for the bucket (svc-1014-01). The entry is acknowledged when
+        // that is done. If it fails, the reaper brings the entry again, and in the end it is
+        // kept as a dead letter and can be put back. The row above is written then, and what is repeated
         // changes nothing: the upsert goes by the sequence, the usage by its keys, and the flush
         // by its own row. (svc-1011-01)
         if (event.type === 'run-finished') {
           try {
-            const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
-            if (orgId) {
-              const flowId = await this.stepTraceFlush.resolveFlowId(orgId, event.runId);
-              await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '', id);
+            const organizationId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+            const run = organizationId && { runId: event.runId, organizationId, entryId: id };
+            if (run && (await this.stepTraceFlush.hasContent(run))) {
+              this.stepTraceFlush.storeLater(run);
+              outcome = 'ok';
+              return;
             }
           } catch (err) {
             outcome = 'failed';
-            this.logger.warn(`step-trace flush failed for run ${event.runId}, tried again later: ${(err as Error).message}`);
+            this.logger.warn(`the content of a finished run could not be looked up, run ${event.runId}, tried again later: ${(err as Error).message}`);
             return;
           }
         }

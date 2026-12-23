@@ -69,8 +69,8 @@ function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromE
   const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
   const stepTraceFlush = {
     noteContent: jest.fn().mockResolvedValue(undefined),
-    flushIfPresent: jest.fn().mockResolvedValue(undefined),
-    resolveFlowId: jest.fn().mockResolvedValue('flow-1'),
+    hasContent: jest.fn().mockResolvedValue(false),
+    storeLater: jest.fn(),
   };
   const usageRetryQueue = { addBulk: jest.fn().mockResolvedValue([]) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
@@ -166,35 +166,35 @@ describe('RunEventsConsumerService.runReadLoop NOGROUP self-heal', () => {
   });
 });
 
-describe('RunEventsConsumerService.processEntry — run-finished triggers StepTraceFlushService', () => {
-  it('calls flushIfPresent with runId, orgId, flowId on run-finished event', async () => {
+describe('RunEventsConsumerService.processEntry — the end of a run', () => {
+  function make({ hasContent = true, organizationId = () => Promise.resolve<string | null>('org-1') } = {}) {
     const redis = makeRedis();
-    const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') };
-    const upsert = jest.fn().mockResolvedValue(false);
-    const results = { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
-    const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
-    const stepTraceFlush = {
-      noteContent: jest.fn().mockResolvedValue(undefined),
-      flushIfPresent: jest.fn().mockResolvedValue(undefined),
-      resolveFlowId: jest.fn().mockResolvedValue('flow-1'),
-    };
-    const usageRetryQueue = { addBulk: jest.fn().mockResolvedValue([]) };
-    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
-    const svc = new RunEventsConsumerService(
-      redis as unknown as Redis,
-      results as unknown as FlowRunVertexResultService,
-      pricingCache as unknown as PricingCacheService,
-      stepTraceFlush as unknown as StepTraceFlushService,
-      droppedUsage as unknown as DroppedLlmUsageService,
-      usageRetryQueue as unknown as Queue,
-    );
+    const upsertFromEvent = jest.fn().mockResolvedValue(false);
+    const cache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn(organizationId) };
+    const svc = makeService(redis, { upsertFromEvent, getSnapshotCache: jest.fn().mockReturnValue(cache) });
+    const { stepTraceFlush } = svc as unknown as { stepTraceFlush: { hasContent: jest.Mock; storeLater: jest.Mock } };
+    stepTraceFlush.hasContent.mockResolvedValue(hasContent);
+    const process = (type = 'run-finished') => svc.processEntry('5000000000000-0', ['event', JSON.stringify({ type, category: 'terminal', runId: 'r1', vertexId: 'v1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' })]);
+    return { redis, upsertFromEvent, stepTraceFlush, process };
+  }
 
-    const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' });
-    await svc.processEntry('5000000000000-0', ['event', eventJson]);
+  // The store acknowledges it when the trace is there: until then it can come again. (svc-1011-01, svc-1014-01)
+  it('is handed over when the run has content, and not acknowledged', async () => {
+    const { redis, upsertFromEvent, stepTraceFlush, process } = make();
+    await process();
+    expect(upsertFromEvent).toHaveBeenCalled();
+    expect(stepTraceFlush.hasContent).toHaveBeenCalledWith({ runId: 'r1', organizationId: 'org-1', entryId: '5000000000000-0' });
+    expect(stepTraceFlush.storeLater).toHaveBeenCalledWith({ runId: 'r1', organizationId: 'org-1', entryId: '5000000000000-0' });
+    expect(redis.xack).not.toHaveBeenCalled();
+  });
 
-    expect(stepTraceFlush.resolveFlowId).toHaveBeenCalledWith('org-1', 'r1');
-    expect(stepTraceFlush.flushIfPresent).toHaveBeenCalledWith('r1', 'org-1', 'flow-1', '5000000000000-0');
-    // The terminal ACK must still happen even if flush is a no-op
+  it.each([
+    ['the run has no content', { hasContent: false }],
+    ['the run is of no organization', { organizationId: () => Promise.resolve(null) }],
+  ])('is acknowledged at once when %s', async (_name, given) => {
+    const { redis, stepTraceFlush, process } = make(given);
+    await process();
+    expect(stepTraceFlush.storeLater).not.toHaveBeenCalled();
     expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '5000000000000-0');
   });
 
@@ -203,106 +203,23 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
    * nobody ever stored the trace. Now they are tried again like any failure, and after the
    * last attempt kept as a dead letter: by then the row of the run is written. (svc-1011-01)
    */
-  it('tries a run-finished entry again when getOrganizationId throws (rec-3)', async () => {
-    const redis = makeRedis();
-    const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockRejectedValue(new Error('read-replica lag')) };
-    const results = { upsertFromEvent: jest.fn().mockResolvedValue(false), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
-    const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue('flow-1') };
-    const svc = new RunEventsConsumerService(
-      redis as unknown as Redis,
-      results as unknown as FlowRunVertexResultService,
-      { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
-      stepTraceFlush as unknown as StepTraceFlushService,
-      { insertMany: jest.fn().mockResolvedValue(0) } as unknown as DroppedLlmUsageService,
-      { addBulk: jest.fn().mockResolvedValue([]) } as unknown as Queue,
-    );
-
-    const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' });
-    await svc.processEntry('5000000000000-0', ['event', eventJson]);
-
-    expect(results.upsertFromEvent).toHaveBeenCalled();
-    expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
-    expect(redis.xack).not.toHaveBeenCalled();
+  it('comes again when its organization or its content cannot be looked up (rec-3)', async () => {
+    const lag = make({ organizationId: () => Promise.reject(new Error('read-replica lag')) });
+    await lag.process();
+    const away = make();
+    away.stepTraceFlush.hasContent.mockRejectedValue(new Error('Redis is away'));
+    await away.process();
+    for (const { redis, upsertFromEvent, stepTraceFlush } of [lag, away]) {
+      expect(upsertFromEvent).toHaveBeenCalled();
+      expect(stepTraceFlush.storeLater).not.toHaveBeenCalled();
+      expect(redis.xack).not.toHaveBeenCalled();
+    }
   });
 
-  it('tries a run-finished entry again when resolveFlowId throws (rec-3)', async () => {
-    const redis = makeRedis();
-    const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') };
-    const results = { upsertFromEvent: jest.fn().mockResolvedValue(false), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
-    const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockRejectedValue(new Error('flow lookup down')) };
-    const svc = new RunEventsConsumerService(
-      redis as unknown as Redis,
-      results as unknown as FlowRunVertexResultService,
-      { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
-      stepTraceFlush as unknown as StepTraceFlushService,
-      { insertMany: jest.fn().mockResolvedValue(0) } as unknown as DroppedLlmUsageService,
-      { addBulk: jest.fn().mockResolvedValue([]) } as unknown as Queue,
-    );
-
-    const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' });
-    await svc.processEntry('5000000000000-0', ['event', eventJson]);
-
-    expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
-    expect(redis.xack).not.toHaveBeenCalled();
-  });
-
-  it('does NOT call flushIfPresent for vertex-level events', async () => {
-    const redis = makeRedis();
-    const upsert = jest.fn().mockResolvedValue(true);
-    const stepTraceFlush = {
-      noteContent: jest.fn().mockResolvedValue(undefined),
-      flushIfPresent: jest.fn(),
-      resolveFlowId: jest.fn(),
-    };
-    const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
-    const usageRetryQueue = { addBulk: jest.fn().mockResolvedValue([]) };
-    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
-    const svc = new RunEventsConsumerService(
-      redis as unknown as Redis,
-      { upsertFromEvent: upsert } as unknown as FlowRunVertexResultService,
-      pricingCache as unknown as PricingCacheService,
-      stepTraceFlush as unknown as StepTraceFlushService,
-      droppedUsage as unknown as DroppedLlmUsageService,
-      usageRetryQueue as unknown as Queue,
-    );
-
-    const eventJson = JSON.stringify({ type: 'vertex-built', category: 'terminal', runId: 'r1', vertexId: 'v1', ts: '' });
-    await svc.processEntry('1-0', ['event', eventJson]);
-
-    expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
-  });
-
-  it('does not acknowledge the end of a run whose step trace could not be stored, so that it is tried again (svc-1011-01)', async () => {
-    const redis = makeRedis();
-    const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') };
-    const upsert = jest.fn().mockResolvedValue(false);
-    const results = { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
-    const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
-    const stepTraceFlush = {
-      noteContent: jest.fn().mockResolvedValue(undefined),
-      flushIfPresent: jest.fn().mockRejectedValue(new Error('S3 down')),
-      resolveFlowId: jest.fn().mockResolvedValue(null),
-    };
-    const usageRetryQueue = { addBulk: jest.fn().mockResolvedValue([]) };
-    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
-    const svc = new RunEventsConsumerService(
-      redis as unknown as Redis,
-      results as unknown as FlowRunVertexResultService,
-      pricingCache as unknown as PricingCacheService,
-      stepTraceFlush as unknown as StepTraceFlushService,
-      droppedUsage as unknown as DroppedLlmUsageService,
-      usageRetryQueue as unknown as Queue,
-    );
-
-    const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '', status: 'FAILED' });
-    await svc.processEntry('6000000000000-0', ['event', eventJson]);
-
-    expect(upsert).toHaveBeenCalled();
-    expect(redis.xack).not.toHaveBeenCalled();
-
-    stepTraceFlush.flushIfPresent.mockResolvedValue(undefined);
-    await svc.processEntry('6000000000000-0', ['event', eventJson]);
-    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '6000000000000-0');
+  it('is not that of a step', async () => {
+    const { stepTraceFlush, process } = make();
+    await process('vertex-built');
+    expect(stepTraceFlush.hasContent).not.toHaveBeenCalled();
   });
 });
 

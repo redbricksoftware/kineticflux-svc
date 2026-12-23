@@ -12,6 +12,7 @@ jestEsm.unstable_mockModule('@aws-sdk/client-s3', () => ({
     return { send: sendMock, destroy: jest.fn() };
   }),
   PutObjectCommand: PutObjectCommandMock,
+  DeleteObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ __command: 'DeleteObjectCommand', params })),
 }));
 
 const { S3ArtifactStore } = await import('./s3-artifact-store.service.js');
@@ -62,6 +63,15 @@ describe('S3ArtifactStore', () => {
       expect(s3ClientCtorMock).toHaveBeenCalledTimes(2);
       expect(store.bucketForReaders()?.s3).not.toBe(store.platformBucket()?.s3);
     });
+  });
+
+  it('deletes an object of the platform, and does not wait for long (svc-1014-01)', async () => {
+    withEnv({ KF_S3_BUCKET: 'my-bucket' });
+    await new S3ArtifactStore().delete('step-traces/o/r/a.jsonl');
+    expect(sendMock.mock.calls).toEqual([[{ __command: 'DeleteObjectCommand', params: { Bucket: 'my-bucket', Key: 'step-traces/o/r/a.jsonl' } }, { abortSignal: expect.any(AbortSignal) as unknown }]]);
+    withEnv({});
+    await new S3ArtifactStore().delete('x');
+    expect(sendMock).toHaveBeenCalledTimes(1);
   });
 
   describe('constructor S3Client config', () => {
