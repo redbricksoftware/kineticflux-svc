@@ -276,7 +276,8 @@ export class AuthService {
     // The pending ones first: a code moves from there to the user, so in the other order
     // one that moves between the two reads would be seen in neither place. (svc-983-01)
     const good = await pendingLinks(this.sessionRepo.manager, userId);
-    const user = await this.userService.findActiveById(userId);
+    // From the primary: right after the mail the replica may not have the code yet. (svc-986-02)
+    const user = await this.userRepo.findOne({ where: { userId, isAccountActive: true } });
     if (!user) throw new BadRequestException();
     const { passwordResetCodeHash, passwordResetCodeExpiresAt } = user;
     if (passwordResetCodeHash && passwordResetCodeExpiresAt && passwordResetCodeExpiresAt.getTime() >= Date.now()) good.push(passwordResetCodeHash);

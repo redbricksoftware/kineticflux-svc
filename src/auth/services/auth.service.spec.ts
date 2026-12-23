@@ -949,8 +949,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   });
 
   it('rejects when the userId in the token does not resolve', async () => {
-    const { sut, userSvc } = build();
-    userSvc.user = null;
+    const { sut } = build();
     await expect(
       sut.confirmPasswordReset({
         token: '01a00000-0000-7000-8000-000000000002.real-uuid',
@@ -960,11 +959,11 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   });
 
   it('rejects when the user has no outstanding hash (never requested)', async () => {
-    const { sut, userSvc } = build();
-    userSvc.user = {
+    const { sut, userRepo } = build();
+    userRepo.rows.push({
       ...activeUserWithLiveToken(),
       passwordResetCodeHash: undefined,
-    };
+    });
     await expect(
       sut.confirmPasswordReset({
         token: '01a00000-0000-7000-8000-000000000001.real-uuid',
@@ -974,11 +973,11 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   });
 
   it('rejects when the user has no expiry recorded', async () => {
-    const { sut, userSvc } = build();
-    userSvc.user = {
+    const { sut, userRepo } = build();
+    userRepo.rows.push({
       ...activeUserWithLiveToken(),
       passwordResetCodeExpiresAt: undefined,
-    };
+    });
     await expect(
       sut.confirmPasswordReset({
         token: '01a00000-0000-7000-8000-000000000001.real-uuid',
@@ -988,11 +987,11 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   });
 
   it('rejects when the token has expired', async () => {
-    const { sut, userSvc } = build();
-    userSvc.user = {
+    const { sut, userRepo } = build();
+    userRepo.rows.push({
       ...activeUserWithLiveToken(),
       passwordResetCodeExpiresAt: new Date(Date.now() - 1000),
-    };
+    });
     await expect(
       sut.confirmPasswordReset({
         token: '01a00000-0000-7000-8000-000000000001.real-uuid',
@@ -1002,8 +1001,8 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
   });
 
   it('rejects when bcrypt compare fails (wrong token)', async () => {
-    const { sut, userSvc } = build();
-    userSvc.user = activeUserWithLiveToken();
+    const { sut, userRepo } = build();
+    userRepo.rows.push(activeUserWithLiveToken());
     await expect(
       sut.confirmPasswordReset({
         token: '01a00000-0000-7000-8000-000000000001.wrong-uuid',
@@ -1035,9 +1034,9 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
   }
 
   it('sets no password when another request used the code since it was checked', async () => {
-    const { sut, userSvc, userRepo, sessionRepo } = build();
+    const { sut, userRepo, sessionRepo } = build();
     const user = { userId: '01a00000-0000-7000-8000-000000000001', emailOrUserName: 'a@b', name: 'A', tokenVersion: 7, isAccountActive: true, passwordResetCodeHash: 'bc(real-uuid)', passwordResetCodeExpiresAt: new Date(Date.now() + 60_000) } as User;
-    userSvc.user = user;
+    userRepo.findOne.mockResolvedValueOnce(user);
     userRepo.rows.push({ ...user, passwordResetCodeHash: null });
     await expect(sut.confirmPasswordReset({ token: `${user.userId}.real-uuid`, newPassword: 'correct-horse-battery-staple-92' })).rejects.toBeInstanceOf(BadRequestException);
     expect(userRepo.update).not.toHaveBeenCalled();
@@ -1045,8 +1044,9 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
   });
 
   it('writes the new password, bumps tokenVersion, clears reset cols + mustChangePassword, and deletes all sessions', async () => {
-    const { sut, userSvc, userRepo, sessionRepo } = build();
-    userSvc.user = {
+    const { sut, userRepo, sessionRepo } = build();
+    // Only in the primary: the replica does not have the code yet (svc-986-02).
+    userRepo.rows.push({
       userId: '01a00000-0000-7000-8000-000000000001',
       emailOrUserName: 'a@b',
       name: 'A',
@@ -1055,8 +1055,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
       passwordResetCodeHash: 'bc(real-uuid)',
       passwordResetCodeExpiresAt: new Date(Date.now() + 60 * 1000),
       mustChangePassword: true,
-    } as User;
-    userRepo.rows.push(userSvc.user);
+    } as User);
 
     await sut.confirmPasswordReset({
       token: '01a00000-0000-7000-8000-000000000001.real-uuid',
