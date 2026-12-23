@@ -37,7 +37,7 @@ function makeRedis() {
 
 function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromEvent: jest.Mock; getSnapshotCache?: jest.Mock }) {
   const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
-  const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue('flow-1') };
+  const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn() };
   const usageRetryQueue = { addBulk: jest.fn().mockResolvedValue([]) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
   return new RunEventsConsumerService(

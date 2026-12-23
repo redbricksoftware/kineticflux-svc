@@ -82,12 +82,20 @@ describe('SignedUrlService — endpoint SSRF', () => {
       expect(hits).toEqual([`DELETE /platform/${KEY}?x-id=DeleteObject`]);
     });
 
+    const SUM = 'a'.repeat(64);
+    it('is deleted when the checksum of its row is in the key (svc-1014-01)', async () => {
+      const key = `step-traces/org-1/run-1/${SUM}.jsonl`;
+      expect(await service.deleteObject('org-1', trace({ checksum: SUM }, { bucketKey: key }))).toBe('deleted');
+      expect(hits).toEqual([`DELETE /platform/${key}?x-id=DeleteObject`]);
+    });
+
     // The runner reports the destination of its files. It must not reach the bucket of the
     // platform by naming it.
     it.each([
       ['a row that svc did not write', trace({ vertexId: 'v1' })],
       ['the key of another organization', trace({}, { bucketKey: 'step-traces/org-2/run-1/steps.jsonl' })],
       ['the key of another run', trace({}, { bucketKey: 'step-traces/org-1/run-2/steps.jsonl' })],
+      ['a key with another checksum', trace({ checksum: 'b'.repeat(64) }, { bucketKey: `step-traces/org-1/run-1/${SUM}.jsonl` })],
       ['another bucket', trace({}, { bucket: 'other' })],
     ])('is refused for %s', async (_what, row) => {
       expect(await service.mint('org-1', row)).toBeNull();

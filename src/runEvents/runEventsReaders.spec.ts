@@ -37,7 +37,8 @@ async function connectionOf(service: Type, field: string): Promise<unknown> {
 describe('the Redis connections of the run-event readers', () => {
   it.each([
     ['the consumer', RunEventsConsumerService, 'redis', RUN_EVENTS_CONSUMER_REDIS_CLIENT],
-    ['the trace flush', StepTraceFlushService, 'redis', RUN_EVENTS_CONSUMER_REDIS_CLIENT],
+    ['the look for content between two reads', StepTraceFlushService, 'consumerRedis', RUN_EVENTS_CONSUMER_REDIS_CLIENT],
+    ['the trace flush beside the reads', StepTraceFlushService, 'redis', 'STREAM_REDIS_CLIENT'],
     ['the bridge to the browsers', StreamToPubSubBridge, 'streamRedis', SSE_BRIDGE_REDIS_CLIENT],
     ['the loop for the browser streams', RunEventsTailService, 'redis', RUN_EVENTS_TAIL_REDIS_CLIENT],
     ['the browser streams', RunEventsService, 'redis', 'STREAM_REDIS_CLIENT'],

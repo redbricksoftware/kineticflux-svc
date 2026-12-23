@@ -5,6 +5,7 @@ import { Gauge, Registry } from '@prometheus-io/client';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import type { Redis } from 'ioredis';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import { StepTraceFlushService } from '../../runEvents/services/stepTraceFlush.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { UsageOutboxService } from '../../token-svc/services/usageOutbox.service.js';
 import { readArchivalResult } from '../services/partitionArchival.service.js';
@@ -29,6 +30,9 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   private readonly overdueGauge: Gauge;
   /** (D105) */
   private readonly unsentGauge: Gauge<'vendor' | 'model'>;
+  /** (svc-1014-01) */
+  private readonly traceBucketGauge: Gauge;
+  private readonly tracesWaitingGauge: Gauge;
 
   constructor(
     private readonly queueMetrics: QueueMetricsService,
@@ -36,7 +40,18 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
     private readonly usageOutbox: UsageOutboxService,
     private readonly pricing: PricingCacheService,
+    private readonly stepTraces: StepTraceFlushService,
   ) {
+    this.traceBucketGauge = new Gauge({
+      name: 'kf_step_trace_bucket_up',
+      help: 'Whether the bucket of the platform takes the step traces of this pod. Alert when it stays 0 for 10 minutes: they wait in the stream of the run events, and the oldest are lost when that is full',
+      registers: [this.registry],
+    });
+    this.tracesWaitingGauge = new Gauge({
+      name: 'kf_step_traces_waiting',
+      help: 'Step traces that this pod has yet to store',
+      registers: [this.registry],
+    });
     this.reaperGauge = new Gauge({
       name: 'kf_reaper_up',
       help: 'Whether a run reaper is alive. Without one the runs of lost workers stay RUNNING',
@@ -102,6 +117,8 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     KFMetrics.partitionArchivalUp.addCallback(this.observeArchival);
     KFMetrics.partitionsOverdue.addCallback(this.observeOverdue);
     KFMetrics.unsentUsage.addCallback(this.observeUnsentUsage);
+    KFMetrics.stepTraceBucketUp.addCallback(this.observeTraceBucket);
+    KFMetrics.stepTracesWaiting.addCallback(this.observeTracesWaiting);
   }
 
   onModuleDestroy(): void {
@@ -111,6 +128,8 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     KFMetrics.partitionArchivalUp.removeCallback(this.observeArchival);
     KFMetrics.partitionsOverdue.removeCallback(this.observeOverdue);
     KFMetrics.unsentUsage.removeCallback(this.observeUnsentUsage);
+    KFMetrics.stepTraceBucketUp.removeCallback(this.observeTraceBucket);
+    KFMetrics.stepTracesWaiting.removeCallback(this.observeTracesWaiting);
   }
 
   /**
@@ -150,6 +169,9 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     for (const { count, ...labels } of (await this.unsentUsage()) ?? []) result.observe(count, labels);
   };
 
+  private readonly observeTraceBucket = (result: ObservableResult): void => result.observe(Number(this.stepTraces.state().bucketUp));
+  private readonly observeTracesWaiting = (result: ObservableResult): void => result.observe(this.stepTraces.state().waiting);
+
   /** Null while nobody knows. Only models with a price have a label of their own: the names of others come from the settings of customers. */
   private async unsentUsage(): Promise<Array<{ vendor: string; model: string; count: number }> | null> {
     try {
@@ -182,6 +204,9 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   }
 
   async refresh(): Promise<void> {
+    const { bucketUp, waiting } = this.stepTraces.state();
+    this.traceBucketGauge.set(Number(bucketUp));
+    this.tracesWaitingGauge.set(waiting);
     this.reaperGauge.set(await this.upOf('reaper'));
     this.archivalGauge.set(await this.upOf('partition-archival'));
     this.overdueGauge.set(await this.overdue());

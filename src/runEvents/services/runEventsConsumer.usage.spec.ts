@@ -55,9 +55,9 @@ function makePricingCacheMock() {
 
 function makeStepTraceFlushMock() {
   return {
-    resolveFlowId: jest.fn().mockResolvedValue(null),
     noteContent: jest.fn().mockResolvedValue(undefined),
-    flushIfPresent: jest.fn().mockResolvedValue(undefined),
+    hasContent: jest.fn().mockResolvedValue(false),
+    storeLater: jest.fn(),
   };
 }
 

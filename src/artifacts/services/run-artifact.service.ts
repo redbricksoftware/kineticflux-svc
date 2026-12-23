@@ -12,7 +12,7 @@ import { CONNECTOR_HOST_NOT_ALLOWED } from '../../connectors/services/credential
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 import { classifyPublicUrl } from '../../shared/network/classifyPublicUrl.js';
 import { isAnswerOfS3, SignedUrlService, type S3CredsCache, type S3ResolutionFailure } from './signed-url.service.js';
-import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_METADATA_KIND } from '../artifact.constants.js';
+import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_METADATA_KIND, stepTraceKeyOfRow } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { vertexPayloadRetentionDays } from '../../flowRunVertexResults/services/vertexPayloadPurge.schedule.js';
@@ -87,9 +87,8 @@ export function internalArtifactLockKey(organizationId: string, flowRunId: strin
 
 /**
  * `pg_advisory_xact_lock` BLOCKS FOREVER by default, and so does every statement
- * behind it. createInternal's caller (StepTraceFlushService) runs inside the
- * strictly-serial run-events consumer, so an unbounded wait there stalls every
- * later event for every later run — the BUG-QA-5 failure mode. Bound both waits
+ * behind it. createInternal's caller (StepTraceFlushService) has a few places
+ * for all runs, and an unbounded wait would keep one. Bound both waits
  * so the loser fails fast, releases the lock, and the winner proceeds; the
  * consumer leaves its entry un-ACKed and the reaper redelivers.
  *
@@ -234,7 +233,7 @@ export class RunArtifactService {
     //      unconditionally re-saved, so every runner retry of a batch inserted
     //      duplicate rows.
     //   2. A caller-supplied sentinel row carrying metadata {kind:'step-trace'}
-    //      makes existsStepTrace() return true for the run forever, so
+    //      makes findStepTraceKey() find one for the run forever, so
     //      StepTraceFlushService permanently skips the REAL step-trace flush —
     //      a caller could suppress its own run's audit trail.
     // No legitimate runner or agent payload uses it, so reject the batch.
@@ -888,22 +887,22 @@ export class RunArtifactService {
   }
 
   /**
-   * Check whether a step-trace artifact already exists for a given run.
+   * The key of the step trace of a run in the bucket of the platform, or null while there is none.
    * Used by StepTraceFlushService for idempotency — terminal-handler replays
    * must not create duplicate run_artifacts rows.
    *
    * Org-scoped as required (feedback_org-filter-guard-pk-lookup-anti-pattern).
    */
-  async existsStepTrace(organizationId: string, flowRunId: string): Promise<boolean> {
+  async findStepTraceKey(organizationId: string, flowRunId: string): Promise<string | null> {
     const row = await this.artifactRead
       .createQueryBuilder('a')
-      .select(['a.runArtifactId'])
+      .select(['a.runArtifactId', 'a.organizationId', 'a.flowRunId', 'a.checksum', 'a.destinationRef'])
       .where('a.organizationId = :organizationId', { organizationId })
       .andWhere('a.flowRunId = :flowRunId', { flowRunId })
       .andWhere('a.vertexId = :vertexId', { vertexId: RUN_SENTINEL_VERTEX_ID })
       .andWhere(`a."metadataJson"->>'kind' = :kind`, { kind: STEP_TRACE_METADATA_KIND })
       .getOne();
-    return row !== null;
+    return row && stepTraceKeyOfRow(row);
   }
 
   /**
@@ -949,9 +948,9 @@ export class RunArtifactService {
       expiresAt: input.expiresAt,
     };
 
-    // svc-30-F3: the existsStepTrace check-then-act in StepTraceFlushService is not
+    // svc-30-F3: the findStepTraceKey check-then-act in StepTraceFlushService is not
     // atomic across replicas.  A concurrent re-process of the same run-finished event
-    // (e.g. a startup-reconciler retry after a pod crash) can pass the existsStepTrace
+    // (e.g. a startup-reconciler retry after a pod crash) can pass the findStepTraceKey
     // guard simultaneously and both reach this INSERT.
     //
     // The previous fix here caught Postgres 23505 — but no unique constraint on
@@ -1002,7 +1001,7 @@ export class RunArtifactService {
    *
    * The predicate deliberately differs by row kind:
    *  - Step-trace sentinel: matched by the SAME predicate the caller's guard
-   *    uses (`existsStepTrace`). A run has at most one step trace, and its
+   *    uses (`findStepTraceKey`). A run has at most one step trace, and its
    *    checksum/filename vary with the captured content, so two racing flushes
    *    would produce different dedup keys — the batch dedup key cannot be the
    *    arbiter here.
