@@ -186,9 +186,10 @@ describeVault('random histories of an organization vault', () => {
         if (!values.has(value)) throw new Error(`WRONG VALUE read for ${id}: got ${value.slice(0, 30)}, may be ${[...values].join(' | ')}`);
       }
     },
-    sweep: async (pod) => {
-      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour'`);
-      await ds.query(`UPDATE "organization_vault_kek_retirements" SET "destroyAfter" = now() - interval '1 hour'`);
+    sweep: async (pod, m) => {
+      // Only its own: other specs run against this database at the same time.
+      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [m.orgId]);
+      await ds.query(`UPDATE "organization_vault_kek_retirements" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [m.orgId]);
       await pod.sweeper.sweep();
     },
     destroyOldData: async (pod, m) => {
