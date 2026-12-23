@@ -22,10 +22,24 @@ describe('cleanAndCut (svc-954-01)', () => {
     expect(cleanAndCut('{"error":"invalid_grant","hint":"password=hunter2pw9"}', 45)).toBe('{"error":"invalid_grant","hint":"');
   });
 
-  it('shows no part of one at the end of what is read either', () => {
-    const long = `sk_live_${'aB3dE6gH9k'.repeat(792)}`;
-    expect(cleanAndCut(`${long} ${'word '.repeat(12)}${KEY}`.padEnd(readLengthFor(100) + 50, ' x'), 100)).not.toContain('ghp_');
-    expect(cleanAndCut(`${long} ${'word '.repeat(32)}${KEY}`, 300)).not.toMatch(/ghp_\w/);
+  // The long credential becomes one short mark, so what stands at the end of what is read is shown.
+  describe.each([100, 300])('at the end of what is read, with a limit of %i', (max) => {
+    const readEnd = readLengthFor(max) - 1;
+    const words = 'word '.repeat(8);
+    /** A text in which the first `inside` characters of a second credential are read. */
+    const crossing = (inside: number) => {
+      const long = 'sk_live_'.padEnd(readEnd - inside - words.length - 1, 'aB3dE6gH9k');
+      return `${long} ${words}${KEY} was refused`;
+    };
+    const everyPart = Array.from({ length: KEY.length - 1 }, (_, i) => i + 1);
+
+    it('shows no part of a credential when the whole text is given', () => {
+      for (const inside of everyPart) expect(cleanAndCut(crossing(inside), max)).toBe(`[REDACTED] ${words}`);
+    });
+
+    it('shows none when only `readLengthFor` characters come from the database', () => {
+      for (const inside of everyPart) expect(cleanAndCut(crossing(inside).slice(0, readLengthFor(max)), max)).toBe(`[REDACTED] ${words}`);
+    });
   });
 
   it('says that there was a text when it is one long word', () => {
