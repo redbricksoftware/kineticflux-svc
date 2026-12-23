@@ -234,6 +234,7 @@ describe('connector instance lifecycle (e2e)', () => {
     const { secretRefId: first } = (await reload(connectorInstanceId)).instance;
     await service.update(orgId, connectorInstanceId, { credsJsonPatch: { baseUrl: 'https://one.invalid', accessToken: 'third-token-0000000000' } }, actor);
     expect(taken.slice(0, 2)).toEqual([first, first]);
+    expect(taken).toHaveLength(3);
     expect(taken[2]).not.toBe(first);
     expect((await reload(connectorInstanceId)).stored).toMatchObject({ accessToken: 'third-token-0000000000' });
   });
