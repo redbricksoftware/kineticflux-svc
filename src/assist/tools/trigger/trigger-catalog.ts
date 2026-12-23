@@ -44,9 +44,7 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   // Trigger-row provisioning) — but that wiring is independent of THIS
   // catalog. Without an entry here, list_triggers/add_trigger/generate_flow
   // silently never offer the trigger (SILENT failure mode — no error, no
-  // log, Assist just falls back to a generic webhook). 9 of the 11 are
-  // added below; 2 (monday, zoom) are DELIBERATELY EXCLUDED — see the
-  // `EXCLUDED FROM CATALOG` block beneath this map for why. See
+  // log, Assist just falls back to a generic webhook). See
   // trigger-catalog.spec.ts's drift test: it fails the build if a future
   // webhookSignature-flagged manifest lands without either a catalog entry
   // or an addition to that test's documented-exclusions list.
@@ -75,9 +73,8 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   // Included, not excluded, because BOTH halves of Meta's handshake are
   // answerable: deliveries verify through HMAC_SHA256 on X-Hub-Signature-256,
   // and the subscription-creating GET (`hub.mode=subscribe`) is answered by the
-  // ingress's verification arm via the trigger's `verificationChallenge`. That
-  // is the exact gap the monday/zoom exclusions below are waiting on — this
-  // trigger does not have it, so offering it through Assist is honest.
+  // ingress's verification arm via the trigger's `verificationChallenge`. So
+  // offering it through Assist is honest.
   'whatsapp.whatsapp_messages_trigger': TriggerKindENUM.WEBHOOK,
 
   // ── Slack chat (2026-08-12-slackchatprov-1-1) ────────────────────────────
@@ -98,8 +95,7 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   'slack.slack_chat_trigger': TriggerKindENUM.WEBHOOK,
 
   // ── monday.com (MONDAY-OAUTH-APP-CREDENTIAL) ─────────────────────────────
-  // Promoted OUT of the exclusion block below: both of the blockers recorded
-  // there are now closed, so there is no delivery gap left to document.
+  // Both of its blockers are closed, so there is no delivery gap left to document.
   //   (1) The `create_webhook` challenge — closed earlier by the runner
   //       challenge registry (`mondayChallengeResponse`, marked
   //       `requiresVerifiedSignature: false`), which the ingress consults
@@ -114,47 +110,15 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   // fail-closed. That prerequisite is stated in the trigger's own
   // aiSystemPromptNotes, which is the surface this bare map cannot express.
   'monday.monday_webhook_trigger': TriggerKindENUM.WEBHOOK,
+
+  // Zoom's "Validate" step is answered by the runner's `zoomChallengeResponse`, which the ingress asks
+  // once the signature of the request has been checked. So the app's Secret Token must be there first.
+  'zoom.zoom_events_trigger': TriggerKindENUM.WEBHOOK,
 };
 
-// ── EXCLUDED FROM CATALOG (documented, tested — see trigger-catalog.spec.ts) ──
-//
-// This map has no per-entry caveat/disabled field — it is a bare
-// componentId → kind lookup, and every list_triggers/add_trigger result for
-// an id present here reads as "fully supported" to both the LLM and the
-// end user. Offering a trigger through Assist that cannot actually deliver
-// verified events is worse than omitting it (the user believes the flow is
-// armed when it silently never fires), so a trigger with an unresolved
-// end-to-end delivery gap is EXCLUDED rather than added with a caveat this
-// map cannot express.
-//
-//   - monday.monday_webhook_trigger: PROMOTED to a real entry above
-//     (MONDAY-OAUTH-APP-CREDENTIAL). Both blockers that kept it here are
-//     closed — the `create_webhook` challenge by the runner challenge
-//     registry, and unsigned deliveries by the MONDAY_OAUTH2 credential.
-//     Kept as a breadcrumb only; see the entry above for the current state.
-//
-//   - zoom.zoom_events_trigger: Zoom's marketplace "Validate" step (which
-//     some app types require to pass before they can publish/activate)
-//     POSTs an `endpoint.url_validation` challenge and requires an echoed
-//     `{plainToken, encryptedToken}` body within 3s; svc's generic ingress
-//     cannot produce that response, so validation fails for any app type
-//     that gates on it. Unlike monday, event delivery + signature
-//     verification (ZOOM_V0) DO work today for app types that don't gate
-//     publish on the Validate click — but (a) this map has no field to
-//     surface that nuance to the LLM/user, and (b) zoom's own
-//     aiSystemPromptNotes does NOT mention the gap either (unlike monday's),
-//     so there is no warning anywhere in the Assist path. Offering it here
-//     risks Assist arming a flow the user believes is live but that never
-//     receives an event. Revisit once the generic ingress gets a
-//     response-shaping seam (same architecture decision needed for
-//     monday's challenge-echo) or zoom's aiSystemPromptNotes is amended to
-//     carry the caveat explicitly.
-//
-// The remaining exclusion is tracked by trigger-catalog.spec.ts's drift test —
-// if it ships a fix that closes the gap, remove it from that test's
-// DOCUMENTED_EXCLUSIONS set (which will make the test fail until a real
-// entry is added above), not just from this comment. That is exactly the
-// sequence monday just went through.
+// A trigger that cannot deliver verified events must not be offered here: this map has no place
+// for a caveat, and the user would believe that the flow is armed. Leave it out, and put it into
+// DOCUMENTED_EXCLUSIONS of trigger-catalog.spec.ts with the reason. At present there is none.
 
 export const TRIGGER_COMPONENT_IDS: readonly string[] = Object.keys(TRIGGER_KIND_BY_COMPONENT_ID);
 
