@@ -1,9 +1,13 @@
 import { MigrationInterface, QueryFailedError, QueryRunner } from 'typeorm';
 import { computeAdvisoryLockKey } from '../orgVault/utils/advisoryLock.util.js';
 
-/** How long the application may have to wait behind this migration at a time, and how often it tries. */
-const LOCK_WAIT = '5s';
-const LOCK_ATTEMPTS = 24;
+/**
+ * How long the application may have to wait behind this migration at a time, and how often it tries.
+ * Shorter than Postgres's deadlock_timeout (1 s by default): in a deadlock this migration then gives
+ * way and tries again, before Postgres ends a write of the application instead.
+ */
+const LOCK_WAIT = '800ms';
+const LOCK_ATTEMPTS = 80;
 const LOCK_PAUSE_MS = 1_000;
 /** For a key change of an earlier version of svc to end. */
 const KEY_CHANGE_WAIT = '2min';
