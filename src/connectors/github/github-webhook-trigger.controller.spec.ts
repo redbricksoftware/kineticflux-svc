@@ -8,6 +8,7 @@ import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization,
 import type { Relation } from 'typeorm';
 import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
@@ -85,7 +86,7 @@ describe('GitHubWebhookTriggerController', () => {
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
-    deliveries = { claim: jest.fn().mockResolvedValue('claim-1'), started: jest.fn().mockResolvedValue(undefined), failed: jest.fn().mockResolvedValue(undefined) };
+    deliveries = { claim: jest.fn().mockResolvedValue({ webhookDeliveryId: 'claim-1', flowRunId: 'run-of-claim' }), started: jest.fn().mockResolvedValue(undefined), failed: jest.fn().mockResolvedValue(undefined) };
     triggersWrite = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
@@ -667,6 +668,14 @@ describe('GitHubWebhookTriggerController', () => {
       await expect(deliver()).resolves.toBeUndefined();
       expect(deliveries.failed).not.toHaveBeenCalled();
       expect(deliveries.started).toHaveBeenCalledWith('claim-1', expect.anything(), 'run-004');
+    });
+
+    it('a run that a server made before it stopped is the run of the redelivery (svc-1007-01)', async () => {
+      runs.enqueue.mockRejectedValue(new RunAlreadyExistsError('run-of-claim'));
+      await expect(deliver()).resolves.toBeUndefined();
+      expect(runs.enqueue).toHaveBeenCalledWith(expect.objectContaining({ flowRunId: 'run-of-claim' }));
+      expect(deliveries.failed).not.toHaveBeenCalled();
+      expect(deliveries.started).toHaveBeenCalledWith('claim-1', expect.anything(), 'run-of-claim');
     });
 
     it('claims AFTER signature verification: nobody else can take an id', async () => {

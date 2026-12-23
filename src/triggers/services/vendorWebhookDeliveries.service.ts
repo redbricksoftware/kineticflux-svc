@@ -4,7 +4,7 @@ import { Flow, FlowVersion, type Trigger, WebhookDeliveryResultENUM } from '@kin
 import type { Request } from 'express';
 import { Repository } from 'typeorm';
 import { eventFilterSettings } from './connectorWebhookTriggers.js';
-import { WebhookDeliveryService } from './webhookDelivery.service.js';
+import { WebhookDeliveryService, type WonClaim } from './webhookDelivery.service.js';
 import { WEBHOOK_DEDUP_WINDOW_MS } from './webhookReplay.constants.js';
 import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
 
@@ -57,12 +57,12 @@ export class VendorWebhookDeliveries {
   }
 
   /**
-   * Reserves an event before its run is made, and says which row has it. Null when the event has been accepted
+   * Reserves an event before its run is made, and says which row has it and which id the run must get. Null when the event has been accepted
    * before. After that, either `started` or `failed` with the id (svc-1007-01).
    */
-  async claim(trigger: Trigger, request: VendorWebhookRequest, eventType: string | null, vendorEventId: string | null): Promise<string | null> {
+  async claim(trigger: Trigger, request: VendorWebhookRequest, eventType: string | null, vendorEventId: string | null): Promise<WonClaim | null> {
     const claim = await this.deliveries.claimAccepted({ ...this.row(trigger, request), eventType, vendorEventId, status: 200, dedupWindowMs: WEBHOOK_DEDUP_WINDOW_MS });
-    return claim.won ? claim.webhookDeliveryId : null;
+    return claim.won ? claim : null;
   }
 
   async started(claimId: string, request: VendorWebhookRequest, flowRunId: string): Promise<void> {

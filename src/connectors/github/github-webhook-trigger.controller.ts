@@ -6,6 +6,7 @@ import { Trigger, RunTriggerENUM, WebhookDeliveryResultENUM } from '@kineticflux
 import type { Request } from 'express';
 import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { verifyGitHubWebhook } from './github-webhook-verifier.js';
@@ -293,8 +294,8 @@ export class GitHubWebhookTriggerController {
     // days. The claim comes AFTER the signature, so that nobody else can take an id, and in the
     // database, where the run is made too. A repeat gets a 2xx and no second run. Without the
     // header, which GitHub always sends, there is nothing to compare.
-    const claimId = await this.deliveries.claim(trigger, request, payloadEventType, vendorEventIdOf(GITHUB_TRIGGER_COMPONENT_ID, payload, { 'x-github-delivery': deliveryId ?? '' }));
-    if (claimId === null) {
+    const claim = await this.deliveries.claim(trigger, request, payloadEventType, vendorEventIdOf(GITHUB_TRIGGER_COMPONENT_ID, payload, { 'x-github-delivery': deliveryId ?? '' }));
+    if (claim === null) {
       this.logger.debug(`GitHub trigger ${triggerId}: duplicate delivery ignored (already processed).`);
       return;
     }
@@ -309,6 +310,7 @@ export class GitHubWebhookTriggerController {
       ({ flowRunId } = await this.runs.enqueue({
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
+        flowRunId: claim.flowRunId,
         triggeredBy: RunTriggerENUM.WEBHOOK,
         triggerId: trigger.triggerId,
         triggerVertexId: trigger.vertexId,
@@ -317,18 +319,19 @@ export class GitHubWebhookTriggerController {
         },
       }));
     } catch (err) {
-      if (!(err instanceof PostCommitEnqueueError)) {
+      // With RunAlreadyExistsError a server made the run for this event, and stopped before it could say so.
+      if (!(err instanceof PostCommitEnqueueError || err instanceof RunAlreadyExistsError)) {
         // No run was created: release the claim so a redelivery can create it.
-        await this.deliveries.failed(trigger, request, payloadEventType, err, claimId);
+        await this.deliveries.failed(trigger, request, payloadEventType, err, claim.webhookDeliveryId);
         throw err;
       }
       // The run exists and the runs reconciler re-enqueues it. Answering 5xx or
       // releasing the claim would let a redelivery create a second one.
-      this.logger.warn(`GitHub trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);
+      this.logger.warn(`GitHub trigger ${triggerId}: ${err.message}; the reconciler sees to a run that is not in the queue`);
       flowRunId = err.flowRunId;
     }
 
-    await this.deliveries.started(claimId, request, flowRunId);
+    await this.deliveries.started(claim.webhookDeliveryId, request, flowRunId);
     await this.stampLastTriggeredAt(trigger);
   }
 

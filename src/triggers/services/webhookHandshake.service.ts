@@ -3,12 +3,15 @@ import { ConfigService } from '@nestjs/config';
 import type { Redis } from 'ioredis';
 import { createHmac, hkdfSync } from 'node:crypto';
 import { decryptSecret, encryptSecret } from '../../pro-service-quote/utils/encrypt-secret.js';
+import { bucketKeyForIp } from '../guards/webhook-rate-limit.guard.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 /** The vendor can be asked to send the token again. */
 export const HANDSHAKE_TTL_MS = 60 * 60 * 1000;
-/** Newest first, each token once. Several, so that a stranger's handshake does not take the place of the vendor's. */
-export const MAX_HANDSHAKES = 5;
+/** Newest first, each token once. Many, so that a stranger's handshakes do not take the place of the vendor's. */
+export const MAX_HANDSHAKES = 20;
+/** Of one sender, so that a stranger only pushes out tokens of their own (svc-1006-04). */
+export const MAX_HANDSHAKES_PER_SENDER = 5;
 
 export interface ReceivedHandshake {
   token: string;
@@ -36,12 +39,15 @@ export class WebhookHandshakeService {
   ) {}
 
   /** Throws when it could not be kept: then the vendor must not be told that it arrived. */
-  async keep(triggerId: string, token: string): Promise<void> {
+  async keep(triggerId: string, token: string, sourceIp: string | null): Promise<void> {
     const kept: ReceivedHandshake = { token, receivedAt: new Date().toISOString() };
     const key = keyOf(triggerId);
     // The same token has the same mark, whatever its ciphertext is.
     const mark = createHmac('sha256', this.key()).update(token).digest('hex');
-    await this.redis.eval(KEEP_LUA, 1, key, mark, encryptSecret(JSON.stringify(kept), this.key()), String(MAX_HANDSHAKES), String(HANDSHAKE_TTL_MS));
+    const sender = createHmac('sha256', this.key())
+      .update(sourceIp === null ? '' : bucketKeyForIp(sourceIp))
+      .digest('hex');
+    await this.redis.eval(KEEP_LUA, 1, key, mark, encryptSecret(JSON.stringify(kept), this.key()), String(MAX_HANDSHAKES), String(HANDSHAKE_TTL_MS), sender, String(MAX_HANDSHAKES_PER_SENDER));
   }
 
   /** Newest first, each token once. */
@@ -51,7 +57,7 @@ export class WebhookHandshakeService {
     for (const blob of await this.redis.lrange(keyOf(triggerId), 0, MAX_HANDSHAKES - 1)) {
       let kept: ReceivedHandshake;
       try {
-        kept = JSON.parse(decryptSecret(blob.slice(blob.indexOf('|') + 1), this.key())) as ReceivedHandshake;
+        kept = JSON.parse(decryptSecret(blob.slice(blob.lastIndexOf('|') + 1), this.key())) as ReceivedHandshake;
       } catch {
         continue; // from before a change of the key
       }
@@ -79,6 +85,13 @@ export class WebhookHandshakeService {
 const KEEP_LUA = `for _, entry in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
   if string.sub(entry, 1, #ARGV[1] + 1) == ARGV[1] .. '|' then redis.call('LREM', KEYS[1], 0, entry) end
 end
-redis.call('LPUSH', KEYS[1], ARGV[1] .. '|' .. ARGV[2])
+redis.call('LPUSH', KEYS[1], ARGV[1] .. '|' .. ARGV[5] .. '|' .. ARGV[2])
+local ofSender = 0
+for _, entry in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
+  if string.find(entry, '|' .. ARGV[5] .. '|', 1, true) then
+    ofSender = ofSender + 1
+    if ofSender > tonumber(ARGV[6]) then redis.call('LREM', KEYS[1], -1, entry) end
+  end
+end
 redis.call('LTRIM', KEYS[1], 0, tonumber(ARGV[3]) - 1)
 return redis.call('PEXPIRE', KEYS[1], ARGV[4])`;

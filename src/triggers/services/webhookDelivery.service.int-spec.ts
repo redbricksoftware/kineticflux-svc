@@ -70,6 +70,9 @@ describe('WebhookDeliveryService.claimAccepted — integration', () => {
     await service.attachRunToClaim(await won('body-1', 'evt-2'), uuidv7(), 5);
     await daysPass(1);
     expect((await claim('body-1', 'evt-2')).won).toBe(false);
+    // And the first one still is.
+    expect((await claim('body-1', 'evt-1')).won).toBe(false);
+    expect((await claim('body-3', 'evt-1')).won).toBe(false);
   });
 
   it('without an id only the body counts, for the window', async () => {
@@ -92,12 +95,34 @@ describe('WebhookDeliveryService.claimAccepted — integration', () => {
     expect((await claim('body-2', 'evt-1')).won).toBe(true);
   });
 
-  it.each([['body-1'], ['body-2'], [null]])('an event whose server stopped before the run was made can come again after the window (%s)', async (laterBody) => {
+  it.each([['body-1'], ['body-2'], [null]])('an event whose server stopped before the run was made can come again after the window, for the same run (%s)', async (laterBody) => {
     const first = await won(laterBody === null ? null : 'body-1', 'evt-1');
     expect(await claim(laterBody, 'evt-1')).toMatchObject({ won: false, prior: { webhookDeliveryId: first, flowRunId: null } });
     await daysPass(1);
     const results = await Promise.all(Array.from({ length: 5 }, () => claim(laterBody, 'evt-1')));
-    expect(results.filter((r) => r.won)).toHaveLength(1);
+    // Each may try, for the run has one id and is made once.
+    expect(new Set(results.map((r) => r.won && r.flowRunId)).size).toBe(1);
+    expect(results[0]).toMatchObject({ won: true, webhookDeliveryId: first });
+  });
+
+  it('whoever takes over after the server stopped gets the id of the run that it may have made (svc-1007-01)', async () => {
+    const first = await claim('body-1', 'evt-1');
+    if (!first.won) throw new Error('not won');
+    expect(first.flowRunId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const again = await claim('body-2', 'evt-1', { dedupWindowMs: 1 });
+    expect(again).toEqual(first);
+    // One that failed after another has made the run does not undo it.
+    await service.attachRunToClaim(first.webhookDeliveryId, first.flowRunId, 5);
+    await service.releaseClaim(first.webhookDeliveryId, { result: WebhookDeliveryResultENUM.ERROR, status: 500, latencyMs: 5 });
+    expect(await repo.findOneByOrFail({ webhookDeliveryId: first.webhookDeliveryId, organizationId })).toMatchObject({ result: 'ACCEPTED', flowRunId: first.flowRunId });
+  });
+
+  it('a body that comes again after the window has a run of its own', async () => {
+    const [one, two] = [await claim('body-1', null, { dedupWindowMs: 1 }), await new Promise((resolve) => setTimeout(resolve, 20)).then(() => claim('body-1', null, { dedupWindowMs: 1 }))];
+    if (!one.won || !two.won) throw new Error('not won');
+    expect(two.webhookDeliveryId).toBe(one.webhookDeliveryId);
+    expect(two.flowRunId).not.toBe(one.flowRunId);
   });
 
   it('of many at the same moment one wins', async () => {

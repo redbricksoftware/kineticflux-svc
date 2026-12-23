@@ -8,6 +8,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
@@ -475,7 +476,7 @@ export class WebhookIngressService {
       const token = trigger.enabled ? handshakeTokenOf(cfg.componentId, parseJsonObjectQuietly(args.rawBody)) : null;
       if (token !== null) {
         try {
-          await this.handshakes.keep(trigger.triggerId, token);
+          await this.handshakes.keep(trigger.triggerId, token, args.sourceIp);
         } catch (err) {
           this.logger.error(`Could not keep the handshake of trigger ${trigger.triggerId}: ${(err as Error).message}`);
           throw new ServiceUnavailableException({ error: 'try_again' });
@@ -926,6 +927,7 @@ export class WebhookIngressService {
       const run = await this.enqueue.enqueue({
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
+        flowRunId: claim.flowRunId,
         triggeredBy: RunTriggerENUM.WEBHOOK,
         triggerId: trigger.triggerId,
         triggerVertexId: trigger.vertexId,
@@ -940,11 +942,12 @@ export class WebhookIngressService {
       runId = run.flowRunId;
       enqueuedRun = run;
     } catch (err) {
-      if (err instanceof PostCommitEnqueueError) {
+      // With RunAlreadyExistsError a server made it for this event, and stopped before it could say so.
+      if (err instanceof PostCommitEnqueueError || err instanceof RunAlreadyExistsError) {
         // The run exists; only its queue hand-off failed, and the runs reconciler
         // re-enqueues it. Releasing the claims (or answering 5xx) would let the
         // sender's retry create a second run, so finish as an accepted delivery.
-        this.logger.warn(`Run ${err.flowRunId} committed but its queue hand-off failed; keeping the delivery claims, the reconciler will enqueue it`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
+        this.logger.warn(`${err.message}; keeping the delivery claims, the reconciler sees to a run that is not in the queue`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
         runId = err.flowRunId;
         enqueuedRun = { flowRunId: err.flowRunId, status: RunStatusENUM.QUEUED, enqueuedAt: new Date(startedAt) };
       } else {

@@ -22,7 +22,10 @@ const inHeader =
  * Where a vendor names the event it sends, so that sending it again is known as that. In the body, the parts
  * that count the attempts change with each one, so the hash of the body does not do.
  *
- * Not here, because their documentation names no such id: Calendly (says so), Airtable, Zoom and ADP.
+ * A wrong one here LOSES events, because all with the same id count as one: only what the documentation of the
+ * vendor calls the id of the event may be here. Not here, because it names none: Calendly (says so), Airtable,
+ * Zoom and ADP; or not clearly: monday.com (`triggerUuid` is in examples only) and Typeform (`event_id` is
+ * "unique ID for the webhook", and the id of a submission is the same for its partial responses).
  * Slack and Zendesk have an address and a memory of their own.
  */
 const EVENT_ID_OF: ReadonlyMap<string, EventIdOf> = new Map<string, EventIdOf>([
@@ -35,12 +38,10 @@ const EVENT_ID_OF: ReadonlyMap<string, EventIdOf> = new Map<string, EventIdOf>([
   ['intercom.intercom_events_trigger', inBody('id')],
   ['jira.jira_webhook_trigger', inHeader('x-atlassian-webhook-identifier')],
   ['linear.linear_webhook_trigger', inHeader('linear-delivery')],
-  ['monday.monday_webhook_trigger', (body) => record(body['event'])['triggerUuid']],
   ['notion.notion_webhook_trigger', inBody('id')],
   // Not X-Shopify-Event-Id: several topics of one change of a shop have the same.
   ['shopify.shopify_events_trigger', inHeader('x-shopify-webhook-id')],
   ['stripe.stripe_events_trigger', inBody('id')],
-  ['typeform.typeform_webhook_trigger', inBody('event_id')],
   // The status of a message has the id of the message.
   [
     'whatsapp.whatsapp_messages_trigger',

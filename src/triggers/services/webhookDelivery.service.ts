@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { createHash } from 'node:crypto';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
-import { QueryFailedError, Repository } from 'typeorm';
+import { IsNull, QueryFailedError, Repository } from 'typeorm';
 import { VENDOR_EVENT_INDEX } from '../../migrations/1781450000000-AddWebhookDeliveryVendorEventId.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
@@ -60,11 +61,30 @@ export interface AcceptedClaimRow {
   receivedAt: Date;
 }
 
+type ClaimRow = Pick<AcceptedClaimRow, 'webhookDeliveryId' | 'receivedAt'>;
+
+/** `flowRunId` is the id that the run must get: whoever takes over the claim gets the same one, so there is never a second run. */
+export interface WonClaim {
+  webhookDeliveryId: string;
+  flowRunId: string;
+}
+
+/** The id of the run of a claim. It can be known again from the row alone, after the server that made the claim has stopped. */
+const runIdOf = ({ webhookDeliveryId, receivedAt }: { webhookDeliveryId: string; receivedAt: Date }): string => {
+  const at = receivedAt.getTime();
+  const bytes = createHash('sha256').update(`${webhookDeliveryId}:${at}`).digest().subarray(0, 16);
+  bytes.writeUIntBE(at, 0, 6);
+  // A UUID of version 7, as the other runs have.
+  bytes[6] = (bytes[6] & 0x0f) | 0x70;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  return bytes.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+};
+
 /**
  * Outcome of {@link WebhookDeliveryService.claimAccepted}. `won` is the
  * authorization to enqueue: exactly one concurrent delivery ever receives it.
  */
-export type WebhookDeliveryClaim = { won: true; webhookDeliveryId: string } | { won: false; prior: AcceptedClaimRow | null };
+export type WebhookDeliveryClaim = ({ won: true } & WonClaim) | { won: false; prior: AcceptedClaimRow | null };
 
 /**
  * Write path for `webhook_deliveries`.
@@ -156,18 +176,20 @@ export class WebhookDeliveryService {
    *
    * An event that has an id of its vendor is claimed by that id too, through the unique index of migration
    * 1781450000000, and for as long as the row is there: vendors send an event again for days, and the body
-   * can differ then (svc-1007-01). Only a claim that never got its run is given up after `dedupWindowMs`.
+   * can differ then (svc-1007-01). A claim that has not got its run after `dedupWindowMs` goes to the next
+   * repeat, with the same id for the run: if the first server did make it before it stopped, there is no second one.
+   * Another event with the same body does not take over the row of an event; that only gives up its body.
    *
    * Written as raw SQL because TypeORM's `upsert()` cannot express a partial
    * index target with a conditional `DO UPDATE`.
    */
   async claimAccepted(args: ClaimAcceptedArgs): Promise<WebhookDeliveryClaim> {
-    const claimed = (await this.insertClaim(args)) ?? ((await this.giveUpAbandonedEvent(args)) ? await this.insertClaim(args) : null);
-    return claimed ? { won: true, webhookDeliveryId: claimed } : { won: false, prior: await this.findAcceptedClaim(args.organizationId, args.triggerId, args) };
+    const claimed = (await this.insertClaim(args)) ?? (await this.findAbandonedEvent(args)) ?? ((await this.freeBody(args)) ? await this.insertClaim(args) : null);
+    return claimed ? { won: true, webhookDeliveryId: claimed.webhookDeliveryId, flowRunId: runIdOf(claimed) } : { won: false, prior: await this.findAcceptedClaim(args.organizationId, args.triggerId, args) };
   }
 
   /** Null when another row has the body or the event. */
-  private async insertClaim(args: ClaimAcceptedArgs): Promise<string | null> {
+  private async insertClaim(args: ClaimAcceptedArgs): Promise<ClaimRow | null> {
     try {
       return await this.upsertClaim(args);
     } catch (err) {
@@ -177,20 +199,32 @@ export class WebhookDeliveryService {
     }
   }
 
-  /** A server that stopped between the claim and the run left a row that has neither a run nor a latency. */
-  private async giveUpAbandonedEvent({ organizationId, triggerId, vendorEventId, dedupWindowMs }: ClaimAcceptedArgs): Promise<boolean> {
-    if (vendorEventId === null) return false;
-    const [, count] = await this.repo.query<[unknown[], number]>(
-      `UPDATE "webhook_deliveries" SET result = 'ERROR', status = 500, "errorMessage" = 'The server stopped before the run was started.'
+  /** The claim of a server that stopped before it noted the run: a row that has neither a run nor a latency. */
+  private async findAbandonedEvent({ organizationId, triggerId, vendorEventId, dedupWindowMs }: ClaimAcceptedArgs): Promise<ClaimRow | null> {
+    if (vendorEventId === null) return null;
+    const [row] = await this.repo.query<ClaimRow[]>(
+      `SELECT "webhookDeliveryId", "receivedAt" FROM "webhook_deliveries"
         WHERE "triggerId" = $1 AND "vendorEventId" = $2 AND "organizationId" = $3 AND result = 'ACCEPTED'
           AND "flowRunId" IS NULL AND "latencyMs" IS NULL AND "receivedAt" < now() - make_interval(secs => $4::double precision)`,
       [triggerId, vendorEventId, organizationId, dedupWindowMs / 1000],
     );
+    return row ?? null;
+  }
+
+  /** An event is known by its id. After the window its body may belong to another one, and it stays known. */
+  private async freeBody({ organizationId, triggerId, bodyHash, vendorEventId, dedupWindowMs }: ClaimAcceptedArgs): Promise<boolean> {
+    if (bodyHash === null) return false;
+    const [, count] = await this.repo.query<[unknown[], number]>(
+      `UPDATE "webhook_deliveries" SET "bodyHash" = NULL
+        WHERE "triggerId" = $1 AND "bodyHash" = $2 AND "organizationId" = $3 AND result = 'ACCEPTED'
+          AND "vendorEventId" IS NOT NULL AND "vendorEventId" IS DISTINCT FROM $5 AND "receivedAt" < now() - make_interval(secs => $4::double precision)`,
+      [triggerId, bodyHash, organizationId, dedupWindowMs / 1000, vendorEventId],
+    );
     return count > 0;
   }
 
-  private async upsertClaim(args: ClaimAcceptedArgs): Promise<string | null> {
-    const claimed = await this.repo.query<Array<{ webhookDeliveryId: string }>>(
+  private async upsertClaim(args: ClaimAcceptedArgs): Promise<ClaimRow | null> {
+    const claimed = await this.repo.query<ClaimRow[]>(
       `INSERT INTO "webhook_deliveries"
          ("organizationId", "triggerId", "flowId", "flowRunId", "result", "status",
           "latencyMs", "sourceIp", "userAgent", "bodyHash", "sigHeader", "errorMessage", "direction", "verified", "eventType", "vendorEventId")
@@ -212,12 +246,11 @@ export class WebhookDeliveryService {
              "eventType"      = EXCLUDED."eventType",
              "vendorEventId"  = EXCLUDED."vendorEventId"
          WHERE "webhook_deliveries"."receivedAt" < now() - make_interval(secs => $8::double precision)
-           AND ("webhook_deliveries"."vendorEventId" IS DISTINCT FROM EXCLUDED."vendorEventId" OR EXCLUDED."vendorEventId" IS NULL
-                OR ("webhook_deliveries"."flowRunId" IS NULL AND "webhook_deliveries"."latencyMs" IS NULL))
-       RETURNING "webhookDeliveryId"`,
+           AND "webhook_deliveries"."vendorEventId" IS NULL
+       RETURNING "webhookDeliveryId", "receivedAt"`,
       [args.organizationId, args.triggerId, args.flowId, args.sourceIp, args.userAgent, args.bodyHash, args.sigHeader, args.dedupWindowMs / 1000, eventTypeLine(args.eventType), args.vendorEventId, args.status],
     );
-    return claimed[0]?.webhookDeliveryId ?? null;
+    return claimed[0] ?? null;
   }
 
   /**
@@ -263,7 +296,8 @@ export class WebhookDeliveryService {
    */
   async releaseClaim(webhookDeliveryId: string, args: { result: WebhookDeliveryResultENUM; status: number; latencyMs: number; errorMessage?: string | null }): Promise<void> {
     await this.repo.update(
-      { webhookDeliveryId },
+      // Not when another request has taken over the claim and made the run.
+      { webhookDeliveryId, flowRunId: IsNull() },
       {
         result: args.result,
         status: args.status,
