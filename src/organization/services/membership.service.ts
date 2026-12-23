@@ -301,7 +301,8 @@ export class MembershipService {
       }),
     );
 
-    const refreshed = await this.membershipReadRepo.findOne({
+    // From the primary: the event says which role the person has now.
+    const refreshed = await this.membershipRepo.findOne({
       where: { roleMembershipId, organizationId },
     });
     if (!refreshed) throw new NotFoundException(`Membership disappeared: ${roleMembershipId}`);
