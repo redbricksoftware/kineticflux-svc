@@ -6,7 +6,7 @@ import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.j
 import { INVISIBLE, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { resolveAllAddresses } from '../../shared/network/fetchPinned.js';
 import { MAX_FIELD_LENGTH, MAX_NODE_ID_LENGTH, shorten, TemplateScanFindings } from './templateScanFindings.js';
-import { hasKeyWithExpression, UNKNOWN, withoutAddressPlaceholders, withoutValuePlaceholders } from './templateScanPlaceholders.js';
+import { hasKeyWithExpression, UNKNOWN, withoutAddressPlaceholders, withoutValuePlaceholders, wordsAfterPlaceholders } from './templateScanPlaceholders.js';
 import { nameLooksLikeSecret, redactName, urlTarget } from './templateScanRedaction.js';
 
 export const SCANNER_VERSION = 1;
@@ -268,20 +268,24 @@ interface DnsCandidate {
   field: string;
 }
 
-/** `isName`: the text is the name of a field, not its value. */
-function checkString(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[], isName = false): void {
+/** `name`: the text is the name of a field, not its value. `about`: it is the template's own name or description, which no step gets to see. */
+type TextKind = 'value' | 'name' | 'about';
+
+function checkString(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[], kind: TextKind = 'value'): void {
   // SVC-SEC-166: strip `{{...}}` expressions and scan the RESIDUAL (see
   // TEMPLATE_EXPR_RE_G) — do NOT exempt the whole string on the mere presence of
   // an expression.
   // svc-910-01: an expression can hold content too, as a variable name or a default.
   // Full-width letters and characters that nobody sees are put away first (svc-912-01).
   const { residual, expressions } = splitTemplateExpressions(value.normalize('NFKC').replace(INVISIBLE, ''));
-  const text = withoutValuePlaceholders(residual.replace(UNKNOWN_RE_G, ' '));
+  const written = residual.replace(UNKNOWN_RE_G, ' ');
+  const text = withoutValuePlaceholders(written);
+  const isKeyAfterPlaceholder = wordsAfterPlaceholders(written).some((word) => holdsKnownSecret(`api_key = ${word}`));
   const words = expressions.flatMap(wordsOf);
-  if ((isName ? nameLooksLikeSecret(text) : looksLikeSecret(text)) || words.some(nameLooksLikeSecret) || [text, ...expressions].some(holdsKnownSecret) || hasKeyWithExpression(residual)) {
+  if ((kind !== 'value' ? nameLooksLikeSecret(text) : looksLikeSecret(text)) || words.some(nameLooksLikeSecret) || [text, ...expressions].some(holdsKnownSecret) || hasKeyWithExpression(residual) || isKeyAfterPlaceholder) {
     findings.push({ code: 'secret_shaped_value', nodeId, field, detail: 'Secret-shaped string in template config.' });
   }
-  checkUrls(residual, nodeId, field, findings, dnsCandidates);
+  checkUrls(residual, nodeId, field, findings, dnsCandidates, kind === 'about');
   for (const expression of expressions) checkUrls(expression, nodeId, field, findings, dnsCandidates);
   if (EMAIL_RE.test(text)) {
     findings.push({ code: 'pii_email', nodeId, field, detail: 'Email address in a default value.' });
@@ -289,8 +293,8 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
 }
 
 /** Checks every address in `text`, wherever it stands (svc-107-03). A finding names only its target (svc-910-02). */
-function checkUrls(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
-  const text = withoutAddressPlaceholders(value);
+function checkUrls(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[], isForPeople = false): void {
+  const text = withoutAddressPlaceholders(value, isForPeople);
   const urls = urlsIn(text);
   if (urls.length === 0) return;
   const holdsUser = (url: string): boolean => !authorityOf(url).includes(UNKNOWN) && hasUserInfo(url.replace(UNKNOWN_RE_G, ' '));
@@ -368,7 +372,7 @@ function walk(value: unknown, nodeId: string, path: string, findings: TemplateSc
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
       const name = redactName(key);
       const field = shorten(path ? `${path}.${name}` : name, MAX_FIELD_LENGTH);
-      checkString(key, nodeId, field, findings, dnsCandidates, true);
+      checkString(key, nodeId, field, findings, dnsCandidates, 'name');
       walk(inner, nodeId, field, findings, dnsCandidates, depth + 1);
     }
   }
@@ -480,7 +484,7 @@ export async function runDeterministicScan(nodes: FlowNode[], edges: unknown[] =
     const scanned = hasCanvasId(edge) ? { ...edge, id: edge.id.replace(UUIDS, '') } : edge;
     walk(scanned, edge?.id ? `edge:${shownId(edge.id)}` : 'edge', '', findings, dnsCandidates);
   }
-  for (const field of ['name', 'description'] as const) checkString(metadata?.[field] ?? '', 'template', field, findings, dnsCandidates, true);
+  for (const field of ['name', 'description'] as const) checkString(metadata?.[field] ?? '', 'template', field, findings, dnsCandidates, 'about');
   await checkDnsCandidates(dnsCandidates, findings);
   return findings.toArray();
 }

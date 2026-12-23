@@ -16,13 +16,34 @@ const VALUE_RE_G = new RegExp(`(?<=^|[\\s"'\`=:(])(?:${IN_BRACKETS}(?::${IN_BRAC
 /** `Bearer <token>`, `YOUR_API_KEY`, `"token":"string"` and `user:pass` stand for no secret. */
 export const withoutValuePlaceholders = (text: string): string => text.replace(VALUE_RE_G, ' ');
 
+/** `"name":"value"` in JSON says itself what it is. */
+const NAMED_VALUE_RE_G = /"[^"\n]{1,100}"\s*:\s*(?:"[^"\n]*"|[\w.-]+)/g;
+const SHORTEST_SECRET = 8;
+
+/**
+ * The words that share a line with a placeholder and come after it. In `api_key = "YOUR_API_KEY" # Zx9k…`
+ * the key itself follows, and nothing there says any more that it is one (svc-1024-02).
+ */
+export function wordsAfterPlaceholders(text: string): string[] {
+  const words = text.split('\n').flatMap((line) => {
+    const first = [...line.matchAll(VALUE_RE_G)][0];
+    if (!first) return [];
+    const rest = withoutValuePlaceholders(line.slice(first.index)).replace(NAMED_VALUE_RE_G, ' ');
+    return rest.split(/[\s"'`,;()[\]{}<>]+/).filter((word) => word.length >= SHORTEST_SECRET && !/^https?:/i.test(word)); // an address has rules of its own
+  });
+  return [...new Set(words)];
+}
+
 const PORT_RE_G = /:(?:PORT|<port>|\[port\]|\{port\}|%[ds])(?=[/\s"'`]|$)/gi;
 const HOST_RE_G = new RegExp(`(?<=://)(?:${IN_BRACKETS}|%s|${YOURS}(?=[/\\s"'\`]|$))`, 'gi');
-/** In a sentence it is the reader's own computer. As a value, or in code, it is the one that runs the flow. */
+/** In a text that only people read it is their own computer. Anywhere else it can be the one that runs the flow (svc-1024-01). */
 const LOCALHOST_RE_G = /(?<=[a-z,:]\s)https?:\/\/localhost(?::\d{1,5})?(?:\/[\w./-]*)?(?=\s|$|[.,]\s)/gi;
 
 /** `https://[your-domain]/x`, `https://%s/x` and `https://example.com:PORT/x`: a part of the address is not known yet. */
-export const withoutAddressPlaceholders = (text: string): string => text.replace(PORT_RE_G, '').replace(HOST_RE_G, UNKNOWN).replace(LOCALHOST_RE_G, ' ');
+export function withoutAddressPlaceholders(text: string, isForPeople: boolean): string {
+  const known = text.replace(PORT_RE_G, '').replace(HOST_RE_G, UNKNOWN);
+  return isForPeople ? known.replace(LOCALHOST_RE_G, ' ') : known;
+}
 
 const START_OF_KEY_RE =
   /(?<![A-Za-z0-9])(?:sk-|[spr]k_(?:test|live)_|whsec_|xox[baprs]-|xapp-|gh[opusr]_|github_pat_|gl(?:pat|dt|rt|cbt)-|AKIA|ASIA|AIzaSy|ya29\.|GOCSPX-|SG\.|shp(?:at|ss|ca|pa)_|ATATT3x|lin_(?:api|oauth)_|ntn_|gsk_|hf_|npm_|dop_v1_|glsa_|xkeysib-|NRAK-|PMAK-|pplx-|eyJ)/;
