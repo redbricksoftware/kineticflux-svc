@@ -1,3 +1,4 @@
+import type { ConnectorInstanceInternalService } from '../internal/connectorInstanceInternal.service.js';
 import type { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import type { RenewingMaterialiseContext } from '../internal/credentials/context.js';
 import { BadRequestException, ConflictException, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
@@ -523,8 +524,10 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth);
 
   const rotatedSecrets = { newest: (_secretRefId: string, stored: string) => Promise.resolve(stored) } as unknown as RotatedSecretStore;
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource, rotatedSecrets);
-  return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };
+  const renewStoredToken = jest.fn<Promise<void>, Parameters<ConnectorInstanceInternalService['renewStoredToken']>>().mockResolvedValue(undefined);
+  const internal = { renewStoredToken } as unknown as ConnectorInstanceInternalService;
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource, rotatedSecrets, internal);
+  return { renewStoredToken, rotatedSecrets, svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };
 }
 
 /** What VaultClient throws when Vault answers with something other than 404 or 5xx. */
@@ -4019,6 +4022,59 @@ describe('ConnectorInstanceService', () => {
       (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new VaultOperationError('Vault READ failed (404)', 404));
 
       await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    describe('a token that ends soon is renewed first, as for a run', () => {
+      const setUp = () => {
+        const built = build([buildStripeInstance()], [buildStripeConnector()]);
+        const run = jest.spyOn(built.connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+        return { ...built, run };
+      };
+      const stored = (value: string) => JSON.stringify({ apiKey: value });
+
+      it('and the test runs with the new one', async () => {
+        const { svc, secretRefService, renewStoredToken, run } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        renewStoredToken.mockImplementation(() => {
+          (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('new'));
+          return Promise.resolve();
+        });
+        await svc.testInstance(ORG_A, INSTANCE_ID, {});
+        expect(renewStoredToken).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: INSTANCE_ID, connector: expect.objectContaining({ vendor: 'stripe' }) as unknown }));
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'new' });
+      });
+
+      it('also with one that has not reached the vault yet', async () => {
+        const { svc, secretRefService, rotatedSecrets, run } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        jest.spyOn(rotatedSecrets, 'newest').mockResolvedValue(stored('kept in Redis'));
+        await svc.testInstance(ORG_A, INSTANCE_ID, {});
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'kept in Redis' });
+      });
+
+      it('and the answer says why, when that fails', async () => {
+        const { svc, secretRefService, renewStoredToken, run } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        renewStoredToken.mockRejectedValue(new BadRequestException('Sign in again'));
+        await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).resolves.toMatchObject({ status: CredentialTestStatusENUM.FAILED, reason: 'Sign in again' });
+        expect(run).not.toHaveBeenCalled();
+      });
+
+      it('but what is entered now is tried all the same', async () => {
+        const { svc, secretRefService, renewStoredToken, run } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        renewStoredToken.mockRejectedValue(new BadRequestException('Sign in again'));
+        await svc.testInstance(ORG_A, INSTANCE_ID, { apiKey: 'entered' });
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'entered' });
+      });
+
+      it('and a fault of our own is none of the connection', async () => {
+        const { svc, secretRefService, renewStoredToken } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        const fault = new Error('database down');
+        renewStoredToken.mockRejectedValue(fault);
+        await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBe(fault);
+      });
     });
 
     it('new credentials can be tried when the stored ones are gone (svc-994-01)', async () => {

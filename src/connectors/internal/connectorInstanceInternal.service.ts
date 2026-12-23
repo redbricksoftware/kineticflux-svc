@@ -43,6 +43,9 @@ import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 import type { MaterialiserDeps, MaterialiserEntry, RenewingMaterialiseContext } from './credentials/context.js';
 
+/** generic_http and mcp have their own dispatch in `materialiseSecret` and store nothing. */
+const materialiserOf = (authType: ConnectorAuthTypeENUM, vendor: string | undefined): MaterialiserEntry | undefined => (vendor === 'generic_http' || vendor === 'mcp' ? undefined : resolveMaterialiser(authType, vendor));
+
 /**
  * Internal service used exclusively by the runner-facing endpoint
  * `GET /internal/connector-instances/:id/resolved-credentials`.
@@ -336,10 +339,23 @@ export class ConnectorInstanceInternalService {
     if (!instance.secretRefId) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot resolve credentials`);
     }
-    const secretRefId = instance.secretRefId;
+    return this.materialiseRenewed(instance, instance.secretRefId, authType, vendor);
+  }
 
-    // generic_http and mcp have their own dispatch in materialiseSecret and store nothing.
-    const entry = vendor === 'generic_http' || vendor === 'mcp' ? undefined : resolveMaterialiser(authType, vendor);
+  /**
+   * Renew the token of a sign-in if it ends soon, as a run does before it uses the connection, and store
+   * the new one. Nothing else is done or checked, so a connection that is switched off has its token renewed too.
+   */
+  async renewStoredToken(instance: ConnectorInstance): Promise<void> {
+    const authType = instance.authType ?? instance.connector?.authType;
+    const vendor = instance.connector?.vendor;
+    if (!instance.secretRefId || !authType || !materialiserOf(authType, vendor)?.renewsStoredToken) return;
+    await this.materialiseRenewed(instance, instance.secretRefId, authType, vendor);
+  }
+
+  private async materialiseRenewed(instance: ConnectorInstance, secretRefId: string, authType: ConnectorAuthTypeENUM, vendor: string | undefined): Promise<ResolvedConnectorCredentialsEnvelope> {
+    const { connectorInstanceId } = instance;
+    const entry = materialiserOf(authType, vendor);
     const materialise = (secret: ReadSecret, secretRefService: RenewingMaterialiseContext['deps']['secretRefService']) => this.materialiseSecret(connectorInstanceId, instance, authType, vendor, entry, secret, secretRefService);
 
     const secret = await this.readSecret(connectorInstanceId, instance, secretRefId);

@@ -5,6 +5,7 @@ import {
   Connector,
   ConnectorEnvironmentENUM,
   ConnectorInstance,
+  CredentialTestStatusENUM,
   ConnectorInstanceUsage,
   ConnectorAuthTypeENUM,
   ConnectorInstanceUsageDTO,
@@ -28,6 +29,7 @@ import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException, isVau
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
+import { ConnectorInstanceInternalService } from '../internal/connectorInstanceInternal.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
@@ -217,6 +219,7 @@ export class ConnectorInstanceService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly rotatedSecrets: RotatedSecretStore,
+    private readonly internal: ConnectorInstanceInternalService,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -1403,6 +1406,7 @@ export class ConnectorInstanceService {
    * vault payload and merged credsJson are NEVER logged or returned to the caller.
    */
   async testInstance(organizationId: string, connectorInstanceId: string, credsJsonPatch: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
+    const start = Date.now();
     const instance = await this.instanceRead.findOne({
       where: { connectorInstanceId, organizationId },
     });
@@ -1421,11 +1425,18 @@ export class ConnectorInstanceService {
     // over both so user-typed overrides take effect.
     let mergedCredsJson: Record<string, unknown>;
     let storedVaultJson: Record<string, unknown> = {};
+    let renewalError: Error | undefined;
 
     if (instance.secretRefId) {
+      // A run renews the token first. Without that the test would fail although the runs work.
+      // Why it could not be renewed is said below: what is wrong with the stored secret itself comes first.
+      renewalError = await this.internal.renewStoredToken(Object.assign(new ConnectorInstance(), instance, { connector })).then(
+        () => undefined,
+        (err: Error) => err,
+      );
       let vaultRaw: string;
       try {
-        vaultRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+        vaultRaw = await this.rotatedSecrets.newest(instance.secretRefId, await this.secretRefService.resolve(organizationId, instance.secretRefId));
       } catch (err) {
         // The secret is missing (e.g. dev-vault reset). Surface this as a
         // 404 NotFoundException so the caller gets a meaningful error instead of
@@ -1471,6 +1482,12 @@ export class ConnectorInstanceService {
       if (changedAddress(fields, stored.metadata, next.metadata).length > 0) {
         assertSecretsForNewAddress(fields, stored, next, credsJsonPatch, await this.isServiceOwnedSecretRef(organizationId, instance.secretRefId, [SecretMadeForENUM.OAUTH]));
       }
+    }
+
+    // With something entered now, the vendor is asked whether that works.
+    if (renewalError && Object.keys(credsJsonPatch).length === 0) {
+      if (!(renewalError instanceof HttpException)) throw renewalError;
+      return { status: CredentialTestStatusENUM.FAILED, durationMs: Date.now() - start, reason: renewalError.message };
     }
 
     // validateAndRun shape-validates then dispatches to the runner adapter.

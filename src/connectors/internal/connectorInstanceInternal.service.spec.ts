@@ -3078,6 +3078,22 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
     expect(creds.accessToken).toMatch(/^fresh-/);
   });
 
+  it('renewStoredToken renews as a run does, also for a connection that is switched off', async () => {
+    const vaultStore = { value: expiredGustoPayload() };
+    const instance = buildGustoInstance({ enabled: false });
+    const { svc, gustoRefreshFn, runExclusiveFn } = build({ instance, vaultStore });
+    await svc.renewStoredToken(instance);
+    expect(runExclusiveFn).toHaveBeenCalledTimes(1);
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
+    expect((JSON.parse(vaultStore.value) as { refreshToken: string }).refreshToken).toBe('rotated-gusto-rt');
+  });
+
+  it('renewStoredToken does not even read credentials that svc does not renew', async () => {
+    const { svc, secretRefResolveFn } = build();
+    await svc.renewStoredToken(buildS3Instance());
+    expect(secretRefResolveFn).not.toHaveBeenCalled();
+  });
+
   it('the resolver takes the lease keyed on the connector instance id', async () => {
     const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultStore: { value: expiredGustoPayload() } });
 
