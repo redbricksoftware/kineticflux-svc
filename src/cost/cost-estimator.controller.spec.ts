@@ -126,7 +126,7 @@ describe('CostEstimatorController', () => {
 
   describe('client-supplied numerics never reach the estimator as garbage', () => {
     const ORG = '00000000-0000-0000-0000-000000000000';
-    const FLOW = '11111111-1111-1111-1111-111111111111';
+    const FLOW = '11111111-1111-4111-8111-111111111111';
 
     beforeEach(() => {
       flowRepo.findOne.mockResolvedValue({ flowId: FLOW, organizationId: ORG });
