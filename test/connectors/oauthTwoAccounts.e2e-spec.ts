@@ -7,6 +7,7 @@ import { AppModule } from '../../src/app.module.js';
 import { AdrollOauthService } from '../../src/connectors/services/adrollOauth.service.js';
 import { AirtableOauthService } from '../../src/connectors/services/airtableOauth.service.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
+import { DocusignOauthService } from '../../src/connectors/services/docusignOauth.service.js';
 import { Dynamics365OauthService } from '../../src/connectors/services/dynamics365Oauth.service.js';
 import { GoogleOauthService } from '../../src/connectors/services/googleOauth.service.js';
 import { GustoOauthService } from '../../src/connectors/services/gustoOauth.service.js';
@@ -49,6 +50,7 @@ const microsoft = { token: (n: Account) => ({ id_token: idToken(n) }) };
 const VENDORS: Record<string, Vendor> = {
   adroll: { service: AdrollOauthService, api: { get_advertisables: (n) => ({ results: [], data: { results: [{ eid: `EID${n}`, name: 'Same name' }] } }) } },
   airtable: { service: AirtableOauthService, api: { '/v0/meta/whoami': (n) => ({ id: `usr${n}` }) } },
+  docusign: { service: DocusignOauthService, api: { userinfo: (n) => ({ sub: uuid(1), accounts: [{ account_id: uuid(n), is_default: true, account_name: 'Same name', base_uri: 'https://demo.docusign.net' }] }) } },
   dynamics365: { service: Dynamics365OauthService, ...microsoft, startArgs: () => ['https://same.crm.dynamics.com'] },
   google: { service: GoogleOauthService, api: { userinfo: (n) => ({ sub: `google-${n}`, email: 'same@example.com' }) } },
   gusto: { service: GustoOauthService, api: { token_info: (n) => ({ resource: { type: 'Company', uuid: uuid(n) } }) } },
@@ -81,7 +83,7 @@ const VENDORS: Record<string, Vendor> = {
 
 const ENV = Object.fromEntries(
   [
-    ...['AIRTABLE', 'INTERCOM', 'JIRA', 'LINEAR', 'LINKEDIN', 'MICROSOFT', 'MONDAY', 'NOTION', 'PINTEREST', 'QUICKBOOKS', 'RINGCENTRAL', 'SHOPIFY', 'XERO', 'ZENDESK', 'ZOOM'].map((v) => [v, `${v}_OAUTH`]),
+    ...['AIRTABLE', 'DOCUSIGN', 'INTERCOM', 'JIRA', 'LINEAR', 'LINKEDIN', 'MICROSOFT', 'MONDAY', 'NOTION', 'PINTEREST', 'QUICKBOOKS', 'RINGCENTRAL', 'SHOPIFY', 'XERO', 'ZENDESK', 'ZOOM'].map((v) => [v, `${v}_OAUTH`]),
     ...['ADROLL', 'GOOGLE', 'GUSTO', 'SLACK', 'SQUARE'].map((v) => [v, v]),
   ].flatMap(([vendor, client]) => [
     [`${client}_CLIENT_ID`, 'client-id'],

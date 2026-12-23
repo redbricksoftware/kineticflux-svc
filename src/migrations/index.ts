@@ -104,6 +104,7 @@ import { CreateOrganizationVaultOperations1781360000000 } from './1781360000000-
 import { AddSecretRefsMadeFor1781370000000 } from './1781370000000-AddSecretRefsMadeFor.js';
 import { CreatePasswordLinkCodesPending1781380000000 } from './1781380000000-CreatePasswordLinkCodesPending.js';
 import { AddEventNotSelectedWebhookDeliveryResult1781410000000 } from './1781410000000-AddEventNotSelectedWebhookDeliveryResult.js';
+import { AddDocusignOauth2AuthType1781430000000 } from './1781430000000-AddDocusignOauth2AuthType.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -218,4 +219,5 @@ export const MIGRATIONS = [
   AddSecretRefsMadeFor1781370000000,
   CreatePasswordLinkCodesPending1781380000000,
   AddEventNotSelectedWebhookDeliveryResult1781410000000,
+  AddDocusignOauth2AuthType1781430000000,
 ];

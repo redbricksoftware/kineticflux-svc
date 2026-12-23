@@ -1020,11 +1020,11 @@ export const KNOWN_CONNECTORS: SeedConnector[] = [
     displayName: 'DocuSign',
     category: ConnectorCategoryENUM.FINANCE,
     icon: 'file-signature-logo',
-    // Bearer token auth — access token (OAuth or integration key JWT) + accountId
-    // + baseUrl stored via the API_KEY credential shape. The resolver reads
-    // all three from the stored creds envelope.
+    // API_KEY: a pasted access token, which ends after some hours, + accountId + baseUrl.
+    // DOCUSIGN_OAUTH2: through DocuSign's sign-in page (DocusignOauthController), where the
+    // deployment has an app at DocuSign; svc renews the token.
     authType: ConnectorAuthTypeENUM.API_KEY,
-    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY, ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://developers.docusign.com/docs/',
     deprecationNote: null,
