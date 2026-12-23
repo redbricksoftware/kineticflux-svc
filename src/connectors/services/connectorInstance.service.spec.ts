@@ -384,7 +384,8 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
         if (where.connectorInstanceId) ok = ok && i.connectorInstanceId === where.connectorInstanceId;
         return ok;
       });
-      return Promise.resolve(match ?? null);
+      // An object of its own for each read, as from the database.
+      return Promise.resolve(match ? { ...match } : null);
     }),
     findOneOrFail: jest.fn(),
     existsBy: jest.fn().mockResolvedValue(false),

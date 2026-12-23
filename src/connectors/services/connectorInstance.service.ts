@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
@@ -45,6 +46,23 @@ const AUTH_TYPE_BY_AUTH_MODE: Readonly<Record<string, Readonly<Record<string, Co
   snowflake: { keypair: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, password: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD },
   github: { pat: ConnectorAuthTypeENUM.GITHUB_PAT, app: ConnectorAuthTypeENUM.GITHUB_APP },
 };
+
+/** How often an update begins again because somebody else changed the connection meanwhile. */
+const MAX_UPDATE_ATTEMPTS = 5;
+
+class ConnectionChangedMeanwhile extends Error {}
+
+/** The columns that an update writes, or decides by. */
+const savedByUpdate = (i: ConnectorInstance) => ({
+  name: i.name,
+  secretRefId: i.secretRefId ?? null,
+  authType: i.authType ?? null,
+  enabled: i.enabled,
+  metadata: i.metadata ?? null,
+  environment: i.environment,
+  lastTestStatus: i.lastTestStatus ?? null,
+  lastTestedAt: i.lastTestedAt ?? null,
+});
 
 /** What the person who changes a connection may do besides. */
 export interface ConnectionCaller {
@@ -445,9 +463,37 @@ export class ConnectorInstanceService {
     return this.instanceWrite.existsBy({ organizationId, secretRefId, connectorInstanceId: Not(connectorInstanceId) });
   }
 
+  /**
+   * Changes a connection. When somebody else changes it while this one checks and reads
+   * the stored credentials, it begins again with what is there then: the row that it
+   * loaded could have the secret of the old address, which must not get to the new one
+   * (svc-994-03).
+   */
   async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller = {}): Promise<ConnectorInstance> {
+    for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+      try {
+        return await this.updateFromStored(organizationId, connectorInstanceId, dto, actorUserId, caller);
+      } catch (err) {
+        if (!(err instanceof ConnectionChangedMeanwhile)) throw err;
+      }
+    }
+    throw new ConflictException({ code: 'CONNECTOR_INSTANCE_CHANGED', message: 'This connection is being changed by somebody else. Nothing was saved. Try again.' });
+  }
+
+  /** Throws when the row is not what the update began with. In a transaction it is locked until that ends. */
+  private async assertUnchanged(before: ConnectorInstance, em?: EntityManager): Promise<void> {
+    const { connectorInstanceId, organizationId } = before;
+    const where = { connectorInstanceId, organizationId };
+    const now = em ? await em.findOne(ConnectorInstance, { where, lock: { mode: 'pessimistic_write' } }) : await this.instanceWrite.findOne({ where });
+    if (!now) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    if (!isDeepStrictEqual(savedByUpdate(now), savedByUpdate(before))) throw new ConnectionChangedMeanwhile();
+  }
+
+  private async updateFromStored(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller): Promise<ConnectorInstance> {
     const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId }, relations: { connector: true } });
     if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    // Below, `metadata` is only ever replaced as a whole.
+    const before = { ...instance };
 
     // Same org-ownership gate as create(): never bind an instance to a ref we
     // cannot see in this org.
@@ -868,7 +914,9 @@ export class ConnectorInstanceService {
     //
     //   - Non-rotation path (any other update — enabled, environment,
     //     lastTestStatus, rename, fast-path credsJsonPatch that only mutates
-    //     metadata, etc.): simple instanceWrite.save as today.
+    //     metadata, etc.): saves the row alone.
+    //
+    // Both save only if nobody else has changed the row (assertUnchanged).
     //
     // The value is in Vault before the transaction begins, so an outage of Vault
     // changes nothing here.
@@ -904,9 +952,13 @@ export class ConnectorInstanceService {
           // 2. Insert the new SecretRef (row + audit; the value is in Vault already).
           // 3. Repoint the in-memory instance at the new secret and save.
           instance.secretRefId = await store();
+          // After the secrets: a reconnect takes them in that order too.
+          await this.assertUnchanged(before, em);
           return em.save(ConnectorInstance, instance);
         });
       } catch (err) {
+        if (err instanceof ConnectionChangedMeanwhile) throw err;
+        await this.assertUnchanged(before); // the old secret can be gone because of the other change
         // Txn rolled back: the old ref is still active, and the new value is swept.
         this.logger.error(`ConnectorInstanceService.update: rotation txn failed; old SecretRef ${oldSecretRefId} remains active. Error: ${(err as Error).message}`, {
           connectorInstanceId,
@@ -934,7 +986,10 @@ export class ConnectorInstanceService {
       // Non-rotation path. Includes the credsJson NONE-mode arm (which set
       // instance.secretRefId = null and produced no pendingRotation): if the
       // old ref existed, soft-delete it after the save as today.
-      saved = await this.instanceWrite.save(instance);
+      saved = await this.dataSource.transaction(async (em) => {
+        await this.assertUnchanged(before, em);
+        return em.save(ConnectorInstance, instance);
+      });
 
       const noneModeRotation = dto.credsJson !== undefined && oldSecretRefId !== null && oldSecretRefIsOurs && oldSecretRefId !== saved.secretRefId;
       if (noneModeRotation) {
