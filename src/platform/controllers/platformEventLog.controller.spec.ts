@@ -138,6 +138,26 @@ describe('PlatformEventLogController', () => {
       expect(clearIntervalSpy).toHaveBeenCalled();
     });
 
+    // Guards run once, when the stream opens. The web client connects again with a new token.
+    it.each([
+      ['with the access token', 60_000, 60_000],
+      ['after a quarter of an hour for a token without an end', undefined, 15 * 60_000],
+    ])('ends %s (svc-081-04)', async (_name, tokenLeft, endsAfter) => {
+      const conn = fakeConn();
+      stream.subscribe = jest.fn().mockReturnValue(conn);
+      const res = fakeResponse();
+      const req = fakeRequest();
+      Object.assign(req.user, { exp: tokenLeft && (Date.now() + tokenLeft) / 1000 });
+
+      await ctrl.streamEvents({}, req as unknown as PlatformRequest, res as unknown as Response);
+      jest.advanceTimersByTime(endsAfter - 1_000);
+      expect(res.end).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1_000);
+      expect(res.end).toHaveBeenCalledTimes(1);
+      expect(conn.unsubscribe).toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
     it('writes SSE events to the response via onLog', async () => {
       let logWriter: ((row: unknown) => void) | undefined;
       const conn = fakeConn((fn) => {
