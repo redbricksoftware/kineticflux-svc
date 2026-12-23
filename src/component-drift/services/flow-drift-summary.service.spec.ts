@@ -107,4 +107,14 @@ describe('FlowDriftSummaryService', () => {
 
     expect(out.items).toEqual([{ flowId: 'F_MULTI', draftCount: 0, publishedCount: 2, publishedBreaking: true }]);
   });
+
+  it('sees every flow of a large organization, a batch of graphs at a time (svc-024-02)', async () => {
+    const flows = Array.from({ length: 450 }, (_, i): Partial<Flow> => ({ flowId: `F${i}`, publishedVersionId: `PV${i}`, draftVersionId: null }));
+    const { svc, flowFind, versionFind } = make(flows, [], [breakingManifest]);
+    versionFind.mockImplementation(({ where }: { where: { flowVersionId: { value: string[] } } }) => Promise.resolve(where.flowVersionId.value.map((id) => fv(id, 'test.x', 1))));
+
+    expect((await svc.summarizeOrg(ORG)).items.map((i) => i.flowId)).toEqual(flows.map((f) => f.flowId));
+    expect(flowFind).toHaveBeenCalledWith(expect.not.objectContaining({ take: expect.anything() as number }));
+    expect(versionFind.mock.calls.length).toBeGreaterThan(1);
+  });
 });
