@@ -182,6 +182,31 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
         expect(item.status).toBe('FAILED');
       }
     });
+
+    it.each(['flows', 'organizations'])('shows a run, in the list and by itself, although it is one of deleted %s (svc-088-02)', async (table) => {
+      const { organizationId } = seeded.orgs[2];
+      const flowRunId = seeded.failedRunsByOrg[organizationId];
+      const get = (url: string) => request(httpServer(app)).get(url).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`);
+      const listed = async (): Promise<string[]> => jsonBody<{ items: Array<{ flowRunId: string }> }>(await get(`${route}?organizationId=${organizationId}`).expect(200)).items.map((r) => r.flowRunId);
+      const setDeleted = (what: string, value: string): Promise<unknown> => ds.query(`UPDATE ${what} SET "deletedDate" = ${value} WHERE "organizationId" = $1`, [organizationId]);
+
+      await setDeleted(table, 'now()');
+      try {
+        expect(await listed()).toEqual([flowRunId]);
+        await get(`/platform/runs/${flowRunId}`).expect(200);
+      } finally {
+        await setDeleted(table, 'NULL');
+      }
+
+      // A run that is itself deleted stays out.
+      await setDeleted('flow_runs', 'now()');
+      try {
+        expect(await listed()).toEqual([]);
+        await get(`/platform/runs/${flowRunId}`).expect(404);
+      } finally {
+        await setDeleted('flow_runs', 'NULL');
+      }
+    });
   });
 
   // ---------------------------------------------------------------------------

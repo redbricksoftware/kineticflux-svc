@@ -96,6 +96,7 @@ export class PlatformRunsService {
     // smallest window (24h).
     const qb = this.runs
       .createQueryBuilder('r')
+      .withDeleted() // before the joins: a run outlives its flow and its organization (svc-088-02)
       .innerJoin(Flow, 'f', 'f.flowId = r.flowId')
       .innerJoin(Organization, 'o', 'o.organizationId = r.organizationId')
       .select('r.flowRunId', 'flowRunId')
@@ -110,6 +111,7 @@ export class PlatformRunsService {
       .addSelect('r.error', 'error')
       .addSelect('COALESCE(r.startedAt, r.enqueuedAt)', 'sortAt')
       .where(`r.status = 'FAILED'`)
+      .andWhere('r.standardFields.deletedDate IS NULL')
       .andWhere(`COALESCE(r.startedAt, r.enqueuedAt) >= NOW() - INTERVAL '${INTERVAL[input.window]}'`)
       .andWhere(`r.enqueuedAt >= NOW() - INTERVAL '${INTERVAL[input.window]}'`)
       .orderBy('COALESCE(r.startedAt, r.enqueuedAt)', 'DESC')
@@ -161,6 +163,7 @@ export class PlatformRunsService {
   async getRunDetail(flowRunId: string): Promise<PlatformRunDetailDTO> {
     const row = await this.runs
       .createQueryBuilder('r')
+      .withDeleted() // before the joins: a run outlives its flow and its organization (svc-088-02)
       .innerJoin(Flow, 'f', 'f.flowId = r.flowId')
       .innerJoin(Organization, 'o', 'o.organizationId = r.organizationId')
       .select('r.flowRunId', 'flowRunId')
@@ -180,6 +183,7 @@ export class PlatformRunsService {
       .addSelect('r.totalCostMicros', 'totalCostMicros')
       .addSelect('r.error', 'error')
       .where('r.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('r.standardFields.deletedDate IS NULL')
       .getRawOne<RawDetailRow>();
 
     if (!row) {
