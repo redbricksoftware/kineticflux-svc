@@ -11,12 +11,12 @@ import { IsString, IsUrl, MaxLength } from 'class-validator';
  * NOTE: `@IsUrl` only validates URL shape (https scheme, ≤512 chars). The
  * controller additionally SSRF-guards the host (DNS-resolving
  * `assertPublicUrlAsync`) before constructing the authorize URL, so a crafted
- * value that satisfies the `.dynamics.com` suffix but resolves to an internal
+ * value that is named like a Dataverse host but resolves to an internal
  * IP cannot reach a private host.
  */
 export class Dynamics365StartDTO {
   @ApiProperty({
-    description: 'Dataverse environment base URL — an https URL ending in .dynamics.com (e.g. https://yourorg.crm.dynamics.com).',
+    description: 'Dataverse environment base URL — such as https://yourorg.crm.dynamics.com or https://yourorg.crm4.dynamics.com.',
     example: 'https://yourorg.crm.dynamics.com',
   })
   @IsString()
