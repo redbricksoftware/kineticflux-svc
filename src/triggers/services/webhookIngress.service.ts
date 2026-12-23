@@ -11,7 +11,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
+import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, unsignedEventTypeOf, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
 import { vendorEventIdOf } from './vendorEventId.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
@@ -115,6 +115,17 @@ function canonicalQuery(query: Record<string, string>): string {
 }
 
 /**
+ * What tells one delivery of a trigger from another: its body, and what else makes it another event. Two
+ * events with the same body would count as one otherwise (svc-119-02).
+ */
+function hashOfDelivery(bodyHash: string, more: { query: string; eventType: string }): string {
+  if (!more.query && !more.eventType) return bodyHash;
+  return createHash('sha256')
+    .update(JSON.stringify([bodyHash, more.query, more.eventType]))
+    .digest('hex');
+}
+
+/**
  * Parse a raw body for the CHALLENGE PROBE only — never for the run path.
  *
  * Returns `null` for anything that is not a JSON object, which makes the probe
@@ -162,7 +173,7 @@ const DUPLICATE_INFLIGHT_POLL_INTERVAL_MS = 40;
  *      the pre-enqueue dedup reservation (SVC-BUG-251). Losing the claim means
  *      another delivery of this exact body is already handled.
  *   8. Enqueue a FlowRun via RunsEnqueueService with seedInputs.
- *   9. Update lastTriggeredAt; stamp the run id onto the claimed delivery row
+ *   9. Stamp the run id onto the claimed delivery row, then lastTriggeredAt
  *      (or release the claim if the enqueue failed).
  *
  * Every reject path writes its own WebhookDelivery row (NOT_FOUND,
@@ -753,7 +764,13 @@ export class WebhookIngressService {
 
     const eventType = eventTypeOf(publishedVertexData['componentId'], body, args.headers);
     // How a repeat is known: by the event for as long as the row of the first is there, by the body for some minutes.
-    const identity = { bodyHash, vendorEventId: verified ? vendorEventIdOf(publishedVertexData['componentId'], body, args.headers) : null };
+    // Where the sender has to know the secret, or nothing, for each request, a repeat of one is no attack: it
+    // is a call that somebody makes again. Such a call is told apart by its query too, which nobody signs.
+    const isBodySigned = cfg.signatureStrategy !== SignatureStrategyENUM.API_KEY && cfg.signatureStrategy !== SignatureStrategyENUM.NONE;
+    const identity = {
+      bodyHash: hashOfDelivery(bodyHash, { query: isBodySigned ? '' : canonicalQuery(args.query), eventType: unsignedEventTypeOf(publishedVertexData, args.headers) }),
+      vendorEventId: verified ? vendorEventIdOf(publishedVertexData['componentId'], body, args.headers) : null,
+    };
 
     // Before the claims below: after the author has selected this type, the same
     // delivery sent again must start a run.
@@ -817,12 +834,17 @@ export class WebhookIngressService {
     // for a replay.
     //
     // Fail-open on a Redis error is deliberate and argued on the guard class.
-    const replay = await this.replayGuard.claim({
-      triggerId: trigger.triggerId,
-      bodyHash,
-      replayWindowSeconds: cfg.replayWindowSeconds,
-    });
-    if (replay.outcome === 'REPLAY') {
+    //
+    // Not where nothing signs the body: whoever has seen such a request can send any other, and the guard
+    // would only drop the calls of a sender whose body is always the same (svc-119-03).
+    const replay = isBodySigned
+      ? await this.replayGuard.claim({
+          triggerId: trigger.triggerId,
+          bodyHash: identity.bodyHash,
+          replayWindowSeconds: cfg.replayWindowSeconds,
+        })
+      : null;
+    if (replay?.outcome === 'REPLAY') {
       KFMetrics.webhookReplaySuppressed.add(1);
       this.logger.warn(`Webhook replay suppressed for trigger=${trigger.triggerId} bodyHash=${bodyHash.slice(0, 12)}… — this delivery identity was already seen; no run enqueued`, {
         triggerId: trigger.triggerId,
@@ -853,7 +875,7 @@ export class WebhookIngressService {
       return await this.duplicateDeliveryResult(trigger, identity, replay.prior ? { flowRunId: replay.prior.flowRunId, receivedAt: replay.prior.enqueuedAt } : null);
     }
     // Present when degraded too: see `WebhookReplayClaim`.
-    const replayHandle: WebhookReplayHandle = replay.handle;
+    const replayHandle: WebhookReplayHandle | null = replay?.handle ?? null;
 
     // Body-hash idempotency (HIGH-3 / svc-36-F1 / SVC-BUG-251): claim the
     // ACCEPTED delivery row for this (triggerId, bodyHash) BEFORE enqueueing.
@@ -886,7 +908,7 @@ export class WebhookIngressService {
       // double-execution this fix removes. Fail the delivery; the sender retries.
       // Hand back the replay identity first, or the retry we are inviting would
       // be suppressed for the whole TTL by a run that never existed.
-      await this.replayGuard.release(replayHandle);
+      if (replayHandle) await this.replayGuard.release(replayHandle);
       this.logger.error(`Webhook dedup claim failed for trigger=${trigger.triggerId}: ${(err as Error).message}`, {
         triggerId: trigger.triggerId,
         org_id: trigger.organizationId,
@@ -916,7 +938,7 @@ export class WebhookIngressService {
       // Not when degraded: then we never learned who holds the identity, and it is
       // most likely the earlier delivery that won this claim. Deleting its marker
       // would let a replay through once the database window has passed.
-      if (replay.outcome === 'FIRST_SEEN') await this.replayGuard.release(replayHandle);
+      if (replay?.outcome === 'FIRST_SEEN') await this.replayGuard.release(replay.handle);
       return await this.duplicateDeliveryResult(trigger, identity, claim.prior);
     }
 
@@ -965,7 +987,7 @@ export class WebhookIngressService {
           errorMessage: `Enqueue failed: ${(err as Error).message}`,
         });
         // Same reason as the claim release above, for the same retry.
-        await this.replayGuard.release(replayHandle);
+        if (replayHandle) await this.replayGuard.release(replayHandle);
         await this.events.sendMessage('webhook.rejected', {
           triggerId: trigger.triggerId,
           flowId: trigger.flowId,
@@ -975,13 +997,6 @@ export class WebhookIngressService {
         throw err;
       }
     }
-
-    // Belt-and-braces org-scoping: triggerId is the globally-unique PK so the
-    // organizationId predicate is redundant for correctness, but every other
-    // query in this file scopes by organizationId — keep this mutation
-    // consistent with that convention. The org is already in hand (resolved
-    // trigger), so there is no extra lookup.
-    await this.triggers.update({ triggerId: trigger.triggerId, organizationId: trigger.organizationId }, { lastTriggeredAt: new Date() });
 
     // Complete the reservation: the row already exists (it IS the claim), so
     // this stamps the run id + latency onto it rather than inserting a second
@@ -1006,7 +1021,15 @@ export class WebhookIngressService {
     // the database claim has aged out is still answered with THIS run rather
     // than a bare conflict. Swallows its own failures for the same reason the
     // claim stamp above does — the run exists either way.
-    await this.replayGuard.commit(replayHandle, runId, enqueuedRun.enqueuedAt);
+    if (replayHandle) await this.replayGuard.commit(replayHandle, runId, enqueuedRun.enqueuedAt);
+
+    // Only for the editor to show, so it comes last, and its failure is no failure of a delivery that
+    // has its run (svc-118-01, svc-119-01).
+    try {
+      await this.triggers.update({ triggerId: trigger.triggerId, organizationId: trigger.organizationId }, { lastTriggeredAt: new Date() });
+    } catch (err) {
+      this.logger.error(`Failed to stamp lastTriggeredAt for trigger ${trigger.triggerId}: ${(err as Error).message}`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
+    }
 
     await this.events.sendMessage('webhook.accepted', {
       triggerId: trigger.triggerId,
