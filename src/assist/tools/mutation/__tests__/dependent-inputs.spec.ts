@@ -29,6 +29,7 @@ describe('a dropdown whose options depend on another field', () => {
         try {
           set({ componentId, [input.dependsOn![0]]: choice }, input.name, option);
         } catch (e) {
+          // eslint-disable-next-line no-restricted-syntax -- an error of this test
           refused.push(`${choice}/${option}: ${(e as Error).message.slice(0, 80)}`);
         }
       }

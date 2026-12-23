@@ -296,6 +296,7 @@ const RUN_INPUTS_SHOWN = 2_000;
 export function describeRunInputs(inputs: Record<string, unknown> | undefined): string {
   if (!inputs || Object.keys(inputs).length === 0) return '';
   const text = JSON.stringify(hideSecretsInValue(inputs, undefined, true));
+  // eslint-disable-next-line no-restricted-syntax -- the credentials were taken out of the inputs above
   return ` Inputs: ${text.length > RUN_INPUTS_SHOWN ? `${text.slice(0, RUN_INPUTS_SHOWN)}… (${text.length - RUN_INPUTS_SHOWN} more characters)` : text}`;
 }
 

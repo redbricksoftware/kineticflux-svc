@@ -363,6 +363,7 @@ describe('2 MB of the worst text take less than a second (svc-926-02)', () => {
     GitLab: `glpat-${fill('a.')}!`,
   };
   it.each(Object.entries(worst))('%s', (_name, text) => {
+    // eslint-disable-next-line no-restricted-syntax -- a made-up text
     for (const value of [{ note: text }, { key: text }, { [text.slice(0, 200_000)]: 'x' }]) expect(cpuSeconds(() => hideSecretsInValue(value), 1)).toBeLessThan(1);
     expect(cpuSeconds(() => hideSecretsInField(undefined, text), 1)).toBeLessThan(1);
   });
