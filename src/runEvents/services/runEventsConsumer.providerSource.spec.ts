@@ -47,6 +47,7 @@ function makeConsumer() {
 
   const snapshotCache = {
     getComponentId: jest.fn().mockResolvedValue('anthropic.agent'),
+    getFlowId: jest.fn().mockResolvedValue('flow-1'),
     getOrganizationId: jest.fn().mockResolvedValue('org-123'),
   };
   const results = {

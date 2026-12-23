@@ -53,7 +53,7 @@ function makeHarness(orgId: string | null) {
     xclaim: jest.fn().mockResolvedValue([]),
     xpending: jest.fn().mockResolvedValue([]),
   };
-  const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue(orgId), getComponentId: jest.fn().mockResolvedValue(null) };
+  const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue(orgId), getComponentId: jest.fn().mockResolvedValue(null) };
   const results = { upsertFromEvent: jest.fn().mockResolvedValue(true), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
   const tokenSvc = {
     recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '0', costUsd: '$0' }),

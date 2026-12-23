@@ -139,7 +139,7 @@ function pelEntry(overrides: Partial<PelEntry> = {}): PelEntry {
 }
 
 function makeService(redis: { xack: jest.Mock }, upsert: jest.Mock) {
-  const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
+  const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
   return new RunEventsConsumerService(
     redis as unknown as Redis,
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) } as unknown as FlowRunVertexResultService,

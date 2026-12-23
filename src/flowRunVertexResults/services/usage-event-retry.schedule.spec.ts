@@ -31,6 +31,7 @@ function baseRow(): {
   flowRunVertexResultId: string;
   organizationId: string;
   flowRunId: string;
+  flowId: string | null;
   vertexId: string;
   inputTokens: string;
   outputTokens: string;
@@ -51,6 +52,7 @@ function baseRow(): {
     flowRunVertexResultId: 'result-1',
     organizationId: 'org-1',
     flowRunId: 'run-1',
+    flowId: 'flow-1',
     vertexId: 'vertex-1',
     inputTokens: '600',
     outputTokens: '300',
@@ -202,7 +204,7 @@ describe('UsageEventRetrySchedule', () => {
     expect(firstCall.cacheWriteTokens).toBe('30'); // 60 / 2
     expect(firstCall.cacheReadTokens).toBe('15'); // 30 / 2
     expect(firstCall.idempotencyKey).toBe('run-1:vertex-1:seq-1');
-    expect(firstCall.metadata).toMatchObject({ flowRunId: 'run-1', vertexId: 'vertex-1', retried: true });
+    expect(firstCall.metadata).toEqual({ flowRunId: 'run-1', flowId: 'flow-1', vertexId: 'vertex-1', retried: true });
 
     const secondCall = tokenSvc.recordUsageAdmin.mock.calls[1][0];
     expect(secondCall.idempotencyKey).toBe('run-1:vertex-1:seq-2');

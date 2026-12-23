@@ -174,7 +174,7 @@ describe('RunEventsConsumerService.runReadLoop NOGROUP self-heal', () => {
 describe('RunEventsConsumerService.processEntry — run-finished triggers StepTraceFlushService', () => {
   it('calls flushIfPresent with runId, orgId, flowId on run-finished event', async () => {
     const redis = makeRedis();
-    const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1') };
+    const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') };
     const upsert = jest.fn().mockResolvedValue(false);
     const results = { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
     const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
@@ -214,7 +214,7 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
    */
   it('still ACKs a run-finished entry when getOrganizationId throws (rec-3)', async () => {
     const redis = makeRedis();
-    const snapshotCache = { getOrganizationId: jest.fn().mockRejectedValue(new Error('read-replica lag')) };
+    const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockRejectedValue(new Error('read-replica lag')) };
     const results = { upsertFromEvent: jest.fn().mockResolvedValue(false), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
     const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue('flow-1') };
     const svc = new RunEventsConsumerService(
@@ -237,7 +237,7 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
 
   it('still ACKs a run-finished entry when resolveFlowId throws (rec-3)', async () => {
     const redis = makeRedis();
-    const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1') };
+    const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') };
     const results = { upsertFromEvent: jest.fn().mockResolvedValue(false), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
     const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockRejectedValue(new Error('flow lookup down')) };
     const svc = new RunEventsConsumerService(
@@ -286,7 +286,7 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
 
   it('flush failure does NOT prevent run-finished ACK', async () => {
     const redis = makeRedis();
-    const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1') };
+    const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') };
     const upsert = jest.fn().mockResolvedValue(false);
     const results = { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
     const pricingCache = { lookup: jest.fn().mockReturnValue(null) };

@@ -18,6 +18,8 @@ interface RetryRow {
   flowRunVertexResultId: string;
   organizationId: string;
   flowRunId: string;
+  /** token-svc adds up the usage of a flow by it. */
+  flowId: string | null;
   vertexId: string;
   inputTokens: string;
   outputTokens: string;
@@ -41,7 +43,8 @@ interface RetryRow {
 const RETRY_ROW_COLUMNS = `"flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
               "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
               "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
-              "appliedEventSeqs", "parkedEventSeqs", "recordCount"`;
+              "appliedEventSeqs", "parkedEventSeqs", "recordCount",
+              (SELECT r."flowId" FROM "flow_runs" r WHERE r."flowRunId" = "flow_run_vertex_results"."flowRunId") AS "flowId"`;
 
 /**
  * Every 5 minutes, sweep `flow_run_vertex_results` rows where `usageEventId`
@@ -153,7 +156,7 @@ export class UsageEventRetrySchedule {
           ...(row.tierKey ? { tierKey: row.tierKey } : {}),
           ...(row.tierVersion ? { tierVersion: row.tierVersion } : {}),
           idempotencyKey,
-          metadata: { flowRunId: row.flowRunId, vertexId: row.vertexId, retried: true },
+          metadata: { flowRunId: row.flowRunId, ...(row.flowId ? { flowId: row.flowId } : {}), vertexId: row.vertexId, retried: true },
         },
       };
     });

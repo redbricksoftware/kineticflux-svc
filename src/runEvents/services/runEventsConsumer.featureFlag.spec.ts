@@ -33,6 +33,7 @@ function makeRedisMock(): jest.Mocked<Pick<Redis, 'xgroup' | 'xreadgroup' | 'xac
 function makeResultsServiceMock() {
   const snapshotCache = {
     getComponentId: jest.fn().mockResolvedValue('anthropic.agent'),
+    getFlowId: jest.fn().mockResolvedValue('flow-1'),
     getOrganizationId: jest.fn().mockResolvedValue('org-123'),
   };
   const upsertFromEvent = jest.fn() as jest.Mock<Promise<boolean>, [{ type: string; runId?: string }, string, { costMicros?: bigint } | undefined]>;

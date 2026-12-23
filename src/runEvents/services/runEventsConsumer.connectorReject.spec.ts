@@ -43,7 +43,10 @@ function makeConsumer(connectorErr?: Error) {
   const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
   const consumer = new RunEventsConsumerService(
     redis as unknown as Redis,
-    { upsertFromEvent: jest.fn().mockResolvedValue(true), getSnapshotCache: jest.fn().mockReturnValue({ getOrganizationId: jest.fn().mockResolvedValue('org-1') }) } as unknown as FlowRunVertexResultService,
+    {
+      upsertFromEvent: jest.fn().mockResolvedValue(true),
+      getSnapshotCache: jest.fn().mockReturnValue({ getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') }),
+    } as unknown as FlowRunVertexResultService,
     { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
     tokenSvc as unknown as TokenSvcClientService,
     { flushIfPresent: jest.fn(), resolveFlowId: jest.fn() } as unknown as StepTraceFlushService,

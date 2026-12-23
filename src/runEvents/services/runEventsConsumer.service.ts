@@ -437,9 +437,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
           // will do internally). Pre-resolving here lets us pass it to token-svc.
           const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
           if (orgId) {
+            const flowId = await this.results.getSnapshotCache().getFlowId(event.runId);
             const perRecord: UsageResultInput[] = [];
             for (let i = 0; i < usageRecords.length; i++) {
-              perRecord.push(await this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, billingSeq, i, orgId, event.ts));
+              perRecord.push(await this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, billingSeq, i, orgId, flowId, event.ts));
             }
             usageResult = { ...aggregateUsageResults(perRecord), billingSeq };
           } else {
@@ -684,7 +685,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    *
    * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.5-6.6
    */
-  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, billingSeq: string, recordIndex: number, orgId: string, eventTs: string): Promise<UsageResultInput> {
+  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, billingSeq: string, recordIndex: number, orgId: string, flowId: string | null, eventTs: string): Promise<UsageResultInput> {
     const pricing = this.pricingCache.lookup(wire.model);
     if (!pricing) {
       this.logger.warn(`No pricing for model=${wire.model} provider=${wire.provider}; costMicros=0`);
@@ -735,7 +736,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       ...(billing.tierKey !== null ? { tierKey: billing.tierKey } : {}),
       ...(billing.tierVersion !== null ? { tierVersion: billing.tierVersion } : {}),
       idempotencyKey,
-      metadata: { flowRunId: runId, vertexId },
+      metadata: { flowRunId: runId, ...(flowId ? { flowId } : {}), vertexId },
     };
     try {
       const resp = await this.tokenSvc.recordUsageAdmin(usageBody);

@@ -111,6 +111,7 @@ function makeRepoMock() {
 // only flowRunId/organizationId/flowSnapshot are selected by loadRun).
 type SnapshotRow = {
   flowRunId: string;
+  flowId?: string;
   organizationId: string;
   flowSnapshot: { nodes: Array<{ id: string; data: { componentId?: string; componentVersion?: number } }> };
 } | null;
@@ -323,15 +324,17 @@ describe('FlowRunSnapshotCache', () => {
     expect(await cache.getComponent('missing', 'v1')).toBeNull();
   });
 
-  it('exposes organizationId for the cached run', async () => {
+  it('exposes the organization and the flow of the cached run', async () => {
     const runs = makeSnapshotRunsMock({
       flowRunId: 'r',
       organizationId: 'org-x',
+      flowId: 'flow-x',
       flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
     });
     const cache = new FlowRunSnapshotCache(runs as unknown as Repository<FlowRun>);
     await cache.getComponent('r', 'v1');
     expect(await cache.getOrganizationId('r')).toBe('org-x');
+    expect(await cache.getFlowId('r')).toBe('flow-x');
   });
 
   it('evicts the oldest entry when capacity is exceeded', async () => {

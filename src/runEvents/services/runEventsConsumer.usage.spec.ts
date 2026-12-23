@@ -38,6 +38,7 @@ function makeRedisMock(): jest.Mocked<Pick<Redis, 'xgroup' | 'xreadgroup' | 'xac
 function makeResultsServiceMock() {
   const snapshotCache = {
     getComponentId: jest.fn().mockResolvedValue('anthropic.agent'),
+    getFlowId: jest.fn().mockResolvedValue('flow-1'),
     getOrganizationId: jest.fn().mockResolvedValue('org-123'),
   };
   const upsertFromEvent = jest.fn<Promise<boolean>, [RunEvent, string, UsageResultInput | undefined]>().mockResolvedValue(true);
@@ -194,7 +195,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
         inputTokens: '100',
         outputTokens: '200',
         idempotencyKey: `fr-1:v-abc:${EVENT_SEQ}`,
-        metadata: { flowRunId: 'fr-1', vertexId: 'v-abc' },
+        metadata: { flowRunId: 'fr-1', flowId: 'flow-1', vertexId: 'v-abc' },
       }),
     );
     expect(results.upsertFromEvent).toHaveBeenCalledWith(
@@ -356,7 +357,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
         inputTokens: '100',
         outputTokens: '200',
         idempotencyKey: `fr-h:v-handled:${EVENT_SEQ}`,
-        metadata: { flowRunId: 'fr-h', vertexId: 'v-handled' },
+        metadata: { flowRunId: 'fr-h', flowId: 'flow-1', vertexId: 'v-handled' },
       }),
     );
     // costMicros = 100*3 + 200*15 = 3300 micros, with the minted event id.

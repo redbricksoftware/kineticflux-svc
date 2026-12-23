@@ -22,7 +22,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
-import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service.js';
+import { TopFlowsEnrichmentService, TokenSvcTopFlowsResponse } from '../services/topFlowsEnrichment.service.js';
 import { auditActorFields, auditActorOf } from '../../auth/helpers/auditActor.js';
 import { CreditEstimateService } from '../services/credit-estimate.service.js';
 
@@ -34,10 +34,6 @@ import { CreditEstimateService } from '../services/credit-estimate.service.js';
  * enforced by svc's proxy layer, which is this constant + the check below.
  */
 const PLATFORM_ONLY_CREDIT_POLICY_FIELDS = ['billingMode', 'billingPeriod', 'allotmentCredits', 'overageCapCredits', 'rolloverPercent', 'negotiatedOverageRateMicroCents'] as const satisfies ReadonlyArray<keyof UpdateCreditPolicyDTO>;
-
-/** Over-fetch from token-svc so the post-enrichment re-aggregation has enough flowRunIds
- *  to deduplicate when multiple recent runs map to the same flow. Spec §4. */
-const OVER_FETCH = 20;
 
 /** Friendly alias map: web sends short tokens (e.g. 'flow') that map to the ENUM token-svc expects.
  * NOTE: ParseEnumPipe is intentionally NOT used on the `by` query param because the web client
@@ -270,8 +266,8 @@ export class OrgTokenSvcController {
     assertIsoDate(to, 'to');
     await this.assertOrgKnown(orgId);
     const topN = Math.max(1, Math.min(50, Number(limit) || 5));
-    const raw = await this.client.adminGet<TokenSvcTopFlowRunsResponse>(`/v1/admin/usage/${orgId}/top-flow-runs`, { from, to, limit: OVER_FETCH });
-    return this.enrichment.enrich(orgId, raw, topN);
+    const raw = await this.client.adminGet<TokenSvcTopFlowsResponse>(`/v1/admin/usage/${orgId}/top-flows`, { from, to, limit: topN });
+    return this.enrichment.enrich(orgId, raw);
   }
 
   // ─── Task 17b: credit balance + public rate card ────────────────────────────

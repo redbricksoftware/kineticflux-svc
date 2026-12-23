@@ -83,7 +83,7 @@ beforeEach(async () => {
 function makePod(podName: string, upsert: jest.Mock) {
   const prev = process.env.POD_NAME;
   process.env.POD_NAME = podName;
-  const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
+  const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
   const svc = new RunEventsConsumerService(
     redis,
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) },
