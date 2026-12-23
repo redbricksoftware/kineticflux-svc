@@ -14,7 +14,6 @@ import { AccessTokenGuard } from './auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from './auth/guards/permissionsREST.guard.js';
 import { PasswordChangeRequiredGuard } from './auth/guards/passwordChangeRequired.guard.js';
 import { ENTITIES } from './entities.js';
-import { MIGRATIONS } from './migrations/index.js';
 import { AgentsModule } from './agents/agents.module.js';
 import { ConsentModule } from './consent/consent.module.js';
 import { ConversationModule } from './conversations/conversations.module.js';
@@ -77,6 +76,7 @@ import { SharedModule } from './shared/shared.module.js';
 import { ThrottlerRedisStorage } from './shared/throttlerRedisStorage.js';
 import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, pgSessionExtra, poolConnectionTimeoutMs, poolMax, poolMin } from './shared/config/dbPoolConfig.js';
 import { pgPoolGuards } from './shared/config/pgQueryDeadline.js';
+import { connectMigrated } from './db/assertMigrated.js';
 import { buildPgConnection } from './shared/config/dbConnection.js';
 import { bullRedisConnection } from './shared/redisClientFactory.js';
 
@@ -120,71 +120,64 @@ export { ENTITIES } from './entities.js';
         skipIf: () => process.env.NODE_ENV === 'test',
       }),
     }),
-    TypeOrmModule.forRoot({
-      type: 'postgres',
-      ...buildPgConnection('primary'),
-      entities: ENTITIES,
-      // Migrations are the single source of truth for schema in every
-      // environment (local, test, staging, prod). We never use TypeORM
-      // `synchronize` — it silently mutates schema from entities and masks
-      // missing migrations (e.g. enum values added by synchronize but never
-      // captured in a migration; see migrations/1700000000000-InitialSchema.ts).
-      synchronize: false,
-      migrationsRun: true,
-      migrations: MIGRATIONS,
-      // 'each' wraps every migration in its own transaction unless the migration
-      // explicitly sets `transaction = false` (e.g. ALTER TYPE … ADD VALUE which
-      // must commit before subsequent statements can reference the new enum value).
-      // TypeORM's default 'all' mode rejects any migration that overrides this,
-      // so we switch to 'each' to allow per-migration overrides.
-      //
-      // RES-SVC-8 NOTE FOR MIGRATION AUTHORS: migrations run on this pool, so
-      // they inherit its default `statement_timeout` (30s). A migration whose
-      // single statement can legitimately exceed that — a backfill, an index
-      // build over a large table — must lift the bound itself as its FIRST
-      // statement: `SELECT set_config('statement_timeout', '0', true)` inside
-      // the transaction, or a plain `SET statement_timeout = 0` when the
-      // migration sets `transaction = false`.
-      migrationsTransactionMode: 'each',
-      logging: false,
-      // Writer pool: API writes + event-consumer writeback. Override with
-      // DB_POOL_MIN / DB_POOL_MAX.
-      extra: {
-        min: poolMin(process.env.DB_POOL_MIN, 2),
-        max: poolMax(process.env.DB_POOL_MAX, 10),
-        connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
-        // RES-SVC-8: default server-side statement_timeout. Transaction-scoped
-        // overrides (SET LOCAL) still win locally.
-        ...pgSessionExtra(process.env.DB_STATEMENT_TIMEOUT_MS),
-        // Client-side bound for connections that stop answering.
-        ...pgPoolGuards(process.env.DB_STATEMENT_TIMEOUT_MS, process.env.DB_QUERY_DEADLINE_MS),
-      },
+    TypeOrmModule.forRootAsync({
+      dataSourceFactory: connectMigrated,
+      useFactory: () => ({
+        type: 'postgres',
+        ...buildPgConnection('primary'),
+        entities: ENTITIES,
+        // Migrations are the single source of truth for schema in every
+        // environment (local, test, staging, prod). We never use TypeORM
+        // `synchronize` — it silently mutates schema from entities and masks
+        // missing migrations (e.g. enum values added by synchronize but never
+        // captured in a migration; see migrations/1700000000000-InitialSchema.ts).
+        synchronize: false,
+        // A deployment step runs them, see db/migrate.ts.
+        migrationsRun: false,
+        logging: false,
+        // Writer pool: API writes + event-consumer writeback. Override with
+        // DB_POOL_MIN / DB_POOL_MAX.
+        extra: {
+          min: poolMin(process.env.DB_POOL_MIN, 2),
+          max: poolMax(process.env.DB_POOL_MAX, 10),
+          connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
+          // RES-SVC-8: default server-side statement_timeout. Transaction-scoped
+          // overrides (SET LOCAL) still win locally.
+          ...pgSessionExtra(process.env.DB_STATEMENT_TIMEOUT_MS),
+          // Client-side bound for connections that stop answering.
+          ...pgPoolGuards(process.env.DB_STATEMENT_TIMEOUT_MS, process.env.DB_QUERY_DEADLINE_MS),
+        },
+      }),
     }),
-    TypeOrmModule.forRoot({
+    TypeOrmModule.forRootAsync({
       name: 'read',
-      type: 'postgres',
-      // Each DB_READ_* falls back to the corresponding writer var, then the
-      // dev default. This means a single-DB deployment (no DB_READ_* set) sends
-      // read-replica queries to the REAL writer host rather than 'localhost',
-      // so @InjectRepository(Entity,'read') works correctly without requiring
-      // a dedicated replica. A configured replica still wins when DB_READ_*
-      // is set. In production, a PARTIAL DB_READ_* config (some vars set, some
-      // not) is rejected by assertDbProductionConfig() at boot.
-      ...buildPgConnection('read'),
-      entities: ENTITIES,
-      synchronize: false,
-      logging: false,
-      // Read-replica pool: read-heavy list/platform endpoints. Override with
-      // DB_READ_POOL_MIN / DB_READ_POOL_MAX (falls back to the writer knobs,
-      // then the default) so a single-DB deployment can tune one pair.
-      extra: {
-        min: poolMin(process.env.DB_READ_POOL_MIN ?? process.env.DB_POOL_MIN, 2),
-        max: poolMax(process.env.DB_READ_POOL_MAX ?? process.env.DB_POOL_MAX, 10),
-        connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_READ_POOL_CONNECTION_TIMEOUT_MS ?? process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
-        ...pgSessionExtra(process.env.DB_STATEMENT_TIMEOUT_MS),
-        // Client-side bound for connections that stop answering.
-        ...pgPoolGuards(process.env.DB_STATEMENT_TIMEOUT_MS, process.env.DB_QUERY_DEADLINE_MS),
-      },
+      dataSourceFactory: connectMigrated,
+      useFactory: () => ({
+        name: 'read',
+        type: 'postgres',
+        // Each DB_READ_* falls back to the corresponding writer var, then the
+        // dev default. This means a single-DB deployment (no DB_READ_* set) sends
+        // read-replica queries to the REAL writer host rather than 'localhost',
+        // so @InjectRepository(Entity,'read') works correctly without requiring
+        // a dedicated replica. A configured replica still wins when DB_READ_*
+        // is set. In production, a PARTIAL DB_READ_* config (some vars set, some
+        // not) is rejected by assertDbProductionConfig() at boot.
+        ...buildPgConnection('read'),
+        entities: ENTITIES,
+        synchronize: false,
+        logging: false,
+        // Read-replica pool: read-heavy list/platform endpoints. Override with
+        // DB_READ_POOL_MIN / DB_READ_POOL_MAX (falls back to the writer knobs,
+        // then the default) so a single-DB deployment can tune one pair.
+        extra: {
+          min: poolMin(process.env.DB_READ_POOL_MIN ?? process.env.DB_POOL_MIN, 2),
+          max: poolMax(process.env.DB_READ_POOL_MAX ?? process.env.DB_POOL_MAX, 10),
+          connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_READ_POOL_CONNECTION_TIMEOUT_MS ?? process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
+          ...pgSessionExtra(process.env.DB_STATEMENT_TIMEOUT_MS),
+          // Client-side bound for connections that stop answering.
+          ...pgPoolGuards(process.env.DB_STATEMENT_TIMEOUT_MS, process.env.DB_QUERY_DEADLINE_MS),
+        },
+      }),
     }),
     // Health-probe pools (svc-qa-p2, follow-up to BUG-QA-5 / SVC-PERF-056):
     // PostgresPrimaryProbe/PostgresReplicaProbe run a bounded `SELECT 1` every

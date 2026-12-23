@@ -38,7 +38,7 @@ import { httpServer, jsonBody } from './helpers/http.js';
  * pipeline (+ deterministic reconciler), publisher endpoints, the cross-org
  * catalog, ratings/reports with 3-org auto-suspend, and the PLATFORM_ADMIN
  * review queue. AppModule boot itself is a correctness proof — it runs
- * RbacSeed + every migration against the test DB and asserts the full route
+ * RbacSeed against the migrated test DB and asserts the full route
  * table (AuthRouteAuditService), so a wiring mistake in any Task 1-9 file
  * fails this suite at `app.init()` before a single scenario runs.
  *
