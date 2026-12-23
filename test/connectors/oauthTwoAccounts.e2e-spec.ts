@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { INestApplication, Type } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretAccessLog, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { AdrollOauthService } from '../../src/connectors/services/adrollOauth.service.js';
 import { AirtableOauthService } from '../../src/connectors/services/airtableOauth.service.js';
@@ -267,7 +267,7 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
       const path = `old/${randomUUID()}`;
       vault.set(path, JSON.stringify({ accessToken: 'old' }));
       const existing = await refs.findOneBy({ organizationId: organization, name: secretName });
-      const ref = existing ?? (await refs.save(refs.create({ organizationId: organization, name: secretName, kind: 'GENERIC' as never, vaultPath: path, isActive: true })));
+      const ref = existing ?? (await refs.save(refs.create({ organizationId: organization, name: secretName, kind: 'GENERIC' as never, madeFor: SecretMadeForENUM.OAUTH, vaultPath: path, isActive: true })));
       const instances = ds.getRepository(ConnectorInstance);
       return instances.save(instances.create({ organizationId: organization, connectorId, name, secretRefId: ref.secretRefId, authType, enabled: true, metadata }));
     }

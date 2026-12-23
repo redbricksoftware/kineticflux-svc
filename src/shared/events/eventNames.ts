@@ -166,6 +166,7 @@ export const EVENT_NAMES = [
   'token_svc.credit_grant.created',
   'token_svc.credit_peg.set',
   'token_svc.credit_policy.updated',
+  'token_svc.enterprise_plan.ended',
   'token_svc.enterprise_terms.updated',
   'token_svc.llm.created',
   'token_svc.model.created',

@@ -12,6 +12,7 @@ function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
     messageId: 'msg-1',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
+    maySendSecret: () => Promise.resolve(true),
     services: {
       components: {},
       flows: {},
@@ -324,5 +325,12 @@ describe('create_connector_instance', () => {
     await createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'Test' }, ctx);
     // The service receives org-A, never an org supplied by the LLM in args.
     expect((createMock.mock.calls[0] as [string])[0]).toBe('org-A');
+  });
+
+  it("refuses a colleague's secret without SECRET_MANAGE (svc-994-01)", async () => {
+    const create = jest.fn();
+    const ctx = { ...buildCtx(create), maySendSecret: () => Promise.resolve(false) };
+    await expect(createConnectorInstanceTool.handler({ connectorId: '018f2b5c-3d12-7e4a-b1f0-000000000001', name: 'n', credsJson: { apiKey: { variableName: 'theirs' } } }, ctx)).resolves.toMatchObject({ error: true, code: 'SECRET_MANAGE_REQUIRED' });
+    expect(create).not.toHaveBeenCalled();
   });
 });

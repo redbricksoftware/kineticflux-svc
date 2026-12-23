@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { SECRET_REENTRY_REQUIRED } from '../../../connectors/utils/newAddress.util.js';
 import type { ConnectorInstanceService } from '../../../connectors/services/connectorInstance.service.js';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
-import { resolveCredsRefs, type VariableRefResolverLike } from './resolve-creds-refs.js';
+import { resolveCredsRefs, secretRefused, type VariableRefResolverLike } from './resolve-creds-refs.js';
 
 const Input = z
   .object({
@@ -80,8 +81,10 @@ export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
     if (credsJson) {
       try {
         const resolver = ctx.services.secretRefs as VariableRefResolverLike;
-        credsJson = await resolveCredsRefs(ctx.organizationId, credsJson, resolver);
+        credsJson = await resolveCredsRefs(ctx, credsJson, resolver);
       } catch (err) {
+        const refused = secretRefused(err);
+        if (refused) return refused;
         // Scoped to the resolve step only (kept separate from the svc.update
         // try/catch below, which already maps NotFoundException to NOT_FOUND for a
         // different meaning — the connectorInstanceId itself missing). An
@@ -124,6 +127,10 @@ export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
           code: conflictCode,
           message: typeof body.message === 'string' ? body.message : 'Name conflict — choose a different name.',
         };
+      }
+      if (err instanceof BadRequestException) {
+        const body = err.getResponse() as { code?: unknown; message?: unknown };
+        if (body.code === SECRET_REENTRY_REQUIRED) return { error: true as const, code: SECRET_REENTRY_REQUIRED, message: String(body.message) };
       }
       if (err instanceof NotFoundException) {
         return {

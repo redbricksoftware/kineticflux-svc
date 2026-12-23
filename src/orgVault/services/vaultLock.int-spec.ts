@@ -18,6 +18,7 @@ import { OrgVaultUnsealService } from './orgVaultUnseal.service.js';
 import { OrgVaultService } from './orgVault.service.js';
 import { VaultLockService } from './vaultLock.service.js';
 import { readingForRun } from '../vaultRunContext.js';
+import { withNewToken } from '../../../test/helpers/vaultToken.js';
 
 /**
  * svc-077-04 / svc-074-01, ruling D14, on real Postgres, Redis and Vault with
@@ -104,7 +105,7 @@ describeVault('vault lock across svc instances (D14)', () => {
     fixtures.push(f);
     const orgId = f.org.organizationId;
     const before = await a.secrets.create(orgId, { name: `phase1-${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: 'legacy' }, f.seedUserId);
-    const init = await a.vault.initialize(orgId, { orgToken: TOKEN, recovery }, f.seedUserId);
+    const init = await withNewToken(a.vault, TOKEN).initialize(orgId, { recovery }, f.seedUserId);
     const ref = await a.secrets.create(orgId, { name: `phase2-${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: 'encrypted' }, f.seedUserId);
     const ids = [ref.secretRefId, before.secretRefId];
     const running = await seedRun(f);

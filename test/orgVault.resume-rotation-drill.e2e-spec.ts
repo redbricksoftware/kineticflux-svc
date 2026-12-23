@@ -9,7 +9,7 @@
  *     → rotation throws partway through rewrap loop (partial state: some refs
  *       at new kekVersion, some at old; pendingKekVersion set on vault row).
  *  3. Simulate svc restart by evicting KDerivedCacheService for this org.
- *  4. Call /resume-rotation with currentToken + newToken.
+ *  4. Call /resume-rotation with currentToken: it completes the change and returns the new token.
  *  5. Assert: all refs at new kekVersion; resolve-secrets succeeds.
  *
  * Test shape: NestJS TestingModule + real Postgres + real Vault testcontainer
@@ -63,7 +63,6 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
   let originalSvcInternalToken: string | undefined;
 
   let capturedOldToken: string;
-  let capturedNewToken: string;
   const secretRefIds: string[] = [];
   let flowRunId: string;
 
@@ -181,11 +180,7 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
       return originalTransitDecrypt(keyName, ciphertext, opts);
     });
 
-    // Also generate the newToken deterministically for resume-rotation later
-    const newToken = 'e2e-resume-new-token-with-sufficient-entropy-for-vault-spec';
-    capturedNewToken = newToken;
-
-    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/rotate`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedOldToken, newToken });
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/rotate`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedOldToken });
 
     // Rotation throws due to fault injection → 5xx
     expect(res.status).toBeGreaterThanOrEqual(500);
@@ -219,16 +214,18 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // Step 4 — Resume rotation with both tokens
+  // Step 4 — Resume rotation with the current token
   // ---------------------------------------------------------------------------
   it('step 4: POST /vault/resume-rotation → completes rotation', async () => {
     // Restore transitDecrypt to the production path against the real Vault
     // testcontainer; subsequent rewrap iterations should all succeed.
     jest.restoreAllMocks();
 
-    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/resume-rotation`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedOldToken, newToken: capturedNewToken });
+    const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/resume-rotation`).set('Authorization', `Bearer ${admin.accessToken}`).send({ currentToken: capturedOldToken });
 
     expect(res.status).toBe(200);
+    // The answer of /rotate was lost, so nobody has its new token yet.
+    expect(jsonBody<RotateOrgVaultResult>(res).generatedToken).toMatch(/^[1-9A-Za-z]{40,}$/);
     expect(jsonBody<RotateOrgVaultResult>(res).kekVersion).toBe(2);
   });
 

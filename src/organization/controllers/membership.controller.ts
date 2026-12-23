@@ -102,7 +102,7 @@ export class MembershipController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Membership not found in this org.' })
-  @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: nobody else is an active owner or admin of this org.' })
+  @ApiConflictResponse({ description: 'LAST_OWNER: nobody else is an active owner of this org. LAST_ADMINISTRATOR: nor an admin, and it had no owner.' })
   update(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string, @Body() dto: UpdateMembershipDTO): Promise<RoleMembership> {
     // actorUserId threads the caller so the SVC-SEC-002 guard can distinguish a
     // genuine org ADMIN/OWNER from a platform-derived (null-org) MEMBERSHIP_MANAGE.
@@ -121,7 +121,7 @@ export class MembershipController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Membership not found in this org.' })
-  @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: nobody else is an active owner or admin of this org.' })
+  @ApiConflictResponse({ description: 'LAST_OWNER: nobody else is an active owner of this org. LAST_ADMINISTRATOR: nor an admin, and it had no owner.' })
   async delete(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string): Promise<void> {
     await this.service.delete(orgId, membershipId, user.sub);
   }

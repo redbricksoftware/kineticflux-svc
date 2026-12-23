@@ -61,6 +61,7 @@ const CREATE_SCHEMA_SQL = `
 interface CandidateRow {
   flowRunId: string;
   organizationId: string;
+  finishedAt: string;
 }
 
 let container: StartedTestContainer;
@@ -83,8 +84,11 @@ async function insertRun(row: { status: string; organizationId?: string; started
 
 /** Runs the real sweep SELECT and returns the run ids it would charge, in order. */
 async function pickCandidates(limit = SWEEP_BATCH_SIZE): Promise<string[]> {
-  const rows: CandidateRow[] = await ds.query(UNCHARGED_TERMINAL_RUNS_SQL, [limit, SWEEP_GRACE_SECONDS]);
-  return rows.map((r) => r.flowRunId);
+  return (await pickRows(limit)).map((r) => r.flowRunId);
+}
+
+function pickRows(limit: number, after?: CandidateRow, withoutOrgs: string[] = []): Promise<CandidateRow[]> {
+  return ds.query(UNCHARGED_TERMINAL_RUNS_SQL, [limit, SWEEP_GRACE_SECONDS, after?.finishedAt ?? null, after?.flowRunId ?? null, withoutOrgs]);
 }
 
 /** Every relation (parent or partition) carrying the sweep's partial index. */
@@ -253,6 +257,16 @@ describe('UNCHARGED_TERMINAL_RUNS_SQL against real Postgres', () => {
     // Stamping the marker is what removes a row from the candidate set.
     await ds.query(`UPDATE "flow_runs" SET "computeChargedAt" = NOW() WHERE "flowRunId" = ANY($1)`, [firstPass]);
     expect(await pickCandidates(2)).toEqual(oldestFirst.slice(2, 4));
+  });
+
+  it('goes on behind a row, also among runs that finished at the same time, and leaves organizations out', async () => {
+    const at = minutesAgo(30);
+    for (const organizationId of ['org-a', 'org-b', 'org-a', 'org-b']) await insertRun({ status: 'SUCCEEDED', organizationId, startedAt: minutesAgo(40), finishedAt: at });
+    // Microseconds, which a Date would lose.
+    await ds.query(`UPDATE "flow_runs" SET "finishedAt" = "finishedAt" + interval '7 microseconds'`);
+    const all = await pickRows(10);
+    expect(await pickRows(10, all[1])).toEqual(all.slice(2));
+    expect(await pickRows(10, undefined, ['org-a'])).toEqual(all.filter((r) => r.organizationId === 'org-b'));
   });
 
   it('sweeps every organization in one pass — it is a system job with no request org', async () => {

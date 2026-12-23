@@ -8,6 +8,8 @@ import { AssistMessageRoleENUM, Flow, PermissionENUM, RoleENUM, SecretRef } from
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
+import { AssistService } from '../src/assist/services/assist.service.js';
+import type { AssistToolContext } from '../src/assist/tools/types.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -138,6 +140,18 @@ describe('Assist secrets-from-form (e2e)', () => {
     expect(Object.keys(body).sort()).toEqual(['variableName']);
     const variableName = body.variableName;
     expect(variableName).toMatch(/^KF_VAR_/);
+
+    // For a connection, Assist uses it for the person who typed it, and other secrets only with SECRET_MANAGE (svc-994-01).
+    type BuildContext = (...args: unknown[]) => AssistToolContext;
+    const assist = app.get<unknown>(AssistService) as { buildToolContext: BuildContext };
+    const contextOf = (userId: string, permissions: PermissionENUM[] = [], conversation = conversationId) =>
+      assist.buildToolContext(orgId, userId, flowId, conversation, messageId, undefined, { emit: jest.fn() }, undefined, undefined, undefined, [{ organizationId: orgId, permissions }]);
+    const me = user.user.userId;
+    await expect(contextOf(me).maySendSecret!(variableName)).resolves.toBe(true);
+    await expect(contextOf(me).maySendSecret!('KF_VAR_of_a_colleague')).resolves.toBe(false);
+    await expect(contextOf(randomUUID()).maySendSecret!(variableName)).resolves.toBe(false);
+    await expect(contextOf(me, [], randomUUID()).maySendSecret!(variableName)).resolves.toBe(false);
+    await expect(contextOf(randomUUID(), [PermissionENUM.SECRET_MANAGE]).maySendSecret!('KF_VAR_of_a_colleague')).resolves.toBe(true);
     // Plaintext must not appear in any serialized form of the response.
     expect(JSON.stringify(body)).not.toContain(secret);
     expect(res.text).not.toContain(secret);

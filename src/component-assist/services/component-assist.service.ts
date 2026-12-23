@@ -134,10 +134,14 @@ function settingsForPrompt(data: Record<string, unknown>, inputs: ComponentManif
   const settings = withoutSecrets(Object.fromEntries(Object.entries(data).filter(([name, value]) => known.has(name) && value !== undefined)), inputs);
   let left = MAX_SETTINGS_CHARS;
   // The short ones first, so that a long one takes the place of none of them.
-  const lengths = Object.entries(settings).map(([name, value]) => ({ name, length: JSON.stringify(value).length }));
-  for (const { name, length } of lengths.sort((a, b) => a.length - b.length)) {
-    if (length > left) settings[name] = `${NOT_SHOWN}${length} characters]`;
-    else left -= length;
+  const sizes = Object.entries(settings).map(([name, value]) => {
+    const json = JSON.stringify(value);
+    // `inPrompt`: as it is written there, where a "<" takes four characters.
+    return { name, length: json.length, inPrompt: xmlEscape(json).length };
+  });
+  for (const { name, length, inPrompt } of sizes.sort((a, b) => a.inPrompt - b.inPrompt)) {
+    if (inPrompt > left) settings[name] = `${NOT_SHOWN}${length} characters]`;
+    else left -= inPrompt;
   }
   return settings;
 }

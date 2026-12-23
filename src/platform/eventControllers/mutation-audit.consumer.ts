@@ -1910,6 +1910,20 @@ export class MutationAuditConsumer {
     });
   }
 
+  @OnEvent('token_svc.enterprise_plan.ended')
+  async onTokenSvcEnterprisePlanEnded(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.enterprise_plan.ended',
+      targetOrgId: asStringOrNull(p['orgId']),
+      targetResourceType: 'organization',
+      targetResourceId: asStringOrNull(p['orgId']),
+      metadata: null,
+    });
+  }
+
   @OnEvent('token_svc.promo_code.minted')
   async onTokenSvcPromoCodeMinted(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);

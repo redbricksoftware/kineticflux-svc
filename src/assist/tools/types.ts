@@ -50,6 +50,11 @@ export interface AssistToolContext {
    * now, null if the flow has none: see `withSavedFlow`. FLOW surface only.
    */
   saveWorkingFlow?(options?: { always: boolean }): Promise<string | null>;
+  /**
+   * Whether the person may use the value of the secret with this name for a connection: with SECRET_MANAGE, or when
+   * they typed it into a form of this conversation. The same as over HTTP. Absent: none.
+   */
+  maySendSecret?(variableName: string): Promise<boolean>;
   /** The version that a person said yes to, for a tool with `confirmsVersionOf`. */
   confirmedVersionId?: string;
   emit(event: AssistStreamEvent): void;
@@ -137,7 +142,7 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   /** Resolve consequence from args (e.g. run_flow is consequential only for mode='prod'). */
   consequenceFor?: (args: I) => 'confirm' | undefined;
   /** What the yes is for. The tool is refused when there is another draft, or another live version, by then (svc-955-06, svc-968-04). */
-  confirmsVersionOf?: (args: I, ctx: AssistToolContext) => ConfirmedVersion | undefined;
+  confirmsVersionOf?: (args: I, ctx: AssistToolContext) => ConfirmedVersion | undefined | Promise<ConfirmedVersion | undefined>;
   /** Human summary rendered in the confirmation card (synchronous — no I/O). */
   confirmationSummary?(args: I, ctx: AssistToolContext): { title: string; detail: string };
   /**

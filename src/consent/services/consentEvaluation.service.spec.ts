@@ -270,7 +270,19 @@ describe('ConsentEvaluationService', () => {
       const result = await service.computePending(ORG_ID, USER_ID);
 
       expect(result).toEqual([]);
-      await expect(service.assertFeatureConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, ORG_ID, USER_ID)).resolves.toBeUndefined();
+      noticeReadRepo.find.mockResolvedValue([makeNotice({ targetRoles: [], gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null })]);
+      service.invalidateNoticeCache();
+      await expect(service.assertAppWideConsent(ORG_ID, USER_ID)).resolves.toBeUndefined();
+    });
+
+    it.each([ConsentAckModeENUM.PER_USER, ConsentAckModeENUM.ORG])('keeps a feature closed to whoever has no role until its terms are accepted (%s, D89)', async (ackMode) => {
+      noticeReadRepo.find.mockResolvedValue([makeNotice({ ackMode, minAckRole: RoleENUM.ADMIN, targetRoles: [RoleENUM.ADMIN] })]);
+      membershipReadRepo.findOne.mockResolvedValue(null);
+      ackReadRepo.findOne.mockResolvedValue(null);
+      const enter = (): Promise<void> => service.assertFeatureConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, ORG_ID, USER_ID);
+      await expect(enter()).rejects.toMatchObject({ response: { code: 'CONSENT_REQUIRED', notices: [{ canSign: false }] } });
+      ackReadRepo.findOne.mockResolvedValue({});
+      await expect(enter()).resolves.toBeUndefined();
     });
 
     it('excludes a notice whose targetRoles does not include the caller role', async () => {
