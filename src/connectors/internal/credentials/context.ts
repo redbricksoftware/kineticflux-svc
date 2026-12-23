@@ -105,4 +105,9 @@ type Materialise<C extends MaterialiseContext> = (ctx: C) => ResolvedConnectorCr
  */
 export type MaterialiserEntry =
   | (EntryKey & { readonly renewsStoredToken?: undefined; readonly materialise: Materialise<MaterialiseContext> })
-  | (EntryKey & { readonly renewsStoredToken: true | ((secret: Record<string, unknown>) => boolean); readonly renewalMarginMs?: number; readonly storedTokenFits?: (secret: SecretOfInstance) => boolean; readonly materialise: Materialise<RenewingMaterialiseContext> });
+  | (EntryKey & {
+      readonly renewsStoredToken: true | ((secret: Record<string, unknown>) => boolean);
+      readonly renewalMarginMs?: number;
+      readonly storedTokenFits?: (secret: SecretOfInstance) => boolean;
+      readonly materialise: Materialise<RenewingMaterialiseContext>;
+    });
