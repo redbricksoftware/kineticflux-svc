@@ -60,7 +60,7 @@ describe('VendorBreakdownProbe', () => {
   // topRejectReason, and must not inflate `total` or `rejected`. This
   // exercises the JS-side defense-in-depth guard, since the mocked repo
   // bypasses the SQL `result != 'CHALLENGE'` exclusion.
-  it('excludes CHALLENGE rows entirely — never counted, never the topRejectReason', async () => {
+  it('excludes CHALLENGE and EVENT_NOT_SELECTED rows entirely — never counted, never the topRejectReason', async () => {
     const probe = new VendorBreakdownProbe(
       makeRepo([
         { userAgent: 'Stripe/1.0', result: 'ACCEPTED', n: '3' },
@@ -69,6 +69,7 @@ describe('VendorBreakdownProbe', () => {
         // would win topRejectReason and inflate total/rejected — proving the
         // assertions below are not vacuous.
         { userAgent: 'Stripe/1.0', result: 'CHALLENGE', n: '50' },
+        { userAgent: 'Stripe/1.0', result: 'EVENT_NOT_SELECTED', n: '50' },
       ]),
     );
     const result = await probe.probe();

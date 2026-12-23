@@ -1,4 +1,6 @@
+import { withDefaultInputs } from '../../cost/default-inputs.js';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SessionKeyStrategyENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { eventFilterFor, filterHeaders } from '@kineticflux/runner/challenges';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
 
@@ -338,9 +340,9 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
       signatureHeader: 'X-Notion-Signature',
       timestampHeader: null,
-      // Keyed by the `verification_token` Notion delivers in the one-time
-      // subscription-handshake payload (and re-shows in the integration's
-      // Webhooks tab). Notion generates it; the subscriber cannot set it.
+      // Keyed by the `verification_token` that Notion generates and sends once,
+      // unsigned, when the subscription is created or its author clicks "Resend
+      // token". Notion shows it nowhere: see `handshakeTokenOf`.
       secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
     },
   ],
@@ -676,6 +678,25 @@ export function matchesEventTypeFilter(config: Record<string, unknown> | null | 
   return true;
 }
 
+const MANIFEST_BY_ID = Object.fromEntries(ALL_MANIFESTS.map((m) => [m.componentId, m]));
+
+/**
+ * Whether the trigger accepts this verified event, by the filter that the runner asks as well
+ * (D56, runner-130-02). `step` is the trigger's `data` in the version that would run: what its
+ * author chose, not the copy in `Trigger.config`, which follows the draft. A filter that throws accepts.
+ */
+export function triggerAcceptsEvent(step: Record<string, unknown>, raw: unknown, headers: Record<string, string>): boolean {
+  const accepts = eventFilterFor(typeof step['componentId'] === 'string' ? step['componentId'] : null);
+  if (!accepts) return true;
+  const graph = { nodes: [{ id: '', type: 'component', position: { x: 0, y: 0 }, data: step }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+  const settings = withDefaultInputs(graph, MANIFEST_BY_ID).nodes[0]?.data ?? step;
+  try {
+    return accepts({ settings, raw, headers: filterHeaders(headers) });
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Connector webhook triggers whose vendor delivers a top-level JSON **ARRAY**.
  *
@@ -879,6 +900,20 @@ export function resolveConnectorManagedValue(desiredSignature: Record<string, un
  */
 export function isVendorMintedConfig(config: Record<string, unknown> | null | undefined): boolean {
   return config?.[SECRET_PROVENANCE_KEY] === SecretProvenanceENUM.VENDOR_MINTED;
+}
+
+/** Triggers whose vendor sends its secret in an unsigned request, by the only field of that request. */
+const HANDSHAKE_TOKEN_FIELD: ReadonlyMap<string, string> = new Map([['notion.notion_webhook_trigger', 'verification_token']]);
+
+/**
+ * The token of a handshake, or `null` when the request is none. The body must hold that field and
+ * nothing else, and the token must pass the rules of `SetTriggerSigningSecretDTO`.
+ */
+export function handshakeTokenOf(componentId: unknown, body: Record<string, unknown> | null): string | null {
+  const field = typeof componentId === 'string' ? HANDSHAKE_TOKEN_FIELD.get(componentId) : undefined;
+  if (!field || !body || Object.keys(body).length !== 1) return null;
+  const token = body[field];
+  return typeof token === 'string' && /^[\x21-\x7e]{16,512}$/.test(token) ? token : null;
 }
 
 /**

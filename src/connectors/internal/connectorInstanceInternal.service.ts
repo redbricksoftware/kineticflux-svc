@@ -27,11 +27,12 @@ import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { ShopwareTokenService } from '../services/shopwareToken.service.js';
+import { ClientCredentialsTokenService } from '../services/clientCredentialsToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { SUPPORTED_AUTH_TYPES, type ResolvedConnectorCredentialsEnvelope } from './credentials/envelope.js';
-import { readMetadataString } from './credentials/helpers.js';
+import { readMetadataString, ReconnectException, withTextForUser } from './credentials/helpers.js';
 import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
 import { materialiseGenericHttpApiKey, materialiseGenericHttpBasic, materialiseGenericHttpBearer, materialiseGenericHttpOAuth2 } from './credentials/vendors/generic-http.credentials.js';
 import type { ResolvedMcpBearerCredentials, ResolvedMcpNoneCredentials } from './credentials/vendors/mcp.credentials.js';
@@ -116,6 +117,7 @@ export class ConnectorInstanceInternalService {
     private readonly zohoToken: ZohoTokenService,
     private readonly yotpoToken: YotpoTokenService,
     private readonly shopwareToken: ShopwareTokenService,
+    private readonly clientCredentialsToken: ClientCredentialsTokenService,
     private readonly gustoToken: GustoTokenService,
     private readonly squareToken: SquareTokenService,
     private readonly oauthRefreshToken: OauthRefreshTokenService,
@@ -156,6 +158,7 @@ export class ConnectorInstanceInternalService {
       zohoToken,
       yotpoToken,
       shopwareToken,
+      clientCredentialsToken,
       gustoToken,
       squareToken,
       oauthRefreshToken,
@@ -283,8 +286,18 @@ export class ConnectorInstanceInternalService {
       throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
     }
 
+    try {
+      return await this.resolveInstance(instance, onlyAuthType);
+    } catch (err) {
+      throw withTextForUser(err, instance.connector?.displayName ?? instance.connector?.vendor ?? 'saved', instance.name);
+    }
+  }
+
+  /** All of {@link resolveCredentialsEnvelope} that can refuse a connection, so that each refusal gets its text there (runner-238-01). */
+  private async resolveInstance(instance: ConnectorInstance, onlyAuthType: ConnectorAuthTypeENUM | undefined): Promise<ResolvedConnectorCredentialsEnvelope> {
+    const { connectorInstanceId } = instance;
     if (!instance.enabled) {
-      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} is disabled`);
+      throw new ReconnectException(`ConnectorInstance ${connectorInstanceId} is disabled`, 'It is turned off. Turn it on again, or choose another connection.');
     }
 
     // Phase 4: read instance.authType first (multi-auth path), fall back to
@@ -294,12 +307,12 @@ export class ConnectorInstanceInternalService {
     const vendor = instance.connector?.vendor;
 
     if (onlyAuthType !== undefined && authType !== onlyAuthType) {
-      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has authType='${authType}', not '${onlyAuthType}'`);
+      throw new ReconnectException(`ConnectorInstance ${connectorInstanceId} has authType='${authType}', not '${onlyAuthType}'`, 'It is of another kind than is needed here. Choose another connection.');
     }
 
     if (!authType || !SUPPORTED_AUTH_TYPES.has(authType)) {
       this.logger.warn(`ConnectorInstanceInternalService: refused credential resolution for unsupported authType='${authType}' connectorInstanceId=${connectorInstanceId}`);
-      throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
+      throw new ReconnectException(`Credential resolution is not supported for connector authType='${authType}'`, 'Connections of this kind do not work here. Choose another connection.');
     }
 
     // Phase 4 fast-path: generic_http with authType=NONE is a vault-less

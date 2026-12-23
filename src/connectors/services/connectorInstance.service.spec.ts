@@ -1432,6 +1432,37 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  describe('zuora is saved with an https address only (runner-149-03)', () => {
+    const connector = buildConnector({ vendor: 'zuora', authType: ConnectorAuthTypeENUM.API_KEY, allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY] });
+    const baseUrl = 'http://rest.zuora.com';
+    const good = { baseUrl: 'https://rest.zuora.com', clientId: 'id-1' };
+    const REFUSED = { response: { code: 'ZUORA_BASE_URL_INVALID' } };
+
+    it.each<[string, UpdateConnectorInstanceDTO]>([
+      ['credsJsonPatch', { credsJsonPatch: { baseUrl, clientSecret: 's' } }],
+      ['credsJson', { credsJson: { ...good, baseUrl, clientSecret: 's' } }],
+      ['metadata', { metadata: { ...good, baseUrl } }],
+    ])('in an update by %s', async (_name, dto) => {
+      const { svc, instanceWrite, secretRefService } = build([buildInstance({ connector, metadata: good })], [connector]);
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ clientSecret: 's' }));
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toMatchObject(REFUSED);
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('in a new connection', async () => {
+      const { svc } = build([], [connector]);
+      const base = { connectorId: CONNECTOR_ID, name: 'Z', environment: ConnectorEnvironmentENUM.PRODUCTION };
+      await expect(svc.create(ORG_A, { ...base, credsJson: { ...good, baseUrl, clientSecret: 's' } }, ACTOR)).rejects.toMatchObject(REFUSED);
+      await expect(svc.create(ORG_A, { ...base, credsJson: { ...good, clientSecret: 's' } }, ACTOR)).resolves.toBeDefined();
+    });
+
+    it('an old row with another address can still be turned off', async () => {
+      const { svc, instanceWrite } = build([buildInstance({ connector, metadata: { ...good, baseUrl } })], [connector]);
+      await svc.update(ORG_A, INSTANCE_ID, { enabled: false }, ACTOR);
+      expect(instanceWrite.save).toHaveBeenCalled();
+    });
+  });
+
   // ─── update — credsJsonPatch ──────────────────────────────────────────────
   describe('update — credsJsonPatch', () => {
     it('fast-path: S3 patch of accessKeyId + bucket merges metadata without rotating Vault', async () => {
@@ -3762,6 +3793,41 @@ describe('ConnectorInstanceService', () => {
   // keep existing" sentinel, secret fields were absent — svc's shape gate
   // returned 400. Fix: a new instance-scoped test path loads the stored vault,
   // merges any caller-supplied patch on top, then delegates to validateAndRun.
+  describe('a connection from before its connector got a second auth type has none (runner-060-03)', () => {
+    const DS = '88888888-8888-8888-8888-888888888888';
+    const docusign = buildConnector({ connectorId: DS, vendor: 'docusign', authType: ConnectorAuthTypeENUM.API_KEY, allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY, ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2] });
+    const stored = { accessToken: 'old-token', accountId: 'acc-1', baseUrl: 'https://na1.docusign.net/restapi' };
+    const setUp = () => {
+      const instance = buildInstance({ connectorId: DS, authType: null, metadata: {}, connector: docusign });
+      const made = build([instance], [docusign]);
+      (made.secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify(stored));
+      return made;
+    };
+
+    it.each([
+      ['credsJsonPatch', { credsJsonPatch: { accessToken: 'new-token' } }],
+      ['credsJson, as the form sends it', { credsJson: { ...stored, accessToken: 'new-token' } }],
+    ])('takes a new token without an authType: %s', async (_name, dto) => {
+      const { svc, instanceWrite, secretRefService } = setUp();
+      await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+      expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect(JSON.parse((secretRefService.create.mock.calls[0] as [string, { value: string }])[1].value)).toMatchObject({ accessToken: 'new-token' });
+    });
+
+    it('is tested as what it is', async () => {
+      const { svc, connectorRegistry } = setUp();
+      const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValueOnce({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).resolves.toMatchObject({ status: CredentialTestStatusENUM.VERIFIED });
+      expect(run).toHaveBeenCalledTimes(1);
+      run.mockRestore();
+    });
+
+    it('a new connection still says which type it is', async () => {
+      const { svc } = setUp();
+      await expect(svc.create(ORG_A, { connectorId: DS, name: 'DS', credsJson: stored } as never, ACTOR)).rejects.toMatchObject({ response: { code: 'AUTHTYPE_REQUIRED' } });
+    });
+  });
+
   describe('testInstance', () => {
     const STRIPE_CONNECTOR_ID = 'stripe-connector-id-0000-000000000000';
 

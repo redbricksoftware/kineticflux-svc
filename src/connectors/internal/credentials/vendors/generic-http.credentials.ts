@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { TransientMintError } from '../../mintErrorClassifier.js';
 import type { MaterialiserDeps } from '../context.js';
+import { throwClassifiedMintError } from '../helpers.js';
 
 /**
  * Generic HTTP — five resolved shapes, one per authType. The component picks
@@ -81,11 +83,10 @@ export async function materialiseGenericHttpOAuth2(connectorInstanceId: string, 
   // svc mints the token JIT so the clientSecret never reaches the runner.
   // The user-supplied tokenUrl is SSRF-guarded inside the service before any
   // network egress. The resolved envelope carries only the short-lived token.
-  const accessToken = await deps.genericHttpToken.mintClientCredentials({
-    clientId,
-    clientSecret,
-    tokenUrl: meta.tokenUrl,
-    scopes,
+  const accessToken = await deps.genericHttpToken.mintClientCredentials({ clientId, clientSecret, tokenUrl: meta.tokenUrl, scopes }).catch((err: unknown) => {
+    // An address that is down for now is no fault of the connection.
+    if (err instanceof TransientMintError) throwClassifiedMintError('generic_http', connectorInstanceId, err);
+    throw err;
   });
   return { accessToken };
 }

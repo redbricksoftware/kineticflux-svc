@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
@@ -10,10 +10,12 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { allowsArrayBody, awaitsVendorSecret, normalizeVerifyToken, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
+import { allowsArrayBody, awaitsVendorSecret, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
+import { EVENT_NOT_SELECTED } from './webhookDeliveryResults.js';
 import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
+import { WebhookHandshakeService } from './webhookHandshake.service.js';
 import { WebhookReplayGuardService, type WebhookReplayHandle } from './webhookReplayGuard.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -57,9 +59,19 @@ export interface WebhookChallengeResult {
   challenge: { status: number; body: string };
 }
 
-/** Narrow `ingress()`'s union. The 202 path is everything this returns false for. */
-export function isWebhookChallengeResult(result: WebhookIngressResult | WebhookChallengeResult): result is WebhookChallengeResult {
+/** A verified event of a type that the trigger does not accept: it is recorded, and no run starts. */
+export interface WebhookIgnoredResult {
+  ignored: true;
+}
+
+export type WebhookResult = WebhookIngressResult | WebhookChallengeResult | WebhookIgnoredResult;
+
+export function isWebhookChallengeResult(result: WebhookResult): result is WebhookChallengeResult {
   return 'challenge' in result;
+}
+
+export function isWebhookIgnoredResult(result: WebhookResult): result is WebhookIgnoredResult {
+  return 'ignored' in result;
 }
 
 /** What the GET verification arm needs. No body — the handshake is entirely in the query. */
@@ -195,6 +207,7 @@ export class WebhookIngressService {
     private readonly delivery: WebhookDeliveryService,
     private readonly events: KFEventEmitterV2,
     private readonly replayGuard: WebhookReplayGuardService,
+    private readonly handshakes: WebhookHandshakeService,
     // SVC-BUG-251: the `WebhookDelivery` READ-REPLICA repository that used to be
     // injected here is gone. Dedup state is read-your-write by definition, so
     // every read of it now goes through WebhookDeliveryService, which is bound
@@ -356,15 +369,15 @@ export class WebhookIngressService {
       component_id: verifier?.componentId,
       status: answered.status,
     });
-    await this.recordChallenge(trigger, answered.status, { startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
+    await this.recordWithoutRun(trigger, WebhookDeliveryResultENUM.CHALLENGE, answered.status, { startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
 
     return { verification: answered };
   }
 
-  async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult | WebhookChallengeResult> {
+  async ingress(args: WebhookIngressArgs): Promise<WebhookResult> {
     const startedAt = Date.now();
     const bodyHash = createHash('sha256').update(args.rawBody).digest('hex');
-    const { trigger } = await this.resolveTriggerForRequest({
+    const { trigger, publishedVertexData } = await this.resolveTriggerForRequest({
       flowId: args.flowId,
       triggerId: args.triggerId,
       startedAt,
@@ -467,6 +480,20 @@ export class WebhookIngressService {
     // Placed AHEAD of the NONE branch deliberately: it is the one check that
     // must not be skippable by the strategy field.
     if (awaitsVendorSecret(trigger.config)) {
+      // The handshake that brings the secret is unsigned. It verifies nothing: the
+      // token is only shown to a person, who may supply it (runner-101-02).
+      const token = trigger.enabled ? handshakeTokenOf(cfg.componentId, parseJsonObjectQuietly(args.rawBody)) : null;
+      if (token !== null) {
+        try {
+          await this.handshakes.keep(trigger.triggerId, token);
+        } catch (err) {
+          this.logger.error(`Could not keep the handshake of trigger ${trigger.triggerId}: ${(err as Error).message}`);
+          throw new ServiceUnavailableException({ error: 'try_again' });
+        }
+        this.logger.warn('Kept the token of an UNSIGNED handshake until a person confirms it; no run enqueued', { triggerId: trigger.triggerId, flowId: trigger.flowId, org_id: trigger.organizationId });
+        await this.recordWithoutRun(trigger, WebhookDeliveryResultENUM.CHALLENGE, 200, { startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
+        return { challenge: { status: 200, body: '{"status":"received"}' } };
+      }
       await this.recordReject({
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
@@ -720,6 +747,13 @@ export class WebhookIngressService {
       if (answered) {
         return this.challengeResult(trigger, challenger, answered, { signatureVerified: true, startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
       }
+    }
+
+    // Before the claims below: after the author has selected this type, the same
+    // delivery sent again must start a run.
+    if (!triggerAcceptsEvent(publishedVertexData, body, args.headers)) {
+      await this.recordWithoutRun(trigger, EVENT_NOT_SELECTED, 200, { startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
+      return { ignored: true };
     }
 
     // runner-43-F1: Strip auth-bearing headers from the seed before persisting
@@ -1126,7 +1160,7 @@ export class WebhookIngressService {
    * plausibly have been reused — ACCEPTED — is the key of the partial unique
    * index `UNIQUE ("triggerId","bodyHash") WHERE result = 'ACCEPTED'`: writing
    * it for a challenge would leave a claim with a null `flowRunId` and 409 the
-   * next genuine delivery of that body. `recordChallenge` writes through
+   * next genuine delivery of that body. `recordWithoutRun` writes through
    * `WebhookDeliveryService.record` — the same append-only path every reject
    * uses — and NEVER through `claimAccepted`/`attachRunToClaim`/`releaseClaim`,
    * so a challenge never touches the dedup arbiter.
@@ -1148,26 +1182,26 @@ export class WebhookIngressService {
     } else {
       this.logger.warn('Answered vendor endpoint-ownership challenge on the UNSIGNED path (vendor sends no signature for this handshake); no run enqueued', detail);
     }
-    await this.recordChallenge(trigger, answered.status, opts);
+    await this.recordWithoutRun(trigger, WebhookDeliveryResultENUM.CHALLENGE, answered.status, opts);
     return { challenge: answered };
   }
 
   /**
-   * Write the CHALLENGE audit row. Deliberately NOT `recordReject`: that
-   * helper also emits `webhook.rejected`, and a successfully-answered
-   * challenge is not a rejection — it is the vendor handshake succeeding.
-   * `flowRunId` is always null (a challenge never enqueues a run), and this
+   * Write the row of a request that is rightly answered without a run: a challenge,
+   * or an event that is not selected. Deliberately NOT `recordReject`: that
+   * helper also emits `webhook.rejected`, and neither is a rejection.
+   * `flowRunId` is always null, and this
    * calls `WebhookDeliveryService.record` directly — never the claim trio —
    * so no dedup claim is taken or consumed. Fire-and-forget from the caller's
    * perspective: `record()` already swallows its own write failures.
    */
-  private async recordChallenge(trigger: Trigger, status: number, opts: { startedAt: number; bodyHash: string; sigHeaderRaw: string | undefined; sourceIp: string | null; userAgent: string | null }): Promise<void> {
+  private async recordWithoutRun(trigger: Trigger, result: WebhookDeliveryResultENUM, status: number, opts: { startedAt: number; bodyHash: string; sigHeaderRaw: string | undefined; sourceIp: string | null; userAgent: string | null }): Promise<void> {
     await this.delivery.record({
       organizationId: trigger.organizationId,
       triggerId: trigger.triggerId,
       flowId: trigger.flowId,
       flowRunId: null,
-      result: WebhookDeliveryResultENUM.CHALLENGE,
+      result,
       status,
       latencyMs: Date.now() - opts.startedAt,
       sourceIp: opts.sourceIp,

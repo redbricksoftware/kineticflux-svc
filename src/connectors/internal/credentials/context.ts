@@ -23,6 +23,7 @@ import type { XeroTokenService } from '../../services/xeroToken.service.js';
 import type { ZohoTokenService } from '../../services/zohoToken.service.js';
 import type { YotpoTokenService } from '../../services/yotpoToken.service.js';
 import type { ShopwareTokenService } from '../../services/shopwareToken.service.js';
+import type { ClientCredentialsTokenService } from '../../services/clientCredentialsToken.service.js';
 import type { GustoTokenService } from '../../services/gustoToken.service.js';
 import type { SquareTokenService } from '../../services/squareToken.service.js';
 import type { OauthRefreshTokenService } from '../../services/oauthRefreshToken.service.js';
@@ -60,6 +61,7 @@ export interface MaterialiserDeps {
   readonly zohoToken: ZohoTokenService;
   readonly yotpoToken: YotpoTokenService;
   readonly shopwareToken: ShopwareTokenService;
+  readonly clientCredentialsToken: ClientCredentialsTokenService;
   readonly gustoToken: GustoTokenService;
   readonly squareToken: SquareTokenService;
   readonly oauthRefreshToken: OauthRefreshTokenService;

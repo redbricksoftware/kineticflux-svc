@@ -31,6 +31,7 @@ import { CredentialValidationService } from './credentialValidation.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
+import { assertZuoraUrl } from '../utils/zuoraUrl.util.js';
 import { assertSecretsForNewAddress, changedAddress } from '../utils/newAddress.util.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
@@ -123,9 +124,16 @@ function withOAuthAccountId(metadata: Record<string, unknown> | null, accountId:
   return accountId === undefined ? rest : { ...rest, [OAUTH_ACCOUNT_ID_KEY]: accountId };
 }
 
-/** The rule of a vendor whose hosts are known. For the others the guard at egress decides. */
-function assertVendorAddress(vendor: string, metadata: Record<string, unknown> | null): void {
-  if (vendor === 'dynamics365' && metadata?.dataverseUrl !== undefined) validDataverseUrl(metadata.dataverseUrl);
+const VENDOR_ADDRESS: Readonly<Record<string, { field: string; check: (address: unknown) => void } | undefined>> = {
+  dynamics365: { field: 'dataverseUrl', check: validDataverseUrl },
+  zuora: { field: 'baseUrl', check: assertZuoraUrl },
+};
+
+/** The rule of a vendor for its address, when that is new or changed. For the others the guard at egress decides. */
+function assertVendorAddress(vendor: string, metadata: Record<string, unknown> | null, previous?: Record<string, unknown>): void {
+  const rule = VENDOR_ADDRESS[vendor];
+  const address = rule && metadata?.[rule.field];
+  if (address !== undefined && address !== previous?.[rule!.field]) rule!.check(address);
 }
 
 function instanceSecretRefName(instanceName: string): string {
@@ -179,6 +187,13 @@ function authTypeOutOfCreds(connector: Connector, creds: Record<string, unknown>
   // Whether the value is one of the modes is checked by resolveEffectiveAuthType.
   return { credsJson, authType: inCreds as ConnectorAuthTypeENUM };
 }
+
+/**
+ * The auth type of a stored connection. A row has none when its connector allowed only one type at the
+ * time. That one stays the connector's own when it gets more (Monday, DocuSign), and is what a run
+ * uses, so an edit and a test must not ask for it.
+ */
+const storedAuthTypeOf = (instance: ConnectorInstance, connector: Connector): ConnectorAuthTypeENUM => instance.authType ?? connector.authType;
 
 /** One use of a connector instance by the published or the draft version of a flow. */
 interface CurrentUsageRow {
@@ -569,7 +584,7 @@ export class ConnectorInstanceService {
       // Validates membership in allowedAuthTypes too — an authType-only PATCH
       // previously skipped that check entirely.
       const requestedAuthType = this.resolveEffectiveAuthType(connector, dto.authType);
-      const currentAuthType = instance.authType ?? connector.authType;
+      const currentAuthType = storedAuthTypeOf(instance, connector);
       if (requestedAuthType !== currentAuthType && requestedAuthType !== storedAuthType) {
         if (authTypeUnverified) throw credentialsUnreadable(authTypeUnverified);
         throw new BadRequestException('authType change requires a full credsJson (the credential shape varies by auth mode)');
@@ -619,7 +634,7 @@ export class ConnectorInstanceService {
         throw new BadRequestException('authType change requires a full credsJson (credsJsonPatch cannot change auth mode)');
       }
 
-      const effectiveAuthType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
+      const effectiveAuthType = this.resolveEffectiveAuthType(connector, storedAuthTypeOf(instance, connector));
 
       // The form sends the mode along. The mode in use may be repeated, not changed.
       const patch = authTypeOutOfCreds(connector, dto.credsJsonPatch);
@@ -749,7 +764,7 @@ export class ConnectorInstanceService {
         // still required, validateCredsShape below reports it missing.
         // The patch may also have switched `authMode`, and the authType must follow it.
         const { authType: mergedAuthType, creds: mergedCredsJson } = this.resolveAuthMode(connector, {
-          stored: instance.authType ?? undefined,
+          stored: storedAuthTypeOf(instance, connector),
           supplied: credsJsonPatch,
           merged: mergeCredsPatch(currentCredsJson, credsJsonPatch),
         });
@@ -778,7 +793,7 @@ export class ConnectorInstanceService {
       // changes auth mode). Otherwise we re-use the existing instance.authType
       // (multi-auth) or fall back to connector.authType (single-auth).
       const supplied = authTypeOutOfCreds(connector, dto.credsJson, dto.authType);
-      let effectiveAuthType = this.resolveEffectiveAuthType(connector, supplied.authType ?? instance.authType ?? undefined);
+      let effectiveAuthType = this.resolveEffectiveAuthType(connector, supplied.authType ?? storedAuthTypeOf(instance, connector));
 
       // "Leave blank to keep existing" (partial multi-secret update): a caller may
       // send a full credsJson that OMITS unchanged secret fields it cannot see —
@@ -815,7 +830,7 @@ export class ConnectorInstanceService {
       }
       ({ authType: effectiveAuthType, creds: effectiveCredsJson } = this.resolveAuthMode(connector, {
         explicit: supplied.authType,
-        stored: instance.authType ?? undefined,
+        stored: storedAuthTypeOf(instance, connector),
         supplied: supplied.credsJson,
         merged: effectiveCredsJson,
       }));
@@ -871,7 +886,7 @@ export class ConnectorInstanceService {
     if (dto.enabled !== undefined) instance.enabled = dto.enabled;
     if (dto.metadata !== undefined) instance.metadata = dto.metadata;
 
-    if (instance.metadata?.dataverseUrl !== previousMetadata.dataverseUrl) assertVendorAddress(instance.connector.vendor, instance.metadata);
+    assertVendorAddress(instance.connector.vendor, instance.metadata, previousMetadata);
     if (oldSecretRefId !== null && (pendingRotation !== null || instance.secretRefId === oldSecretRefId)) {
       const rotated = await this.secretsForNewAddress(instance, previousMetadata, storedVaultJson, pendingRotation?.vaultJson, dto.credsJson ?? dto.credsJsonPatch ?? {}, oldSecretRefId);
       if (rotated) pendingRotation = { vaultJson: rotated };
@@ -1236,7 +1251,7 @@ export class ConnectorInstanceService {
       return;
     }
 
-    const effectiveAuthType = instance.authType ?? connector.authType;
+    const effectiveAuthType = storedAuthTypeOf(instance, connector);
 
     // Which arm owns this instance? Matched on BOTH vendor and authType — see
     // REVOCATION_ARMS for why authType alone is a credential-egress bug.
@@ -1407,7 +1422,7 @@ export class ConnectorInstanceService {
     if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
 
     // Throws on a disallowed vendor/authType pair.
-    const authType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
+    const authType = this.resolveEffectiveAuthType(connector, storedAuthTypeOf(instance, connector));
     const vendor = connector.vendor;
 
     // Build merged credsJson: stored metadata + vault (when present) + caller patch.

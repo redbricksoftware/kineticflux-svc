@@ -218,6 +218,16 @@ const CASES: readonly ShapeCase[] = [
     expectedCredsKeys: ['accessToken'],
   },
 
+  {
+    name: 'docusign (DOCUSIGN_OAUTH2)',
+    authType: ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2,
+    vendor: 'docusign',
+    metadata: { environment: 'production', accountId: 'acct-1', baseUrl: 'https://na3.docusign.net/restapi', userId: 'user-1', accountName: 'Acme' },
+    vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
+    expectedCredsKeys: ['accessToken', 'accountId', 'baseUrl'],
+    refreshEnv: { DOCUSIGN_OAUTH_CLIENT_ID: 'test-oauth-client-id', DOCUSIGN_OAUTH_CLIENT_SECRET: 'test-oauth-client-secret' },
+  },
+
   // ── v1 deferred-refresh: NOTHING consumes the refresh token (svc or runner) ──
   {
     name: 'pinterest (PINTEREST_OAUTH2)',

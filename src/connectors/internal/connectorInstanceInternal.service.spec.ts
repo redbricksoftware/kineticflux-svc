@@ -3,6 +3,7 @@ import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, StandardFields } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
+import { TransientMintError } from './mintErrorClassifier.js';
 import { SUPPORTED_AUTH_TYPES } from './credentials/envelope.js';
 import { ALL_MATERIALISER_ENTRIES } from './credentials/vendors/index.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -29,6 +30,7 @@ import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { ShopwareTokenService } from '../services/shopwareToken.service.js';
+import { ClientCredentialsTokenService } from '../services/clientCredentialsToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import type { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
@@ -344,6 +346,8 @@ function build(
   const yotpoToken = { mintToken: yotpoMintFn } as unknown as YotpoTokenService;
   const shopwareMintFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-shopware-token', expiresAt: new Date('2026-12-23T10:10:00Z') });
   const shopwareToken = { mintToken: shopwareMintFn } as unknown as ShopwareTokenService;
+  const clientCredentialsMintFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-token', expiresAt: new Date(Date.now() + 3_600_000) });
+  const clientCredentialsToken = { mintToken: clientCredentialsMintFn } as unknown as ClientCredentialsTokenService;
   // GustoTokenService.refresh / SquareTokenService.refresh are exercised by the
   // GUSTO_OAUTH2 / SQUARE_OAUTH2 refresh-writeback arms. Default mocks return a
   // fresh pair; gusto.credentials.spec.ts and square.credentials.spec.ts cover
@@ -405,6 +409,7 @@ function build(
     zohoToken,
     yotpoToken,
     shopwareToken,
+    clientCredentialsToken,
     gustoToken,
     squareToken,
     oauthRefreshToken,
@@ -438,6 +443,7 @@ function build(
     zohoMintFn,
     yotpoMintFn,
     shopwareMintFn,
+    clientCredentialsMintFn,
     gustoRefreshFn,
     squareRefreshFn,
   };
@@ -1231,6 +1237,80 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
+  describe('every refusal tells the user in the run what to do (runner-238-01)', () => {
+    const connection = (vendor: string, authType: ConnectorAuthTypeENUM, overrides: Partial<ConnectorInstance> = {}): ConnectorInstance =>
+      ({
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        name: 'Mine',
+        secretRefId: SECRET_REF_ID,
+        authType,
+        enabled: true,
+        metadata: {},
+        connector: connectorStub(vendor, authType),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      }) as ConnectorInstance;
+    const AT = ConnectorAuthTypeENUM;
+    const APP = { tokenUrl: 'https://auth.example.com/token' };
+    const keys = { clientId: 'app-1', clientSecret: 'secret-1' };
+    const refusalOf = (svc: ReturnType<typeof build>['svc'], only?: ConnectorAuthTypeENUM): Promise<{ code?: string; userMessage?: string }> =>
+      svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID, only).then(
+        () => Promise.reject(new Error('it was not refused')),
+        (e: BadRequestException) => {
+          expect(e).toBeInstanceOf(BadRequestException);
+          return e.getResponse() as object;
+        },
+      );
+    const CREDENTIALS = /cannot be used\. Its credentials are incomplete or were not accepted\./;
+
+    it.each<[string, ConnectorInstance, unknown, RegExp]>([
+      ['HTTP without a client id', connection('generic_http', AT.OAUTH2_CLIENT_CREDENTIALS, { metadata: APP }), { clientSecret: 'secret-1' }, CREDENTIALS],
+      ['HTTP without a token', connection('generic_http', AT.BEARER), {}, CREDENTIALS],
+      ['MCP without a token', connection('mcp', AT.BEARER, { metadata: { serverUrl: 'https://mcp.example.com' } }), {}, CREDENTIALS],
+      ['MCP without an address', connection('mcp', AT.NONE), {}, CREDENTIALS],
+      ['a secret that is not JSON', connection('generic_http', AT.BEARER), 'secret-1', CREDENTIALS],
+      ['no secret', connection('stripe', AT.API_KEY, { secretRefId: null }), {}, CREDENTIALS],
+      ['turned off', connection('stripe', AT.API_KEY, { enabled: false }), {}, /cannot be used\. It is turned off\./],
+      ['a kind that svc gives to nobody', connection('adp', AT.MTLS_OAUTH2), {}, /Connections of this kind do not work here/],
+    ])('%s', async (_name, instance, vault, text) => {
+      const { svc } = build({ instance, vaultValue: typeof vault === 'string' ? vault : JSON.stringify(vault) });
+      const { code, userMessage } = await refusalOf(svc);
+      expect(code).toBe('CONNECTION_NOT_USABLE');
+      expect(userMessage).toMatch(/connection "Mine"/);
+      expect(userMessage).toMatch(text);
+      expect(userMessage).not.toContain('secret-1');
+    });
+
+    it('another kind than is asked for', async () => {
+      const { svc } = build({ instance: connection('stripe', AT.API_KEY) });
+      expect((await refusalOf(svc, AT.OLLAMA_CONNECTION)).userMessage).toMatch(/of another kind/);
+    });
+
+    it('a client secret that the token endpoint of the user refuses, without what it answered', async () => {
+      const { svc, genericHttpMintFn } = build({ instance: connection('generic_http', AT.OAUTH2_CLIENT_CREDENTIALS, { metadata: APP }), vaultValue: JSON.stringify(keys) });
+      genericHttpMintFn.mockRejectedValue(new BadRequestException('endpoint said: secret-1'));
+      const { code, userMessage } = await refusalOf(svc);
+      expect(code).toBe('CONNECTION_NOT_USABLE');
+      expect(userMessage).toMatch(CREDENTIALS);
+      expect(userMessage).not.toContain('secret-1');
+    });
+
+    it('a token endpoint that is down for now is a 503, which is tried again', async () => {
+      const { svc, genericHttpMintFn } = build({ instance: connection('generic_http', AT.OAUTH2_CLIENT_CREDENTIALS, { metadata: APP }), vaultValue: JSON.stringify(keys) });
+      genericHttpMintFn.mockRejectedValue(new TransientMintError('Unable to reach it'));
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('a setting that the guard refuses for its form; a host that is not allowed keeps its own code', async () => {
+      const { svc, ssrfGuardFn } = build({ instance: connection('stripe', AT.API_KEY), vaultValue: JSON.stringify({ apiKey: 'k' }) });
+      ssrfGuardFn.mockRejectedValueOnce(new BadRequestException({ code: 'INVALID_CONNECTOR_HOST_LABEL', message: 'x' }));
+      expect(await refusalOf(svc)).toMatchObject({ code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringContaining('One of its settings is not valid') as string });
+      ssrfGuardFn.mockRejectedValueOnce(new BadRequestException({ code: 'CONNECTOR_HOST_NOT_ALLOWED', message: 'x' }));
+      expect(await refusalOf(svc)).toEqual({ code: 'CONNECTOR_HOST_NOT_ALLOWED', message: 'x' });
+    });
+  });
+
   describe('resolveCredentialsEnvelope for one kind of connection only (svc-979-01)', () => {
     it('refuses another kind before it reads, refreshes or writes a secret', async () => {
       const vaultValue = JSON.stringify({ clientSecret: 's', accessToken: 'a', refreshToken: 'r' });
@@ -1335,7 +1415,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildMicrosoftInstance('dynamics365', { metadata: { tenantId: 'tenant-abc', clientId: 'client-xyz', dataverseUrl } });
       const vaultValue = JSON.stringify({ ...(JSON.parse(MS_VAULT) as object), accessTokenExpiresAt: Date.now() + 60 * 60 * 1000 });
       const { svc, microsoftRefreshFn } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'DYNAMICS365_DATAVERSE_URL_INVALID' } });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'CONNECTION_NOT_USABLE', message: expect.stringContaining('must be the https URL of a Dataverse environment') as string } });
       expect(microsoftRefreshFn).not.toHaveBeenCalled();
     });
 
@@ -2501,9 +2581,162 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('an old connection without a secret key says that it has to be made again', async () => {
       const { svc, shopwareMintFn } = build({ instance: shopware({ baseUrl: 'https://shop.example' }), vaultValue: JSON.stringify({ accessKey: 'SWSC1' }) });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({
+        response: { code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringMatching(/cannot be used\. Enter it again with the Access Key ID and the Secret Access Key of an integration\.$/) as string },
+      });
 
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/no secretKey\. Reconnect it/);
       expect(shopwareMintFn).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each([
+    {
+      vendor: 'helpscout',
+      metadata: { appId: 'id-1' },
+      secret: { appSecret: 'secret-1' },
+      creds: {},
+      asked: ['helpscout', 'https://api.helpscout.net', 'id-1', 'secret-1'],
+      old: { apiKey: 'pasted' },
+      missing: /no appId\. Reconnect it with the App ID and the App Secret/,
+    },
+    {
+      vendor: 'zuora',
+      metadata: { baseUrl: 'https://rest.zuora.com', clientId: 'id-1' },
+      secret: { clientSecret: 'secret-1' },
+      creds: { baseUrl: 'https://rest.zuora.com' },
+      asked: ['zuora', 'https://rest.zuora.com', 'id-1', 'secret-1'],
+      old: { accessToken: 'pasted' },
+      missing: /no (baseUrl|clientId)\. Reconnect it with the Client ID and the Client Secret/,
+    },
+    {
+      vendor: 'greenhouse',
+      metadata: { clientId: 'id-1', userId: '77' },
+      secret: { clientSecret: 'secret-1' },
+      creds: {},
+      asked: ['greenhouse', 'https://auth.greenhouse.io', 'id-1', 'secret-1', '77'],
+      old: { apiKey: 'harvest-v1' },
+      missing: /no clientId\. Reconnect it with the Client ID and the Client Secret of a Harvest V3/,
+    },
+  ])('resolveCredentialsEnvelope ($vendor, runner-080-02, runner-149-03, runner-076-01)', ({ vendor, metadata, secret, creds, asked, old, missing }) => {
+    const HOUR = 3_600_000;
+    const instance = (meta: Record<string, unknown> = metadata) =>
+      ({
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'connector-id',
+        name: 'Mine',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        metadata: meta,
+        connector: connectorStub(vendor, ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+      }) as ConnectorInstance;
+
+    /** What is in the vault after the first run. */
+    async function storedByFirstRun(expiresAt: Date): Promise<string> {
+      const first = build({ instance: instance(), vaultValue: JSON.stringify(secret) });
+      first.clientCredentialsMintFn.mockResolvedValue({ accessToken: 'token-1', expiresAt });
+      expect(await first.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toEqual({ vendor, authType: 'API_KEY', creds: { ...creds, accessToken: 'token-1' }, expiresAt: expiresAt.toISOString() });
+      expect(first.clientCredentialsMintFn.mock.calls).toEqual([asked]);
+      expect(first.secretRefUpdateFn).toHaveBeenCalledTimes(1);
+      return (first.secretRefUpdateFn.mock.calls as unknown as [string, string, { value: string }][])[0][2].value;
+    }
+
+    it('the runner gets a token without the secret, and the next run the same one', async () => {
+      const expiresAt = new Date(Date.now() + HOUR);
+      const second = build({ instance: instance(), vaultValue: await storedByFirstRun(expiresAt) });
+      expect(await second.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toEqual({ vendor, authType: 'API_KEY', creds: { ...creds, accessToken: 'token-1' }, expiresAt: expiresAt.toISOString() });
+      expect(second.clientCredentialsMintFn).not.toHaveBeenCalled();
+      expect(second.secretRefUpdateFn).not.toHaveBeenCalled();
+    });
+
+    it('a token that is about to end is renewed, and the secret stays in the vault', async () => {
+      const stored = await storedByFirstRun(new Date(Date.now() + 19 * 60_000));
+      const second = build({ instance: instance(), vaultValue: stored });
+      expect(await second.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'fresh-token' } });
+      const [, , { value }] = (second.secretRefUpdateFn.mock.calls as unknown as [string, string, { value: string }][])[0];
+      expect(JSON.parse(value)).toMatchObject({ ...secret, accessToken: 'fresh-token' });
+    });
+
+    it.each(Object.keys(metadata))('another %s gets a token of its own', async (key) => {
+      const stored = await storedByFirstRun(new Date(Date.now() + HOUR));
+      const changed = { ...metadata, [key]: key === 'baseUrl' ? 'https://rest.eu.zuora.com' : 'id-2' };
+      const second = build({ instance: instance(changed), vaultValue: stored });
+      expect(await second.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'fresh-token' } });
+    });
+
+    it('the run goes on when the token could not be stored', async () => {
+      const { svc, secretRefUpdateFn } = build({ instance: instance(), vaultValue: JSON.stringify(secret) });
+      secretRefUpdateFn.mockRejectedValue(new Error('vault down'));
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'fresh-token' } });
+    });
+
+    it('a connection with a pasted token says that it has to be made again', async () => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance({}), vaultValue: JSON.stringify(old) });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(missing);
+      expect(clientCredentialsMintFn).not.toHaveBeenCalled();
+    });
+
+    it('the user is told in the run what to do, without what the vendor answered (runner-238-01)', async () => {
+      const bodyOf = (svc: ReturnType<typeof build>['svc']) =>
+        svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID).then(
+          () => null,
+          (e: BadRequestException) => e.getResponse(),
+        );
+      const again = build({ instance: instance({}), vaultValue: JSON.stringify(old) });
+      expect(await bodyOf(again.svc)).toMatchObject({ code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringMatching(/^The \w+ connection "Mine" cannot be used\. Enter it again with the /) as string });
+
+      const refused = build({ instance: instance(), vaultValue: JSON.stringify(secret) });
+      refused.clientCredentialsMintFn.mockRejectedValue(new Error('vendor said: secret-1'));
+      const body = (await bodyOf(refused.svc)) as { code: string; userMessage: string };
+      expect(body.code).toBe('CONNECTION_NOT_USABLE');
+      expect(body.userMessage).toMatch(/were not accepted/);
+      expect(body.userMessage).not.toContain('secret-1');
+    });
+
+    it('a vendor that is not reached stays a 503, which is tried again', async () => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance(), vaultValue: JSON.stringify(secret) });
+      clientCredentialsMintFn.mockRejectedValue(new Error('Unable to reach it'));
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ status: 503 });
+    });
+  });
+
+  describe('the settings of Zuora and Greenhouse', () => {
+    const instance = (vendor: string, metadata: Record<string, unknown>) =>
+      ({
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        name: 'Mine',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        metadata: { clientId: 'id-1', ...metadata },
+        connector: connectorStub(vendor, ConnectorAuthTypeENUM.API_KEY),
+      }) as unknown as ConnectorInstance;
+    const vaultValue = JSON.stringify({ clientSecret: 'secret-1' });
+
+    it.each(['http://rest.zuora.com', 'rest.zuora.com', 'ftp://rest.zuora.com'])('the secret does not go to Zuora at %s (runner-149-03)', async (baseUrl) => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance('zuora', { baseUrl }), vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringContaining('must begin with https://') as string } });
+      expect(clientCredentialsMintFn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [4711, ['4711']],
+      ['4711', ['4711']],
+      ['', []],
+      [null, []],
+      [undefined, []],
+    ])('the token of Greenhouse is for the user %j (runner-076-01)', async (userId, user) => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance('greenhouse', { userId }), vaultValue });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(clientCredentialsMintFn.mock.calls).toEqual([['greenhouse', 'https://auth.greenhouse.io', 'id-1', 'secret-1', ...user]]);
+    });
+
+    it('a user of Greenhouse that is no ID is refused, not ignored', async () => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance('greenhouse', { userId: { id: 4711 } }), vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringContaining('User ID is not valid') as string } });
+      expect(clientCredentialsMintFn).not.toHaveBeenCalled();
     });
   });
 

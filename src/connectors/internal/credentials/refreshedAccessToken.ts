@@ -1,7 +1,7 @@
-import { BadRequestException } from '@nestjs/common';
 import type { OauthRefreshVendor } from '../../services/oauthRefreshToken.service.js';
 import type { MaterialiseContext } from './context.js';
-import { parseEpochMs, throwClassifiedMintError } from './helpers.js';
+import { parseEpochMs, ReconnectException, throwClassifiedMintError } from './helpers.js';
+import { isTransientMintError } from '../mintErrorClassifier.js';
 
 /** Longer than the runner keeps a resolved credential (15 minutes), so a token cannot expire while a run holds it. */
 const EXPIRY_SAFETY_MS = 20 * 60 * 1000;
@@ -9,6 +9,8 @@ const EXPIRY_SAFETY_MS = 20 * 60 * 1000;
 const VENDORS: Readonly<Record<OauthRefreshVendor, { label: string; envPrefix: string }>> = {
   airtable: { label: 'Airtable', envPrefix: 'AIRTABLE' },
   linear: { label: 'Linear', envPrefix: 'LINEAR' },
+  docusign: { label: 'DocuSign', envPrefix: 'DOCUSIGN' },
+  'docusign-demo': { label: 'DocuSign', envPrefix: 'DOCUSIGN' },
 };
 
 /**
@@ -20,11 +22,13 @@ export async function refreshedAccessToken(vendor: OauthRefreshVendor, ctx: Mate
   const { label, envPrefix } = VENDORS[vendor];
   const { connectorInstanceId, parsed, deps } = ctx;
   const { accessToken, refreshToken } = parsed;
+  // Nobody can type these tokens in: they come from the vendor's sign-in page.
+  const again = `Its sign-in at ${label} is no longer valid. Reconnect it through the sign-in page of ${label}.`;
   if (typeof accessToken !== 'string' || !accessToken) {
-    throw new BadRequestException(`${label} OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
+    throw new ReconnectException(`${label} OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`, again);
   }
   if (typeof refreshToken !== 'string' || !refreshToken) {
-    throw new BadRequestException(`${label} OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
+    throw new ReconnectException(`${label} OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`, again);
   }
 
   const now = Date.now();
@@ -38,7 +42,10 @@ export async function refreshedAccessToken(vendor: OauthRefreshVendor, ctx: Mate
     return accessToken;
   }
 
-  const refreshed = await deps.oauthRefreshToken.refresh(vendor, { clientId, clientSecret, refreshToken }).catch((err: unknown) => throwClassifiedMintError(label, connectorInstanceId, err));
+  const refreshed = await deps.oauthRefreshToken.refresh(vendor, { clientId, clientSecret, refreshToken }).catch((err: unknown) => {
+    if (isTransientMintError(err)) throwClassifiedMintError(label, connectorInstanceId, err);
+    throw new ReconnectException(`${label} token mint failed for ConnectorInstance ${connectorInstanceId}: ${err instanceof Error ? err.message : String(err)}`, again);
+  });
   const value = JSON.stringify({ ...parsed, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken, accessTokenExpiresAt: now + refreshed.expiresInSec * 1000 });
   try {
     await deps.secretRefService.update(ctx.instance.organizationId, ctx.secretRef.secretRefId, { value }, 'system-oauth-refresh');

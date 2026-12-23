@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /** Vendors whose refresh grant is the plain RFC 6749 one at a fixed URL. */
-export type OauthRefreshVendor = 'airtable' | 'linear';
+export type OauthRefreshVendor = 'airtable' | 'linear' | 'docusign' | 'docusign-demo';
 
 interface RefreshEndpoint {
   readonly label: string;
@@ -18,11 +18,14 @@ const REFRESH_ENDPOINTS: Readonly<Record<OauthRefreshVendor, RefreshEndpoint>> =
   airtable: { label: 'Airtable', url: 'https://airtable.com/oauth2/v1/token', clientAuth: 'basic', defaultExpirySec: 60 * 60 },
   // https://linear.app/developers/oauth-2-0-authentication: 24 hours.
   linear: { label: 'Linear', url: 'https://api.linear.app/oauth/token', clientAuth: 'body', defaultExpirySec: 24 * 60 * 60 },
+  // https://developers.docusign.com/platform/auth/confidential-authcode-get-token/: 8 hours. Developer accounts have a host of their own.
+  docusign: { label: 'DocuSign', url: 'https://account.docusign.com/oauth/token', clientAuth: 'basic', defaultExpirySec: 8 * 60 * 60 },
+  'docusign-demo': { label: 'DocuSign', url: 'https://account-d.docusign.com/oauth/token', clientAuth: 'basic', defaultExpirySec: 8 * 60 * 60 },
 };
 
 export interface OauthRefreshResult {
   readonly accessToken: string;
-  /** Replaces the one that was sent. Both vendors rotate it on every refresh, so it must be stored. */
+  /** Replaces the one that was sent. The vendors rotate it on every refresh, so it must be stored. */
   readonly refreshToken: string;
   readonly expiresInSec: number;
 }
@@ -54,7 +57,8 @@ export class OauthRefreshTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(url, { method: 'POST', headers, body: body.toString(), signal: AbortSignal.timeout(30_000) });
+      // No redirect: it would take the refresh token and the client secret to another address.
+      resp = await fetch(url, { method: 'POST', redirect: 'error', headers, body: body.toString(), signal: AbortSignal.timeout(30_000) });
     } catch (err) {
       throw new TransientMintError(`Unable to reach the ${label} token endpoint: ${err instanceof Error ? err.name : 'network error'}`);
     }
