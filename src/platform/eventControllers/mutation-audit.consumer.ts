@@ -119,7 +119,7 @@ const saysItWasNobody = (payload: Record<string, unknown>): boolean => ACTOR_KEY
  *    in these payloads is the TARGET, resolved via actorStrict()).
  *  - user.created, user.updated (admin user mgmt).
  *  - organization.created, organization.run_settings_updated (SVC-SEC-052).
- *  - tier_registry.draft_created/published/model_capabilities.updated.
+ *  - tier_registry.draft_created/draft_updated/draft_deleted/published/model_capabilities.updated.
  *  - agent.created/deleted/registered/registration_token_regenerated/
  *    revoked/sessionrotated (actor nested under `actor.userId`).
  *  - template.approved/rejected/suspended/reinstated (cross-org moderation) +
@@ -1602,6 +1602,34 @@ export class MutationAuditConsumer {
       targetResourceType: 'tier_registry',
       targetResourceId: null,
       metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
+    });
+  }
+
+  @OnEvent('tier_registry.draft_updated')
+  async onTierRegistryDraftUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'tier_registry.draft_updated',
+      targetOrgId: null,
+      targetResourceType: 'tier_registry',
+      targetResourceId: asStringOrNull(p['id']),
+      metadata: { fields: p['fields'] ?? null },
+    });
+  }
+
+  @OnEvent('tier_registry.draft_deleted')
+  async onTierRegistryDraftDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'tier_registry.draft_deleted',
+      targetOrgId: null,
+      targetResourceType: 'tier_registry',
+      targetResourceId: asStringOrNull(p['id']),
+      metadata: null,
     });
   }
 

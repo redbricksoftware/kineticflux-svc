@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
@@ -42,6 +42,14 @@ export class TierRegistryAdminController {
     return this.client.adminGet<{ items: TierRoutingViewDTO[]; nextCursor: string | null }>('/v1/admin/tier-routing/published');
   }
 
+  @Get('tier-routing/drafts')
+  @RequirePermissions(PermissionENUM.TIER_VIEW)
+  @ApiOperation({ summary: 'Every DRAFT tier-version with its id, newest first.' })
+  @ApiOkResponse({ description: 'token-svc {items,nextCursor} list envelope, passed through unchanged.' })
+  async listDrafts(): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/tier-routing/drafts');
+  }
+
   @Get('tier-routing/:id/margin-readout')
   @RequirePermissions(PermissionENUM.TIER_VIEW)
   @ApiOperation({ summary: 'Per-candidate capability verdict + margin/admissibility readout for a tier-version (works pre- and post-publish).' })
@@ -61,6 +69,26 @@ export class TierRegistryAdminController {
     const row = await this.client.adminPost('/v1/admin/tier-routing', body);
     this.events.emit('tier_registry.draft_created', { tierKey: body['tierKey'], version: body['version'], ...auditActorFields(auditActorOf(user)) });
     return row;
+  }
+
+  @Patch('tier-routing/:id')
+  @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
+  @ApiOperation({ summary: 'Edit a DRAFT tier-version (candidates, capabilityFloor, slaProfile): each field that is given replaces the whole field. 409 once it is published.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async updateDraft(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/tier-routing/${id}`, body);
+    this.events.emit('tier_registry.draft_updated', { id, fields: Object.keys(body), ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('tier-routing/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
+  @ApiOperation({ summary: 'Delete a DRAFT tier-version, so that its version can be used again. 409 once it is published.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deleteDraft(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/tier-routing/${id}`);
+    this.events.emit('tier_registry.draft_deleted', { id, ...auditActorFields(auditActorOf(user)) });
   }
 
   @Post('tier-routing/:id/publish')

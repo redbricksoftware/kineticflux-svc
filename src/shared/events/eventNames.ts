@@ -157,6 +157,8 @@ export const EVENT_NAMES = [
   'template.updated',
   'tier.org_config.updated',
   'tier_registry.draft_created',
+  'tier_registry.draft_deleted',
+  'tier_registry.draft_updated',
   'tier_registry.model_capabilities.updated',
   'tier_registry.published',
   'token_svc.api_key.issued',

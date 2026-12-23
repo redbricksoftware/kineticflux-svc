@@ -1281,6 +1281,14 @@ describe('MutationAuditConsumer', () => {
       await p.consumer.onTierRegistryPublished({ id: 'routing-1', actorUserId: ADMIN });
       expect(saved(p.auditWrite).targetResourceId).toBe('routing-1');
 
+      const u = build();
+      await u.consumer.onTierRegistryDraftUpdated({ id: 'routing-1', fields: ['candidates'], actorUserId: ADMIN });
+      expect(saved(u.auditWrite)).toMatchObject({ action: 'tier_registry.draft_updated', actorUserId: ADMIN, targetResourceId: 'routing-1', metadata: { fields: ['candidates'] } });
+
+      const x = build();
+      await x.consumer.onTierRegistryDraftDeleted({ id: 'routing-1', actorUserId: ADMIN });
+      expect(saved(x.auditWrite)).toMatchObject({ action: 'tier_registry.draft_deleted', actorUserId: ADMIN, targetResourceId: 'routing-1' });
+
       const m = build();
       await m.consumer.onTierRegistryModelCapabilitiesUpdated({ provider: 'anthropic', modelSlug: 'sonnet', actorUserId: ADMIN });
       expect(saved(m.auditWrite).metadata).toMatchObject({ provider: 'anthropic', modelSlug: 'sonnet' });
