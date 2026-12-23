@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
+import { In, IsNull, MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../llm/provider.factory.js';
 import { stopReasonError } from '../llm/stop-reason-message.js';
@@ -26,6 +26,7 @@ import {
   UserPermissionEntryDTO,
   uuidv7,
   ImpersonationSession,
+  User,
 } from '@kineticflux/shared-dto';
 import type { AssistConfirmationSubmission } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -773,12 +774,17 @@ export class AssistService {
   /**
    * What a tool may do now, by the primary. During impersonation the rights of the target in the organization
    * of the session, as for a request over HTTP; the administrator stays the one who did it. (svc-1003-02)
-   * None when that session is over (svc-1008-02).
+   * None when that session is over (svc-1008-02), when one of the accounts is closed, or when staff may not
+   * impersonate any more: over HTTP the next request would be refused (svc-1015-09).
    */
   private async actingPermissions(actorUserId: string): Promise<UserPermissionEntryDTO[]> {
     const em = this.msgRepo.manager;
     const session = getImpersonationContext();
+    const people = session ? [...new Set([actorUserId, session.adminUserId, session.effectiveUserId])] : [actorUserId];
+    if ((await em.countBy(User, { userId: In(people), isAccountActive: true })) !== people.length) return [];
     if (!session) return this.userService.computeUserPermissions(actorUserId, em);
+    const ofStaff = { sub: session.adminUserId, userPermissions: await this.userService.computeUserPermissions(session.adminUserId, em) };
+    if (!evaluateUserPermissions(ofStaff, null, { requireAny: [PermissionENUM.PLATFORM_IMPERSONATE] })) return [];
     if (!(await em.existsBy(ImpersonationSession, { id: session.sessionId, endedAt: IsNull(), expiresAt: MoreThan(new Date()) }))) return [];
     return (await this.userService.computeUserPermissions(session.effectiveUserId, em)).filter((entry) => entry.organizationId === session.effectiveOrgId);
   }

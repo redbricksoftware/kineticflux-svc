@@ -6,7 +6,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistOrgConfig, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import type { Repository } from 'typeorm';
+import type { EntityManager, Repository } from 'typeorm';
 import { FindOperator } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
 import { FLOW_IO_TYPE_VOCABULARY_HINT } from '../../flows/services/flowInterface.util.js';
@@ -390,6 +390,8 @@ function fakeRepoFactory() {
   };
 
   const msg = {
+    // Every account is active.
+    manager: { countBy: (_entity: unknown, { userId }: { userId: { value: string[] } }) => Promise.resolve(userId.value.length) },
     find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(messages.filter((m) => matchWhere(m as unknown as Record<string, unknown>, opts.where)).sort((a, b) => +a.createdAt - +b.createdAt)),
     // SVC-PERF-005: loadMessagesForTurn looks up the summary-pointer message's
     // createdAt via findOne before bounding the main history query.
@@ -5002,7 +5004,10 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     jest.resetModules();
   });
 
-  it('the rights are read for each of two tools, so that one that is taken away counts at once (svc-1008-02)', async () => {
+  it.each([
+    ['one that is taken away counts at once (svc-1008-02)', () => Promise.resolve([]), 'tool_permission_denied'],
+    ['a tool does not run when they cannot be read (svc-1015-11)', () => Promise.reject(new Error('connection lost')), 'svc could not check whether you may use it'],
+  ])('the rights are read from the primary for each of two tools: %s', async (_name, second, refusal) => {
     jest.resetModules();
     const { AssistService: LocalAssistService } = await import('./assist.service.js');
     const repos = fakeRepoFactory();
@@ -5015,7 +5020,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     };
     const userSvc = fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]);
     const computeSpy = jest.spyOn(userSvc, 'computeUserPermissions');
-    computeSpy.mockResolvedValueOnce([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]).mockResolvedValueOnce([]);
+    computeSpy.mockResolvedValueOnce([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]).mockImplementationOnce(second);
 
     const localSvc = new LocalAssistService(
       repos.conv as unknown as Repository<AssistConversation>,
@@ -5091,9 +5096,13 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     const sink = { events: [] as unknown[], emit: jest.fn(), close: jest.fn() };
     await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
 
-    expect(computeSpy.mock.calls.map(([userId]) => userId)).toEqual(['user-1', 'user-1']);
+    const primary = (repos.msg as unknown as { manager: EntityManager }).manager;
+    expect(computeSpy.mock.calls).toEqual([
+      ['user-1', primary],
+      ['user-1', primary],
+    ]);
     expect(handlerSpy).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(sink.emit.mock.calls)).toContain('tool_permission_denied');
+    expect(JSON.stringify(sink.emit.mock.calls)).toContain(refusal);
   });
 });
 
