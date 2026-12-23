@@ -127,6 +127,23 @@ describe('UsageOutboxService (int, D105)', () => {
     expect(post.mock.calls.map(([sent]) => sent)).toEqual([body, body, body, body]);
   });
 
+  it('does not call usage lost whose row is there a little later (svc-1014-05)', async () => {
+    const repo = ds.getRepository(UnsentUsage);
+    const slow = Object.assign(Object.create(repo) as typeof repo, {
+      query: async (sql: string, params: unknown[]) => {
+        if (sql.startsWith('INSERT')) await new Promise((r) => setTimeout(r, 2_500));
+        return repo.query<unknown>(sql, params);
+      },
+    });
+    const failure = new BadGatewayException('down');
+    post.mockRejectedValue(failure);
+    const from = Date.now();
+    const { settled } = await outbox(slow).send(usage());
+    expect(Date.now() - from).toBeLessThan(2_400);
+    expect(await settled).toEqual({ outcome: 'waiting', error: failure });
+    expect(await rows()).toHaveLength(1);
+  });
+
   it('sends a row once when two servers sweep at the same moment', async () => {
     post.mockRejectedValue(new BadGatewayException('down'));
     for (let i = 0; i < 20; i++) await settle(outbox(), usage());

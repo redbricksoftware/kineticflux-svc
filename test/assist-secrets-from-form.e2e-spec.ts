@@ -176,6 +176,11 @@ describe('Assist secrets-from-form (e2e)', () => {
 
     await ds.query(`UPDATE "secret_refs" SET "valueVersion" = 0 WHERE "secretRefId" = $1`, [refs[0].secretRefId]);
     await expect(contextOf(me).maySendSecret!(variableName)).resolves.toBe(true);
+    // Deleted, but kept because a flow has it.
+    const setActive = (isActive: boolean) => ds.getRepository(SecretRef).update({ secretRefId: refs[0].secretRefId, organizationId: orgId }, { isActive });
+    await setActive(false);
+    await expect(contextOf(me).maySendSecret!(variableName)).resolves.toBe(false);
+    await setActive(true);
     await secrets.softDelete(orgId, refs[0].secretRefId, manager.userId);
     await expect(contextOf(me).maySendSecret!(variableName)).resolves.toBe(false);
     await secrets.create(orgId, { name: variableName, kind: SecretKindENUM.GENERIC, value: 'another-one-of-a-manager' }, manager.userId);

@@ -143,7 +143,7 @@ function makeService(redis: { xack: jest.Mock }, upsert: jest.Mock, addBulk = je
     redis as unknown as Redis,
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) } as unknown as FlowRunVertexResultService,
     { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
-    { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
+    { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn(), shareHealth: jest.fn() } as unknown as StepTraceFlushService,
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) } as unknown as DroppedLlmUsageService,
     { addBulk } as unknown as Queue,
   );
@@ -391,6 +391,17 @@ describe('reaper scheduling — no overlapping sweeps (F5)', () => {
   afterEach(() => {
     global.setInterval = realSetInterval;
     jest.restoreAllMocks();
+  });
+
+  it('says at each tick whether step traces are stored here, also while a sweep is under way (svc-1014-01)', async () => {
+    const { redis } = makeFakePel(new Map());
+    redis.xpending.mockReturnValue(new Promise(() => undefined));
+    const svc = makeService(redis, jest.fn());
+    const ticker = captureTick();
+    await svc.onModuleInit();
+    ticker.fire();
+    ticker.fire();
+    expect((svc as unknown as { stepTraceFlush: { shareHealth: jest.Mock } }).stepTraceFlush.shareHealth).toHaveBeenCalledTimes(2);
   });
 
   /** Captures the interval callback so a tick can be fired synchronously. */

@@ -43,7 +43,7 @@ const HOST_NOT_ALLOWED_MESSAGE = 'host not allowed (resolves to private/loopback
 
 /** Discriminator of the 503 for a host that DNS could not say anything about just now. */
 export const CONNECTOR_DNS_UNAVAILABLE = 'CONNECTOR_DNS_UNAVAILABLE';
-const DNS_UNAVAILABLE_MESSAGE = 'The address could not be looked up just now. Try again in a moment.';
+export const DNS_UNAVAILABLE_MESSAGE = 'The address could not be looked up just now. Try again in a moment.';
 
 /**
  * User-facing message for a target that failed to PARSE, before any DNS query

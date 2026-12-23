@@ -557,6 +557,17 @@ describe('VaultClient', () => {
   // KV v2 methods
   // ---------------------------------------------------------------------------
 
+  describe('readWithVersion', () => {
+    it.each([
+      ['whose last value was deleted', { data: { data: null, metadata: { version: 3 } } }, 3],
+      ['that never had a value', { errors: [] }, 0],
+    ])('a 404 of a path %s says its version, so that the next write is accepted', async (_name, body, version) => {
+      fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, json: () => Promise.resolve(body), text: () => Promise.resolve('') });
+      const client = new VaultClient({ baseUrl: 'http://vault.test', tokenProvider: makeProvider(['t']), recordAccess: makeRecordAccess() });
+      await expect(client.readWithVersion('connector-apps/monday', baseCtx)).resolves.toEqual({ value: null, version });
+    });
+  });
+
   describe('kvWriteVersion', () => {
     it('POST /v1/secret/data/<path> and returns version', async () => {
       const recordAccess = makeRecordAccess();

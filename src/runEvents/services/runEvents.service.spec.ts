@@ -686,6 +686,27 @@ describe('RunEventsService', () => {
       expect(ids).toEqual([...all.map(([id]) => id), '2-0']);
     });
 
+    it('lets others go on between large events of a page (svc-1016-07)', async () => {
+      const [large, last] = ['log', 'run-finished'].map((type) => JSON.stringify({ type, runId: 'run-large', message: 'x '.repeat(50_000) }));
+      const order: string[] = [];
+      redis.xrange.mockImplementationOnce(() => {
+        setImmediate(() => order.push('others'));
+        return Promise.resolve([large, last].map((event, i) => [`1748392847124-${i}`, ['event', event]]));
+      });
+      const { parse } = JSON;
+      const spy = jest.spyOn(JSON, 'parse').mockImplementation((text: string) => {
+        if (text === large || text === last) order.push('event');
+        return parse(text) as unknown;
+      });
+      try {
+        await svc.pipeStream('org-large', 'run-large', '1748392847123-0', makeRes() as unknown as Response);
+      } finally {
+        spy.mockRestore();
+      }
+      // Each event is read more than once.
+      expect(order.filter((what, i) => what !== order[i - 1])).toEqual(['event', 'others', 'event']);
+    });
+
     it('writes a heartbeat comment on an idle tick', async () => {
       jest.useFakeTimers();
       const orgId = 'org-hb';

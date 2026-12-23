@@ -17,14 +17,25 @@ export const PLATFORM_S3_SENTINEL = '__platform_s3__' as const;
  * RESERVED: it is rejected on the caller-facing `createBatch` ingress path (both
  * the internal runner controller and the agent runtime). A caller-supplied
  * sentinel row skips batch dedup, and one carrying `metadataJson.kind =
- * 'step-trace'` makes `existsStepTrace()` true for the run forever, permanently
+ * 'step-trace'` makes `findStepTraceKey()` find one for the run forever, permanently
  * suppressing the genuine step-trace flush.
  */
 export const RUN_SENTINEL_VERTEX_ID = 'run' as const;
 
-/** Where the step trace of a run lives in the bucket of the platform. */
-export function stepTraceKey(organizationId: string, flowRunId: string): string {
-  return `step-traces/${organizationId}/${flowRunId}/steps.jsonl`;
+/**
+ * Where the step trace of a run lives in the bucket of the platform. The checksum of the content is in the
+ * name: two traces of one run never write the same object, so it stays what its row says (svc-1014-01).
+ * Older ones are without it.
+ */
+export function stepTraceKey(organizationId: string, flowRunId: string, checksum?: string): string {
+  return `step-traces/${organizationId}/${flowRunId}/${checksum ?? 'steps'}.jsonl`;
+}
+
+/** The key of a stored trace: one of the two that svc writes for this run, whatever else its row says. */
+export function stepTraceKeyOfRow(row: { organizationId: string; flowRunId: string; checksum?: string | null; destinationRef?: unknown }): string {
+  const own = row.checksum ? stepTraceKey(row.organizationId, row.flowRunId, row.checksum) : undefined;
+  const named = (row.destinationRef as { bucketKey?: unknown } | null | undefined)?.bucketKey;
+  return own !== undefined && named === own ? own : stepTraceKey(row.organizationId, row.flowRunId);
 }
 
 /** Far more than a step gives. A longer line is neither stored nor read into memory. */
@@ -39,7 +50,7 @@ export function omittedTraceLine(why: 'too long' | 'unreadable', of: { vertexId?
 /**
  * `metadataJson.kind` discriminator on the step-trace sentinel row. Together
  * with {@link RUN_SENTINEL_VERTEX_ID} this is the identity of a run's step
- * trace — `RunArtifactService.existsStepTrace` and the in-lock re-check in
+ * trace — `RunArtifactService.findStepTraceKey` and the in-lock re-check in
  * `createInternal` must agree on it exactly, or the idempotency guard and the
  * race guard would be looking for different rows.
  */

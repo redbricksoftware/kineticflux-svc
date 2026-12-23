@@ -16,8 +16,8 @@ describe('StepTraceService (web-928-06)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  function build(body: () => Readable, limits: { firstByteMs?: number; idleMs?: number; leastMs?: number; longestMs?: number } = {}, bytes = 0) {
-    const query = { select: () => query, where: () => query, andWhere: () => query, getOne: () => Promise.resolve({ organizationId: ORG, flowRunId: RUN, expiresAt: null }) };
+  function build(body: () => Readable, limits: { firstByteMs?: number; idleMs?: number; leastMs?: number; longestMs?: number } = {}, bytes = 0, row: object = {}) {
+    const query = { select: () => query, where: () => query, andWhere: () => query, getOne: () => Promise.resolve({ organizationId: ORG, flowRunId: RUN, expiresAt: null, ...row }) };
     const send = jest.fn((_command: unknown, _options: { abortSignal: AbortSignal }) => Promise.resolve({ Body: body(), ContentLength: bytes }));
     const repo = { createQueryBuilder: () => query } as never;
     const service = new StepTraceService(repo, repo, { bucketForReaders: () => ({ s3: { send }, bucket: 'b' }) } as never);
@@ -92,6 +92,19 @@ describe('StepTraceService (web-928-06)', () => {
     const { service, send } = build(() => Readable.from([]));
     await service.send(ORG.toUpperCase(), RUN.toUpperCase(), 'u', never(), () => reader().to);
     expect(send.mock.calls[0][0]).toMatchObject({ input: { Key: `step-traces/${ORG}/${RUN}/steps.jsonl` } });
+  });
+
+  it('asks for the object that the row names, if svc wrote it (svc-1014-01)', async () => {
+    const checksum = 'a'.repeat(64);
+    const own = `step-traces/${ORG}/${RUN}/${checksum}.jsonl`;
+    for (const [bucketKey, wanted] of [
+      [own, own],
+      ['step-traces/of/another.jsonl', `step-traces/${ORG}/${RUN}/steps.jsonl`],
+    ]) {
+      const { service, send } = build(() => Readable.from([]), {}, 0, { checksum, destinationRef: { bucketKey } });
+      await service.send(ORG, RUN, 'u', never(), () => reader().to);
+      expect(send.mock.calls[0][0]).toMatchObject({ input: { Key: wanted } });
+    }
   });
 
   it('reads no further than the reader takes, and ends when nothing moves', async () => {

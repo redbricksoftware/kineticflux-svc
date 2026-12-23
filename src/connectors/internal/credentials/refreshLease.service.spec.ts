@@ -254,6 +254,25 @@ describe('ConnectorRefreshLeaseService', () => {
       jest.useRealTimers();
     }
   });
+
+  it('a run whose time is up looks once more, for a token that nobody released the lease for (svc-1015-03)', async () => {
+    jest.useFakeTimers();
+    try {
+      const { redis, keys } = makeRedis();
+      keys.set(connectorRefreshLeaseKey(SECRET_REF_ID), { value: 'other', expiresAt: Date.now() + 10 * 60_000 });
+      const pending = new ConnectorRefreshLeaseService(redis)
+        .runExclusive(
+          SECRET_REF_ID,
+          () => Promise.resolve('renewed'),
+          () => Promise.resolve('found'),
+        )
+        .catch((err: unknown) => err);
+      await jest.advanceTimersByTimeAsync(SMALLEST_CLIENT_TIMEOUT_MS - 1_000);
+      expect(await Promise.race([pending, Promise.resolve('still waiting')])).toBe('found');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 /** `LEASE_TTL < WAIT_BUDGET < SMALLEST_CLIENT_TIMEOUT`; the first two can be overridden on their own. */

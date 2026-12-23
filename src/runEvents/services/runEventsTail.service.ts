@@ -1,8 +1,9 @@
+import { setImmediate } from 'node:timers/promises';
 import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_TAIL_REDIS_CLIENT } from '../runEvents.constants.js';
-import { runEventForViewers } from './runEventForViewers.js';
+import { isLargeEntry, runEventForLiveView } from './runEventForLiveView.js';
 import { xread, xrevrange, type StreamEntry } from './redisStreamHelpers.js';
 
 const BLOCK_MS = 5_000;
@@ -43,7 +44,7 @@ export function toRunEventFrame([id, fields]: StreamEntry, isWanted: (runId: str
     return null;
   }
   if (!parsed || !isWanted(parsed.runId)) return null;
-  return { id, runId: parsed.runId, type: parsed.type, frame: `id: ${id}\nevent: ${parsed.type}\ndata: ${runEventForViewers(payload)}\n\n` };
+  return { id, runId: parsed.runId, type: parsed.type, frame: `id: ${id}\nevent: ${parsed.type}\ndata: ${runEventForLiveView(payload, parsed)}\n\n` };
 }
 
 /** Whether stream id `a` comes after `b`. Both are `<ms>-<seq>`; '0' is the start. */
@@ -163,6 +164,7 @@ export class RunEventsTailService implements OnModuleDestroy {
         for (const entry of result?.[0][1] ?? []) {
           this.cursor = entry[0];
           this.deliver(entry);
+          if (isLargeEntry(entry)) await setImmediate();
         }
       } catch (err) {
         if (this.stopped) break;

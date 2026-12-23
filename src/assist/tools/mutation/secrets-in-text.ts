@@ -145,12 +145,14 @@ const isCookie = (name: string): boolean => /^(?:set[-_]?)?cookies?$/i.test(name
 export const withoutNamesOfCookie = (name: string, text: string): string => (isCookie(name) ? text.replace(/(^|;)[^=;]{0,256}=/g, '$1') : text);
 
 /** Where a quoted text ends that `quote` opened: `"`, or `\"` inside another quoted text. The end of a text that was cut off. */
-function endOfQuoted(text: string, from: number, quote: string): number {
+export function endOfQuoted(text: string, from: number, quote: string): number {
   const mark = quote.slice(-1);
+  const own = quote.length - 1;
   for (let at = text.indexOf(mark, from); at >= 0; at = text.indexOf(mark, at + 1)) {
     let slashes = 0;
     while (at - slashes > from && text[at - slashes - 1] === '\\') slashes++;
-    if (slashes < quote.length) return at - slashes;
+    // Pairs before those of the mark are backslashes of the text: `"it\\"` ends there.
+    if (slashes <= own || slashes % (2 * quote.length) === own) return at - Math.min(slashes, own);
   }
   return text.length;
 }
@@ -163,7 +165,7 @@ const isProse = (value: string): boolean => {
 /** Neither a word nor the code of a program. */
 const looksWritten = (value: string): boolean => /\d/.test(value) && /[a-z]/i.test(value) && !/[()[\]{}$]/.test(value);
 
-type Place = readonly [start: number, end: number];
+export type Place = readonly [start: number, end: number];
 interface Rules {
   isCredential: (name: string) => boolean;
   /** Whether a value is written out, not a reference to one. */
@@ -315,8 +317,11 @@ function placesInRows(text: string, { isCredential, isWritten }: Rules): Place[]
 const placesInCommands = (text: string, { isWritten }: Rules): Place[] =>
   /\bcurl\b/.test(text) ? [...text.matchAll(USER_OF_CURL)].filter(([, password]) => isWritten(password)).map((m) => [m.index + m[0].length - m[1].length, m.index + m[0].length] as const) : [];
 
+/** Those that a row or a command gives away, in a text that is read for the rest by other rules. */
+export const credentialPlacesInRows = (text: string, isCredential: Rules['isCredential'], isWritten: Rules['isWritten']): Place[] => [placesInRows, placesInCommands].flatMap((find) => find(text, { isCredential, isWritten }));
+
 /** Sorted, and those that lie over each other as one. */
-function joined(places: Place[]): Place[] {
+export function joined(places: Place[]): Place[] {
   const result: Array<[number, number]> = [];
   for (const [start, end] of places.sort(([a], [b]) => a - b)) {
     const last = result.at(-1);
@@ -327,7 +332,7 @@ function joined(places: Place[]): Place[] {
 }
 
 /** The text without the characters that nobody sees, which would hide a name, and the place that each other one had (svc-968-09). */
-function withoutInvisible(raw: string): { text: string; placeIn: (at: number) => number } {
+export function withoutInvisible(raw: string): { text: string; placeIn: (at: number) => number } {
   if (raw.search(INVISIBLE) < 0) return { text: raw, placeIn: (at) => at };
   const places = new Uint32Array(raw.length);
   let from = 0;

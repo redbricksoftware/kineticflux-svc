@@ -37,6 +37,8 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
     BullModule.registerQueue({ name: 'usage-retry' }),
   ],
   controllers: [RunEventsController],
+  // For the gauges of /metrics.
+  exports: [StepTraceFlushService],
   providers: [
     RunEventsService,
     RunEventsTailService,
@@ -95,11 +97,13 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
     // while the usage-retry queue it enqueues onto is still open.
     {
       provide: RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD,
-      useFactory: (coordinator: ShutdownCoordinator, consumer: RunEventsConsumerService): boolean => {
+      useFactory: (coordinator: ShutdownCoordinator, consumer: RunEventsConsumerService, stepTraces: StepTraceFlushService): boolean => {
         coordinator.register({ label: 'stream:run-events', phase: 'consumer', close: () => consumer.onApplicationShutdown(), force: () => consumer.abandonDrain() });
+        // Nothing to release: an upload that is cut off is made again by another server.
+        coordinator.register({ label: 'step-traces', phase: 'consumer', close: () => stepTraces.drain(), force: () => undefined });
         return true;
       },
-      inject: [ShutdownCoordinator, RunEventsConsumerService],
+      inject: [ShutdownCoordinator, RunEventsConsumerService, StepTraceFlushService],
     },
     // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
     bullmqQueueShutdownGuardProvider(['usage-retry']),

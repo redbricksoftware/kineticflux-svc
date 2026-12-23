@@ -5,7 +5,7 @@ import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
 import { Agent, AgentStatusENUM, SecretAccessLog } from '@kineticflux/shared-dto';
 import { jest as jestEsm } from '@jest/globals';
-import { AgentReplySealer, NoAgentReplySealer } from './agentReplySealer.service.js';
+import { AgentReplySealer, HpkeAgentReplySealer } from './agentReplySealer.service.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AgentAuthService as AgentAuthServiceType } from './agentAuth.service.js';
@@ -105,7 +105,7 @@ describe('AgentsService', () => {
         { provide: AgentAuthService, useValue: auth },
         { provide: SseSlotAccountingService, useValue: { liveMembers } },
         { provide: getRepositoryToken(SecretAccessLog, 'read'), useValue: {} },
-        { provide: AgentReplySealer, useClass: NoAgentReplySealer },
+        { provide: AgentReplySealer, useClass: HpkeAgentReplySealer },
       ],
     }).compile();
 

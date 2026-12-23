@@ -51,9 +51,10 @@ const fetchPinned = jest.fn(async (rawUrl: string, _init: unknown, consume: (res
 });
 
 class SsrfPolicyError extends Error {}
+class DnsUnavailableError extends SsrfPolicyError {}
 class RedirectPolicyError extends Error {}
 
-jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({ fetchPinned, SsrfPolicyError, RedirectPolicyError }));
+jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({ fetchPinned, SsrfPolicyError, DnsUnavailableError, RedirectPolicyError }));
 
 const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.js');
 const { WebhookCircuitBreakerService } = await import('../services/webhookCircuitBreaker.service.js');

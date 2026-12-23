@@ -388,7 +388,7 @@ describe('RunArtifactService', () => {
 
     it('rejects a forged step-trace sentinel that would suppress the real flush (F4 — the suppression scenario)', async () => {
       // A caller-supplied vertexId='run' row with metadata {kind:'step-trace'}
-      // makes existsStepTrace() return true forever, so StepTraceFlushService
+      // makes findStepTraceKey() find one forever, so StepTraceFlushService
       // permanently skips writing the genuine trace for this run.
       const forged = makeDto({
         vertexId: 'run',
@@ -779,7 +779,7 @@ describe('RunArtifactService', () => {
 
       await service.createInternal(STEP_TRACE_INPUT);
 
-      // The caller's own guard (existsStepTrace) reads the replica; that lag
+      // The caller's own guard (findStepTraceKey) reads the replica; that lag
       // window is exactly what this re-check closes, so it must not use it.
       expect(readRepo.findOne).not.toHaveBeenCalled();
       expect(txManager.createQueryBuilder).toHaveBeenCalledWith(RunArtifact, 'a');
@@ -811,7 +811,7 @@ describe('RunArtifactService', () => {
     /** Every WHERE/AND-WHERE fragment the in-lock existence check built. */
     const predicatesOf = (qb: QueryBuilderMock): string[] => [...qb.where.mock.calls, ...qb.andWhere.mock.calls].map((c) => c[0]);
 
-    it('matches a step-trace sentinel by the SAME predicate existsStepTrace uses (not the batch dedup key)', async () => {
+    it('matches a step-trace sentinel by the SAME predicate findStepTraceKey uses (not the batch dedup key)', async () => {
       txSave.mockResolvedValue(makeArtifact({ vertexId: 'run' }));
       const qb = makeQueryBuilderMock(txGetOne);
       txManager.createQueryBuilder.mockReturnValue(qb);
