@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, NestMiddleware } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { NextFunction, Request, Response } from 'express';
+import { ExtractJwt } from 'passport-jwt';
 import type { PlatformAuditActorRole } from '@kineticflux/shared-dto';
 import { ImpersonationSession, PermissionENUM, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { UserService } from '../../auth/services/user.service.js';
@@ -37,6 +38,9 @@ interface VerifiedJwt {
   userPermissions?: UserPermissionEntryDTO[];
 }
 
+/** As AccessTokenStrategy reads it. What only that one takes for a token would act outside the session. (svc-952-01) */
+const bearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
+
 /**
  * Decode + verify the bearer token and pull both `sub` and `userPermissions`
  * out of the SAME verify call (SVC-PERF-013: no second/duplicate verify —
@@ -45,9 +49,7 @@ interface VerifiedJwt {
  * middleware before guards, so there is no already-verified token to reuse).
  */
 function extractAndVerifyJwt(req: Request, secret: string): VerifiedJwt | null {
-  const header = req.headers?.authorization;
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
-  const token = header.slice('Bearer '.length).trim();
+  const token = bearerToken(req);
   if (!token) return null;
   try {
     // Pin HS256 (via the shared helper) so this verify can't be tricked into

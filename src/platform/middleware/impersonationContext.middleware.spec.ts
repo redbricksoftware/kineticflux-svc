@@ -200,6 +200,17 @@ describe('ImpersonationContextMiddleware', () => {
     expect(newExpiresAt.getTime()).toBeLessThanOrEqual(hardCap.getTime());
   });
 
+  // passport takes them all, so the request went on as the admin, outside the limits of the session.
+  it.each(['Bearer ', 'bearer ', 'BEARER ', 'Bearer\t'])('finds the session with the scheme written as %j (svc-952-01)', async (scheme) => {
+    const deps = makeRepos();
+    const session = { id: 's', adminUserId: 'admin', targetUserId: 'tgt', targetOrgId: 'org-1', startedAt: new Date(), expiresAt: new Date(Date.now() + 60_000), lastActivityAt: new Date() };
+    deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({ where: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(session) });
+    const mw = await build(deps);
+    const req = makeReq({ headers: { authorization: bearerHeader('admin').replace('Bearer ', scheme) }, method: 'GET', path: '/x' });
+    await mw.use(req, emptyRes, () => undefined);
+    expect(req.impersonation?.sessionId).toBe('s');
+  });
+
   it('does not break the request when activity-bump fails', async () => {
     const deps = makeRepos();
     deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({
