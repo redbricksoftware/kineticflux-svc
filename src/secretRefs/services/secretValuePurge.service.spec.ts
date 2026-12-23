@@ -1,5 +1,6 @@
 import type { DataSource } from 'typeorm';
 import { SecretValuePurgeService } from './secretValuePurge.service.js';
+import type { SecretAccessLogService } from './secretAccessLog.service.js';
 import { VaultClient, VaultOperationError, VaultUnavailableException } from './vault.client.js';
 
 /** The SQL is covered by keyLifecycle.int-spec.ts. */
@@ -8,10 +9,10 @@ describe('SecretValuePurgeService', () => {
 
   function setUp(failure?: Error) {
     const kvDeleteMetadata = jest.fn((path: string) => (failure && path !== 'path-7' ? Promise.reject(failure) : Promise.resolve()));
-    const em = { query: (sql: string) => Promise.resolve(sql.includes('FOR UPDATE') ? [{}] : []) };
+    const em = { query: (sql: string) => Promise.resolve(sql.includes('FOR UPDATE') ? [{}] : []), insert: () => Promise.resolve() };
     const query = jest.fn((_sql: string, _params?: unknown[]) => Promise.resolve(due));
     const dataSource = { query, transaction: (work: (m: typeof em) => Promise<unknown>) => work(em) };
-    return { kvDeleteMetadata, query, service: new SecretValuePurgeService(dataSource as unknown as DataSource, { kvDeleteMetadata } as unknown as VaultClient) };
+    return { kvDeleteMetadata, query, service: new SecretValuePurgeService(dataSource as unknown as DataSource, { kvDeleteMetadata } as unknown as VaultClient, { record: jest.fn() } as unknown as SecretAccessLogService) };
   }
 
   it('values that cannot be destroyed do not hold up the others (svc-925-04)', async () => {

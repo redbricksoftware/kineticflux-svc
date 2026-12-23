@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
-import { Connector, ConnectorAuthTypeENUM, FlowRun, OrganizationVault, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, FlowRun, OrganizationVault, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { ConnectorCategoryENUM } from '@kineticflux/shared-dto/enums/connectorCategory.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
@@ -9,6 +9,8 @@ import { type SeededFixture, deleteSeededOrg, seedOrgAndFlow } from '../../../te
 import { startControl, startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
 import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
 
+import { SecretAccessLogService } from '../../secretRefs/services/secretAccessLog.service.js';
+import { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import { VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { RotatedSecretStore } from '../../connectors/internal/credentials/rotatedSecret.store.js';
 import { reissueOAuthSecretAndUpsertInstance } from '../../connectors/services/reissueOAuthInstance.util.js';
@@ -754,9 +756,75 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         before = (await stored(o.orgId)).length;
       });
       await expect(c.secrets.update(o.orgId, id, { value: 'late' }, o.userId)).rejects.toMatchObject({ status: 409, response: expect.objectContaining({ code: 'SECRET_VALUE_SUPERSEDED' }) as unknown });
+      // It is listed, and goes when no write can be using it any more.
+      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 second' WHERE "organizationId" = $1 AND NOT "wasInUse"`, [o.orgId]);
+      await b.sweeper.sweep();
       expect(await stored(o.orgId)).toHaveLength(before - 1);
       o.values.set(id, 'newer');
       await expectAllReadable(o, OLD);
+    });
+
+    describe('many at once, on a pool of ten connections (svc-101-03)', () => {
+      let audited: VaultPod;
+      beforeAll(async () => {
+        audited = await startVaultPod({ audit: true });
+      });
+      afterAll(() => audited.close());
+      const deletes = (orgId: string) => ds.query<unknown[]>(`SELECT 1 FROM "secret_access_logs" WHERE "organizationId" = $1 AND "action" = 'DELETE' AND "succeeded"`, [orgId]);
+      /** How long somebody else has waited for a connection while `work` ran. */
+      const longestWait = async (work: Promise<unknown>) => {
+        let ended = false;
+        const done = work.finally(() => (ended = true));
+        done.catch(() => undefined);
+        let longest = 0;
+        while (!ended) {
+          const from = performance.now();
+          await audited.ds.query('SELECT 1');
+          longest = Math.max(longest, performance.now() - from);
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await done;
+        return longest;
+      };
+
+      it('30 new values for one secret: one is stored, and nobody waits for a connection', async () => {
+        const o = await org(1);
+        const [id] = o.values.keys();
+        await audited.secrets.resolve(o.orgId, id).catch(() => audited.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId));
+        let results: Array<PromiseSettledResult<unknown>> = [];
+        const wait = await longestWait(Promise.allSettled(Array.from({ length: 30 }, (_, i) => audited.secrets.update(o.orgId, id, { value: `new-${i}` }, o.userId))).then((r) => (results = r)));
+        expect(wait).toBeLessThan(3000);
+        const stored = results.findIndex((r) => r.status === 'fulfilled');
+        expect(results.filter((r) => r.status === 'rejected').map((r) => (r.reason as { response: { code: string } }).response?.code)).toEqual(Array(29).fill('SECRET_VALUE_SUPERSEDED'));
+        o.values.set(id, `new-${stored}`);
+        await expectAllReadable(o, OLD);
+      });
+
+      it('30 old values destroyed: each has its audit entry', async () => {
+        const o = await org(1);
+        const purges = new SecretValuePurgeService(audited.ds, audited.client, new SecretAccessLogService(audited.ds.getRepository(SecretAccessLog)));
+        const paths = await Promise.all(Array.from({ length: 30 }, () => purges.reserve(o.orgId)));
+        const wait = await longestWait(Promise.all(paths.map((path) => purges.purge(o.orgId, path))));
+        expect(wait).toBeLessThan(3000);
+        expect(await deletes(o.orgId)).toHaveLength(30);
+      });
+
+      it('an old value that Vault does not destroy: the failure is in the audit log too, and it is tried again', async () => {
+        const o = await org(1);
+        const purges = new SecretValuePurgeService(audited.ds, audited.client, new SecretAccessLogService(audited.ds.getRepository(SecretAccessLog)));
+        const path = await purges.reserve(o.orgId);
+        audited.setHook(({ kind, what }) => {
+          if (kind === 'vault' && what === 'kvDeleteMetadata') throw new VaultUnavailableException('Vault is down', 0);
+        });
+        try {
+          await expect(purges.purge(o.orgId, path)).resolves.toBe('vault is down');
+        } finally {
+          audited.setHook(undefined);
+        }
+        expect(await ds.query(`SELECT "succeeded", "errorReason" FROM "secret_access_logs" WHERE "organizationId" = $1 AND "action" = 'DELETE'`, [o.orgId])).toEqual([{ succeeded: false, errorReason: 'Vault unreachable' }]);
+        await expect(purges.purge(o.orgId, path)).resolves.toBe('done');
+        expect(await deletes(o.orgId)).toHaveLength(1);
+      });
     });
 
     it('is not taken for late because the secret was encrypted or got a new key meanwhile', async () => {

@@ -17,6 +17,7 @@ import { VaultHandoverService } from '../../src/orgVault/services/vaultHandover.
 import { VaultLockService } from '../../src/orgVault/services/vaultLock.service.js';
 import { SVC_ORG_VAULT_DECRYPT_POLICY } from '../../src/orgVault/services/vaultPolicyProvisioner.service.js';
 import { VaultUnlockAttemptTrackerService } from '../../src/orgVault/services/vaultUnlockAttemptTracker.service.js';
+import { type SecretAccessLogEntry, SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { SecretValuePurgeService } from '../../src/secretRefs/services/secretValuePurge.service.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
@@ -112,9 +113,11 @@ export interface VaultPodOptions {
   root?: boolean;
   /** The rotation lock is always free, as if the session that holds it had been lost. Nothing may depend on it. */
   withoutLock?: boolean;
+  /** Record every access to a value in the audit log, as the application does. */
+  audit?: boolean;
 }
 
-export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {}): Promise<VaultPod> {
+export async function startVaultPod({ root, withoutLock, audit }: VaultPodOptions = {}): Promise<VaultPod> {
   const applicationName = `vault-pod-${randomUUID()}`;
   let hook: PodHook | undefined;
   const around = async <T>(effect: PodEffect, run: () => Promise<T>): Promise<T> => {
@@ -142,7 +145,8 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
   const ds = await connect('primary', 10);
   const read = await connect('read', 5);
 
-  const recordAccess = () => Promise.resolve();
+  const accessLog = new SecretAccessLogService(ds.getRepository(SecretAccessLog));
+  const recordAccess = (entry: SecretAccessLogEntry) => (audit ? accessLog.record(entry) : Promise.resolve());
   const client = new VaultClient({ baseUrl: process.env.VAULT_ADDR!, tokenProvider: new StaticTokenProvider(root ? process.env.VAULT_TOKEN! : await (svcToken ??= appRoleToken(['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]))), recordAccess });
   const http = client as unknown as { vaultFetch: (url: string, init: RequestInit, op: string) => Promise<Response> };
   const send = http.vaultFetch.bind(client);
@@ -158,7 +162,7 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
   const keys = new KDerivedCacheService();
   const values = new ResolvedSecretCacheService();
   const handovers = new VaultHandoverService(ds, client);
-  const purges = new SecretValuePurgeService(ds, client);
+  const purges = new SecretValuePurgeService(ds, client, accessLog);
   const keks = new KekRetirementService(ds, client);
   const attempts = new VaultUnlockAttemptTrackerService();
   const unseal = new OrgVaultUnsealService(w(OrganizationVault), w(SecretAccessLog), client, keys, handovers);

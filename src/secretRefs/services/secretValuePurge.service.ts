@@ -1,8 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { accessLogRow, SecretAccessLogService, type SecretAccessLogEntry } from './secretAccessLog.service.js';
 import { VaultClient, VaultUnavailableException } from './vault.client.js';
 
 /** How long a reserved path may stay unused. Long enough for any write to have claimed it. Not needed for safety, see {@link SecretValuePurgeService}. */
@@ -52,6 +53,7 @@ export class SecretValuePurgeService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly vault: VaultClient,
+    private readonly accessLog: SecretAccessLogService,
   ) {}
 
   /** A new path to write one value to. Without the `secret/data/` prefix, which VaultClient adds. */
@@ -103,19 +105,30 @@ export class SecretValuePurgeService {
     );
   }
 
-  /** Destroy the value at a listed path now, all versions of it. A failure is left to {@link sweep}. */
+  /**
+   * Destroy the value at a listed path now, all versions of it. A failure is left
+   * to {@link sweep}. The audit entries go through the connection that holds the
+   * entry, or come after it: a second one would have to come from the same pool,
+   * and some of these at once would wait for each other (svc-101-03).
+   */
   async purge(organizationId: string, vaultPath: string): Promise<'done' | 'failed' | 'vault is down'> {
+    const accesses: SecretAccessLogEntry[] = [];
     try {
       await this.dataSource.transaction(async (em) => {
         const entry: unknown[] = await em.query(`SELECT 1 FROM "secret_value_purges" WHERE "vaultPath" = $1 AND "organizationId" = $2 FOR UPDATE SKIP LOCKED`, [vaultPath, organizationId]);
         if (entry.length === 0) return;
         const inUse: unknown[] = await em.query(`SELECT 1 FROM "secret_refs" WHERE "organizationId" = $1 AND "vaultPath" = $2`, [organizationId, vaultPath]);
-        if (inUse.length === 0) await this.vault.kvDeleteMetadata(vaultPath, { organizationId, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: 'secret-value-purge', source: SecretAccessSourceENUM.SVC });
+        if (inUse.length === 0) {
+          await this.vault.kvDeleteMetadata(vaultPath, { organizationId, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: 'secret-value-purge', source: SecretAccessSourceENUM.SVC }, (access) => void accesses.push(access));
+          await em.insert(SecretAccessLog, accesses.map(accessLogRow));
+        }
         await em.query(`DELETE FROM "secret_value_purges" WHERE "vaultPath" = $1 AND "organizationId" = $2`, [vaultPath, organizationId]);
       });
       return 'done';
     } catch (err) {
       this.logger.warn(`could not destroy an unused secret value of org ${organizationId} (will be retried): ${err instanceof Error ? err.message : String(err)}`);
+      // They were rolled back, or never written.
+      for (const access of accesses) await this.accessLog.record(access);
       return err instanceof VaultUnavailableException ? 'vault is down' : 'failed';
     }
   }

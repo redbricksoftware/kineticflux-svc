@@ -615,10 +615,7 @@ export class SecretRefService {
       } finally {
         if (typeof moved !== 'object') await this.values.abandon(organizationId, [vaultPath]);
       }
-      if (moved === 'superseded') {
-        await this.values.purge(organizationId, vaultPath);
-        throw new SecretValueSupersededException(secretRefId);
-      }
+      if (moved === 'superseded') throw new SecretValueSupersededException(secretRefId);
       if (moved) return moved.ref;
     }
     throw this.keepsChanging();
