@@ -42,6 +42,9 @@ export function defaultRedact(value: unknown, depth = 0): unknown {
   if (depth > 8) return '[redacted:depth]';
   if (typeof value === 'string') return looksLikeSecret(value) ? '[redacted]' : redactSecretsFromText(value);
   if (value === null || typeof value !== 'object') return value;
+  // These have no entries to walk, or one for each byte. An invalid date is null, as in JSON.
+  if (value instanceof Date) return value.toJSON();
+  if (ArrayBuffer.isView(value)) return `[${value.byteLength} bytes]`;
   if (Array.isArray(value)) return value.map((v) => defaultRedact(v, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
