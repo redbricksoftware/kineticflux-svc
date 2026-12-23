@@ -279,6 +279,17 @@ describe('generate_flow', () => {
     expect(data.mode).toBeUndefined();
   });
 
+  it.each([
+    ['without a frequency', { atTime: '09:00' }, /node "s" \(generic\.schedule_trigger\): frequency/],
+    ['at a time that no clock shows', { frequency: 'daily', atTime: '99:99' }, /atTime must be a valid 24-hour/],
+    ['in an unknown time zone', { frequency: 'daily', atTime: '09:00', timezone: 'Mars/Base' }, /timezone must be a valid IANA zone/],
+    ['of a frequency that there is not', { frequency: 'fortnightly', atTime: '09:00' }, /frequency/],
+  ])('refuses a schedule %s, with nothing applied (svc-015-07)', async (_what, config, message) => {
+    const c = ctx();
+    await expect(generateFlowTool.handler({ nodes: [{ ref: 's', componentId: 'generic.schedule_trigger', config }], edges: [] }, c)).rejects.toThrow(message);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
+  });
+
   it('rejects a schedule plan whose config sets an undeclared field (e.g. mode)', async () => {
     const c = ctx();
     // `mode` is not a declared input on the schedule component — applySetField

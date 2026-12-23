@@ -7,7 +7,8 @@ import { validateHandleConnection, ManifestForHandleCheck } from './handle-compa
 import { applySetField, dependenciesFirst } from './apply-set-field.js';
 import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
-import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
+import { scheduleSchema } from '../trigger/add-trigger.tool.js';
+import { isTriggerComponentId, SCHEDULE_TRIGGER_COMPONENT_ID, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
 import { detectCycles } from '../../../flows/services/flowGraph.validator.js';
 import { isStepIdInput, rewriteRefsInConfigValue } from './rewrite-refs.js';
 import { stampFlowReturnFields } from './dynamic-handles.js';
@@ -175,6 +176,13 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
           errors.push(`node "${n.ref}" (${n.componentId}): ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+    }
+
+    // The save leaves out a schedule that it cannot read, and the flow never fires (svc-015-07).
+    for (const n of args.nodes) {
+      if (n.componentId !== SCHEDULE_TRIGGER_COMPONENT_ID || !knownRefs.has(n.ref)) continue;
+      const schedule = scheduleSchema.safeParse(scratchNodes.find((s) => s.id === refToId.get(n.ref))!.data);
+      for (const issue of schedule.error?.issues ?? []) errors.push(`node "${n.ref}" (${n.componentId}): ${[...issue.path, issue.message].join(': ')}`);
     }
 
     // 4d-bis. Mirror the trigger's declared __outputs onto scratch flow_return
