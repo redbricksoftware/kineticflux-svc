@@ -131,17 +131,21 @@ return mine
 `;
 const IDS_IN_ONE_SCRIPT = 500;
 
-async function keepOrGiveBack(redis: Redis, key: string, group: string, consumer: string, idleMs: number | '', ids: string[]): Promise<string[]> {
+async function keepOrGiveBack(redis: Redis, key: string, group: string, consumer: string, idleMs: number | '', ids: string[], isStillMeant: (id: string) => boolean = () => true): Promise<string[]> {
   const mine: string[] = [];
   for (let i = 0; i < ids.length; i += IDS_IN_ONE_SCRIPT) {
-    mine.push(...((await redis.eval(KEEP_CLAIMS_LUA, 1, key, group, consumer, idleMs, ...ids.slice(i, i + IDS_IN_ONE_SCRIPT))) as string[]));
+    const some = ids.slice(i, i + IDS_IN_ONE_SCRIPT).filter(isStillMeant);
+    if (some.length > 0) mine.push(...((await redis.eval(KEEP_CLAIMS_LUA, 1, key, group, consumer, idleMs, ...some)) as string[]));
   }
   return mine;
 }
 
-/** For entries that wait or are worked on: the reaper leaves them alone. Returns those that are still of this consumer. */
-export function renewClaims(redis: Redis, key: string, group: string, consumer: string, ids: string[]): Promise<string[]> {
-  return keepOrGiveBack(redis, key, group, consumer, '', ids);
+/**
+ * For entries that wait or are worked on: the reaper leaves them alone. Returns those that are still of this consumer.
+ * Many take several scripts. `isHeld` is asked before each, so that what was given back in between is not claimed again.
+ */
+export function renewClaims(redis: Redis, key: string, group: string, consumer: string, ids: string[], isHeld: (id: string) => boolean): Promise<string[]> {
+  return keepOrGiveBack(redis, key, group, consumer, '', ids, isHeld);
 }
 
 /** For entries on which no work has begun: the next sweep of any reaper takes them, and no attempt is used up. */
@@ -163,4 +167,24 @@ export function xdel(redis: Redis, key: string, ...ids: string[]): Promise<numbe
  */
 export function xack(redis: Redis, key: string, group: string, ...ids: string[]): Promise<number> {
   return redis.xack(key, group, ...ids);
+}
+
+/**
+ * KEYS: a sorted set of consumers by the time at which each last said that it is able. ARGV: the consumer,
+ * whether it is, and for how many milliseconds that counts. Returns how many others are.
+ * By the clock of Redis, as those of the servers may differ. One that says nothing any more is forgotten.
+ */
+const SAY_WHETHER_ABLE_LUA = `
+local t = redis.call('TIME')
+local now = t[1] * 1000 + math.floor(t[2] / 1000)
+redis.call('ZREM', KEYS[1], ARGV[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - ARGV[3])
+local others = redis.call('ZCARD', KEYS[1])
+if ARGV[2] == '1' then redis.call('ZADD', KEYS[1], now, ARGV[1]) end
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+return others
+`;
+
+export async function sayWhetherAble(redis: Redis, key: string, consumer: string, isAble: boolean, countsForMs: number): Promise<number> {
+  return (await redis.eval(SAY_WHETHER_ABLE_LUA, 1, key, consumer, isAble ? '1' : '0', countsForMs)) as number;
 }

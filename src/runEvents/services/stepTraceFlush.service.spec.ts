@@ -50,10 +50,7 @@ describe('StepTraceFlushService', () => {
     xpending: jest.fn(),
     scard: jest.fn(() => Promise.resolve(noted.length)),
     xrange: jest.fn((_key: string, id: string) => Promise.resolve(stream.filter(([i]) => i === id))),
-    // The servers that can store.
-    zadd: jest.fn(),
     zrem: jest.fn(),
-    zcount: jest.fn(),
     del: jest.fn().mockResolvedValue(1),
     xdel: jest.fn().mockResolvedValue(1),
     xack: jest.fn().mockResolvedValue(1),
@@ -79,6 +76,9 @@ describe('StepTraceFlushService', () => {
   // It blocks while it reads the stream: only what the consumer waits for may use it.
   const consumerRedis = { scard: (...args: []) => redis.scard(...args), xpending: (...args: unknown[]) => redis.xpending(...args) as unknown, pipeline: () => redis.pipeline() };
   const findRun = jest.fn();
+  /** Other servers that can store, and what this one said of itself. */
+  let ableOthers: number;
+  let said: string[];
   let service: StepTraceFlushService;
   const flush = async (entryId: string) => {
     service.storeLater({ runId: 'run1', organizationId: 'org1', entryId });
@@ -98,11 +98,16 @@ describe('StepTraceFlushService', () => {
     runArtifactService.findStepTraceKey.mockResolvedValue(null);
     objects = new Map();
     redis.status = 'ready';
-    for (const command of [redis.zadd, redis.zrem]) command.mockResolvedValue(1);
-    redis.zcount.mockResolvedValue(0);
+    redis.zrem.mockResolvedValue(1);
+    ableOthers = 0;
+    said = [];
     findRun.mockResolvedValue({ flowId: 'flow1', enqueuedAt: new Date(3_600_000) });
     redis.smembers.mockImplementation((key: string) => Promise.resolve(key.includes(':trace-objects:') ? [...objectsOf(key)] : noted));
-    redis.eval.mockImplementation((_lua: string, _n: number, _key: string, _group: string, _consumer: string, _idle: string, ...ids: string[]) => Promise.resolve(ids));
+    redis.eval.mockImplementation((_lua: string, _n: number, key: string, ...args: string[]) => {
+      if (!key.endsWith(':trace-servers')) return Promise.resolve(args.slice(3));
+      said.push(args[1] === '1' ? 'able' : 'not able');
+      return Promise.resolve(ableOthers);
+    });
     kfEvents.emit.mockReturnValue(true);
     getInt.mockResolvedValue(30);
     const flowRunRead = {
@@ -469,6 +474,19 @@ describe('StepTraceFlushService', () => {
       expect(uploading().at(-1)).toBe('run3');
     });
 
+    it('two organizations with much memory each do not hold up a third', async () => {
+      const line = 'x'.repeat(STEP_TRACE_MAX_LINE_CHARS - 1_000);
+      const much = (from: number, runId: string): Entry[] => [0, 1, 2].map((i) => [`${from + i}-0`, ['event', makeContentEvent(runId, 'v1', 't', { type: 'text', text: line })]]);
+      stream = [...much(1000, 'a'), ...much(1010, 'b')];
+      noted = stream.map(([id]) => id);
+      for (const id of ['a', 'b']) service.storeLater({ runId: id, organizationId: id, entryId: `${id === 'a' ? 200 : 201}-0` });
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(uploading()).toEqual(['a', 'b']);
+      others('org3');
+      await settle();
+      expect(uploading()).toEqual(['a', 'b', 'org3']);
+    });
+
     /** Others with one run each, after those of org1. */
     const others = (...orgs: string[]) => {
       for (const org of orgs) {
@@ -573,6 +591,26 @@ describe('StepTraceFlushService', () => {
         expect(uploading()).toEqual(['run1', 'run2', 'run3', 'run5']);
       });
 
+      it('claims nothing again that was given back while a renewal was under way', async () => {
+        finish(1_200);
+        const scripts: string[] = [];
+        let go = () => undefined as void;
+        redis.eval.mockImplementation((_lua, _n, _key, _group, _consumer, idle: string, ...ids: string[]) => {
+          scripts.push(`${idle === '' ? 'renews' : 'gives back'} ${ids.length}`);
+          return scripts.length === 1 ? new Promise((resolve) => (go = () => resolve(ids))) : Promise.resolve(ids);
+        });
+        await tick(RENEW_EVERY_MS);
+        const drained = service.drain();
+        await tick(1);
+        go();
+        await tick(1);
+        // Those under way are still held.
+        expect(scripts).toEqual(['renews 500', 'gives back 500', 'gives back 500', 'gives back 197']);
+        for (const { end } of ends) end();
+        await tick(10);
+        await drained;
+      });
+
       it('says which trace is lost because the stream was full', async () => {
         const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
         finish(4);
@@ -652,7 +690,8 @@ describe('StepTraceFlushService', () => {
         // What comes in the meantime waits, too.
         service.storeLater({ runId: 'run1', organizationId: 'org2', entryId: '200-0' });
         await tick(10);
-        expect(tried).toHaveLength(before + 10);
+        // It is the only one that has not failed yet, so it is tried at once.
+        expect(tried).toHaveLength(before + 11);
 
         up = true;
         await tick(LONGEST_PAUSE_MS + SECOND);
@@ -712,7 +751,7 @@ describe('StepTraceFlushService', () => {
       });
 
       describe('and other servers can store', () => {
-        const givenBack = () => (redis.eval.mock.calls as unknown[][]).filter((call) => call[5] !== '').flatMap((call) => call.slice(6));
+        const givenBack = () => (redis.eval.mock.calls as unknown[][]).filter((call) => call[5] !== '' && !String(call[2]).endsWith(':trace-servers')).flatMap((call) => call.slice(6));
         /** The minutes of the consumer. */
         const minutes = async (n: number) => {
           for (let i = 0; i < n; i++) {
@@ -723,7 +762,7 @@ describe('StepTraceFlushService', () => {
 
         it('leaves them what waits after some minutes, tries one now and then, and takes all again when that is stored', async () => {
           bucket = () => down();
-          redis.zcount.mockResolvedValue(1);
+          ableOthers = 1;
           finish(10);
           await tick(10);
           await minutes(HAND_OVER_AFTER_MS / 60_000 - 1);
@@ -732,8 +771,7 @@ describe('StepTraceFlushService', () => {
           expect(new Set(givenBack()).size).toBe(10);
           // Nothing is held, so nobody knows how the bucket is.
           expect(service.state()).toEqual({ bucketUp: true, waiting: 0 });
-          expect(redis.zadd).not.toHaveBeenCalled();
-          expect(redis.zrem).toHaveBeenCalledWith(`${RUN_EVENTS_STREAM_KEY}:trace-servers`, runEventsConsumerName());
+          expect(new Set(said)).toEqual(new Set(['not able']));
 
           await tick(LONGEST_PAUSE_MS);
           redis.eval.mockClear();
@@ -755,7 +793,7 @@ describe('StepTraceFlushService', () => {
           await tick(10);
           expect(acked()).toEqual(['101-0', '101-0', '102-0', '103-0']);
           await service.shareHealth();
-          expect(redis.zadd).toHaveBeenCalledTimes(1);
+          expect(said.at(-1)).toBe('able');
         });
 
         it('keeps what it holds while none of them can', async () => {
@@ -766,6 +804,36 @@ describe('StepTraceFlushService', () => {
           expect(givenBack()).toEqual([]);
           expect(service.state()).toEqual({ bucketUp: false, waiting: 10 });
         });
+      });
+
+      it('one bad trace alone holds up nobody: the next that comes is tried at once, one in each pause', async () => {
+        bucket = (runId) => (runId === 'run1' ? down() : null);
+        finish(1);
+        await tick(10);
+        expect(service.state()).toEqual({ bucketUp: false, waiting: 1 });
+        others('org2');
+        await tick(10);
+        expect(acked()).toHaveLength(1);
+        expect(service.state().bucketUp).toBe(true);
+      });
+
+      it('in a real outage it tries one early in each pause, and the pause is as long as before', async () => {
+        bucket = () => down();
+        finish(1);
+        await tick(10);
+        for (const org of ['org2', 'org3', 'org4']) {
+          others(org);
+          await tick(10);
+        }
+        expect(tried).toEqual(['run1', 'org2']);
+        await tick(FIRST_PAUSE_MS - 60);
+        expect(tried).toHaveLength(2);
+        await tick(60);
+        expect(tried).toHaveLength(3);
+        await tick(2 * FIRST_PAUSE_MS - 200);
+        expect(tried).toHaveLength(3);
+        await tick(200);
+        expect(tried).toHaveLength(4);
       });
 
       it('a trace that alone fails uses up its attempts, and stops the others once at most', async () => {

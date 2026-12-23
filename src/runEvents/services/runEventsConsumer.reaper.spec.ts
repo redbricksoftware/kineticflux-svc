@@ -393,6 +393,17 @@ describe('reaper scheduling — no overlapping sweeps (F5)', () => {
     jest.restoreAllMocks();
   });
 
+  it('says at each tick whether step traces are stored here, also while a sweep is under way (svc-1014-01)', async () => {
+    const { redis } = makeFakePel(new Map());
+    redis.xpending.mockReturnValue(new Promise(() => undefined));
+    const svc = makeService(redis, jest.fn());
+    const ticker = captureTick();
+    await svc.onModuleInit();
+    ticker.fire();
+    ticker.fire();
+    expect((svc as unknown as { stepTraceFlush: { shareHealth: jest.Mock } }).stepTraceFlush.shareHealth).toHaveBeenCalledTimes(2);
+  });
+
   /** Captures the interval callback so a tick can be fired synchronously. */
   function captureTick(): { fire: () => void } {
     let cb: (() => void) | undefined;

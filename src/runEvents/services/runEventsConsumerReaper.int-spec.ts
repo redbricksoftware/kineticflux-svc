@@ -236,7 +236,7 @@ describe('the claim on what waits in a server (svc-1014-01)', () => {
     const upsert = jest.fn().mockResolvedValue(true);
     for (let i = 0; i < 5; i++) {
       await sleep(IDLE_MS / 2);
-      expect(await renewClaims(redis, STREAM, GROUP, 'pod-a', [mine, theirs, done])).toEqual([mine]);
+      expect(await renewClaims(redis, STREAM, GROUP, 'pod-a', [mine, theirs, done], () => true)).toEqual([mine]);
     }
     expect(await pendingNow()).toEqual([
       [mine, 'pod-a', 1],
@@ -245,6 +245,24 @@ describe('the claim on what waits in a server (svc-1014-01)', () => {
     await makePod('pod-c', upsert).reaperSweep();
     expect(upsert).toHaveBeenCalledTimes(1);
     expect(await pendingNow()).toEqual([[mine, 'pod-a', 1]]);
+  });
+
+  it('each server learns how many others can store, and one that says nothing any more is forgotten', async () => {
+    const { sayWhetherAble } = await import('./redisStreamHelpers.js');
+    const key = `${STREAM}:trace-servers`;
+    const say = (consumer: string, isAble: boolean) => sayWhetherAble(redis, key, consumer, isAble, 1_000);
+    await redis.del(key);
+    expect(await say('a', true)).toBe(0);
+    expect(await say('b', true)).toBe(1);
+    expect(await say('b', false)).toBe(1);
+    expect(await say('a', true)).toBe(0);
+    await sleep(600);
+    expect(await say('c', true)).toBe(1);
+    await sleep(600);
+    expect(await say('b', false)).toBe(1);
+    expect(await redis.zrange(key, 0, -1)).toEqual(['c']);
+    await sleep(1_100);
+    expect(await redis.exists(key)).toBe(0);
   });
 
   it('is given back at a shutdown: the next sweep has it, and it has all its attempts', async () => {

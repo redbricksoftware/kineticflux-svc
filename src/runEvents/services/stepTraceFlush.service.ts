@@ -14,7 +14,7 @@ import { PlatformSettingsService } from '../../platform-settings/services/platfo
 import { BucketUnavailableError, S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, runEventsConsumerName } from '../runEvents.constants.js';
-import { type StreamEntry, giveBackClaims, renewClaims, xack, xdel, xpending } from './redisStreamHelpers.js';
+import { type StreamEntry, giveBackClaims, renewClaims, sayWhetherAble, xack, xdel, xpending } from './redisStreamHelpers.js';
 import { runEventForViewers } from './runEventForViewers.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 
@@ -35,6 +35,8 @@ export const STORED_AT_ONCE_FOR_ONE = STORED_AT_ONCE - 1;
 const MEMORY_BYTES = 32 * 1024 * 1024;
 /** What one organization takes beyond this keeps nobody else waiting, and it reads no further one unless it is alone. */
 const MEMORY_BYTES_FOR_ONE = MEMORY_BYTES / 2;
+/** On top, for an organization of which nothing is under way: two others may have taken all the rest. */
+const MEMORY_BYTES_FOR_NEXT = MEMORY_BYTES / 4;
 const UPLOAD_WITHIN_MS = REAPER_IDLE_THRESHOLD_MS / 2;
 /** On a connection that is away a command waits, and on one that has fallen silent for ever. */
 export const READ_WITHIN_MS = REAPER_IDLE_THRESHOLD_MS / 5;
@@ -77,6 +79,8 @@ interface Outage {
   timer: NodeJS.Timeout | null;
   /** The one that is tried, to see whether the bucket answers again. */
   probe: FinishedRun | null;
+  /** One was tried in this pause already. */
+  triedEarly: boolean;
 }
 
 interface ContentEntry {
@@ -217,7 +221,7 @@ export class StepTraceFlushService {
     this.held.set(run.entryId, run);
     this.queue(run.organizationId).push(run);
     this.renewTimer ??= setInterval(() => void this.renew(), RENEW_EVERY_MS).unref();
-    this.next();
+    this.next(true);
   }
 
   /** For the gauges. Without anything to store nobody knows whether the bucket answers. */
@@ -234,14 +238,8 @@ export class StepTraceFlushService {
     if (this.stopped || !isRedisReady(this.redis)) return;
     try {
       await within(READ_WITHIN_MS, 'the look for other servers', async () => {
-        const now = Date.now();
-        if (!this.outage) {
-          await this.redis.zadd(ABLE_KEY, now, this.consumerName);
-          return;
-        }
-        await this.redis.zrem(ABLE_KEY, this.consumerName);
-        const others = await this.redis.zcount(ABLE_KEY, now - ABLE_FOR_MS, '+inf');
-        const handsOver = this.outage !== null && now - this.outage.since >= HAND_OVER_AFTER_MS && others > 0;
+        const others = await sayWhetherAble(this.redis, ABLE_KEY, this.consumerName, !this.outage, ABLE_FOR_MS);
+        const handsOver = this.outage !== null && Date.now() - this.outage.since >= HAND_OVER_AFTER_MS && others > 0;
         if (handsOver && !this.handsOver) this.logger.error('this server cannot store step traces, and others can: it leaves them to those');
         this.handsOver = handsOver;
         if (handsOver) await this.giveBackWaiting();
@@ -307,7 +305,7 @@ export class StepTraceFlushService {
     this.renewing = true;
     try {
       const ids = [...this.held.keys()];
-      const mine = new Set(await within(RENEW_EVERY_MS, 'the renewal', () => renewClaims(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, ids)));
+      const mine = new Set(await within(RENEW_EVERY_MS, 'the renewal', () => renewClaims(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, ids, (id) => this.held.has(id))));
       const gone: FinishedRun[] = [];
       for (const id of ids) {
         const run = this.held.get(id);
@@ -334,9 +332,9 @@ export class StepTraceFlushService {
     }
   }
 
-  private next(): void {
+  private next(hasCome = false): void {
     if (this.reading) return;
-    const first = this.take();
+    const first = this.take(hasCome);
     if (!first) return;
     this.reading = this.readWaiting(first).finally(() => {
       this.reading = null;
@@ -346,13 +344,28 @@ export class StepTraceFlushService {
   }
 
   /** The next one of the organization whose turn it is, if there is room for it. */
-  private take(): FinishedRun | null {
-    if (this.stopped || this.outage?.timer || this.outage?.probe) return null;
+  private take(hasCome = false): FinishedRun | null {
+    if (this.stopped || this.outage?.probe) return null;
+    if (this.outage?.timer) {
+      if (!hasCome || !this.mayTryEarly()) return null;
+      this.outage.triedEarly = true;
+    }
     if (this.active.size >= STORED_AT_ONCE) return null;
     // Whether it works again is best seen with one that has not failed yet.
     const run = (this.outage && this.takeWhere(({ entryId }) => !this.suspects.has(entryId))) ?? this.takeWhere(() => true);
     if (run && this.outage) this.outage.probe = run;
     return run;
+  }
+
+  /**
+   * A trace may have a fault of its own that looks like an outage, and with no other one nobody can tell. So when only
+   * such wait that failed before, the next that comes is tried at once, but one in each pause at most.
+   */
+  private mayTryEarly(): boolean {
+    if (this.outage?.triedEarly || this.active.size > 0) return false;
+    let fresh = 0;
+    for (const queue of this.waiting.values()) for (const { entryId } of queue) if (!this.suspects.has(entryId) && ++fresh > 1) return false;
+    return fresh === 1;
   }
 
   private takeWhere(isWanted: (run: FinishedRun) => boolean): FinishedRun | null {
@@ -378,7 +391,7 @@ export class StepTraceFlushService {
     for (const bytes of taken.values()) all += Math.min(bytes, MEMORY_BYTES_FOR_ONE);
     const own = taken.get(organizationId) ?? 0;
     const isAlone = [...taken.keys(), ...this.waiting.keys()].every((id) => id === organizationId);
-    return all < MEMORY_BYTES && own < (isAlone ? MEMORY_BYTES : MEMORY_BYTES_FOR_ONE);
+    return all < MEMORY_BYTES + (taken.has(organizationId) ? 0 : MEMORY_BYTES_FOR_NEXT) && own < (isAlone ? MEMORY_BYTES : MEMORY_BYTES_FOR_ONE);
   }
 
   private async readWaiting(first: FinishedRun): Promise<void> {
@@ -433,17 +446,20 @@ export class StepTraceFlushService {
     this.queue(run.organizationId).push(run);
     const of = err instanceof BucketUnavailableError ? 'bucket' : 'svc';
     if (!this.outage) {
-      this.outage = { of, since: Date.now(), pauseMs: FIRST_PAUSE_MS, timer: null, probe: null };
+      this.outage = { of, since: Date.now(), pauseMs: FIRST_PAUSE_MS, timer: null, probe: null, triedEarly: false };
       this.logger.error(`${of === 'bucket' ? 'the bucket for step traces takes nothing' : 'step traces cannot be stored'} (${err.message}). They wait, and it is tried again until it works`);
     } else if (this.outage.probe === run) {
       this.outage.of = of;
-      this.outage.pauseMs = Math.min(2 * this.outage.pauseMs, LONGEST_PAUSE_MS);
       this.outage.probe = null;
+      // Tried early: the pause goes on.
+      if (this.outage.timer) return;
+      this.outage.pauseMs = Math.min(2 * this.outage.pauseMs, LONGEST_PAUSE_MS);
     } else return; // Had begun before the pause.
     if (this.stopped) return;
     const outage = this.outage;
     outage.timer = setTimeout(() => {
       outage.timer = null;
+      outage.triedEarly = false;
       this.next();
     }, outage.pauseMs).unref();
     if (this.handsOver) void this.giveBackWaiting();
