@@ -34,7 +34,7 @@ import { GlobalExceptionFilter } from '../src/exception.filter.js';
 import { AgentReplySealer } from '../src/agents/services/agentReplySealer.service.js';
 import { requestRunCancel } from '../src/shared/runCancelRequest.js';
 import { VaultLockService } from '../src/orgVault/services/vaultLock.service.js';
-import { bootstrapTestUser, type BootstrappedUser, deleteBootstrappedUser } from './helpers/authBootstrap.js';
+import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser, deleteBootstrappedUser } from './helpers/authBootstrap.js';
 import { deleteSeededOrg, type SeededFixture, seedOrgAndFlow } from './helpers/seedFixtures.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
@@ -513,8 +513,8 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
     });
   });
 
+  let connectorInstanceId: string;
   describe('the credentials of a connection', () => {
-    let connectorInstanceId: string;
     let connectionSecretId: string;
     let flowRunId: string;
     const askFor = (proof?: object, by = agent) => {
@@ -573,7 +573,6 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
     it.each([
       ['the run has ended', 410, () => ds.getRepository(FlowRun).update({ flowRunId, organizationId: orgId() }, { status: RunStatusENUM.CANCELLED })],
       ['another agent has taken the run over', 410, () => ds.getRepository(FlowRun).update({ flowRunId, organizationId: orgId() }, { workerId: `agent:${randomUUID()}` })],
-      ['the vault is locked', 409, () => ds.query(`UPDATE "organization_vaults" SET "status" = 'LOCKED' WHERE "organizationId" = $1`, [orgId()])],
       ['the connection is given another secret', 503, () => ds.query(`UPDATE "connector_instances" SET "secretRefId" = $2 WHERE "connectorInstanceId" = $1`, [connectorInstanceId, secretRefId])],
       ['the connection is deleted', 503, () => ds.query(`UPDATE "connector_instances" SET "deletedDate" = now() WHERE "connectorInstanceId" = $1`, [connectorInstanceId])],
     ])('do not come when %s while they are read (svc-998-03)', async (_what, status, change) => {
@@ -585,7 +584,6 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
         expect(res.status).toBe(status);
         expect(res.body).not.toHaveProperty('ciphertext');
       } finally {
-        await ds.query(`UPDATE "organization_vaults" SET "status" = 'ACTIVE' WHERE "organizationId" = $1`, [orgId()]);
         await ds.query(`UPDATE "connector_instances" SET "secretRefId" = $2, "deletedDate" = NULL WHERE "connectorInstanceId" = $1`, [connectorInstanceId, connectionSecretId]);
       }
     });
@@ -737,6 +735,31 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
       expect(await keyOf(agentId)).not.toBeNull();
     });
 
+    it('is who staff are while they act as a role without secrets, whatever they may do themselves', async () => {
+      const jwt = app.get(JwtService, { strict: false });
+      const O = org.org.organizationId;
+      const staff = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
+      await ds.query(`INSERT INTO "role_memberships" ("userId", "roleId", "isActive") SELECT $1, "roleId", true FROM "roles" WHERE "roleENUM" = 'PLATFORM_ADMIN'`, [staff.user.userId]);
+      const asStaff = (path: string, body: object) =>
+        request(httpServer(app)).post(path).set('Authorization', `Bearer ${staff.accessToken}`).set('X-Impersonation-Elevate', '1').set('X-Impersonation-Reason', Buffer.from('support case SUP-1').toString('base64')).send(body);
+      const ofAdmins = `FROM "roles" r, "permissions" p WHERE r."roleENUM" = 'ADMIN' AND p."permissionENUM" = 'SECRET_MANAGE'`;
+      const taken = await ds.query<[unknown[], number]>(
+        `DELETE FROM "role_permissions" rp USING "roles" r, "permissions" p WHERE rp."roleId" = r."roleId" AND rp."permissionId" = p."permissionId" AND r."roleENUM" = 'ADMIN' AND p."permissionENUM" = 'SECRET_MANAGE'`,
+      );
+      try {
+        expect(taken[1]).toBe(1);
+        await asStaff('/platform/impersonate', { targetUserId: clerk.user.userId, targetOrgId: O, reason: 'support case (SUP-1)' }).expect((res) => expect([200, 201]).toContain(res.status));
+        const created = await asStaff(`/organizations/${O}/agents`, { name: 'a' }).expect(201);
+        await register(created, newKey()).expect(201);
+        expect(await keyOf(jsonBody<{ agentId: string }>(created).agentId)).toBeNull();
+        await asStaff('/platform/impersonate/end', {});
+      } finally {
+        await ds.query(`INSERT INTO "role_permissions" ("roleId", "permissionId") SELECT r."roleId", p."permissionId" ${ofAdmins} ON CONFLICT DO NOTHING`);
+        await ds.query(`DELETE FROM "role_memberships" WHERE "userId" = $1`, [staff.user.userId]);
+        await deleteBootstrappedUser(ds, staff);
+      }
+    });
+
     it('cannot turn the delivery on, and neither can somebody who manages only secrets', async () => {
       const jwt = app.get(JwtService, { strict: false });
       const secretsOnly = await bootstrapTestUser(ds, org.org.organizationId, jwt, [PermissionENUM.SECRET_MANAGE, PermissionENUM.AGENT_READ]);
@@ -801,10 +824,20 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
   });
 
   // Last: it cannot be undone without the token.
-  it('refuses every delivery after the vault was locked, also to a run that was in progress', async () => {
+  it('refuses every delivery after the vault was locked, while a run in progress keeps its connections (D14)', async () => {
     const flowRunId = await claimed();
+    const running = await claimed(graphWith(secretRefId, { connection: connectorInstanceId }));
+    const credentialsFor = (id: string) =>
+      request(httpServer(app))
+        .post(`/agent/runs/${id}/resolve-credentials`)
+        .set('Authorization', `Bearer ${agent.sessionToken}`)
+        .set(AGENT_PROOF_HEADER, Buffer.from(JSON.stringify(proofFor(id, { connectorInstanceId }))).toString('base64url'))
+        .send({ connectorInstanceId });
     await app.get(VaultLockService, { strict: false }).lock(orgId());
     await expectRefused(await ask(flowRunId), 409, 'VAULT_LOCKED', flowRunId);
     expect(await runRow(flowRunId)).toMatchObject({ status: RunStatusENUM.FAILED, error: { message: 'The vault is locked. An administrator must unlock it before this flow can run.' } });
+    const kept = await credentialsFor(running).expect(200);
+    expect(JSON.parse(opened(kept).plaintext)).toMatchObject({ creds: { token: CONNECTION_VALUE } });
+    expect(await runRow(running)).toMatchObject({ status: RunStatusENUM.RUNNING });
   });
 });
