@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { DataSource, type Repository } from 'typeorm';
+import { AddVendorHealthIndexes1781350000000 } from '../../migrations/1781350000000-AddVendorHealthIndexes.js';
 import { migrateDatabase } from '../../../test/helpers/migrateDatabase.js';
 import { RecentVendorFailuresProbe } from './probes/recentVendorFailures.probe.js';
 import { VendorBreakdownProbe } from './probes/vendorBreakdown.probe.js';
@@ -62,4 +63,54 @@ describe('the queries of the vendor health (real DB)', () => {
     expect(await rowsRead(VendorBreakdownProbe)).toBe(143); // every tenth of 1439 minutes
     expect(await rowsRead(RecentVendorFailuresProbe)).toBe(50);
   });
+
+  /** The indexes of the table and of its partitions: how many, and how many of them cannot be used. */
+  const indexes = async (): Promise<{ made: number; invalid: number }> =>
+    (
+      await ds.query<Array<{ made: number; invalid: number }>>(
+        `SELECT count(*)::int AS made, count(*) FILTER (WHERE NOT indisvalid)::int AS invalid FROM pg_index
+          WHERE pg_get_indexdef(indexrelid) LIKE '%"createdAt") WHERE%vendor%' AND indrelid IN (SELECT 'flow_run_vertex_results'::regclass UNION SELECT inhrelid FROM pg_inherits WHERE inhparent = 'flow_run_vertex_results'::regclass)`,
+      )
+    )[0];
+  const undone = async (): Promise<void> => {
+    const queryRunner = ds.createQueryRunner();
+    await new AddVendorHealthIndexes1781350000000().down(queryRunner);
+    await queryRunner.release();
+    await ds.query(`DELETE FROM migrations WHERE name = 'AddVendorHealthIndexes1781350000000'`);
+    expect(await indexes()).toEqual({ made: 0, invalid: 0 });
+  };
+
+  it('are made while runs go on, and go on from where they were stopped (svc-969-03)', async () => {
+    // Has its own at once; beside it there is the partition for everything else.
+    await ds.query(`CREATE TABLE flow_run_vertex_results_y2040m01 PARTITION OF flow_run_vertex_results FOR VALUES FROM ('2040-01-01') TO ('2040-02-01')`);
+    const all = await indexes();
+    expect(all).toEqual({ made: 6, invalid: 0 });
+    await undone();
+
+    // The build waits for a run that writes, and is stopped there. Runs keep writing meanwhile.
+    const [{ partition }] = await ds.query<Array<{ partition: string }>>(`SELECT tableoid::regclass::text AS partition FROM flow_run_vertex_results ORDER BY "createdAt" DESC LIMIT 1`);
+    const other = ds.createQueryRunner();
+    await other.query(`BEGIN`);
+    await other.query(`UPDATE ${partition} SET "eventSeq" = "eventSeq" WHERE "vertexId" = 'v'`);
+    const builder = ds.createQueryRunner();
+    await builder.query(`SET statement_timeout = '1500ms'`);
+    const stopped = expect(new AddVendorHealthIndexes1781350000000().up(builder)).rejects.toMatchObject({ code: '57014' });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const writer = ds.createQueryRunner();
+    await writer.query(`SET statement_timeout = '500ms'`);
+    await writer.query(`UPDATE ${partition} SET "vertexId" = 'w' WHERE false`);
+    await stopped;
+    await other.query(`ROLLBACK`);
+    for (const runner of [other, builder, writer]) {
+      await runner.query(`RESET statement_timeout`);
+      await runner.release();
+    }
+    expect((await indexes()).invalid).toBe(2); // that of the table, and the one that was cut short
+
+    await migrateDatabase({ DB_NAME: database });
+    expect(await indexes()).toEqual(all);
+    await undone();
+    await migrateDatabase({ DB_NAME: database });
+    expect(await indexes()).toEqual(all);
+  }, 120_000);
 });
