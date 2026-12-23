@@ -139,19 +139,14 @@ export function aggregateUsageTraceKey(flowRunId: string, vertexId: string, even
  * that can reach a genuinely empty row (no applied events at all) must guard
  * that case themselves before calling this — this predicate only expresses
  * the recordCount-vs-appliedEventCount comparison, not "was there any usage
- * at all". Both current callers already filter to rows with `costMicros`/
+ * at all". The caller already filters to rows with
  * `inputTokens+outputTokens` > 0, which cannot occur with zero applied events.
  *
  * ROULETTE-2B-FU(e) introduced this as a private method on the cron sweep
  * (`UsageEventRetrySchedule.isUnreplayable`), decided from the EXPLICIT
  * `recordCount` column rather than inferred from a null `modelSlug`/
  * `providerSlug` (which conflated "multi-record aggregate" with "legacy row
- * predating the column" and with "non-LLM vertex"). Lifted here so the
- * boot-scan reconciler (`UsageRetryReconciler`) can share the SAME check
- * instead of re-deriving it — the reconciler's row shape carries a scalar
- * `eventSeq`, not the cron's `appliedEventSeqs[]` array, so both callers pass
- * normalized `(recordCount, appliedEventCount)` inputs rather than a shared
- * row type.
+ * predating the column" and with "non-LLM vertex").
  */
 export function isUsageRecordUnreplayable(recordCount: number, appliedEventCount: number): boolean {
   return recordCount !== appliedEventCount;

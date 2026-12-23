@@ -7,13 +7,13 @@ import { RunsQueryService } from './runsQuery.service.js';
 
 describe('RunsQueryService', () => {
   let service: RunsQueryService;
-  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'findOne' | 'createQueryBuilder'>>;
+  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'findOne' | 'createQueryBuilder' | 'query'>>;
   let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
   let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
   let diagnosisReadRepo: jest.Mocked<Pick<Repository<FlowDiagnosis>, 'query'>>;
 
   beforeEach(async () => {
-    runsReadRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
+    runsReadRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn(), query: jest.fn().mockResolvedValue([]) };
     flowReadRepo = { findOne: jest.fn() };
     flowVersionReadRepo = { findOne: jest.fn() };
     diagnosisReadRepo = { query: jest.fn().mockResolvedValue([]) };
@@ -514,6 +514,31 @@ describe('RunsQueryService', () => {
       await service.list('org-1', {});
 
       expect(diagnosisReadRepo.query).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('list() error (web-914-01)', () => {
+    it('says why runs failed, without a credential that crosses the end of the text, and asks only for those (svc-953-01)', async () => {
+      const key = `ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)}`;
+      const row = (flowRunId: string, status: RunStatusENUM) => ({ flowRunId, status }) as unknown as FlowRun;
+      const page = [row('a', RunStatusENUM.SUCCEEDED), row('b', RunStatusENUM.FAILED), row('c', RunStatusENUM.TIMED_OUT)];
+      const listQb = makeListQb();
+      listQb.getMany.mockResolvedValueOnce(page);
+      const chain = {
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        groupBy: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn<Promise<[]>, []>().mockResolvedValue([]),
+      };
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>).mockReturnValueOnce(chain as unknown as SelectQueryBuilder<FlowRun>);
+      runsReadRepo.query.mockResolvedValue([{ flowRunId: 'b', error: { type: 'E', message: `${'word '.repeat(58)}${key}` } }]);
+
+      const out = await service.list('org-1', {});
+
+      expect(runsReadRepo.query).toHaveBeenCalledWith(expect.stringContaining('"error"'), ['org-1', ['b', 'c']]);
+      expect(out.map((r) => r.error)).toEqual([undefined, { type: 'E', message: `${'word '.repeat(58)}[REDACTED]` }, null]);
     });
   });
 

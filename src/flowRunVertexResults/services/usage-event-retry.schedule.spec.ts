@@ -31,6 +31,7 @@ function baseRow(): {
   flowRunVertexResultId: string;
   organizationId: string;
   flowRunId: string;
+  flowId: string | null;
   vertexId: string;
   inputTokens: string;
   outputTokens: string;
@@ -51,6 +52,7 @@ function baseRow(): {
     flowRunVertexResultId: 'result-1',
     organizationId: 'org-1',
     flowRunId: 'run-1',
+    flowId: 'flow-1',
     vertexId: 'vertex-1',
     inputTokens: '600',
     outputTokens: '300',
@@ -99,11 +101,19 @@ describe('UsageEventRetrySchedule', () => {
     const tokenSvc: TokenSvcMock = {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockResolvedValue({ id: 'event-id-abc', replayed: false, costCents: '100', costUsd: '0.01' }),
     };
-    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     return { sched, repo, tokenSvc, droppedUsage, vertexResults };
   }
+
+  it('settles the record that the retry queue left when it gave up, once the usage is billed (svc-090-01)', async () => {
+    const { sched, droppedUsage, repo } = makeSchedule([makeRow()]);
+    droppedUsage.resolveBilled.mockRejectedValue(new Error('db'));
+    await sched.sweep();
+    expect(droppedUsage.resolveBilled).toHaveBeenCalledWith('org-1', 'run-1:vertex-1:evt-seq-1', 'event-id-abc');
+    expect(repo.update).toHaveBeenCalled();
+  });
 
   it('on a permanent token-svc 4xx for a seq, persists a reject record and does not keep looping the row', async () => {
     const { sched, tokenSvc, droppedUsage, repo } = makeSchedule([makeRow()]);
@@ -167,7 +177,8 @@ describe('UsageEventRetrySchedule', () => {
     const [sql, params] = repo.query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('"usageEventId" IS NULL');
     expect(sql).toContain('("inputTokens" + "outputTokens") > 0');
-    expect(params).toEqual([200, 24]); // BATCH, MAX_AGE_HOURS (svc-18-F8: parameterized)
+    expect(params).toEqual([200, 24, 40]); // BATCH, MAX_AGE_HOURS, QUIET_MINUTES (svc-18-F8: parameterized)
+    expect(sql).toContain('COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)');
   });
 
   it('reconstructs PostAdminUsageDTO from row + calls recordUsageAdmin per appliedEventSeq', async () => {
@@ -194,7 +205,7 @@ describe('UsageEventRetrySchedule', () => {
     expect(firstCall.cacheWriteTokens).toBe('30'); // 60 / 2
     expect(firstCall.cacheReadTokens).toBe('15'); // 30 / 2
     expect(firstCall.idempotencyKey).toBe('run-1:vertex-1:seq-1');
-    expect(firstCall.metadata).toMatchObject({ flowRunId: 'run-1', vertexId: 'vertex-1', retried: true });
+    expect(firstCall.metadata).toEqual({ flowRunId: 'run-1', flowId: 'flow-1', vertexId: 'vertex-1', retried: true });
 
     const secondCall = tokenSvc.recordUsageAdmin.mock.calls[1][0];
     expect(secondCall.idempotencyKey).toBe('run-1:vertex-1:seq-2');
@@ -213,7 +224,7 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
@@ -260,7 +271,7 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
@@ -285,7 +296,7 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
@@ -339,9 +350,10 @@ describe('UsageEventRetrySchedule', () => {
     await sched.sweep();
     const beltSql = String(repo.query.mock.calls[1][0]);
     const beltParams = repo.query.mock.calls[1][1] as unknown[];
-    // Only a lower bound remains: one make_interval, params [BATCH, MAX_AGE_HOURS].
-    expect(beltSql).not.toMatch(/make_interval\(hours => \$3\)/);
-    expect(beltParams).toHaveLength(2);
+    // One bound on the age. The third parameter is how long the row must have been left alone.
+    expect(beltSql.match(/make_interval\(hours => /g)).toHaveLength(1);
+    expect(beltSql).toContain('COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)');
+    expect(beltParams).toEqual([200, 24, 40]);
   });
 
   it('retry loop skips an already-parked seq (no re-POST) and still retries the unparked seq', async () => {

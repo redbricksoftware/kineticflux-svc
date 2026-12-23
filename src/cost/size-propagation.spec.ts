@@ -115,6 +115,41 @@ describe('propagateSizes', () => {
     expect(sizes.missingSampleVertexIds).toEqual([]);
   });
 
+  // svc-047-07: what an agent writes is the input of the step after it.
+  describe('LLM steps', () => {
+    const manifests: Record<string, ComponentManifestDTO> = {
+      ...fakeManifests,
+      agent: {
+        ...fakeManifests['core.filter'],
+        componentId: 'agent',
+        outputs: [{ type: 'DATA', name: 'response', displayName: 'Response' }],
+        costContract: { kind: 'agent', modelFrom: { handleInput: 'llm' }, promptInputs: ['input'], iterationsFrom: 'maxIterations', expectedIterations: 3, toolGrowthFactor: 0 },
+      },
+      extract: { ...fakeManifests['core.filter'], componentId: 'extract', costContract: { kind: 'llmCall', modelFrom: { handleInput: 'llm' }, schemaInput: 'schema' } },
+    };
+    const flowData: FlowGraph = {
+      nodes: [node('llm', 'kineticflux.llm', { maxTokens: 500 }), node('agent', 'agent'), node('extract', 'extract', { schema: { type: 'object', properties: { a: { type: 'string' } } } }), node('filter', 'core.filter')],
+      edges: [
+        { id: 'e1', source: 'llm', target: 'agent', sourceHandle: 'llm', targetHandle: 'llm' },
+        { id: 'e2', source: 'agent', target: 'filter', sourceHandle: 'response', targetHandle: 'items' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    it('have the size of their sample', () => {
+      const sizes = propagateSizes(flowData, manifests, { agent: 9000, extract: 70 });
+      expect(Object.fromEntries(sizes.outputCharSize)).toEqual({ llm: 0, agent: 9000, extract: 70, filter: 9000 });
+      expect(sizes.missingSampleVertexIds).toEqual([]);
+    });
+
+    it('have the size of the most they can write when there is no sample', () => {
+      const sizes = propagateSizes(flowData, manifests, {});
+      // 500 tokens; and 16 for an object with one field.
+      expect(Object.fromEntries(sizes.outputCharSize)).toEqual({ llm: 0, agent: 2000, extract: 64, filter: 2000 });
+      expect(sizes.missingSampleVertexIds).toEqual([]);
+    });
+  });
+
   it('skips handle-typed edges in echoInput sum', () => {
     const flowData: FlowGraph = {
       nodes: [node('llm', 'kineticflux.llm'), node('filter', 'core.filter')],

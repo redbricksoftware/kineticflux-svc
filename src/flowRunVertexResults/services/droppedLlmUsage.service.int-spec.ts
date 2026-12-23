@@ -112,6 +112,22 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
     expect(await repo.count({ where: { flowRunId: runId, organizationId: orgId } })).toBe(2);
   });
 
+  it('resolveBilled() settles only the open record of that key and organization (svc-090-01)', async () => {
+    const body = { orgId, occurredAt: new Date().toISOString() };
+    const keys = [`${runId}:v1:1`, `${runId}:v1:2`];
+    for (const idempotencyKey of keys) await svc.insertRejection({ organizationId: orgId, flowRunId: runId, vertexId: 'v1', idempotencyKey, reason: 'retry_exhausted', submissionBody: body });
+
+    await svc.resolveBilled(randomUUID(), keys[0], 'other-org');
+    await svc.resolveBilled(orgId, keys[0], 'event-1');
+    await svc.resolveBilled(orgId, keys[0], 'event-2');
+
+    const rows = await repo.find({ where: { flowRunId: runId, organizationId: orgId }, order: { idempotencyKey: 'ASC' } });
+    expect(rows.map((r) => [r.resolvedUsageEventId, r.resolvedAt !== null])).toEqual([
+      ['event-1', true],
+      [null, false],
+    ]);
+  });
+
   /**
    * Real-DB org + flow + flow_run parent rows for the aggregate() join below.
    * aggregate() leftJoins FlowRun (a TENANT_SCOPED table per the org-filter

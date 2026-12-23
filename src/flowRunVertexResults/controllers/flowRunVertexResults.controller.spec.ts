@@ -1,16 +1,18 @@
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { FlowRunVertexResultDTO, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import type { Response } from 'express';
+import { CORS_EXPOSED_HEADERS } from '../../httpHardening.js';
 import { FlowRunVertexResultsController } from './flowRunVertexResults.controller.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
 
 describe('FlowRunVertexResultsController', () => {
   let controller: FlowRunVertexResultsController;
-  let svc: { findByRunId: jest.Mock; findPayload: jest.Mock };
+  let svc: { listByRunId: jest.Mock; findPayload: jest.Mock };
 
   beforeEach(async () => {
-    svc = { findByRunId: jest.fn(), findPayload: jest.fn() };
+    svc = { listByRunId: jest.fn(), findPayload: jest.fn() };
     const module: TestingModule = await Test.createTestingModule({
       controllers: [FlowRunVertexResultsController],
       providers: [
@@ -53,15 +55,23 @@ describe('FlowRunVertexResultsController', () => {
       providerSlug: null,
       usageOccurredAt: null,
     };
-    svc.findByRunId.mockResolvedValue([dto]);
-    const result = await controller.list('org-1', 'run-1');
-    expect(svc.findByRunId).toHaveBeenCalledWith('org-1', 'run-1');
+    svc.listByRunId.mockResolvedValue({ results: [dto], truncated: false });
+    const res = { setHeader: jest.fn() };
+    const result = await controller.list('org-1', 'run-1', res as unknown as Response);
+    expect(svc.listByRunId).toHaveBeenCalledWith('org-1', 'run-1');
     expect(result).toEqual([dto]);
+    expect(res.setHeader).not.toHaveBeenCalled();
+
+    // The list alone does not tell that svc sent only the first rows (web-064-04).
+    svc.listByRunId.mockResolvedValue({ results: [dto], truncated: true });
+    expect(await controller.list('org-1', 'run-1', res as unknown as Response)).toEqual([dto]);
+    expect(res.setHeader).toHaveBeenCalledWith('X-Results-Truncated', 'true');
+    expect(CORS_EXPOSED_HEADERS).toContain('X-Results-Truncated');
   });
 
   it('returns the array as-is (no transformation in the controller)', async () => {
-    svc.findByRunId.mockResolvedValue([]);
-    const result = await controller.list('org-1', 'run-1');
+    svc.listByRunId.mockResolvedValue({ results: [], truncated: false });
+    const result = await controller.list('org-1', 'run-1', { setHeader: jest.fn() } as unknown as Response);
     expect(result).toEqual([]);
   });
 

@@ -72,6 +72,11 @@ export function xpendingIdle(redis: Redis, key: string, group: string, idleMs: n
   return redis.xpending(key, group, 'IDLE', idleMs, start, end, count) as Promise<PendingEntry[]>;
 }
 
+/** XPENDING <key> <group> <start> <end> <count>: what was delivered to any consumer and is not acknowledged. */
+export function xpending(redis: Redis, key: string, group: string, start: string, end: string, count: number): Promise<PendingEntry[]> {
+  return redis.xpending(key, group, start, end, count) as Promise<PendingEntry[]>;
+}
+
 /**
  * A claimed entry. The payload is `null` on Redis < 7 when the stream entry
  * behind a still-pending id has been trimmed away; Redis >= 7 instead evicts

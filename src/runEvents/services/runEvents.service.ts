@@ -5,7 +5,6 @@ import { Repository } from 'typeorm';
 import type { Response } from 'express';
 import type { Redis } from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto';
-import type { RunEvent } from '@kineticflux/shared-dto';
 // Use the env-overridable constant from runEvents.constants so that
 // integration/e2e tests can redirect the stream key via RUN_EVENTS_STREAM_KEY
 // env var. The shared-dto export is hardcoded 'kf:run-events' — it does not
@@ -14,8 +13,8 @@ import type { RunEvent } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { redactSecrets } from '@kineticflux/runner/engine';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import { xread as xreadHelper, xrevrange as xrevrangeHelper } from './redisStreamHelpers.js';
-import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
+import { xrange } from './redisStreamHelpers.js';
+import { isLaterStreamId, RunEventsTailService, toRunEventFrame, type RunEventFrame, type RunEventsViewer } from './runEventsTail.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { runEventsSseSlotsKey, SSE_SLOT_HEARTBEAT_MS } from '../../shared/sse/sseSlots.constants.js';
 // Re-export so streamToPubSubBridge can share the already-loaded runner module
@@ -33,6 +32,11 @@ export const STREAM_REDIS_CLIENT = 'STREAM_REDIS_CLIENT';
 // flow execution (flows are expected to complete within this window for now).
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
+const HEARTBEAT_MS = 30 * 1000;
+
+/** Entries of the shared stream per read, for a viewer that has to catch up. */
+const CATCH_UP_COUNT = 200;
+
 // SECURITY (audit L5): per-org concurrent SSE connection cap. Default 50;
 // override via SSE_PER_ORG_LIMIT.
 //
@@ -47,9 +51,8 @@ const PER_ORG_CONCURRENT_LIMIT = Number(process.env.SSE_PER_ORG_LIMIT ?? 50);
 // a socket wedged under backpressure that never emits 'drain' or 'close' parks
 // the read loop indefinitely awaiting the write — the idle-timeout check at
 // the top of the loop (IDLE_TIMEOUT_MS) never gets a chance to re-run, so a
-// dead-but-open socket holds its per-org cap slot forever. 30s mirrors the
-// XREAD BLOCK window already used for the read side of this same loop (see
-// the xreadHelper call in pipeStream) — long enough that momentary contention
+// dead-but-open socket holds its per-org cap slot forever. 30s mirrors
+// HEARTBEAT_MS — long enough that momentary contention
 // on a busy shared stream won't misfire, short enough to reclaim the slot
 // promptly. Not env-overridable, matching IDLE_TIMEOUT_MS (its closest
 // sibling) rather than PER_ORG_CONCURRENT_LIMIT.
@@ -67,8 +70,10 @@ export class RunEventsService {
   constructor(
     @InjectRepository(FlowRun, 'read')
     private readonly runs: Repository<FlowRun>,
+    // Shared by all viewers, so nothing on it may block.
     @Inject(STREAM_REDIS_CLIENT) private readonly redis: Redis,
     private readonly slots: SseSlotAccountingService,
+    private readonly tail: RunEventsTailService,
   ) {}
 
   async assertOwnership(orgId: string, flowRunId: string): Promise<void> {
@@ -132,41 +137,21 @@ export class RunEventsService {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
+    let viewer: RunEventsViewer | undefined;
     try {
-      // Per spec §4 (Option A migration step 2): all runs share one stream
-      // key. SSE filters per-connection by `parsed.runId === flowRunId`.
-      // Tradeoff: more entries scanned per connection vs simpler consumer
-      // model + no pattern subscribe. Worst-case scan is bounded by the
-      // shared stream's MAXLEN (default 100k entries).
-      const streamKey = RUN_EVENTS_STREAM_KEY;
       // Cursor resolution (svc-flows-runs-7 / THEME-MULTIREPLICA):
       //  - A valid Last-Event-ID (<ms>-<seq>) resumes from exactly there. This is
       //    the reconnect path; a client that drops the EventSource mid-run MUST send
       //    its last id so no events are missed. Invalid shapes are rejected to
       //    prevent injection into XREAD.
-      //  - With NO Last-Event-ID (a FRESH connection), default to the stream TAIL
-      //    (the newest entry's id via XREVRANGE COUNT 1) rather than '0'. Starting
-      //    at '0' made every fresh connection re-scan the whole MAXLEN-bounded shared
-      //    stream (up to ~100k entries) and discard other runs' events — O(stream)
-      //    per connection. The tail cursor makes a fresh connection O(new events).
-      //    Trade-off: a fresh connection will NOT replay events emitted BEFORE it
-      //    opened. That is correct for new connections (the reconnect path carries
-      //    Last-Event-ID); the proper scale fix is routing SSE through sse-gateway's
-      //    per-run pub/sub channel (set SSE_GATEWAY_DEPLOYED=true in prod) so svc
-      //    never serves the direct shared-stream path at all.
+      //  - With NO Last-Event-ID (a FRESH connection), the stream begins at the TAIL.
+      //    A fresh connection will NOT replay events emitted BEFORE it opened. That is
+      //    correct for new connections (the reconnect path carries Last-Event-ID), and
+      //    starting at '0' would scan the whole shared stream (up to ~100k entries).
       const validatedLastEventId = lastEventId && STREAM_ID_RE.test(lastEventId) ? lastEventId : undefined;
       if (lastEventId && !validatedLastEventId) {
         // PATTERN-NOLOG-SECRET: value in structured field, not message string.
         this.logger.warn('SSE: invalid Last-Event-ID shape — falling back to stream tail', { lastEventId });
-      }
-      let cursor: string;
-      if (validatedLastEventId) {
-        cursor = validatedLastEventId;
-      } else {
-        // Newest entry id, or '0' if the stream is empty (no events yet → nothing
-        // to skip; '0' on an empty stream is also O(1)).
-        const tail = await xrevrangeHelper(this.redis, streamKey, '+', '-', 1);
-        cursor = tail.length > 0 ? tail[0][0] : '0';
       }
       let lastEventAt = Date.now();
       // `admit()` just scored this slot, so the first refresh is due one cadence
@@ -175,19 +160,28 @@ export class RunEventsService {
 
       // roulette 5-2: detect client disconnect (dropped TCP without run-finished)
       // so the loop stops holding a per-org cap slot for the full idle window.
-      // Race the 30s BLOCK read against this signal so a disconnect breaks the
-      // loop IMMEDIATELY rather than after the current BLOCK cycle elapses.
+      // Every wait below ends with this signal, so a disconnect breaks the loop
+      // IMMEDIATELY.
+      const watching = this.tail.watch(flowRunId);
+      viewer = watching;
       let clientClosed = false;
       const closed = new Promise<'closed'>((resolve) => {
         res.on('close', () => {
           clientClosed = true;
+          watching.interrupt();
           resolve('closed');
         });
       });
 
+      const start = await Promise.race([watching.start, closed]);
+      let cursor = validatedLastEventId ?? start;
+      // What came after `start` waits in the viewer, so reading up to the present now
+      // leaves no gap; what is in both is written once, by its id.
+      let mustCatchUp = validatedLastEventId !== undefined;
+
       while (!res.writableEnded && !clientClosed && Date.now() - lastEventAt < IDLE_TIMEOUT_MS) {
         // ADR B3: keep the cluster-wide slot alive. Rides this loop's existing
-        // tick — bounded above by the 30s XREAD BLOCK below — rather than
+        // tick — bounded above by HEARTBEAT_MS below — rather than
         // adding a timer, and is elapsed-gated so a busy run that iterates
         // hundreds of times a second doesn't issue a ZADD per batch. Fired and
         // forgotten: a refresh must never delay or fail the read loop, and a
@@ -197,83 +191,54 @@ export class RunEventsService {
           void this.slots.touch(slotKey, connId);
         }
 
-        let result: Awaited<ReturnType<typeof xreadHelper>>;
-        try {
-          const readPromise = xreadHelper(this.redis, streamKey, cursor, 50, 30000);
-          const raced = await Promise.race([readPromise, closed]);
-          if (raced === 'closed') {
-            // Swallow a later rejection of the now-orphaned BLOCK read (the
-            // connection may error after we've stopped awaiting it) so it can't
-            // surface as an unhandledRejection.
-            readPromise.catch(() => {});
-            break;
-          }
-          result = raced;
-        } catch (err) {
-          // roulette 5-4: a transient Redis condition (failover, idle-connection
-          // reset during BLOCK) must not 500 after headers are flushed. Mirror
-          // streamToPubSubBridge.pollLoop: log, back off 1s, retry.
-          this.logger.error('SSE stream read error — backing off before retry', { err: String(err) });
-          await new Promise((r) => setTimeout(r, 1000));
-          continue;
-        }
-
-        if (clientClosed || res.writableEnded) break;
-
-        if (!result) {
-          // roulette 5-2: idle tick — write a heartbeat comment. Surfaces dead
-          // sockets (write to a closed socket triggers 'close') and keeps
-          // buffering proxies from cutting a quiet stream. Does NOT reset the
-          // idle window (heartbeats are keepalive, not activity).
-          if (!(await this.writeSse(res, ': heartbeat\n\n'))) break;
-          continue;
-        }
-
-        const entries = result[0][1];
-        let done = false;
-        for (const [id, fields] of entries) {
-          cursor = id;
-          const eventIdx = fields.indexOf('event');
-          if (eventIdx === -1) continue;
-          const payload = fields[eventIdx + 1];
-          let parsed: RunEvent;
-          try {
-            parsed = JSON.parse(payload) as RunEvent;
-          } catch {
+        let events: RunEventFrame[];
+        let readUpTo: string | undefined;
+        if (mustCatchUp) {
+          const page = await Promise.race([this.readAfter(cursor, flowRunId), closed]);
+          if (page === 'closed') break;
+          mustCatchUp = page.more;
+          events = page.events;
+          readUpTo = page.cursor;
+        } else {
+          const next = await watching.next(HEARTBEAT_MS);
+          if (clientClosed || res.writableEnded) break;
+          if (next === 'fell-behind') {
+            mustCatchUp = true;
             continue;
           }
-          // Shared-stream filter: drop events for other runs.
-          if (parsed.runId !== flowRunId) continue;
-          // §9.3 layer 3: defense-in-depth secret redaction backstop at the HTTP boundary.
-          // Pattern-only backstop; the runner's emit-path redaction (with the run's
-          // resolved secretValues) is the PRIMARY gate. A custom non-prefixed secret
-          // relies on that first pass — svc has no secretValues so only vendor-prefixed
-          // formats are caught here. Follow-up R1-FU1: propagate secretValues to svc.
-          // SEC-B-01: mask KF-tier served provider/model in usage[] — see
-          // maskKfTierUsageIdentity's doc comment (this is the direct-SSE sibling of
-          // StreamToPubSubBridge's same fix; billing fidelity is untouched upstream).
-          const safePayload = maskKfTierUsageIdentity(redactSecrets(payload));
-          const wrote = await this.writeSse(res, `id: ${id}\nevent: ${parsed.type}\ndata: ${safePayload}\n\n`);
+          if (next.length === 0) {
+            // roulette 5-2: idle tick — write a heartbeat comment. Surfaces dead
+            // sockets (write to a closed socket triggers 'close') and keeps
+            // buffering proxies from cutting a quiet stream. Does NOT reset the
+            // idle window (heartbeats are keepalive, not activity).
+            if (!(await this.writeSse(res, ': heartbeat\n\n'))) break;
+            continue;
+          }
+          events = next;
+        }
+
+        let done = false;
+        for (const { id, type, frame } of events) {
+          if (!isLaterStreamId(id, cursor)) continue;
+          cursor = id;
+          const wrote = await this.writeSse(res, frame);
           // roulette 5-1: reset the idle window on each written event so the
           // 5-minute bound is a TRUE idle timeout, not an absolute lifetime cap.
           lastEventAt = Date.now();
           // roulette review: a mid-batch client disconnect must stop further writes
           // into the dead socket rather than churning through the rest of the batch.
-          if (clientClosed) {
+          if (clientClosed || !wrote) {
             done = true;
             break;
           }
-          if (!wrote) {
-            done = true;
-            break;
-          }
-          if (parsed.type === 'run-finished') {
+          if (type === 'run-finished') {
             res.end();
             done = true;
             break;
           }
         }
         if (done) break;
+        if (readUpTo) cursor = readUpTo;
       }
 
       // roulette 5-5 follow-up: a drain-wait timeout already destroyed the
@@ -281,6 +246,7 @@ export class RunEventsService {
       // stream.
       if (!res.writableEnded && !res.destroyed) res.end();
     } finally {
+      viewer?.close();
       // Release BOTH bounds regardless of how the stream ends (clean disconnect,
       // run-finished, idle timeout, wedged-socket teardown, or a throw from the
       // read loop). `release()` swallows its own errors, so this can never mask
@@ -291,6 +257,21 @@ export class RunEventsService {
       else this.orgConnections.set(orgId, next);
       await this.slots.release(slotKey, connId);
       KFMetrics.sseConnections.add(-1, { org_id: orgId });
+    }
+  }
+
+  /** The events of a run after `cursor`, from one page of the shared stream. */
+  private async readAfter(cursor: string, flowRunId: string): Promise<{ events: RunEventFrame[]; cursor: string; more: boolean }> {
+    try {
+      const entries = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, `(${cursor}`, '+', CATCH_UP_COUNT);
+      const events = entries.map((entry) => toRunEventFrame(entry, (runId) => runId === flowRunId)).filter((event) => event !== null);
+      return { events, cursor: entries.at(-1)?.[0] ?? cursor, more: entries.length === CATCH_UP_COUNT };
+    } catch (err) {
+      // roulette 5-4: a transient Redis condition (failover, connection reset) must
+      // not 500 after headers are flushed: log, back off 1s, retry.
+      this.logger.error('SSE stream read error — backing off before retry', { err: String(err) });
+      await new Promise((r) => setTimeout(r, 1000));
+      return { events: [], cursor, more: true };
     }
   }
 

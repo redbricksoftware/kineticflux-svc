@@ -1,6 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { DataSource } from 'typeorm';
+import type { Redis } from 'ioredis';
+import { DataSource, QueryRunner } from 'typeorm';
+import { PLATFORM_S3_SENTINEL } from '../../artifacts/artifact.constants.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
@@ -12,7 +16,7 @@ const PARENT_TABLES = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'] 
 // 3 parent tables × retentionMonths partitions each, a heavily-loaded cluster
 // could exceed the old 10-minute TTL.  60 minutes gives a safe single-run
 // budget; the lock is explicitly released (never double-run under normal
-// operation) and the monthly cadence means even a 60-minute budget is hit only
+// operation) and even a 60-minute budget is hit only
 // by an extreme backlog.  This does NOT replace a proper per-partition lock
 // heartbeat — that is a future improvement if the retention window grows.
 const LOCK_NAME = 'partition:archival-leader';
@@ -22,7 +26,7 @@ const LOCK_TTL_MS = 60 * 60_000; // 60 minutes
 // lock_timeout it queues behind (and then blocks) all live run-table traffic
 // for however long the conflicting readers/writers run. Bound it: if the DETACH
 // cannot get its lock within this window it fails fast, the per-partition catch
-// rolls back and continues, and the partition is retried on the next monthly
+// rolls back and continues, and the partition is retried on the next daily
 // run — far better than stalling production run traffic. Kept conservative.
 // Exported so PartitionMaintenanceService's self-heal DETACH reuses the exact
 // same bound (single source of truth) rather than inventing a second value.
@@ -37,6 +41,31 @@ const LOCK_TTL_MS = 60 * 60_000; // 60 minutes
 const DETACH_LOCK_TIMEOUT_SECONDS = requirePosIntEnv('PARTITION_DETACH_LOCK_TIMEOUT_SECONDS', process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS, 5);
 export const DETACH_LOCK_TIMEOUT = `${DETACH_LOCK_TIMEOUT_SECONDS}s`;
 
+/** What the last run left behind; PartitionArchivalProbe turns it into an alert. */
+export const ARCHIVAL_RESULT_KEY = 'kf:partition-archival:result';
+export interface ArchivalResult {
+  at: string;
+  /** Partitions that should have been gone OVERDUE_AFTER_DAYS ago. */
+  overdue: string[];
+}
+
+/** The daily sweep has had this many tries at a file that expired, and the archiving at a partition. */
+const OVERDUE_AFTER_DAYS = 7;
+
+/** The files of one S3 destination of an organization that a partition has the record of. */
+interface StoredFiles {
+  organizationId: string;
+  connectorInstanceId: string | null;
+  bucket: string | null;
+  endpoint: string | null;
+  /** The connection was deleted, or the row does not say where the file is: svc can never delete it. */
+  unreachable: boolean;
+  files: number;
+  /** Those that expired OVERDUE_AFTER_DAYS ago or never do. */
+  stuck: number;
+  bucketKeys: string[];
+}
+
 @Injectable()
 export class PartitionArchivalService {
   private readonly logger = new Logger(PartitionArchivalService.name);
@@ -50,9 +79,13 @@ export class PartitionArchivalService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly leaderLock: RedisLeaderLockService,
+    @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
-  @Cron('0 2 1 * *') // 1st of each month at 2am
+  // Partitions fall due on the 1st of a month. Every day, because one that had to be kept or
+  // could not get its lock should not wait for the next month. (svc-945-01)
+  @Cron('0 2 * * *')
   async archiveOldPartitions(): Promise<void> {
     // Multi-pod safety: only one svc replica performs partition archival per run.
     // Treat a Redis error as "skip this tick" so a transient Redis outage does
@@ -71,6 +104,7 @@ export class PartitionArchivalService {
     const now = new Date();
     const cutoff = new Date(now.getFullYear(), now.getMonth() - this.retentionMonths, 1);
 
+    const overdue: string[] = [];
     const qr = this.dataSource.createQueryRunner();
     await qr.connect();
     try {
@@ -111,13 +145,33 @@ export class PartitionArchivalService {
             // DETACH that can't acquire it fails fast instead of blocking live
             // run-table traffic. SET LOCAL scopes it to the current transaction.
             await qr.query(`SET LOCAL lock_timeout = '${DETACH_LOCK_TIMEOUT}'`);
+            const stored = table === 'run_artifacts' ? await this.storedFiles(qr, safeName) : [];
+            const reachable = stored.filter((s) => !s.unreachable);
+            if (reachable.length > 0) {
+              await qr.rollbackTransaction();
+              const stuck = reachable.filter((s) => s.stuck > 0);
+              if (stuck.length > 0) {
+                overdue.push(name);
+                this.logger.error(
+                  `Partition ${name} is overdue: the retention sweep cannot delete ${stuck.map((s) => `${s.stuck} file(s) of organization ${s.organizationId} in bucket ${s.bucket} (connector instance ${s.connectorInstanceId})`).join(', ')}`,
+                );
+              } else {
+                this.logger.log(`Keeping partition ${name}: it has the only record of files that are still in S3. It goes once the retention sweep has deleted them.`);
+              }
+              continue;
+            }
             await qr.query(`ALTER TABLE "${table}" DETACH PARTITION ${safeName}`);
             await qr.query(`DROP TABLE ${safeName}`);
             await qr.commitTransaction();
             this.logger.log(`Dropped partition ${name}`);
+            for (const { organizationId, connectorInstanceId, bucket, endpoint, files, bucketKeys } of stored) {
+              this.events.emit('artifact.files_left', { organizationId, connectorInstanceId, bucket, endpoint, files, bucketKeys, partition: name });
+            }
           } catch (partErr) {
             await qr.rollbackTransaction();
             this.logger.error(`Failed to archive partition ${name}`, partErr instanceof Error ? partErr.stack : String(partErr));
+            const dueSince = new Date(partDate.getFullYear(), partDate.getMonth() + this.retentionMonths + 1, 1);
+            if (now.getTime() - dueSince.getTime() > OVERDUE_AFTER_DAYS * 24 * 60 * 60_000) overdue.push(name);
             // Continue to next partition — a single failure must not abort the rest.
           }
         }
@@ -125,5 +179,34 @@ export class PartitionArchivalService {
     } finally {
       await qr.release();
     }
+    const result: ArchivalResult = { at: now.toISOString(), overdue };
+    await this.redis.set(ARCHIVAL_RESULT_KEY, JSON.stringify(result));
+  }
+
+  /**
+   * The row of an S3 artifact is all that says where the file is. The sweep deletes it
+   * with the file, so one that is still there means that the file is too. (svc-936-02)
+   */
+  private async storedFiles(qr: QueryRunner, safeName: string): Promise<StoredFiles[]> {
+    return (await qr.query(
+      `/* @cross-org: partition archival */
+       SELECT f."organizationId", f."connectorInstanceId", f."bucket", f."endpoint", f."unreachable",
+              count(*)::int AS "files",
+              (count(*) FILTER (WHERE f."expiresAt" IS NULL OR f."expiresAt" < now() - $2 * interval '1 day'))::int AS "stuck",
+              (array_agg(f."bucketKey"))[1:100] AS "bucketKeys"
+       FROM (
+         SELECT a."organizationId", a."expiresAt", r.*,
+                r."bucket" IS NULL OR r."bucketKey" IS NULL OR r."region" IS NULL OR (r."connectorInstanceId" IS DISTINCT FROM $1 AND c."connectorInstanceId" IS NULL) AS "unreachable"
+         FROM ${safeName} a
+         CROSS JOIN LATERAL (
+           SELECT a."destinationRef"->>'connectorInstanceId' AS "connectorInstanceId", a."destinationRef"->>'bucket' AS "bucket",
+                  a."destinationRef"->>'bucketKey' AS "bucketKey", a."destinationRef"->>'region' AS "region", a."destinationRef"->>'endpoint' AS "endpoint"
+         ) r
+         LEFT JOIN "connector_instances" c ON c."connectorInstanceId"::text = r."connectorInstanceId" AND c."organizationId" = a."organizationId"
+         WHERE a."destinationKind" = 'S3'
+       ) f
+       GROUP BY 1, 2, 3, 4, 5`,
+      [PLATFORM_S3_SENTINEL, OVERDUE_AFTER_DAYS],
+    )) as StoredFiles[];
   }
 }

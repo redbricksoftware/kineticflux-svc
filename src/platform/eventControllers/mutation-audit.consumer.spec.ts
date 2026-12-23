@@ -376,6 +376,18 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  it('keeps the record of files that svc left in the bucket of a customer (svc-945-01)', async () => {
+    const { consumer, auditWrite } = build();
+    await consumer.onArtifactFilesLeft({ organizationId: ORG_A, connectorInstanceId: 'ci-1', bucket: 'b', endpoint: null, files: 2, bucketKeys: ['x', 'y'], partition: 'run_artifacts_y2026m01' });
+    expect(saved(auditWrite)).toMatchObject({
+      action: 'artifact.files_left',
+      actorUserId: SYSTEM_USER,
+      targetOrgId: ORG_A,
+      targetResourceId: 'ci-1',
+      metadata: { bucket: 'b', files: 2, bucketKeys: ['x', 'y'], partition: 'run_artifacts_y2026m01' },
+    });
+  });
+
   // ─── step_trace.* ───────────────────────────────────────────────────────────
 
   describe('step_trace.flushed', () => {
@@ -493,12 +505,12 @@ describe('MutationAuditConsumer', () => {
   describe('token_webhook.alert.received', () => {
     it('uses SYSTEM actorUserId + captures threshold fields in metadata', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTokenWebhookAlertReceived({ organizationId: ORG_A, periodType: 'MONTHLY', thresholdKind: 'SOFT', currentCents: 500, capCents: 1000 });
+      await consumer.onTokenWebhookAlertReceived({ organizationId: ORG_A, periodKey: '2026-12', thresholdKind: 'PCT_80', spentCredits: '800', allotmentCredits: '1000' });
       const row = saved(auditWrite);
       expect(row.action).toBe('token_webhook.alert.received');
       expect(row.actorUserId).toBe(SYSTEM_USER);
       expect(row.targetOrgId).toBe(ORG_A);
-      expect(row.metadata).toMatchObject({ periodType: 'MONTHLY', thresholdKind: 'SOFT' });
+      expect(row.metadata).toEqual({ periodKey: '2026-12', thresholdKind: 'PCT_80', spentCredits: '800', allotmentCredits: '1000' });
     });
   });
 
@@ -1366,7 +1378,7 @@ describe('MutationAuditConsumer', () => {
       expect(erow.actorRole).toBe('PLATFORM_ADMIN');
     });
 
-    it("token_svc.credit_policy.updated falls back to SYSTEM when no actorUserId is threaded (e.g. the org-scoped sibling emitter, which does not thread one — out of this fix's scope)", async () => {
+    it('token_svc.credit_policy.updated falls back to SYSTEM when no actorUserId is threaded', async () => {
       const { consumer, auditWrite } = build();
       await consumer.onTokenSvcCreditPolicyUpdated({ orgId: ORG_A, platformFieldsTouched: true });
       expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);

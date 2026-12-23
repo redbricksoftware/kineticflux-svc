@@ -6,6 +6,7 @@ import { Repository } from 'typeorm';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
 import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
+import { LIST_ERRORS_SQL, type ListedError, shortErrorOf } from './listErrors.js';
 import { hasRequiredInterfaceInputs, hasStoredInputs } from './rerunGates.js';
 import { TERMINAL_STATUSES_ALL } from './runsRerun.service.js';
 
@@ -116,7 +117,7 @@ export class RunsQueryService {
   /**
    * Scalar columns the Logs list view needs. We deliberately project AWAY the
    * heavy jsonb columns (`inputs`, `flowSnapshot`, `result`, `vertexConfigHashes`,
-   * `seedOutputs`, `error`) — a flowSnapshot alone can be hundreds of KB, and a
+   * `seedOutputs`; of `error` a short form, see `attachErrors`) — a flowSnapshot alone can be hundreds of KB, and a
    * 50-row page would otherwise ship megabytes of graph JSON nobody renders.
    * Full payloads are available via `get(orgId, flowRunId)`.
    */
@@ -172,6 +173,7 @@ export class RunsQueryService {
 
     await this.attachChainCounts(organizationId, rows);
     await this.attachHasDiagnosis(organizationId, rows);
+    await this.attachErrors(organizationId, rows);
     return rows;
   }
 
@@ -195,6 +197,15 @@ export class RunsQueryService {
     for (const r of rows) {
       r.chainCount = countByRoot.get(r.rootFlowRunId ?? r.flowRunId) ?? 1;
     }
+  }
+
+  /** Why each run of the page failed, for the list: without a stack, and no more than one line and a few details (web-914-01). */
+  private async attachErrors(organizationId: string, rows: FlowRun[]): Promise<void> {
+    const failed = rows.filter((r) => r.status === RunStatusENUM.FAILED || r.status === RunStatusENUM.TIMED_OUT);
+    if (failed.length === 0) return;
+    const errors = await this.runsReadRepo.query<Array<{ flowRunId: string; error: ListedError }>>(LIST_ERRORS_SQL, [organizationId, failed.map((r) => r.flowRunId)]);
+    const errorByRun = new Map(errors.map((e) => [e.flowRunId, shortErrorOf(e.error)]));
+    for (const r of failed) r.error = errorByRun.get(r.flowRunId) ?? null;
   }
 
   /**

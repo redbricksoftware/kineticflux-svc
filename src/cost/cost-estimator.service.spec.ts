@@ -6,6 +6,7 @@ import { ComponentCategoryENUM } from '@kineticflux/shared-dto/enums/componentCa
 import { ComponentKindENUM } from '@kineticflux/shared-dto/enums/componentKind.enum';
 import { FlowEdgeKindENUM } from '@kineticflux/shared-dto/enums/flowEdgeKind.enum';
 import { InputTypeENUM } from '@kineticflux/shared-dto/enums/inputType.enum';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { BOOTSTRAP_PRICING } from './pricing-table.js';
 import type { PricingCacheService } from './pricing-cache.service.js';
 
@@ -117,6 +118,110 @@ describe('CostEstimatorService', () => {
     expect(agentRow?.resolvedModelId).toBe('claude-haiku-5-5');
   });
 
+  // svc-046-05, svc-047-04: a node that was dropped on the canvas and not edited has only
+  // its component in `data`; the runner fills in the defaults of the manifest.
+  it('estimates an untouched node with the defaults the runner gives it', () => {
+    const agent = baseManifests['kineticflux.agent'];
+    const withPrompt = {
+      ...baseManifests,
+      'kineticflux.agent': {
+        ...agent,
+        costContract: { ...agent.costContract, promptInputs: ['input', 'systemPrompt'] } as ComponentCostContractDTO,
+        inputs: [...agent.inputs, { type: InputTypeENUM.MULTILINE_STRING, name: 'systemPrompt', displayName: 'Instructions', value: 'You are a helpful assistant.' } as const],
+      },
+    };
+    const service = new CostEstimatorService(makeCache(), withPrompt);
+    const graph = (data: Record<string, unknown>, llm: Record<string, unknown>): FlowGraph => ({
+      ...flowAgentLlm(5, ''),
+      nodes: [
+        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', ...llm } },
+        { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', ...data } },
+      ],
+    });
+
+    const untouched = graph({}, {});
+    const r = service.estimate({ flowData: untouched, sampleSizesByVertexId: {} });
+    expect(r).toEqual(service.estimate({ flowData: graph({ maxIterations: 5, systemPrompt: 'You are a helpful assistant.' }, { model: 'claude-haiku-5-5', maxTokens: 1024 }), sampleSizesByVertexId: {} }));
+    expect(r.perVertex[0]).toMatchObject({ agentMaxIterations: 5, outputTokens: '1024', resolvedModelId: 'claude-haiku-5-5' });
+    expect(parseFloat(r.perVertex[0].highUsd)).toBeGreaterThan(4 * parseFloat(r.perVertex[0].lowUsd));
+    // The graph of the caller stays as it is.
+    expect(untouched.nodes[1].data).toEqual({ componentId: 'kineticflux.agent' });
+  });
+
+  // svc-047-05: on a managed tier the runner does not read `model`.
+  it.each([
+    ['as it is by default', {}],
+    ['with the model of an earlier choice still there', { model: 'claude-haiku-5-5' }],
+  ])('does not price a step on a managed tier from `model`, and says so (%s)', (_name, llm) => {
+    const manifests = Object.fromEntries(ALL_MANIFESTS.map((m) => [m.componentId, m]));
+    const service = new CostEstimatorService(makeCache(), manifests);
+    for (const componentId of ['kineticflux.agent', 'kineticflux.llm-extract']) {
+      expect(manifests[componentId]).toBeDefined();
+      const flowData: FlowGraph = {
+        nodes: [
+          { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', ...llm } },
+          { id: 'step', position: { x: 0, y: 0 }, data: { componentId, input: 'hi' } },
+        ],
+        edges: [{ id: 'e1', source: 'llm', target: 'step', sourceHandle: 'llm', targetHandle: 'llm' }],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      const r = service.estimate({ flowData, sampleSizesByVertexId: {} });
+      expect(r.perVertex.find((v) => v.vertexId === 'step')).toMatchObject({ resolvedModelId: null, highUsd: '0.000000' });
+      expect(r.warnings).toEqual([expect.stringContaining('the cost of the managed FOCUS tier is not estimated')]);
+
+      flowData.nodes[0].data = { componentId: 'kineticflux.llm', modelSource: 'BYO', provider: 'anthropic', model: 'claude-haiku-5-5' };
+      expect(parseFloat(service.estimate({ flowData, sampleSizesByVertexId: {} }).total.highUsd)).toBeGreaterThan(0);
+    }
+  });
+
+  // svc-047-10
+  describe('templates in a prompt', () => {
+    const manifests: Record<string, ComponentManifestDTO> = {
+      ...baseManifests,
+      webhook: manifest('core.webhook', { kind: 'apiCall', pricePerCallMicros: '0', outputSize: { kind: 'unknown' } }, { outputs: [{ type: 'DATA', name: 'body', displayName: 'Body' }] }),
+    };
+    const flow = (input: string, edges: FlowGraph['edges'] = []): FlowGraph => {
+      const graph = flowAgentLlm(5, input);
+      return { ...graph, nodes: [...graph.nodes, { id: 'hook-1', position: { x: 0, y: 0 }, data: { componentId: 'webhook' } }], edges: [...graph.edges, ...edges] };
+    };
+    const estimate = (flowData: FlowGraph) => {
+      const r = new CostEstimatorService(makeCache(), manifests).estimate({ flowData, sampleSizesByVertexId: { 'hook-1': 9000 } });
+      return { tokens: Number(r.perVertex.find((v) => v.vertexId === 'agent')?.inputTokens), warnings: r.warnings };
+    };
+
+    it('count as the output they stand for, next to the text around them', () => {
+      expect(estimate(flow('{{hook-1.body}}'))).toEqual({ tokens: 2250, warnings: [] });
+      const { tokens } = estimate(flow('Summarize this: {{hook-1.body.a}} and {{ hook-1.body.b | default("-") }}'));
+      expect(tokens).toBeGreaterThan(4500);
+      expect(tokens).toBeLessThan(4515);
+    });
+
+    it('win over a wire to the same input, as they do in the runner', () => {
+      const wire = [{ id: 'e2', source: 'hook-1', target: 'agent', sourceHandle: 'body', targetHandle: 'input' }];
+      expect(estimate(flow('{{hook-1.body}}{{hook-1.body}}', wire)).tokens).toBe(4500);
+      expect(estimate(flow('not a template', wire)).tokens).toBe(2250);
+    });
+
+    it('are named in a warning when their size is not known', () => {
+      const { tokens, warnings } = estimate(flow('{{$loop.item}} {{gone.body}} {{now | date("iso")}}'));
+      expect(tokens).toBeLessThan(20);
+      expect(warnings).toEqual([expect.stringContaining('the size of {{$loop.item}}, {{gone.body}} is not known')]);
+    });
+
+    it('are plain text when they do not parse, or when the component reads them itself', () => {
+      expect(estimate(flow('{{hook-1.}} }}')).tokens).toBeLessThan(20);
+      const agent = manifests['kineticflux.agent'];
+      const own = { ...manifests, 'kineticflux.agent': { ...agent, inputs: agent.inputs.map((i) => (i.name === 'input' ? { ...i, templateExpressions: false } : i)) as typeof agent.inputs } };
+      const r = new CostEstimatorService(makeCache(), own).estimate({ flowData: flow('{{hook-1.body}}'), sampleSizesByVertexId: { 'hook-1': 9000 } });
+      expect(Number(r.perVertex.find((v) => v.vertexId === 'agent')?.inputTokens)).toBeLessThan(20);
+    });
+  });
+
+  it('warns about a size that is only a lower bound (svc-047-08)', () => {
+    const r = svc.estimate({ flowData: flowAgentLlm(5, 'hi'), sampleSizesByVertexId: {}, atLimitVertexIds: ['agent', 'not in the graph'] });
+    expect(r.warnings).toEqual([expect.stringContaining('Vertex agent: its output had 10000 characters or more in the last run')]);
+  });
+
   it('emits warning when Agent has no upstream Llm', () => {
     const flowData: FlowGraph = {
       nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } }],
@@ -189,8 +294,7 @@ describe('CostEstimatorService', () => {
       'kineticflux.llm': { ...baseManifests['kineticflux.llm'], vendor: 'anthropic' },
     };
     const svc2 = new CostEstimatorService(makeCache(), manifests);
-    // Build a flow that omits maxTokens on the LLM data so outputTokens falls
-    // back to DEFAULT_MAX_OUT_TOKENS (4096).
+    // The flow omits maxTokens on the LLM data, so it is the 1024 of the manifest.
     const flowData: FlowGraph = {
       nodes: [
         { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-5-5' } },
@@ -203,7 +307,7 @@ describe('CostEstimatorService', () => {
     const agentRow = r.perVertex.find((p) => p.vertexId === 'agent');
     expect(agentRow?.llmVendor).toBe('anthropic');
     expect(agentRow?.inputTokens).toMatch(/^\d+$/);
-    expect(agentRow?.outputTokens).toBe('4096');
+    expect(agentRow?.outputTokens).toBe('1024');
   });
 
   it('leaves llmVendor/inputTokens/outputTokens null for Agent vertices with no upstream LLM', () => {

@@ -6,30 +6,38 @@ import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { stepTraceKey } from '../../artifacts/artifact.constants.js';
+import { vertexPayloadRetentionDays } from '../../flowRunVertexResults/services/vertexPayloadPurge.schedule.js';
+import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
-import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
-import { xrange, xdel } from './redisStreamHelpers.js';
+import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
+import { type StreamEntry, xdel, xpending } from './redisStreamHelpers.js';
 
-/**
- * SVC-PERF-015: XRANGE page size for flushIfPresent's stream scan. Without a
- * COUNT the call returns every entry from rangeStart to the tail of the
- * single SHARED (all-runs) stream in one array — on a high-throughput
- * platform that can be the whole ~100k-entry MAXLEN window, spiking memory
- * and stalling the single-threaded persistence read loop that awaits this
- * call. Paging bounds each individual XRANGE call's result size; the total
- * entries scanned across pages is unchanged, but no single call holds more
- * than PAGE_SIZE entries in memory and the event loop gets a chance to
- * process other work between pages.
- */
-const XRANGE_PAGE_SIZE = 1000;
+/** How many entries are asked for in one round trip. */
+const FETCH_CHUNK = 1000;
+
+/** Longer than an entry stays in the stream of a run that still goes on. */
+const CONTENT_INDEX_TTL_S = 7 * 24 * 60 * 60;
+
+/** The ids of the content entries of a run. */
+function contentIndexKey(runId: string): string {
+  return `${RUN_EVENTS_STREAM_KEY}:content:${runId}`;
+}
+
+/** Stream ids are `<ms>-<n>` and must be compared by number. */
+function byStreamId(a: string, b: string): number {
+  const [aMs, aN] = a.split('-').map(Number);
+  const [bMs, bN] = b.split('-').map(Number);
+  return aMs - bMs || aN - bN;
+}
 
 /**
  * Flushes content-block events for a completed run into a JSONL artifact.
  *
  * Algorithm (spec §7.2):
  *   1. Idempotency check — if a step-trace row already exists, return early.
- *   2. XRANGE the shared stream, filter entries with category='content' AND runId match.
+ *   2. Read the content entries of the run, by the ids that `noteContent` kept.
  *   3. If zero content entries, return early (common path for non-AI flows).
  *   4. Serialize as JSONL (insertion order = ts order).
  *   5. S3 PutObject via S3ArtifactStore.
@@ -55,9 +63,22 @@ export class StepTraceFlushService {
     private readonly kfEvents: KFEventEmitterV2,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
+    private readonly settings: PlatformSettingsService,
   ) {}
 
-  async flushIfPresent(runId: string, organizationId: string, flowId: string): Promise<void> {
+  /**
+   * Keeps the id of a content entry, so that the end of the run reads those entries and not
+   * the stream of all runs. Must be done before the entry is acknowledged. (svc-092-05)
+   */
+  async noteContent(runId: string, entryId: string): Promise<void> {
+    const key = contentIndexKey(runId);
+    const replies = await this.redis.multi().sadd(key, entryId).expire(key, CONTENT_INDEX_TTL_S).exec();
+    const failed = replies?.find(([err]) => err)?.[0];
+    if (!replies || failed) throw failed ?? new Error('the transaction was discarded');
+  }
+
+  /** `finishedId` is the stream id of the event that ended the run. */
+  async flushIfPresent(runId: string, organizationId: string, flowId: string, finishedId: string): Promise<void> {
     // Step 1: Idempotency guard — MUST run first, before any other side effects.
     // Terminal-handler replays (StartupReconciler pattern) must not duplicate rows.
     const exists = await this.runArtifactService.existsStepTrace(organizationId, runId);
@@ -66,52 +87,13 @@ export class StepTraceFlushService {
       return;
     }
 
-    // Step 2: XRANGE the shared stream bounded to the run's approximate start.
-    // The svc uses a single shared stream (all runs); scanning '-' to '+' would
-    // be O(total-stream). Instead, use the run's enqueuedAt timestamp (ms epoch)
-    // as the lower XRANGE bound: stream IDs are '<ms>-<seq>', so '<enqueuedMs>-0'
-    // skips all entries produced before the run started. We still filter by
-    // runId below to drop other runs' concurrent entries in this window.
-    const runRow = await this.flowRunRead.findOne({
-      where: { flowRunId: runId, organizationId },
-      select: { enqueuedAt: true },
-    });
-    // Fall back to '0-0' (scan from stream head) only if the row isn't visible —
-    // this is safe but slower; in normal operation the row is always found.
-    const rangeStart = runRow?.enqueuedAt ? `${runRow.enqueuedAt.getTime()}-0` : '0-0';
-
-    // SVC-PERF-015: page through the range in PAGE_SIZE-bounded chunks
-    // instead of one unbounded XRANGE call. `(<id>` is Redis's exclusive
-    // start-of-range syntax, so the next page never re-fetches the last
-    // entry of the previous one.
-    const contentEntries: Array<{ id: string; ev: Record<string, unknown> }> = [];
-    let cursor = rangeStart;
-    for (;;) {
-      const page = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, cursor, '+', XRANGE_PAGE_SIZE);
-      if (page.length === 0) break;
-
-      for (const [id, fields] of page) {
-        const eventIdx = fields.indexOf('event');
-        if (eventIdx < 0) continue;
-        let ev: Record<string, unknown>;
-        try {
-          ev = JSON.parse(fields[eventIdx + 1]) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        if (ev.category === 'content' && ev.runId === runId) {
-          contentEntries.push({ id, ev });
-        }
-      }
-
-      if (page.length < XRANGE_PAGE_SIZE) break; // drained
-      cursor = `(${page[page.length - 1][0]}`;
-    }
+    // Step 2
+    const contentEntries = await this.readContent(runId, finishedId);
 
     // Step 3: No-op if no content events (common path for non-AI flows).
     if (contentEntries.length === 0) return;
 
-    // Step 4: Serialize as JSONL. XRANGE returns insertion order = ts order.
+    // Step 4: Serialize as JSONL, in the order of the stream = ts order.
     const jsonl = contentEntries
       .map(({ ev }) =>
         JSON.stringify({
@@ -126,11 +108,14 @@ export class StepTraceFlushService {
     const body = Buffer.from(jsonl, 'utf8');
     const checksum = createHash('sha256').update(body).digest('hex');
 
+    // Before the upload, so that a failure leaves no object without a row.
+    const expiresAt = new Date(Date.now() + (await vertexPayloadRetentionDays(this.settings)) * 24 * 60 * 60 * 1000);
+
     // Step 5: S3 PutObject via S3ArtifactStore.
     const destination = await this.artifactStore.upload({
       organizationId,
       flowRunId: runId,
-      key: `step-traces/${organizationId}/${runId}/steps.jsonl`,
+      key: stepTraceKey(organizationId, runId),
       body,
       mimeType: 'application/x-ndjson',
     });
@@ -148,6 +133,7 @@ export class StepTraceFlushService {
       sizeBytes: body.byteLength,
       checksum,
       metadataJson: { kind: 'step-trace', schemaVersion: 1 },
+      expiresAt,
     });
 
     // Step 7: XDEL the content event ids from the stream.
@@ -155,6 +141,7 @@ export class StepTraceFlushService {
     // are preserved per spec §7.4.
     const ids = contentEntries.map((c) => c.id);
     await xdel(this.redis, RUN_EVENTS_STREAM_KEY, ...ids);
+    await this.redis.del(contentIndexKey(runId));
 
     // Step 8: Emit for the mutation audit consumer.
     this.kfEvents.emit('step_trace.flushed', {
@@ -164,6 +151,44 @@ export class StepTraceFlushService {
       blockCount: contentEntries.length,
       sizeBytes: body.byteLength,
     });
+  }
+
+  private async readContent(runId: string, finishedId: string): Promise<Array<{ id: string; ev: Record<string, unknown> }>> {
+    // Another replica may still be at work on an entry of this run. The group delivers in
+    // order, so it is then pending; and what is no longer pending is in the index. So the
+    // pending ones first, then the index.
+    const ids = new Set<string>();
+    let start = '-';
+    for (;;) {
+      const pending = await xpending(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, start, finishedId, FETCH_CHUNK);
+      for (const [id] of pending) ids.add(id);
+      if (pending.length < FETCH_CHUNK) break;
+      start = `(${pending[pending.length - 1][0]}`;
+    }
+    for (const id of await this.redis.smembers(contentIndexKey(runId))) ids.add(id);
+
+    const sorted = [...ids].sort(byStreamId);
+    const content: Array<{ id: string; ev: Record<string, unknown> }> = [];
+    for (let i = 0; i < sorted.length; i += FETCH_CHUNK) {
+      const pipeline = this.redis.pipeline();
+      for (const id of sorted.slice(i, i + FETCH_CHUNK)) pipeline.xrange(RUN_EVENTS_STREAM_KEY, id, id);
+      for (const [err, reply] of (await pipeline.exec()) ?? []) {
+        if (err) throw err;
+        // Empty when the entry was trimmed away.
+        for (const [id, fields] of reply as StreamEntry[]) {
+          const eventIdx = fields.indexOf('event');
+          if (eventIdx < 0) continue;
+          let ev: Record<string, unknown>;
+          try {
+            ev = JSON.parse(fields[eventIdx + 1]) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          if (ev.category === 'content' && ev.runId === runId) content.push({ id, ev });
+        }
+      }
+    }
+    return content;
   }
 
   /**

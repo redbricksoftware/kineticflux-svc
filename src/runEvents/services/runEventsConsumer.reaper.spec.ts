@@ -28,7 +28,6 @@ import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import type { StepTraceFlushService } from './stepTraceFlush.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 
 jest.mock('@opentelemetry/api', () => ({
   metrics: {
@@ -138,16 +137,15 @@ function pelEntry(overrides: Partial<PelEntry> = {}): PelEntry {
   return { fields: ['event', EVENT_JSON], idleMs: 600_000, deliveryCount: 1, owner: 'pod-a', inStream: true, ...overrides };
 }
 
-function makeService(redis: { xack: jest.Mock }, upsert: jest.Mock) {
-  const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
+function makeService(redis: { xack: jest.Mock }, upsert: jest.Mock, addBulk = jest.fn().mockResolvedValue([]), getOrganizationId = jest.fn().mockResolvedValue('org-1')) {
+  const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId, getComponentId: jest.fn().mockResolvedValue(null) };
   return new RunEventsConsumerService(
     redis as unknown as Redis,
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) } as unknown as FlowRunVertexResultService,
     { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
-    { recordUsageAdmin: jest.fn(), recordConnectorUsageAdmin: jest.fn() } as unknown as TokenSvcClientService,
-    { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
+    { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) } as unknown as DroppedLlmUsageService,
-    { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue,
+    { addBulk } as unknown as Queue,
   );
 }
 
@@ -348,7 +346,7 @@ describe('reaperSweep — dead-letter is atomic (rec-2)', () => {
       return chain;
     });
 
-    const svc = makeService(redis as unknown as { xack: jest.Mock }, jest.fn().mockRejectedValue(new Error('db down')));
+    const svc = makeService(redis, jest.fn().mockRejectedValue(new Error('db down')));
 
     await svc.reaperSweep(); // first dead-letter attempt is dropped
     await svc.reaperSweep(); // clean retry
@@ -517,5 +515,67 @@ describe('reaper scheduling — no overlapping sweeps (F5)', () => {
     await svc.reaperSweep();
 
     expect(redis.xclaim).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Its row can never be written, but the provider charged for it all the same.
+describe('reaperSweep — a dead-lettered event is billed and counted (svc-950-02)', () => {
+  const event = {
+    type: 'vertex-built',
+    runId: 'r1',
+    vertexId: 'v1',
+    ts: '2026-12-22T00:00:00Z',
+    usage: [{ inputTokens: 1, outputTokens: 2, provider: 'anthropic', model: 'm' }],
+    connectorApiCalls: [0, 1].map((callSeq) => ({ connectorSlug: 'github', method: 'GET', endpoint: '/', statusCode: 200, occurredAt: '2026-12-22T00:00:00Z', vertexId: 'v1', callSeq })),
+  };
+  const overBudget = (fields: string[]) => new Map([['5-7', pelEntry({ deliveryCount: 4, fields })]]);
+  const keys = (addBulk: jest.Mock): string[] => (addBulk.mock.calls as Array<[Array<{ data: { body: { idempotencyKey: string } } }>]>).flatMap(([jobs]) => jobs.map((j) => j.data.body.idempotencyKey));
+  const counted = jest.fn();
+  const billed = (...args: Parameters<typeof makeService>): RunEventsConsumerService => Object.assign(makeService(...args), { meteringFailuresCounter: { add: counted } });
+  const down = () => jest.fn().mockRejectedValue(new Error('invalid input syntax'));
+  beforeEach(() => void counted.mockClear());
+
+  it('queues what it would have billed, before it leaves the stream', async () => {
+    const { redis, dlq } = makeFakePel(overBudget(['event', JSON.stringify(event)]));
+    const addBulk = jest.fn().mockResolvedValue([]);
+    await billed(redis, down(), addBulk).reaperSweep();
+
+    expect(keys(addBulk)).toEqual(['r1:v1:500007', 'r1:v1:0', 'r1:v1:1']);
+    expect(addBulk.mock.invocationCallOrder[0]).toBeLessThan(redis.xadd.mock.invocationCallOrder[0]);
+    expect(dlq).toHaveLength(1);
+    expect(counted).toHaveBeenCalledWith(1, { reason: 'dead_lettered', type: 'vertex-built', org_id: '' });
+  });
+
+  it('is billed under the same key when somebody puts it back from the DLQ', async () => {
+    const { redis } = makeFakePel(new Map());
+    const addBulk = jest.fn().mockResolvedValue([]);
+    await makeService(redis, jest.fn().mockResolvedValue(true), addBulk).processEntry('900-0', ['event', JSON.stringify(event), 'origStreamId', '5-7']);
+    expect(keys(addBulk)[0]).toBe('r1:v1:500007');
+  });
+
+  it.each([
+    ['the queue', () => ({ addBulk: down(), org: undefined })],
+    ['the database', () => ({ addBulk: jest.fn(), org: down() })],
+  ])('stays where it is while %s is away', async (_name, broken) => {
+    const pel = overBudget(['event', JSON.stringify(event)]);
+    const { redis, dlq } = makeFakePel(pel);
+    const { addBulk, org } = broken();
+    await billed(redis, down(), addBulk, org).reaperSweep();
+    expect(dlq).toHaveLength(0);
+    expect(pel.size).toBe(1);
+    expect(counted).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['usage that nobody can read', JSON.stringify({ ...event, usage: [null], connectorApiCalls: undefined })],
+    ['no usage', EVENT_JSON],
+    ['no JSON', '{'],
+  ])('goes to the DLQ with %s', async (_name, payload) => {
+    const { redis, dlq } = makeFakePel(overBudget(['event', payload]));
+    const addBulk = jest.fn();
+    await billed(redis, down(), addBulk).reaperSweep();
+    expect(dlq).toHaveLength(1);
+    expect(addBulk).not.toHaveBeenCalled();
+    expect(counted).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'dead_lettered' }));
   });
 });

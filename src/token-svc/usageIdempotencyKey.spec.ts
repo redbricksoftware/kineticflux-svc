@@ -71,9 +71,6 @@ describe('bareEventSeq / isPlainEventSeqToken', () => {
   });
 });
 
-// reconciler-recordcount-divergence: shared by UsageEventRetrySchedule (the
-// cron) and UsageRetryReconciler (the boot scan) so the two paths cannot
-// drift on what "replayable" means.
 describe('isUsageRecordUnreplayable', () => {
   it('is replayable when every applied event contributed exactly one record (the common case)', () => {
     expect(isUsageRecordUnreplayable(1, 1)).toBe(false);

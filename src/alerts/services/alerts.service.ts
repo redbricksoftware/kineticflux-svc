@@ -21,6 +21,11 @@ export interface CreateAlertInput {
   forceNew?: boolean;
   /** Override merge window (default 5min). 0 disables merging. */
   debounceMs?: number;
+  /**
+   * At most one row for this org, kind, source and `sourceId`, also when it is long
+   * resolved. For producers that may report the same thing again at any time.
+   */
+  once?: boolean;
   /** When this is a recovery alert, the kind of the incident to look up and link. */
   recoversKind?: AlertKindENUM;
 }
@@ -48,9 +53,10 @@ export class AlertService {
   /**
    * Create or merge an alert.
    *
-   * Returns the row if one was created or merged; returns `null` only in the
+   * Returns the row if one was created or merged; returns `null` in the
    * "recovery with no incident" case (per spec §11 Q4) — the success is
-   * uneventful and we don't want a "recovered" alert for nothing.
+   * uneventful and we don't want a "recovered" alert for nothing — and when
+   * `once` is set and the row exists.
    */
   async create(input: CreateAlertInput): Promise<Alert | null> {
     // Recovery path: look up the unresolved incident and link it atomically
@@ -65,6 +71,17 @@ export class AlertService {
           return null;
         }
         return this.insertRecoveryAndResolveIncident(em, input, incident);
+      });
+    }
+
+    if (input.once) {
+      const { organizationId, kind, source, sourceId } = input;
+      if (!sourceId) throw new Error('AlertService.create: `once` needs a sourceId');
+      return this.ds.transaction(async (em) => {
+        // There is no row to lock yet, so two concurrent calls meet at this lock.
+        await em.query(`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))`, [['alert-once', organizationId, kind, source, sourceId].join('\u001F')]);
+        if (await em.getRepository(Alert).existsBy({ organizationId, kind, source, sourceId })) return null;
+        return this.insertFreshWithEm(em, input);
       });
     }
 

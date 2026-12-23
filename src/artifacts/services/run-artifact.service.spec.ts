@@ -7,6 +7,7 @@ import type { User, Organization, FlowRun as FlowRunEntity } from '@kineticflux/
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
+import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
@@ -15,6 +16,7 @@ import { CROSS_ORG_MARKER_RX, ORG_PREDICATE_RX } from '../../assist/guards/missi
 
 // Typed mock bags so unbound-method does not fire and `.mock.calls` reads typed.
 interface WriteRepoMock {
+  query: jest.Mock;
   save: jest.Mock<Promise<RunArtifact[]>, [RunArtifact[]]>;
   delete: jest.Mock<Promise<{ affected: number }>, [Record<string, unknown>]>;
   find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
@@ -123,6 +125,7 @@ describe('RunArtifactService', () => {
       getRepository: jest.fn((_entity: unknown) => ({ save: txSave })),
     };
     writeRepo = {
+      query: jest.fn().mockResolvedValue([]),
       save: jest.fn() as WriteRepoMock['save'],
       delete: jest.fn() as WriteRepoMock['delete'],
       find: jest.fn() as WriteRepoMock['find'],
@@ -166,6 +169,7 @@ describe('RunArtifactService', () => {
         { provide: getRepositoryToken(FlowRun), useValue: flowRunWriteRepo },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: SignedUrlService, useValue: signedUrlService },
+        { provide: PlatformSettingsService, useValue: { getInt: (_key: string, fallback: number) => Promise.resolve(fallback) } },
       ],
     }).compile();
 
@@ -700,13 +704,13 @@ describe('RunArtifactService', () => {
       expect(events.emit).not.toHaveBeenCalled();
     });
 
-    it('answers 405 for a platform-stored object and keeps the row', async () => {
+    it('deletes a step trace, which the platform stores, like any other (svc-006-06)', async () => {
       readRepo.findOne.mockResolvedValue(makeArtifact({ destinationRef: { bucket: 'b', bucketKey: 'k', region: 'us-east-1', connectorInstanceId: PLATFORM_S3_SENTINEL } }));
+      signedUrlService.deleteObject.mockResolvedValue('deleted');
 
-      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toBeInstanceOf(MethodNotAllowedException);
+      await service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1');
 
-      expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
-      expect(writeRepo.delete).not.toHaveBeenCalled();
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
     });
   });
 
@@ -729,6 +733,7 @@ describe('RunArtifactService', () => {
       sizeBytes: 42,
       checksum: 'deadbeef',
       metadataJson: { kind: 'step-trace', schemaVersion: 1 },
+      expiresAt: new Date('2027-01-01T00:00:00Z'),
     };
 
     const queryStatements = (): string[] => txManager.query.mock.calls.map((c) => String(c[0]));
@@ -739,6 +744,7 @@ describe('RunArtifactService', () => {
 
       await service.createInternal(STEP_TRACE_INPUT);
 
+      expect(txSave).toHaveBeenCalledWith(expect.objectContaining({ expiresAt: STEP_TRACE_INPUT.expiresAt }));
       expect(writeRepo.manager.transaction).toHaveBeenCalledTimes(1);
       const stmts = queryStatements();
       // Timeouts first (they bound the lock wait), then the lock.
@@ -875,6 +881,9 @@ describe('RunArtifactService', () => {
       orderBy: (col: string, dir: string) => SweepQbMock;
       addOrderBy: (col: string, dir: string) => SweepQbMock;
       limit: (n: number) => SweepQbMock;
+      select: () => SweepQbMock;
+      groupBy: () => SweepQbMock;
+      getRawMany: () => Promise<Array<{ organizationId: string }>>;
       getRawAndEntities: () => Promise<{ entities: RunArtifact[]; raw: Array<Record<string, string>> }>;
     }
 
@@ -911,9 +920,18 @@ describe('RunArtifactService', () => {
             q.limit = n;
             return qb;
           }),
+          select: jest.fn(() => qb),
+          groupBy: jest.fn(() => qb),
+          getRawMany: jest.fn(() => {
+            const rows = (pagesByKind.get(q.params.kind as DestinationKindENUM) ?? []).flat();
+            return Promise.resolve([...new Set(rows.map((row) => row.organizationId))].map((organizationId) => ({ organizationId })));
+          }),
           getRawAndEntities: jest.fn(() => {
             const kind = q.params.kind as DestinationKindENUM;
-            const entities = pagesByKind.get(kind)?.shift() ?? [];
+            const pages = pagesByKind.get(kind) ?? [];
+            // A page is of one organization, or it is for all.
+            const next = pages.findIndex((page) => q.params.organizationId === undefined || page[0]?.organizationId === q.params.organizationId);
+            const entities = next < 0 ? [] : pages.splice(next, 1)[0];
             // Mirror the DB: the raw alias carries microsecond precision that
             // the entity's JS Date cannot represent.
             const raw = entities.map((e) => ({ sweep_cursor_created_at: `${e.createdAt.toISOString().replace('Z', '')}123+00` }));
@@ -929,7 +947,7 @@ describe('RunArtifactService', () => {
       pagesByKind.set(kind, pages);
     }
 
-    const s3Queries = (): SweepQuery[] => sweepQueries.filter((q) => q.params.kind === DestinationKindENUM.S3);
+    const s3Queries = (): SweepQuery[] => sweepQueries.filter((q) => q.params.kind === DestinationKindENUM.S3 && q.params.organizationId !== undefined);
 
     beforeEach(() => {
       pagesByKind = new Map();
@@ -940,10 +958,10 @@ describe('RunArtifactService', () => {
     // F1 — the sweep must survive the MissingOrgFilter guard.
     // -----------------------------------------------------------------------
 
-    it('marks EVERY candidate query @cross-org so the org-filter guard does not kill the sweep (F1)', async () => {
+    it('marks EVERY query across organizations @cross-org so the org-filter guard does not kill the sweep (F1)', async () => {
       await service.sweepExpired();
 
-      // One query per phase: S3 + SFTP + LOCAL_FS.
+      // One query per phase: the organizations with S3 rows, SFTP, LOCAL_FS.
       expect(sweepQueries).toHaveLength(3);
       for (const q of sweepQueries) {
         expect(q.comment).toBeDefined();
@@ -971,7 +989,7 @@ describe('RunArtifactService', () => {
     it('sweeps rows belonging to DIFFERENT orgs in one pass (cross-org is the point)', async () => {
       const a = makeArtifact({ runArtifactId: 'a', organizationId: ORG_A, expiresAt: new Date(Date.now() - 1000) });
       const b = makeArtifact({ runArtifactId: 'b', organizationId: ORG_B, expiresAt: new Date(Date.now() - 1000) });
-      queuePages(DestinationKindENUM.S3, [[a, b]]);
+      queuePages(DestinationKindENUM.S3, [[a], [b]]);
       signedUrlService.deleteObject.mockResolvedValue('deleted');
       writeRepo.delete.mockResolvedValue({ affected: 1 });
 
@@ -980,10 +998,6 @@ describe('RunArtifactService', () => {
       expect(result.deletedCount).toBe(2);
       expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: 'a', organizationId: ORG_A });
       expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: 'b', organizationId: ORG_B });
-      // No query carries an organizationId predicate — that is what the marker buys.
-      for (const q of s3Queries()) {
-        expect(q.predicates.some((p) => p.includes('organizationId'))).toBe(false);
-      }
     });
 
     // -----------------------------------------------------------------------
@@ -1005,29 +1019,42 @@ describe('RunArtifactService', () => {
       expect(result.deletedCount).toBe(1);
     });
 
-    it('asks an endpoint that did not answer only once per sweep, and keeps its rows', async () => {
+    it('asks an endpoint that does not answer twice per sweep and org, and keeps its rows', async () => {
       const row = (id: string, organizationId: string, endpoint?: string) => makeArtifact({ runArtifactId: id, organizationId, expiresAt: new Date(Date.now() - 1000), destinationRef: { bucket: 'b', bucketKey: id, region: 'us-east-1', endpoint } });
       const dead = 'https://dead.example.com';
-      queuePages(DestinationKindENUM.S3, [[row('a1', ORG_A, dead), row('a2', ORG_A, dead), row('a3', ORG_A, 'https://live.example.com'), row('b1', ORG_B, dead), row('a4', ORG_A)]]);
+      queuePages(DestinationKindENUM.S3, [[row('a1', ORG_A, dead), row('a2', ORG_A, dead), row('a3', ORG_A, dead), row('a4', ORG_A, 'https://live.example.com'), row('a5', ORG_A)], [row('b1', ORG_B, dead)]]);
       signedUrlService.deleteObject.mockImplementation((_org: string, r: RunArtifact) => ((r.destinationRef as { endpoint?: string }).endpoint === dead ? Promise.reject(new S3DeleteTimeoutError(20_000)) : Promise.resolve('deleted')));
       writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       await service.sweepExpired();
 
-      expect((signedUrlService.deleteObject.mock.calls as Array<[string, RunArtifact]>).map(([, r]) => r.runArtifactId)).toEqual(['a1', 'a3', 'b1', 'a4']);
-      expect(writeRepo.delete.mock.calls.map(([c]) => (c as { runArtifactId: string }).runArtifactId)).toEqual(['a3', 'a4']);
-      expect(events.emit).toHaveBeenCalledWith('artifact.sweep_failed', expect.objectContaining({ runArtifactId: 'a2', reason: 'delete_error' }));
+      expect((signedUrlService.deleteObject.mock.calls as Array<[string, RunArtifact]>).map(([, r]) => r.runArtifactId)).toEqual(['a1', 'a2', 'a4', 'a5', 'b1']);
+      expect(writeRepo.delete.mock.calls.map(([c]) => (c as { runArtifactId: string }).runArtifactId)).toEqual(['a4', 'a5']);
+      expect(events.emit).toHaveBeenCalledWith('artifact.sweep_failed', expect.objectContaining({ runArtifactId: 'a3', reason: 'delete_error' }));
     });
 
-    it('stops asking the custom endpoints of an org after three of them did not answer', async () => {
-      const rows = Array.from({ length: 6 }, (_, i) => makeArtifact({ runArtifactId: `r${i}`, expiresAt: new Date(Date.now() - 1000), destinationRef: { bucket: 'b', bucketKey: 'k', region: 'us-east-1', endpoint: `https://dead${i}.example.com` } }));
-      queuePages(DestinationKindENUM.S3, [rows]);
-      signedUrlService.deleteObject.mockRejectedValue(new S3DeleteTimeoutError(20_000));
-      await service.sweepExpired();
-      expect(signedUrlService.deleteObject).toHaveBeenCalledTimes(3);
+    it('lets the organizations take turns, so that a slow one costs the others one turn (svc-936-03)', async () => {
+      const slow = makeFullFailingS3Batch(0).slice(0, 5);
+      const quick = [0, 1].map((i) => makeArtifact({ runArtifactId: `quick${i}`, organizationId: ORG_B, expiresAt: new Date(Date.now() - 1000) }));
+      queuePages(DestinationKindENUM.S3, [slow, quick, ...[1, 2, 3, 4].map((n) => slow.slice(n))]);
+      const clock = jest.spyOn(Date, 'now');
+      let now = 0;
+      clock.mockImplementation(() => now);
+      signedUrlService.deleteObject.mockImplementation((org: string) => {
+        now += org === ORG_A ? 90_000 : 10;
+        return Promise.resolve('deleted');
+      });
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+      try {
+        await expect(service.sweepExpired()).resolves.toEqual({ deletedCount: 7, s3SweepAborted: false });
+      } finally {
+        clock.mockRestore();
+      }
+      const ids = writeRepo.delete.mock.calls.map(([c]) => (c as { runArtifactId: string }).runArtifactId);
+      expect(ids).toEqual([slow[0], ...quick, ...slow.slice(1)].map((r) => r.runArtifactId));
     });
 
-    it.each(['creds_failed', 'connector_gone'])('leaves S3 row in place on %s, emits sweep_failed', async (outcome) => {
+    it.each(['creds_failed', 'connector_gone', 'incomplete_ref'])('leaves S3 row in place on %s, emits sweep_failed', async (outcome) => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
       queuePages(DestinationKindENUM.S3, [[s3Artifact]]);
       signedUrlService.deleteObject.mockResolvedValue(outcome);
@@ -1059,6 +1086,7 @@ describe('RunArtifactService', () => {
     });
 
     it('bounds the S3 phase by expiresAt < now and the passive phase by createdAt < cutoff', async () => {
+      queuePages(DestinationKindENUM.S3, [[makeArtifact({ expiresAt: new Date(Date.now() - 1000) })]]);
       await service.sweepExpired();
 
       const s3 = s3Queries()[0];
@@ -1142,25 +1170,30 @@ describe('RunArtifactService', () => {
       );
     }
 
-    it('aborts the S3 sweep after N consecutive fully-failed batches instead of looping forever', async () => {
-      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1), makeFullFailingS3Batch(2), makeFullFailingS3Batch(3)]);
-      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+    it('walks every page however many rows fail, asks the broken destination once and never gives up on the others (svc-902-01)', async () => {
+      const ok = makeArtifact({ runArtifactId: 'ok-row', organizationId: ORG_B, expiresAt: new Date(Date.now() - 1000) });
+      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1), makeFullFailingS3Batch(2), makeFullFailingS3Batch(3), [ok]]);
+      signedUrlService.deleteObject.mockImplementation((_org: string, a: RunArtifact) => Promise.resolve(a.runArtifactId === 'ok-row' ? 'deleted' : 'creds_failed'));
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       const result = await service.sweepExpired();
 
-      // Terminates (no livelock) — bounded number of S3 pages fetched.
-      expect(s3Queries()).toHaveLength(3); // MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES
-      expect(result.deletedCount).toBe(0);
+      expect(s3Queries()).toHaveLength(6); // The first org has 4 full pages and so a fifth, empty one.
+      expect(signedUrlService.deleteObject).toHaveBeenCalledTimes(2);
+      expect(result).toEqual({ deletedCount: 1, s3SweepAborted: false });
+    });
+
+    it('stops at its time limit, says so, and still sweeps the passive rows', async () => {
+      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1)]);
+      (service as unknown as { s3SweepTimeLimitMs: number }).s3SweepTimeLimitMs = 0;
+
+      const result = await service.sweepExpired();
+
       expect(result.s3SweepAborted).toBe(true);
-      expect(writeRepo.delete).not.toHaveBeenCalled();
-      expect(events.emit).toHaveBeenCalledWith(
-        'artifact.sweep_aborted',
-        expect.objectContaining({
-          reason: 'consecutive_all_fail_batches',
-          consecutiveFailedBatches: 3,
-          deletedCount: 0,
-        }),
-      );
+      expect(s3Queries()).toHaveLength(0);
+      expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith('artifact.sweep_aborted', { reason: 'time_limit', deletedCount: 0 });
+      expect(sweepQueries.some((q) => q.params.kind === DestinationKindENUM.SFTP)).toBe(true);
     });
 
     it('advances the keyset cursor between S3 pages rather than re-issuing the identical query', async () => {
@@ -1212,8 +1245,8 @@ describe('RunArtifactService', () => {
       expect(s3Queries()[1].orderBy).toEqual(['a."createdAt"', 'a."runArtifactId"']);
     });
 
-    it('resets the consecutive-failure counter on a batch with at least one success, and does not abort', async () => {
-      const succeedingArtifact = makeArtifact({ runArtifactId: 'ok-row', expiresAt: new Date(Date.now() - 1000) });
+    it('goes on after a page on which every row failed', async () => {
+      const succeedingArtifact = makeArtifact({ runArtifactId: 'ok-row', expiresAt: new Date(Date.now() - 1000), destinationRef: { bucket: 'another', bucketKey: 'k', region: 'us-east-1' } });
       queuePages(DestinationKindENUM.S3, [
         makeFullFailingS3Batch(0), // page 1: all fail (full page)
         [succeedingArtifact], // page 2: one success, short page — loop exits naturally

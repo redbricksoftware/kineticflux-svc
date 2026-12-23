@@ -13,11 +13,18 @@ import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 
 const BATCH = 200;
 const MAX_AGE_HOURS = 24;
+/**
+ * The jobs of `usage-retry` try for 31 minutes, and have the exact numbers of each event;
+ * this sweep only has their sum. So it takes no row that was written since. (svc-092-02)
+ */
+const QUIET_MINUTES = 40;
 
 interface RetryRow {
   flowRunVertexResultId: string;
   organizationId: string;
   flowRunId: string;
+  /** token-svc adds up the usage of a flow by it. */
+  flowId: string | null;
   vertexId: string;
   inputTokens: string;
   outputTokens: string;
@@ -37,11 +44,14 @@ interface RetryRow {
 }
 
 /** The `SELECT` column list both sweeps read — kept in one place so the retry
- *  window and the age-out belt can never drift into reading different fields. */
-const RETRY_ROW_COLUMNS = `"flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
+ *  window and the age-out belt can never drift into reading different fields.
+ *  The marker is for the MissingOrgFilter guard, which watches `flow_runs`. */
+const RETRY_ROW_COLUMNS = `/* @cross-org: usage retry sweep — bills the rows of every org */
+              "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
               "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
               "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
-              "appliedEventSeqs", "parkedEventSeqs", "recordCount"`;
+              "appliedEventSeqs", "parkedEventSeqs", "recordCount",
+              (SELECT r."flowId" FROM "flow_runs" r WHERE r."flowRunId" = "flow_run_vertex_results"."flowRunId") AS "flowId"`;
 
 /**
  * Every 5 minutes, sweep `flow_run_vertex_results` rows where `usageEventId`
@@ -52,6 +62,10 @@ const RETRY_ROW_COLUMNS = `"flowRunVertexResultId", "organizationId", "flowRunId
  * equally across each `appliedEventSeq` entry so the billing total is preserved.
  * The last successful event id from token-svc is written back — this removes
  * the row from the partial index on the next sweep.
+ *
+ * It is the only thing that bills from these rows. A second one at boot sent the sum of
+ * all events under the key of the last, and speech usage without its duration, which cost
+ * nothing and blocked the right retry. (svc-093-02, svc-093-03)
  *
  * Per spec §6.7: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md
  */
@@ -77,9 +91,7 @@ export class UsageEventRetrySchedule {
   /**
    * True when the row cannot be replayed as a faithful per-record submission.
    * Thin row-shape adapter over the shared `isUsageRecordUnreplayable` — see
-   * that function for the full rationale. The boot-scan reconciler
-   * (`UsageRetryReconciler`) calls the same shared predicate with its own
-   * normalized inputs, so the two paths cannot drift on this rule.
+   * that function for the full rationale.
    */
   private isUnreplayable(row: RetryRow): boolean {
     return isUsageRecordUnreplayable(row.recordCount, row.appliedEventSeqs.length);
@@ -151,7 +163,7 @@ export class UsageEventRetrySchedule {
           ...(row.tierKey ? { tierKey: row.tierKey } : {}),
           ...(row.tierVersion ? { tierVersion: row.tierVersion } : {}),
           idempotencyKey,
-          metadata: { flowRunId: row.flowRunId, vertexId: row.vertexId, retried: true },
+          metadata: { flowRunId: row.flowRunId, ...(row.flowId ? { flowId: row.flowId } : {}), vertexId: row.vertexId, retried: true },
         },
       };
     });
@@ -169,10 +181,11 @@ export class UsageEventRetrySchedule {
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
           AND "createdAt" > NOW() - make_interval(hours => $2)
+          AND COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)
           AND NOT ("appliedEventSeqs" <@ "parkedEventSeqs")
         ORDER BY "createdAt" ASC
         LIMIT $1`,
-      [BATCH, MAX_AGE_HOURS],
+      [BATCH, MAX_AGE_HOURS, QUIET_MINUTES],
     );
 
     if (rows.length > 0) {
@@ -206,6 +219,7 @@ export class UsageEventRetrySchedule {
           try {
             const resp = await this.tokenSvc.recordUsageAdmin(body as never);
             lastEventId = resp.id;
+            await this.droppedUsage.resolveBilled(row.organizationId, idempotencyKey, resp.id).catch((e) => this.log.warn(`settling the record of ${idempotencyKey} failed: ${(e as Error).message}`));
           } catch (err) {
             if (isPermanentTokenSvcError(err)) {
               // Permanent: trace + PARK the seq so it drains and is never re-POSTed.
@@ -254,10 +268,11 @@ export class UsageEventRetrySchedule {
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
           AND "createdAt" <= NOW() - make_interval(hours => $2)
+          AND COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)
           AND NOT ("appliedEventSeqs" <@ "parkedEventSeqs")
         ORDER BY "createdAt" ASC
         LIMIT $1`,
-      [BATCH, MAX_AGE_HOURS],
+      [BATCH, MAX_AGE_HOURS, QUIET_MINUTES],
     );
     for (const row of agedRows) {
       const parked = new Set(row.parkedEventSeqs);
