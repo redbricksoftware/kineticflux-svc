@@ -184,7 +184,7 @@ export class TriggersAdminController {
     description:
       'Notion sends its `verification_token` once, unsigned, and shows it nowhere. While the trigger is published, enabled and without a secret, the token is kept for one hour. ' +
       'ANYBODY who knows the address can send such a token, so none is used by itself: the person pastes it in Notion first, which accepts only its own, and then supplies the same value through `PUT …/signing-secret`. ' +
-      'That deletes the tokens. Requires FLOW_EDIT on the org.',
+      'That deletes the tokens. A trigger that has its secret takes no new token: a new subscription in Notion needs a new trigger step. Requires FLOW_EDIT on the org.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
