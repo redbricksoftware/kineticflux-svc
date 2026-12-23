@@ -1,9 +1,9 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { Permission, PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
@@ -177,6 +177,74 @@ describe('Membership privilege-escalation guard — SVC-SEC-002 (e2e)', () => {
     } finally {
       await deleteSeededOrg(ds, other.org.organizationId);
     }
+  });
+
+  // ── An ADMIN is not an OWNER (svc-073-04) ────────────────────────────────────
+
+  describe('only an owner grants, changes or removes an owner (svc-073-04)', () => {
+    const memberships = (method: 'post' | 'patch' | 'delete', by: BootstrappedUser, id = '') =>
+      request(httpServer(app))
+        [method](`/organizations/${orgId}/memberships${id && `/${id}`}`)
+        .set('Authorization', `Bearer ${by.accessToken}`);
+    let owner: BootstrappedUser;
+    beforeAll(async () => {
+      owner = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.MEMBERSHIP_MANAGE], RoleENUM.OWNER);
+    });
+    afterAll(() => deleteBootstrappedUser(ds, owner));
+
+    it('an ADMIN can make neither themselves nor another an OWNER, and it is audited', async () => {
+      await memberships('patch', orgAdmin, orgAdmin.roleMembershipId).send({ roleENUM: RoleENUM.OWNER }).expect(403);
+      await memberships('post', orgAdmin)
+        .send({ userId: await makeTargetUser(), roleENUM: RoleENUM.OWNER })
+        .expect(403);
+      await reactivate(orgId, await makeRemovedMembership(await makeTargetUser(), RoleENUM.OWNER), orgAdmin).expect(403);
+      expect(await waitForBlockedAudit(orgAdmin.user.userId, { operation: 'update', attemptedRoleENUM: RoleENUM.OWNER, roleMembershipId: orgAdmin.roleMembershipId })).toMatchObject({
+        metadata: { reason: 'beyond_own_permissions', blockedPermissions: [PermissionENUM.ORGANIZATION_DELETE] },
+      });
+    });
+
+    it.each(['an ADMIN', 'platform staff'])('%s can neither demote nor remove an OWNER', async (who) => {
+      const by = who === 'an ADMIN' ? orgAdmin : platformAdmin;
+      await memberships('patch', by, owner.roleMembershipId).send({ roleENUM: RoleENUM.MEMBER }).expect(403);
+      await memberships('patch', by, owner.roleMembershipId).send({ isActive: false }).expect(403);
+      await memberships('delete', by, owner.roleMembershipId).expect(403);
+      expect(await ds.getRepository(RoleMembership).findOne({ where: { roleMembershipId: owner.roleMembershipId, organizationId: orgId }, relations: { role: true } })).toMatchObject({ isActive: true, role: { roleENUM: RoleENUM.OWNER } });
+      expect(await waitForBlockedAudit(by.user.userId, { operation: 'delete', roleMembershipId: owner.roleMembershipId })).toMatchObject({ metadata: { reason: 'only_an_owner_manages_owners' } });
+    });
+
+    it('an OWNER can appoint, demote and remove another OWNER', async () => {
+      const created = await memberships('post', owner)
+        .send({ userId: await makeTargetUser(), roleENUM: RoleENUM.OWNER })
+        .expect(201);
+      const id = (created.body as RoleMembership).roleMembershipId;
+      await memberships('patch', owner, id).send({ roleENUM: RoleENUM.ADMIN }).expect(200);
+      await memberships('patch', owner, id).send({ roleENUM: RoleENUM.OWNER }).expect(200);
+      await memberships('delete', owner, id).expect(204);
+    });
+
+    it('a role of its own that manages members gives nobody more than it has', async () => {
+      const role = await ds.getRepository(Role).save({ name: `sec002-hr-${Date.now()}`, roleENUM: null });
+      const permissions = await ds.getRepository(Permission).findBy({ permissionENUM: In([PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.FLOW_READ]) });
+      await ds.getRepository(RolePermission).insert(permissions.map(({ permissionId }) => ({ role: { roleId: role.roleId }, permission: { permissionId } })));
+      const hr = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.MEMBERSHIP_MANAGE], RoleENUM.ADMIN); // for the token
+      await ds.getRepository(RoleMembership).update({ roleMembershipId: hr.roleMembershipId, organizationId: orgId }, { roleId: role.roleId });
+      try {
+        for (const roleENUM of [RoleENUM.ADMIN, RoleENUM.MEMBER]) {
+          const refused = await memberships('post', hr)
+            .send({ userId: await makeTargetUser(), roleENUM })
+            .expect(403);
+          expect(refused.body).toMatchObject({ message: expect.stringContaining('more than your own role') as unknown });
+        }
+        // The same role again gives nothing new.
+        const { roleMembershipId } = await ds.getRepository(RoleMembership).save({ userId: await makeTargetUser(), organizationId: orgId, roleId: role.roleId, isActive: false });
+        await reactivate(orgId, roleMembershipId, hr).expect(200);
+      } finally {
+        await ds.getRepository(RoleMembership).delete({ roleId: role.roleId, organizationId: orgId });
+        await deleteBootstrappedUser(ds, hr);
+        await ds.getRepository(RolePermission).delete({ role: { roleId: role.roleId } });
+        await ds.getRepository(Role).delete({ roleId: role.roleId });
+      }
+    });
   });
 
   // ── NO over-block direction ──────────────────────────────────────────────────

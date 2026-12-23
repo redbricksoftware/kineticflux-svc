@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
-import { QueryFailedError, Repository } from 'typeorm';
+import { EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { keepAnAdministrator } from '../../auth/helpers/keepAnAdministrator.js';
 import { StringUtil } from '../../utils/string.util.js';
@@ -21,6 +21,7 @@ function rethrowDuplicateAsConflict(err: unknown): never {
   throw err;
 }
 
+const ONLY_AN_OWNER = 'only_an_owner_manages_owners';
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 
 /**
@@ -291,6 +292,7 @@ export class MembershipService {
     // Mirrors AdminUserService.revokePlatformRole's increment.
     await this.userRepo.manager.transaction((em) =>
       keepAnAdministrator(em, m.userId, organizationId, async () => {
+        await this.assertMayChangeMembership(em, organizationId, actorUserId, roleMembershipId, 'update');
         await em.update(RoleMembership, { roleMembershipId, organizationId }, patch).catch(rethrowDuplicateAsConflict);
         if (roleChanged || deactivated) await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
       }),
@@ -335,10 +337,11 @@ export class MembershipService {
    *    forbidden perms found, so allow" would let the guard silently pass
    *    through whenever the eager-load didn't come back — the exact
    *    defense-in-depth gap this branch closes (review SVC-SEC-002 item #5).
-   *  - The target role confers NO vault authority (MEMBER/VIEWER/OPERATOR) → allow.
    *  - The caller holds GENUINE org-scoped MEMBERSHIP_MANAGE of THIS org (a real
-   *    ADMIN/OWNER adding a teammate) → allow — their authority is org-scoped, not
-   *    platform-derived.
+   *    ADMIN/OWNER adding a teammate) → allow what they hold themselves, and the
+   *    OWNER role only if they are an OWNER (svc-073-04): an ADMIN who could make
+   *    themselves OWNER could delete the organization.
+   *  - The target role confers NO vault authority (MEMBER/VIEWER/OPERATOR) → allow.
    *  - Otherwise (authority is platform-derived only) → REJECT loudly with a
    *    Forbidden (never a silent no-op) and emit a privileged-security audit row.
    */
@@ -353,10 +356,16 @@ export class MembershipService {
       throw new ForbiddenException(`Role ${role.roleENUM ?? role.roleId} loaded with an empty or absent rolePermissions relation — cannot verify role permissions, so the grant is rejected (SVC-SEC-002 fail-closed).`);
     }
 
+    const actor = await this.authorityIn(this.userRepo.manager, actorUserId, organizationId);
+    if (actor.permissions.has(PermissionENUM.MEMBERSHIP_MANAGE)) {
+      const beyond = [...allConferred].filter((p) => !actor.permissions.has(p));
+      if (beyond.length === 0 && (role.roleENUM !== RoleENUM.OWNER || actor.isOwner)) return;
+      await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, beyond, roleMembershipId, beyond.length > 0 ? 'beyond_own_permissions' : ONLY_AN_OWNER);
+      throw new ForbiddenException(role.roleENUM === RoleENUM.OWNER ? 'Only an owner of the organization can make somebody an owner.' : `You cannot give somebody the role ${role.roleENUM ?? role.name}, because it allows more than your own role.`);
+    }
+
     const conferredForbidden = [...allConferred].filter((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
     if (conferredForbidden.length === 0) return; // non-vault role — always assignable.
-
-    if (await this.hasGenuineOrgScopedMembershipManage(actorUserId, organizationId)) return; // real org ADMIN/OWNER.
 
     // Platform-derived caller attempting a cross-org vault-authority grant.
     await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, conferredForbidden, roleMembershipId);
@@ -367,18 +376,31 @@ export class MembershipService {
   }
 
   /**
-   * True when `userId` holds an ACTIVE, ORG-SCOPED (non-null organizationId ===
-   * this org) membership whose role's seeded grants include MEMBERSHIP_MANAGE —
-   * i.e. a genuine org ADMIN/OWNER of this org. A null-org platform membership is
-   * excluded by the `organizationId` predicate, so platform-derived authority is
-   * NOT treated as genuine org authority (the whole point of SVC-SEC-002).
+   * What the user's active memberships of THIS org confer. A null-org platform
+   * membership is left out, so platform-derived authority is NOT treated as genuine
+   * org authority (the whole point of SVC-SEC-002). Read from the primary: a lagging
+   * replica must not decide this.
    */
-  private async hasGenuineOrgScopedMembershipManage(userId: string, organizationId: string): Promise<boolean> {
-    const memberships = await this.membershipReadRepo.find({
+  private async authorityIn(em: EntityManager, userId: string, organizationId: string): Promise<{ isOwner: boolean; permissions: Set<PermissionENUM> }> {
+    const memberships = await em.find(RoleMembership, {
       where: { userId, organizationId, isActive: true },
       relations: { role: { rolePermissions: { permission: true } } },
     });
-    return memberships.some((m) => rolePermissionEnums(m.role).has(PermissionENUM.MEMBERSHIP_MANAGE));
+    return {
+      isOwner: memberships.some((m) => m.role?.roleENUM === RoleENUM.OWNER),
+      permissions: new Set(memberships.flatMap((m) => [...rolePermissionEnums(m.role)])),
+    };
+  }
+
+  /**
+   * Only an OWNER changes or removes the membership of an OWNER (svc-073-04). Call it
+   * inside `keepAnAdministrator`, whose lock on the member keeps the role as it is read.
+   */
+  private async assertMayChangeMembership(em: EntityManager, organizationId: string, actorUserId: string, roleMembershipId: string, operation: 'update' | 'delete'): Promise<void> {
+    const held = await em.findOne(RoleMembership, { where: { roleMembershipId, organizationId, isActive: true }, relations: { role: true } });
+    if (held?.role?.roleENUM !== RoleENUM.OWNER || (await this.authorityIn(em, actorUserId, organizationId)).isOwner) return;
+    await this.emitGrantBlocked(organizationId, actorUserId, held.userId, RoleENUM.OWNER, operation, [], roleMembershipId, ONLY_AN_OWNER);
+    throw new ForbiddenException('Only an owner of the organization can change or remove an owner.');
   }
 
   /**
@@ -391,7 +413,7 @@ export class MembershipService {
     actorUserId: string,
     targetUserId: string,
     attemptedRoleENUM: RoleENUM | null,
-    operation: 'create' | 'update',
+    operation: 'create' | 'update' | 'delete',
     blockedPermissions: PermissionENUM[],
     roleMembershipId: string | null,
     reason: string = 'platform_derived_cross_org_vault_role',
@@ -418,7 +440,7 @@ export class MembershipService {
     }
   }
 
-  async delete(organizationId: string, roleMembershipId: string): Promise<void> {
+  async delete(organizationId: string, roleMembershipId: string, actorUserId: string): Promise<void> {
     // PATTERN-ORGSCOPE: org-scope the lookup directly so a bare-PK match can't
     // surface another org's row.
     const m = await this.membershipReadRepo.findOne({
@@ -436,6 +458,7 @@ export class MembershipService {
     // next request. Only meaningful when the membership was still active.
     await this.userRepo.manager.transaction((em) =>
       keepAnAdministrator(em, m.userId, organizationId, async () => {
+        await this.assertMayChangeMembership(em, organizationId, actorUserId, roleMembershipId, 'delete');
         await em.update(RoleMembership, { roleMembershipId, organizationId }, { isActive: false, deactivatedAt: new Date() });
         if (m.isActive) await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
       }),
