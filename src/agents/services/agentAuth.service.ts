@@ -70,6 +70,8 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
   private cache = new Map<string, CacheEntry>();
   private agentToCacheKey = new Map<string, string>();
   private sweepTimer: NodeJS.Timeout | null = null;
+  /** Counts the calls of {@link invalidate}. */
+  private invalidations = 0;
 
   constructor(@InjectDataSource() private readonly ds: DataSource) {}
 
@@ -127,6 +129,7 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
     // across issuance and verification. We then argon2-verify exactly once, so a
     // bogus token costs one (or zero) argon2 verifications, not O(N).
     const lookupKey = deriveLookupKey(token);
+    const { invalidations } = this;
 
     const a = await this.ds.manager.findOne(Agent, {
       where: { status: AgentStatusENUM.ACTIVE, tokenLookupKey: lookupKey },
@@ -172,6 +175,8 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
       runsMaxConcurrent: a.runsMaxConcurrent,
     };
 
+    // What was read may be from before a revoke that came meanwhile.
+    if (this.invalidations !== invalidations) return ctx;
     this.cache.set(cacheKey, {
       ctx,
       allowlist: a.egressIpAllowlist ?? null,
@@ -183,6 +188,7 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
   }
 
   invalidate(agentId: string): void {
+    this.invalidations += 1;
     const key = this.agentToCacheKey.get(agentId);
     if (key) {
       this.cache.delete(key);

@@ -48,6 +48,16 @@ describe('AgentAuthService', () => {
     await expect(svc.verifyBearer('a'.repeat(64), '1.2.3.4')).rejects.toThrow();
   });
 
+  it('does not keep a token that was revoked while it was looked up (svc-002-08)', async () => {
+    const token = 'h'.repeat(64);
+    const before = makeAgent({ sessionTokenHash: await argon2.hash(token, { type: argon2.argon2id }) });
+    mockManager.findOne.mockResolvedValueOnce(before).mockResolvedValue(null);
+    const looking = svc.verifyBearer(token, '1.2.3.4');
+    svc.invalidate('a-1');
+    await looking;
+    await expect(svc.verifyBearer(token, '1.2.3.4')).rejects.toThrow('invalid token');
+  });
+
   it('looks the candidate up by indexed tokenLookupKey, not an O(N) scan', async () => {
     const token = 'g'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });

@@ -94,8 +94,9 @@ const makeFlowVersion = (): FlowVersion =>
 
 describe('AgentRuntimeService', () => {
   let svc: AgentRuntimeService;
-  let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock<Promise<{ affected: number }>, [unknown, unknown]>; createQueryBuilder: jest.Mock }>;
-  let flowRunsRead: jest.Mocked<{ findOne: jest.Mock<Promise<FlowRun | null>, [unknown]>; find: jest.Mock<Promise<FlowRun[]>, [unknown]> }>;
+  let flowRunsWrite: jest.Mocked<{ manager: object; findOne: jest.Mock; update: jest.Mock<Promise<{ affected: number }>, [unknown, unknown]>; createQueryBuilder: jest.Mock }>;
+  let flowRunsRead: jest.Mocked<{ manager: object; findOne: jest.Mock<Promise<FlowRun | null>, [unknown]>; find: jest.Mock<Promise<FlowRun[]>, [unknown]> }>;
+  const dsQuery = jest.fn();
   let flowsRead: jest.Mocked<{ findOne: jest.Mock<Promise<Flow | null>, [unknown]> }>;
   let dsManager: jest.Mocked<{ findOne: jest.Mock; createQueryBuilder: jest.Mock; existsBy: jest.Mock }>;
   let qbMock: {
@@ -127,12 +128,14 @@ describe('AgentRuntimeService', () => {
     };
 
     flowRunsWrite = {
+      manager: { connection: 'primary' },
       findOne: jest.fn(),
       update: jest.fn<Promise<{ affected: number }>, [unknown, unknown]>().mockResolvedValue({ affected: 1 }),
       // The heartbeat CAS (F4) runs through the write repo's own query builder.
       createQueryBuilder: jest.fn().mockReturnValue(qbMock),
     };
     flowRunsRead = {
+      manager: { connection: 'replica' },
       findOne: jest.fn<Promise<FlowRun | null>, [unknown]>(),
       find: jest.fn<Promise<FlowRun[]>, [unknown]>().mockResolvedValue([]),
     };
@@ -158,7 +161,7 @@ describe('AgentRuntimeService', () => {
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowsRead },
         {
           provide: getDataSourceToken(),
-          useValue: { manager: dsManager },
+          useValue: { manager: dsManager, query: dsQuery },
         },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: BudgetGate, useValue: gate },
@@ -645,8 +648,20 @@ describe('AgentRuntimeService', () => {
     const failedDto: RunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' }, retryable: true };
     const timedOutDto: RunTerminalDto = { status: RunStatusENUM.TIMED_OUT, retryable: true };
 
+    it('tells all servers that the agent has room again, if this report ended the attempt (svc-002-05)', async () => {
+      dsQuery.mockReset().mockRejectedValueOnce(new Error('connection lost'));
+      const room = ['SELECT pg_notify($1, $2)', ['agent_changes', JSON.stringify({ kind: 'run_ended', agentId: agentCtx.agentId, flowRunId: 'run-1' })]];
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, autoRetry: true }));
+      await svc.applyTerminal('run-1', agentCtx, successDto); // what is not told is no failure of the report
+      await svc.applyTerminal('run-1', agentCtx, failedDto); // another attempt
+      expect(dsQuery.mock.calls).toEqual([room, room]);
+      qbMock.execute.mockResolvedValue({ affected: 0 });
+      await svc.applyTerminal('run-1', agentCtx, successDto);
+      expect(dsQuery).toHaveBeenCalledTimes(2);
+    });
+
     it('writes terminal SUCCEEDED status and finishedAt via a compare-and-swap UPDATE', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
 
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
@@ -673,7 +688,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('stores a list of masked outputs that later runs can read (svc-998-04)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
 
       await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: { outputs: { a: 1 }, maskedOutputs: [null] } });
 
@@ -681,7 +696,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('emits run.completed on terminal write', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
 
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
@@ -696,14 +711,14 @@ describe('AgentRuntimeService', () => {
     });
 
     it('says the name of the flow and the error, for the alert (svc-004-06)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, flow: { name: 'Orders' } as Flow }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, flow: { name: 'Orders' } as Flow }));
       await svc.applyTerminal('run-1', agentCtx, failedDto);
-      expect(flowRunsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ relations: { flow: true } }));
+      expect(flowRunsWrite.findOne).toHaveBeenCalledWith(expect.objectContaining({ relations: { flow: true } }));
       expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowId: 'flow-1', flowName: 'Orders', errorType: 'Error', errorMessage: 'boom' }));
     });
 
     it('is idempotent — no-op when run already SUCCEEDED', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.SUCCEEDED }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.SUCCEEDED }));
 
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
@@ -712,7 +727,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('is idempotent — no-op when run already FAILED', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.FAILED }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.FAILED }));
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
@@ -720,7 +735,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('schedules auto-retry when FAILED and attempt < maxRetries', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
@@ -742,7 +757,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('gives a run that was stored before the limit no 11th attempt (svc-1002-02)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 10, maxRetries: 1_000_000 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 10, maxRetries: 1_000_000 }));
       await svc.applyTerminal('run-1', agentCtx, failedDto);
       expect(events.emit).not.toHaveBeenCalledWith('run.retrying', expect.anything());
       expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId: 'run-1' }));
@@ -755,7 +770,7 @@ describe('AgentRuntimeService', () => {
     ])('does not retry when %s', async (_name, dto, row) => {
       for (const reported of [failedDto, timedOutDto]) {
         qbMock.set.mockClear();
-        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3, ...row }));
+        flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3, ...row }));
         await svc.applyTerminal('run-1', agentCtx, { ...reported, ...dto });
         expect((qbMock.set.mock.calls as unknown[][])[0][0]).toMatchObject({ status: reported.status });
       }
@@ -767,7 +782,7 @@ describe('AgentRuntimeService', () => {
       // passed to .where() is what makes the transition idempotent against a
       // re-dispatched RUNNING row, so assert its contents (and the SQL fragment)
       // directly — not just that some UPDATE ran.
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 5, workerId: 'agent:agent-1' }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 5, workerId: 'agent:agent-1' }));
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
@@ -790,7 +805,7 @@ describe('AgentRuntimeService', () => {
       // longer the attempt it terminated, so the CAS matches 0 rows. The service
       // must return success WITHOUT re-emitting run.retrying (which would release
       // a second concurrency slot) and WITHOUT resetting workerId/attempt.
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3, workerId: 'agent:agent-1' }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3, workerId: 'agent:agent-1' }));
       qbMock.execute.mockResolvedValue({ affected: 0 });
 
       await expect(svc.applyTerminal('run-1', agentCtx, failedDto)).resolves.toBeUndefined();
@@ -799,7 +814,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('writes terminal FAILED when attempt === maxRetries (no more retries)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
@@ -814,7 +829,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('schedules retry for TIMED_OUT when attempt < maxRetries', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 2 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 2 }));
 
       await svc.applyTerminal('run-1', agentCtx, timedOutDto);
 
@@ -827,7 +842,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('emits run.timed_out on a terminal TIMED_OUT when retries exhausted (H13)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 2 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 2 }));
 
       await svc.applyTerminal('run-1', agentCtx, timedOutDto);
 
@@ -841,7 +856,7 @@ describe('AgentRuntimeService', () => {
       // terminal status (e.g. CANCELLED) by the time this UPDATE runs — the
       // conditional WHERE must prevent the clobber, and no terminal event
       // should fire for a transition that didn't actually happen.
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
       qbMock.execute.mockResolvedValue({ affected: 0 });
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
@@ -850,7 +865,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('throws NotFoundException when run not found', async () => {
-      flowRunsRead.findOne.mockResolvedValue(null);
+      flowRunsWrite.findOne.mockResolvedValue(null);
 
       await expect(svc.applyTerminal('run-1', agentCtx, successDto)).rejects.toBeInstanceOf(NotFoundException);
     });
@@ -866,7 +881,7 @@ describe('AgentRuntimeService', () => {
     const terminalSetPatch = () => (qbMock.set.mock.calls as unknown[][])[0][0] as { result?: unknown; error?: unknown };
 
     it('F2: replaces an oversized terminal result (>64KB) with the _truncated sentinel', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
       const huge = { blob: 'x'.repeat(70 * 1024) }; // JSON well over 64KB; 1 key, depth 1
 
       await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: huge });
@@ -877,7 +892,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('F2: replaces a too-deep terminal result (>10 levels) with the _truncated sentinel', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
       // 12 levels of nesting — exceeds MAX_RESULT_DEPTH (10)
       let deep: Record<string, unknown> = { v: 'leaf' };
       for (let i = 0; i < 12; i++) deep = { nest: deep };
@@ -888,7 +903,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('F2: replaces a too-wide terminal result (>200 keys) with the _truncated sentinel', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
       const wide = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`k${i}`, i]));
 
       await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: wide });
@@ -897,7 +912,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('F2: replaces an oversized terminal ERROR payload with the _truncated sentinel (retries exhausted → terminal FAILED)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
       const hugeError = { type: 'Error', message: 'x'.repeat(70 * 1024) } as unknown as RunTerminalDto['error'];
 
       await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.FAILED, error: hugeError });
@@ -907,7 +922,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('F2: passes a well-formed small terminal error through unchanged (negative control)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
       const error = { type: 'ComponentError', message: 'boom', stack: 'at x (file.ts:1)' } as unknown as RunTerminalDto['error'];
 
       await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.FAILED, error });
@@ -923,7 +938,7 @@ describe('AgentRuntimeService', () => {
     // must NOT skip the caps and land UNBOUNDED in FlowRun.result.
     // -----------------------------------------------------------------------
     it('agentruntime-1-1: an oversized ARRAY terminal result is bounded by the size cap (not persisted raw)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
       // A one-element array whose single string element pushes the JSON well over
       // MAX_RESULT_BYTES (64KB). Under the old `!Array.isArray` gate this array
       // bypassed normalizeMeta and was written verbatim.
@@ -937,7 +952,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('agentruntime-1-1: a too-wide ARRAY terminal result (>200 elements) is bounded by the key-count cap', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
       // 201 elements → Object.keys(array).length = 201 > MAX_RESULT_KEYS (200).
       const wideArray: RunTerminalDto['result'] = Array.from({ length: 201 }, (_, i) => i);
 
@@ -947,7 +962,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('refuses CANCELLED for a run nobody asked to cancel', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
 
       // 409, not 403: the runner takes a 403 here as a dead session and exits.
       await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ConflictException);
@@ -960,7 +975,7 @@ describe('AgentRuntimeService', () => {
     describe('when the user asked to cancel the run', () => {
       beforeEach(() => {
         sharedRedis.get.mockResolvedValue('1');
-        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
+        flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
       });
 
       it('records CANCELLED and emits run.cancelled', async () => {
@@ -991,13 +1006,13 @@ describe('AgentRuntimeService', () => {
 
     it('answers a retryable 503 to CANCELLED while the request cannot be read', async () => {
       sharedRedis.get.mockRejectedValue(new Error('ECONNREFUSED'));
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
       await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ServiceUnavailableException);
     });
 
     it('still accepts an ordinary terminal while the request cannot be read', async () => {
       sharedRedis.get.mockRejectedValue(new Error('ECONNREFUSED'));
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
       await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.FAILED });
       expect(terminalSetPatch()).toMatchObject({ status: RunStatusENUM.FAILED });
     });
@@ -1015,7 +1030,7 @@ describe('AgentRuntimeService', () => {
       // SUCCEEDED/FAILED terminal from the agent. TERMINAL_STATUSES now includes
       // CANCELLED so the idempotent early-return fires before the AGENT_REPORTABLE
       // guard is reached — status stays CANCELLED regardless of the dto.status.
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.CANCELLED }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.CANCELLED }));
 
       // Agent tries to report SUCCEEDED on a run the server already cancelled
       await svc.applyTerminal('run-1', agentCtx, successDto);
@@ -1026,11 +1041,11 @@ describe('AgentRuntimeService', () => {
     });
 
     it('includes org_id scope in all reads', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
 
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
-      const opts = flowRunsRead.findOne.mock.calls[0][0] as { where?: { organizationId?: unknown } };
+      const [[opts]] = flowRunsWrite.findOne.mock.calls as unknown as Array<[{ where?: { organizationId?: unknown } }]>;
       expect(opts.where?.organizationId).toBe('org-1');
     });
   });
@@ -1101,6 +1116,13 @@ describe('AgentRuntimeService', () => {
   // -------------------------------------------------------------------------
 
   describe('batchCreateArtifacts', () => {
+    it('finds a run that the replica does not have yet (svc-003-06)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
+      artifactService.createBatch.mockResolvedValue([]);
+      await expect(svc.batchCreateArtifacts('run-1', agentCtx, [])).resolves.toEqual([]);
+    });
+
     const fakeArtifact = { runArtifactId: 'art-1', flowRunId: 'run-1', organizationId: 'org-1' };
 
     it('delegates to artifactService.createBatch using orgId from the run (not the body)', async () => {
