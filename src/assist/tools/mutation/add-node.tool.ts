@@ -4,6 +4,7 @@ import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/componen
 import { AssistToolDefinition } from '../types.js';
 import { isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import { hideSecretsInField, holdsConnection, holdsSentinel } from './config-secrets.js';
+import { applySetField, dependenciesFirst } from './apply-set-field.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
@@ -36,14 +37,14 @@ const Output = z.object({
 
 export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.ADD_NODE,
-  description: 'Add a new vertex to the working flow. Validate componentId via get_component_schema first. Returns the new vertex id.',
+  description: 'Add a new vertex to the working flow. Validate componentId via get_component_schema first. initialConfig: values for the inputs of the component, by the name of the input. Returns the new vertex id.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: async (args, ctx) => {
-    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string; inputs?: Array<{ name: string; type: unknown }> }> }).listManifests();
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string; inputs?: Array<{ name: string; type: unknown; dependsOn?: readonly string[] }> }> }).listManifests();
     const manifest = manifests.find((m) => m.componentId === args.componentId);
     if (!manifest) {
       throw new Error(unknownComponentError(args.componentId, manifests));
@@ -64,12 +65,12 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       throw new Error('initialConfig contains a secret-shaped value. Use request_user_input to obtain secrets from the user instead of placing them directly in the flow graph.');
     }
     const id = uuidv7();
-    const data: Record<string, unknown> = { componentId: args.componentId, ...(args.initialConfig ?? {}) };
+    const data: Record<string, unknown> = { componentId: args.componentId };
     // Seed a structurally-valid default config for structured-config components
     // (e.g. core.data-mapper) unless the caller already supplied one via
     // initialConfig — an explicit config always wins.
     const defaultConfigFor = DEFAULT_CONFIG_BY_COMPONENT_ID.get(args.componentId);
-    if (defaultConfigFor && data.config === undefined) {
+    if (defaultConfigFor && args.initialConfig?.config === undefined) {
       data.config = defaultConfigFor();
     }
     const node: FlowNode = {
@@ -78,6 +79,17 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       position: args.position,
       data,
     };
+    // As set_field_value would set them, on a graph of their own: with an error nothing is added (svc-015-06).
+    const errors: string[] = [];
+    for (const [fieldName, value] of dependenciesFirst(args.initialConfig ?? {}, manifest.inputs ?? [])) {
+      if (value === undefined) continue;
+      try {
+        applySetField({ nodes: [node], edges: [] }, ctx.services.components, { vertexId: id, fieldName, value });
+      } catch (e) {
+        errors.push(`- ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    if (errors.length > 0) throw new Error(`The node was not added, since its initialConfig is not valid. Correct this and call again:\n${errors.join('\n')}`);
     ctx.workingFlowData!.nodes.push(node);
     // Resolve AFTER the node is committed and via a non-throwing helper so an
     // auxiliary metadata-read failure can never turn a successful placement into

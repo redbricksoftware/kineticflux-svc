@@ -242,6 +242,20 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
   return { applied: true };
 }
 
+/** The fields of a config, each after the fields that decide which values it can have (`model` after `provider`). */
+export function dependenciesFirst(config: Record<string, unknown>, inputs: ReadonlyArray<{ name: string; dependsOn?: readonly string[] }>): Array<[string, unknown]> {
+  const ordered = new Set<string>();
+  const seen = new Set<string>();
+  const add = (name: string): void => {
+    if (seen.has(name) || !Object.hasOwn(config, name)) return;
+    seen.add(name);
+    inputs.find((i) => i.name === name)?.dependsOn?.forEach(add);
+    ordered.add(name);
+  };
+  Object.keys(config).forEach(add);
+  return [...ordered].map((name) => [name, config[name]]);
+}
+
 /**
  * LOW-1: returns true if ANY of a propose_flow_fix's set_field changes targets a
  * CONNECTOR_INSTANCE-typed input — i.e. the fix would REBIND the flow to a

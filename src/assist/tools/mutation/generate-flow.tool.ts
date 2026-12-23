@@ -4,7 +4,7 @@ import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/componen
 import { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.js';
 import { unknownComponentError } from './add-node.tool.js';
 import { validateHandleConnection, ManifestForHandleCheck } from './handle-compat.js';
-import { applySetField } from './apply-set-field.js';
+import { applySetField, dependenciesFirst } from './apply-set-field.js';
 import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
 import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
@@ -79,20 +79,6 @@ async function resolveComponentNotes(componentAiMetadata: unknown, componentIds:
   } catch {
     return [];
   }
-}
-
-/** The fields of a config, each after the fields that decide which values it can have (`model` after `provider`). */
-function dependenciesFirst(config: Record<string, unknown>, inputs: ReadonlyArray<{ name: string; dependsOn?: readonly string[] }>): Array<[string, unknown]> {
-  const ordered = new Set<string>();
-  const seen = new Set<string>();
-  const add = (name: string): void => {
-    if (seen.has(name) || !Object.hasOwn(config, name)) return;
-    seen.add(name);
-    inputs.find((i) => i.name === name)?.dependsOn?.forEach(add);
-    ordered.add(name);
-  };
-  Object.keys(config).forEach(add);
-  return [...ordered].map((name) => [name, config[name]]);
 }
 
 export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
