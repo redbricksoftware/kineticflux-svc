@@ -39,7 +39,7 @@ import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
 import { assertZuoraUrl } from '../utils/zuoraUrl.util.js';
 import { assertSecretsForNewAddress, changedAddress } from '../utils/newAddress.util.js';
 import { isVaultField } from '../utils/vaultField.util.js';
-import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
+import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch, withoutUnchosenFields } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
 /**
@@ -796,11 +796,12 @@ export class ConnectorInstanceService {
         // SecretRef rather than written as an empty string; if the field is
         // still required, validateCredsShape below reports it missing.
         // The patch may also have switched `authMode`, and the authType must follow it.
-        const { authType: mergedAuthType, creds: mergedCredsJson } = this.resolveAuthMode(connector, {
+        const { authType: mergedAuthType, creds } = this.resolveAuthMode(connector, {
           stored: storedAuthTypeOf(instance, connector),
           supplied: credsJsonPatch,
           merged: mergeCredsPatch(currentCredsJson, credsJsonPatch),
         });
+        const mergedCredsJson = withoutUnchosenFields(schema, creds, credsJsonPatch);
         if (connector.allowedAuthTypes.length > 1) instance.authType = mergedAuthType;
 
         // Validate the merged shape — patch could produce an invalid combination.
@@ -867,6 +868,9 @@ export class ConnectorInstanceService {
         supplied: supplied.credsJson,
         merged: effectiveCredsJson,
       }));
+      const chosenCreds = withoutUnchosenFields(this.connectorRegistry.tryGetSchema(connector.vendor), effectiveCredsJson, supplied.credsJson);
+      for (const key of Object.keys(effectiveCredsJson)) if (!(key in chosenCreds)) delete storedMetadata.declared[key];
+      effectiveCredsJson = chosenCreds;
 
       await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, effectiveCredsJson);
 
@@ -1489,6 +1493,10 @@ export class ConnectorInstanceService {
       // NONE-mode vaultless instance (e.g. generic_http/NONE) — no vault to load.
       mergedCredsJson = mergeCredsPatch(this.storedCreds(connector, authType, instance.metadata ?? {}).declared, credsJsonPatch);
     }
+
+    // As update() would save it. For a vendor with a type for each way, the type says which one the runs use.
+    const usedMode = 'authMode' in credsJsonPatch ? undefined : authModeOf(vendor, authType);
+    mergedCredsJson = withoutUnchosenFields(this.connectorRegistry.tryGetSchema(vendor), mergedCredsJson, credsJsonPatch, usedMode === undefined ? mergedCredsJson : { ...mergedCredsJson, authMode: usedMode });
 
     this.logger.debug(`testInstance org=${organizationId} vendor=${vendor} instanceId=${connectorInstanceId} patchKeys=[${Object.keys(credsJsonPatch).join(',')}]`);
 

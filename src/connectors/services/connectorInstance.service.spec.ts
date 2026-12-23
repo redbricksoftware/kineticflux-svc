@@ -1388,6 +1388,38 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  describe('changing the way to sign in to Box (runner-044-01)', () => {
+    const CCG = { authMode: 'ccg', clientId: 'id', clientSecret: 'cs', boxSubjectType: 'enterprise', boxSubjectId: '1' };
+    const buildBox = (metadata: Record<string, unknown>, vault: Record<string, unknown>) => {
+      const connector = buildSftpConnector({ vendor: 'box', authType: ConnectorAuthTypeENUM.API_KEY, allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY] });
+      const built = build([{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType: connector.authType, metadata }], [connector]);
+      built.secretRefService.resolve.mockResolvedValue(JSON.stringify(vault));
+      return built;
+    };
+    const saved = ({ instanceWrite, secretRefService }: ReturnType<typeof buildBox>) => ({
+      ...callArg<ConnectorInstance>(instanceWrite.save).metadata,
+      ...(JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value) as object),
+    });
+
+    it.each(['credsJsonPatch', 'credsJson'] as const)('%s: the old access token goes when client credentials are chosen, and the other way round', async (field) => {
+      const toCcg = buildBox({ authMode: 'developerToken' }, { accessToken: 'old' });
+      await toCcg.svc.update(ORG_A, INSTANCE_ID, { [field]: CCG }, ACTOR);
+      expect(saved(toCcg)).toEqual(CCG);
+
+      const { clientSecret, ...metadata } = CCG;
+      const toToken = buildBox(metadata, { clientSecret });
+      await toToken.svc.update(ORG_A, INSTANCE_ID, { [field]: { authMode: 'developerToken', accessToken: 'new' } }, ACTOR);
+      expect(saved(toToken)).toEqual({ authMode: 'developerToken', accessToken: 'new' });
+    });
+
+    it('a test of the connection gets the same credentials as the runs after the save', async () => {
+      const { svc, connectorRegistry } = buildBox({ authMode: 'developerToken' }, { accessToken: 'old' });
+      const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+      await svc.testInstance(ORG_A, INSTANCE_ID, CCG);
+      expect(run).toHaveBeenCalledWith('box', CCG);
+    });
+  });
+
   // ─── A new address needs the secret again (D70: svc-034-10, runner-062-03) ─
   describe('another address with the stored secret', () => {
     const VAULT = JSON.stringify({ password: 'stored', accessToken: 'cached' });
