@@ -1,6 +1,6 @@
 import type { Redis } from 'ioredis';
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
-import { isLaterStreamId, MAX_WAITING_EVENTS, RunEventsTailService } from './runEventsTail.service.js';
+import { isLaterStreamId, MAX_WAITING_EVENTS, RunEventsTailService, toRunEventFrame } from './runEventsTail.service.js';
 
 const built = (id: string, runId: string): [string, string[]] => [id, ['event', JSON.stringify({ type: 'vertex-built', runId })]];
 
@@ -25,6 +25,14 @@ function fakeStream() {
     },
   };
 }
+
+it('an event that is too large for the viewers is shortened here, too (runner-255-01)', () => {
+  const event = JSON.stringify({ type: 'log', runId: 'r', level: 'info', message: 'x'.repeat(5_000_000), ts: 1 });
+  const { frame, type } = toRunEventFrame(['1-0', ['event', event]], () => true)!;
+  expect(type).toBe('log');
+  expect(frame).toContain(`"shortened":{"originalBytes":${event.length}}`);
+  expect(frame.length).toBeLessThan(1_000);
+});
 
 /** One reader of the stream for all browser streams of the process (svc-091-01). */
 describe('RunEventsTailService', () => {
@@ -81,5 +89,20 @@ describe('RunEventsTailService', () => {
     expect(isLaterStreamId('9-10', '9-9')).toBe(true);
     expect(isLaterStreamId('9-9', '9-9')).toBe(false);
     expect(isLaterStreamId('0-1', '0')).toBe(true);
+  });
+
+  it('lets others go on between large events (svc-1016-07)', async () => {
+    const { tail, add, flush } = fakeStream();
+    const viewer = tail.watch('a');
+    await viewer.start;
+    const large = (id: string): [string, string[]] => [id, ['event', JSON.stringify({ type: 'log', runId: 'a', message: 'x '.repeat(50_000) })]];
+    await add(large('6-0'), large('6-1'));
+    await flush();
+    expect((await viewer.next(0)).length).toBe(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    await flush();
+    expect((await viewer.next(0)).length).toBe(1);
+    tail.onModuleDestroy();
+    viewer.close();
   });
 });
