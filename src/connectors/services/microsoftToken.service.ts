@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { pathSegment } from '../../shared/http/pathSegment.js';
 
 const TOKEN_ENDPOINT_BASE = 'https://login.microsoftonline.com';
 
@@ -60,7 +61,7 @@ export class MicrosoftTokenService {
       scope,
     });
 
-    const url = `${TOKEN_ENDPOINT_BASE}/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
+    const url = `${TOKEN_ENDPOINT_BASE}/${pathSegment('Microsoft tenant id', tenantId)}/oauth2/v2.0/token`;
 
     this.logger.debug(`Refreshing Microsoft token for tenantId=${tenantId} scope=${scope}`);
 

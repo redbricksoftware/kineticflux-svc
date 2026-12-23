@@ -4,7 +4,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Trigger, TriggerDisabledReasonENUM, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
-import type { CancelledRun } from '../../runs/services/runsOfDeletedFlows.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TriggerCrudService } from '../services/triggerCrud.service.js';
 import { TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
@@ -20,8 +19,6 @@ export interface FlowDeletedPayload {
   organizationId: string;
   deletedByUserId: string;
   deletedAt: Date;
-  /** Those that waited, cancelled in the transaction of the deletion. */
-  cancelledRuns: CancelledRun[];
 }
 
 /** Payload of `flow.restored`, from PlatformFlowRestoreController. */
@@ -151,7 +148,7 @@ export class FlowDeletedTriggerConsumer {
       }
     }
 
-    await this.runsCancel.announceCancelled(payload.cancelledRuns);
+    await this.runsCancel.announceCancelled();
   }
 
   /** Switches on again what the deletion switched off, and nothing that was off before it. */

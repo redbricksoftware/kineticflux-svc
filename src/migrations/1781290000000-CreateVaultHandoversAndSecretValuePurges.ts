@@ -1,9 +1,13 @@
 import { MigrationInterface, QueryFailedError, QueryRunner } from 'typeorm';
 import { computeAdvisoryLockKey } from '../orgVault/utils/advisoryLock.util.js';
 
-/** How long the application may have to wait behind this migration at a time, and how often it tries. */
-const LOCK_WAIT = '5s';
-const LOCK_ATTEMPTS = 24;
+/**
+ * How long the application may have to wait behind this migration at a time, and how often it tries.
+ * Shorter than Postgres's deadlock_timeout (1 s by default): in a deadlock this migration then gives
+ * way and tries again, before Postgres ends a write of the application instead.
+ */
+const LOCK_WAIT = '800ms';
+const LOCK_ATTEMPTS = 80;
 const LOCK_PAUSE_MS = 1_000;
 /** For a key change of an earlier version of svc to end. */
 const KEY_CHANGE_WAIT = '2min';
@@ -34,16 +38,17 @@ const KEY_CHANGE_WAIT = '2min';
  *  - another path, unless the writer says that it follows the rules of
  *    SecretValuePurgeService (`kf.secret_value_move`): it could be one that the
  *    secret has left and that is destroyed;
- *  - another key at the same path, unless the writer says that it follows those
- *    of a key change (`kf.vault_key_change`) and there is a handover to it. That
- *    is also how the earlier version stores a new value. It writes only the
- *    columns that differ from what it read before, so that its key could come to
- *    stand next to a path that the present version has set since. So it cannot
- *    replace an encrypted value any more; it then brings back what was at the
- *    path. None of its own locks would do instead: it reads the secret before it
- *    takes one;
+ *  - another key for the same value, unless the writer says that it follows
+ *    those of a key change (`kf.vault_key_change`) and there is a handover to it;
  *  - the start of its migration, and any other way back from an encrypted value;
  *  - a key that is older than the one in use, which nobody has any more.
+ * It counts a new value that the earlier version stores at the path the secret
+ * has, and does not refuse it: that can be an OAuth token that exists nowhere
+ * else (svc-930-01). That version reads the row, compares, and then writes only
+ * the columns that differ. If the secret got another path between the two
+ * statements, its key would stand next to that path, and no trigger can see it.
+ * So the present version takes the lock that the earlier one holds meanwhile:
+ * see THE ORDER OF LOCKS in orgVault/utils/advisoryLock.util.ts.
  * And a value whose secret is deleted, by whomever, is listed to be destroyed:
  * the earlier version destroys only what is at the path that it had read.
  */
@@ -125,10 +130,9 @@ export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements Mi
             ) THEN
               RAISE EXCEPTION 'VAULT_KEY_CHANGE_REFUSED: secret % was not re-encrypted through a handover', NEW."secretRefId";
             END IF;
-          ELSIF (NEW."wrappedDek" IS DISTINCT FROM OLD."wrappedDek" OR NEW."kekVersion" IS DISTINCT FROM OLD."kekVersion")
-            -- The sweep gives up a migration that has stopped half-way.
-            AND NOT (OLD."migrationState" = 'MIGRATING' AND NEW."migrationState" = 'PHASE1' AND NEW."wrappedDek" IS NULL AND NEW."kekVersion" IS NULL) THEN
-            RAISE EXCEPTION 'VAULT_KEY_CHANGE_REFUSED: secret % cannot get another value at the path it has', NEW."secretRefId";
+          ELSIF NEW."wrappedDek" IS DISTINCT FROM OLD."wrappedDek" THEN
+            -- A new value at the same path: that is how an earlier version of svc stores one.
+            NEW."valueVersion" := OLD."valueVersion" + 1;
           END IF;
         END IF;
         IF NEW."migrationState" = 'PHASE2' THEN
@@ -204,7 +208,9 @@ export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements Mi
       await queryRunner.query('SAVEPOINT "lock_tables"');
       await setLockTimeout(LOCK_WAIT);
       try {
-        await queryRunner.query('LOCK TABLE "organizations" IN SHARE ROW EXCLUSIVE MODE');
+        // down() drops a table that refers to organizations, which needs the stronger lock: taken
+        // here, for later LOCK_WAIT no longer applies.
+        await queryRunner.query(`LOCK TABLE "organizations" IN ${idle ? 'SHARE ROW EXCLUSIVE' : 'ACCESS EXCLUSIVE'} MODE`);
         await queryRunner.query('LOCK TABLE "organization_vaults", "secret_refs" IN ACCESS EXCLUSIVE MODE');
       } catch (err) {
         const busy = err instanceof QueryFailedError && ['55P03', '40P01'].includes((err as QueryFailedError & { code?: string }).code ?? '');

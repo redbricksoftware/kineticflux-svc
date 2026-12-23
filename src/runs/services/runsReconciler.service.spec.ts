@@ -1,27 +1,13 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import type { Repository, UpdateResult } from 'typeorm';
+import type { Repository } from 'typeorm';
 import { getQueueToken } from '@nestjs/bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { RunsCancelService } from './runsCancel.service.js';
 import { ORPHANED_VERTEX_ID_SUBQUERY, RunsReconcilerService, WORKER_INTERRUPTED_VERTEX_ERROR } from './runsReconciler.service.js';
-
-function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
-  return {
-    flowRunId: 'fr-stale-1',
-    organizationId: 'org-1',
-    flowId: 'flow-1',
-    actorUserId: 'user-1',
-    status: RunStatusENUM.RUNNING,
-    triggeredBy: RunTriggerENUM.API,
-    priorityTier: RunPriorityTierENUM.DEFAULT,
-    heartbeatAt: new Date(Date.now() - 10 * 60 * 1000), // 10 minutes ago — stale
-    ...overrides,
-  } as FlowRun;
-}
 
 function makeQueuedRun(overrides: Partial<FlowRun> = {}): FlowRun {
   return {
@@ -140,119 +126,42 @@ describe('RunsReconcilerService', () => {
     service = moduleRef.get(RunsReconcilerService);
   });
 
-  it('marks stale RUNNING runs FAILED and emits run.failed for each', async () => {
-    const staleRun = makeRun();
-    queryBuilder.getMany.mockResolvedValueOnce([staleRun]);
+  /** svc-920-02: only the runner's reaper knows whether a lost run may be repeated, and which attempt it is. */
+  it('never ends a RUNNING run at boot: it neither looks for one nor writes to flow_runs', async () => {
+    queryBuilder.getMany.mockResolvedValue([]);
 
-    const result = await service.reconcileStaleRunningRuns();
+    await service.onApplicationBootstrap();
 
-    // Should update with org-scoped + status guard
-    expect(runsRepo.update).toHaveBeenCalledTimes(1);
-    const [where, patch] = runsRepo.update.mock.calls[0];
-    expect(where).toEqual({
-      flowRunId: staleRun.flowRunId,
-      organizationId: staleRun.organizationId,
-      status: RunStatusENUM.RUNNING,
-    });
-    expect(patch.status).toBe(RunStatusENUM.FAILED);
-    expect(patch.finishedAt).toBeInstanceOf(Date);
-    expect(patch.error).toMatchObject({ type: 'svc_restart' });
-
-    // Should emit run.failed
-    expect(events.emit).toHaveBeenCalledWith('run.failed', {
-      flowRunId: staleRun.flowRunId,
-      flowId: staleRun.flowId,
-      organizationId: staleRun.organizationId,
-      status: RunStatusENUM.FAILED,
-      actorUserId: staleRun.actorUserId ?? null,
-    });
-
-    expect(result.reconciledCount).toBe(1);
-  });
-
-  it('does NOT touch fresh RUNNING runs (heartbeatAt within threshold)', async () => {
-    // Returns no stale runs — fresh runs are excluded at query time
-    queryBuilder.getMany.mockResolvedValueOnce([]);
-
-    const result = await service.reconcileStaleRunningRuns();
-
+    expect(queryBuilder.where.mock.calls).toEqual([['run.status = :status', { status: RunStatusENUM.QUEUED }]]);
     expect(runsRepo.update).not.toHaveBeenCalled();
     expect(events.emit).not.toHaveBeenCalled();
-    expect(result.reconciledCount).toBe(0);
   });
 
-  it('reconciles multiple stale runs, emitting run.failed for each', async () => {
-    const run1 = makeRun({ flowRunId: 'fr-stale-1', organizationId: 'org-1' });
-    const run2 = makeRun({ flowRunId: 'fr-stale-2', organizationId: 'org-2' });
-    queryBuilder.getMany.mockResolvedValueOnce([run1, run2]);
-    runsRepo.update.mockResolvedValue({ affected: 1 } as unknown as UpdateResult);
+  describe('cancelOpenVertexRows (a run whose worker was lost)', () => {
+    it('cancels only the BUILDING rows of that run, within its organization', async () => {
+      vertexUpdateBuilder.execute.mockResolvedValueOnce({ affected: 2 });
 
-    const result = await service.reconcileStaleRunningRuns();
+      await service.cancelOpenVertexRows('org-1', 'fr-1');
 
-    expect(runsRepo.update).toHaveBeenCalledTimes(2);
-    expect(events.emit).toHaveBeenCalledTimes(2);
-    expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId: 'fr-stale-1' }));
-    expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId: 'fr-stale-2' }));
-    expect(result.reconciledCount).toBe(2);
+      expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(1);
+      expect(vertexUpdateBuilder.set.mock.calls[0][0]).toMatchObject({ status: VertexResultStatusENUM.CANCELLED, error: WORKER_INTERRUPTED_VERTEX_ERROR });
+      expect(vertexUpdateBuilder.where).toHaveBeenCalledWith({ organizationId: 'org-1', flowRunId: 'fr-1', status: VertexResultStatusENUM.BUILDING });
+    });
   });
 
-  it('skips emitting when update.affected === 0 (worker wrote terminal between read and write)', async () => {
-    const staleRun = makeRun();
-    queryBuilder.getMany.mockResolvedValueOnce([staleRun]);
-    // Simulate worker advancing the row to terminal before our update
-    runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
-
-    const result = await service.reconcileStaleRunningRuns();
-
-    expect(runsRepo.update).toHaveBeenCalledTimes(1);
-    // No event emitted — worker owns the terminal outcome
-    expect(events.emit).not.toHaveBeenCalled();
-    expect(result.reconciledCount).toBe(0);
-  });
-
-  it('query uses cross-org WHERE status=RUNNING AND heartbeatAt < threshold', async () => {
-    const beforeCall = Date.now();
-    queryBuilder.getMany.mockResolvedValueOnce([]);
-
-    await service.reconcileStaleRunningRuns();
-
-    const afterCall = Date.now();
-
-    expect(queryBuilder.where).toHaveBeenCalledWith('run.status = :status', { status: RunStatusENUM.RUNNING });
-    // jest's expect.any(Date) is typed `any`, so capture the call args and
-    // narrow them instead of nesting matchers (avoids no-unsafe-assignment).
-    const andWhereCall = queryBuilder.andWhere.mock.calls[0] as [string, { threshold: unknown }];
-    expect(andWhereCall[0]).toContain('heartbeatAt');
-    const threshold = andWhereCall[1].threshold;
-    expect(threshold).toBeInstanceOf(Date);
-    // svc-32-F6: direction check — threshold must be in the past (i.e. the cut-off
-    // is before the call started, not after). An inverted sign would query for runs
-    // with heartbeatAt AFTER now, reconciling nothing.
-    expect((threshold as Date).getTime()).toBeLessThan(beforeCall);
-    // Upper bound: threshold is at most (STALE_RUNNING_THRESHOLD_MS) before the call
-    // ended, which is at least 5 minutes in the past.
-    expect((threshold as Date).getTime()).toBeLessThan(afterCall - 60_000); // > 1 min in past
-  });
-
-  it('onApplicationBootstrap runs the RUNNING, QUEUED, and vertex sweeps without throwing', async () => {
-    // reconcileStaleRunningRuns call
-    queryBuilder.getMany.mockResolvedValueOnce([]);
+  it('onApplicationBootstrap runs the QUEUED and vertex sweeps without throwing', async () => {
     // reconcileStaleQueuedRuns call
     queryBuilder.getMany.mockResolvedValueOnce([]);
     // reconcileOrphanedVertexRows — execute() defaults to { affected: 0 }
 
     await expect(service.onApplicationBootstrap()).resolves.not.toThrow();
 
-    // Vertex sweep runs LAST (after the run-level sweeps have force-FAILED any
-    // heartbeat-stale runs, so those runs are terminal by the time we sweep).
     expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(1);
   });
 
   it('vertex sweep still runs even when a run-level sweep throws (independent try/catch)', async () => {
-    // RUNNING discovery throws — must not prevent the vertex sweep from running.
+    // QUEUED discovery throws — must not prevent the vertex sweep from running.
     queryBuilder.getMany.mockRejectedValueOnce(new Error('read replica down'));
-    // QUEUED discovery
-    queryBuilder.getMany.mockResolvedValueOnce([]);
 
     await expect(service.onApplicationBootstrap()).resolves.not.toThrow();
 
@@ -355,6 +264,14 @@ describe('RunsReconcilerService', () => {
       expect(leaderLock.release).toHaveBeenCalledTimes(1);
     });
 
+    it('then tells of the cancelled runs of deleted flows, also when the sweep failed, but not at boot', async () => {
+      await service.onApplicationBootstrap();
+      expect(runsCancel.announceCancelled).not.toHaveBeenCalled();
+      runsRepo.manager.query.mockRejectedValueOnce(new Error('db away'));
+      await service.sweepStaleQueuedRuns();
+      expect(runsCancel.announceCancelled).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       ['another pod holds the lock', () => Promise.resolve(false)],
       ['Redis is down', () => Promise.reject(new Error('ECONNREFUSED'))],
@@ -372,7 +289,6 @@ describe('RunsReconcilerService', () => {
       queryBuilder.getMany.mockResolvedValueOnce([]);
       await service.reconcileStaleQueuedRuns();
       expect(runsRepo.manager.query).toHaveBeenCalledWith(expect.stringContaining(`f."deletedDate" IS NOT NULL AND r."status" = 'QUEUED'`), []);
-      expect(runsCancel.announceCancelled).toHaveBeenCalledWith(cancelled);
       expect(runsRepo.manager.query.mock.invocationCallOrder[0]).toBeLessThan(queryBuilder.getMany.mock.invocationCallOrder[0]);
     });
 
@@ -422,9 +338,7 @@ describe('RunsReconcilerService', () => {
     it('boot finishes when the queue never answers, after waiting for one add only', async () => {
       jest.useFakeTimers();
       try {
-        queryBuilder.getMany
-          .mockResolvedValueOnce([]) // RUNNING discovery
-          .mockResolvedValueOnce([makeQueuedRun({ flowRunId: 'fr-q-1' }), makeQueuedRun({ flowRunId: 'fr-q-2' })]);
+        queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun({ flowRunId: 'fr-q-1' }), makeQueuedRun({ flowRunId: 'fr-q-2' })]);
         defaultQueue.add.mockReturnValue(new Promise(() => undefined));
         let booted = false;
         const boot = service.onApplicationBootstrap().then(() => (booted = true));
