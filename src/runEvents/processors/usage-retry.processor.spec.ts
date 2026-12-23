@@ -1,5 +1,5 @@
-import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
-import type { Job } from 'bullmq';
+import { BadRequestException, HttpException, InternalServerErrorException } from '@nestjs/common';
+import { DelayedError, type Job } from 'bullmq';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
@@ -612,5 +612,44 @@ describe('UsageRetryProcessor', () => {
       expect(tokenSvc.recordConnectorUsageAdmin).toHaveBeenCalledWith(CONNECTOR_BODY);
       expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
     });
+  });
+});
+
+// token-svc takes ten a second from svc: a step with 300 calls lost those that met the limit six times.
+describe('UsageRetryProcessor and the rate limit of token-svc (svc-950-04)', () => {
+  const DAY = 24 * 60 * 60_000;
+  const limited = (retryAfterSeconds?: number) => new HttpException({ message: 'Too Many Requests', retryAfterSeconds }, 429);
+  const run = async (type: 'llm' | 'connector', error: Error, age = 0, attemptsMade = 5) => {
+    const tokenSvc = { recordUsageAdmin: jest.fn().mockRejectedValue(error), recordConnectorUsageAdmin: jest.fn().mockRejectedValue(error) };
+    const droppedUsage = makeDroppedUsage();
+    const moveToDelayed = jest.fn().mockResolvedValue(undefined);
+    const processor = new UsageRetryProcessor(tokenSvc as never, makeVertexResultSvc() as never, droppedUsage as never, makeShutdownCoordinator() as never);
+    const data: UsageRetryJobData = { type, orgId: 'o', flowRunId: 'r', vertexId: 'v', body: { idempotencyKey: 'k' } };
+    const job = { data, attemptsMade, timestamp: Date.now() - age, opts: { attempts: 6 }, moveToDelayed } as unknown as Job<UsageRetryJobData>;
+    const outcome: unknown = await processor.process(job, 'token').catch((e: unknown) => e);
+    return { outcome, moveToDelayed, insertRejection: droppedUsage.insertRejection };
+  };
+
+  it.each(['llm', 'connector'] as const)('%s: waits as long as it is told, on the last attempt too, and that is no attempt', async (type) => {
+    const before = Date.now();
+    const { outcome, moveToDelayed, insertRejection } = await run(type, limited(7));
+    expect(outcome).toBeInstanceOf(DelayedError); // BullMQ counts no attempt for it
+    const [[until, token]] = moveToDelayed.mock.calls as [[number, string]];
+    expect(token).toBe('token');
+    expect(until - before).toBeGreaterThanOrEqual(7_000);
+    expect(until - before).toBeLessThan(7_000 + 31_000);
+    expect(insertRejection).not.toHaveBeenCalled();
+  });
+
+  it('those of one step do not all come back at the same moment', async () => {
+    const until = await Promise.all(Array.from({ length: 20 }, async () => ((await run('connector', limited())).moveToDelayed.mock.calls as Array<[number]>)[0][0]));
+    expect(Math.max(...until) - Math.min(...until)).toBeGreaterThan(2_000);
+  });
+
+  it('ends: after a day it counts as a failure like any other', async () => {
+    const { outcome, moveToDelayed, insertRejection } = await run('connector', limited(1), DAY + 1);
+    expect(outcome).toBeInstanceOf(HttpException);
+    expect(moveToDelayed).not.toHaveBeenCalled();
+    expect(insertRejection).toHaveBeenCalledWith(expect.objectContaining({ reason: 'retry_exhausted' }));
   });
 });
