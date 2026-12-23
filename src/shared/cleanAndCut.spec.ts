@@ -66,6 +66,18 @@ describe('cleanAndCut (svc-954-01)', () => {
     }
   });
 
+  it.each(NAMED)('shows no part of %s right behind a sentence without spaces, wherever the cut is (svc-977-01)', (named) => {
+    for (let at = 0; at <= 110; at++) {
+      const text = cleanAndCut(`${'接続できません。'.repeat(15).slice(0, at)}${named}\n${'more '.repeat(30)}`, 100);
+      expect(text).not.toMatch(part);
+    }
+  });
+
+  it('hides all of a word when only its start gives the secret away', () => {
+    expect(cleanAndCut('refused: password=漢字hunter2pw9', 100)).toBe('refused: password=[REDACTED]');
+    expect(cleanAndCut('refused: password=hunter漢字2pw9 now', 100)).not.toMatch(/hun|2pw|漢/);
+  });
+
   it('says that there was a text when it is one long word', () => {
     expect(cleanAndCut('x'.repeat(50), 20)).toBe('…');
     expect(cleanAndCut('x'.repeat(50), 20, '[cut]')).toBe('[cut]');
@@ -76,7 +88,8 @@ describe('cleanAndCut (svc-954-01)', () => {
     expect(cleanAndCut(japanese, 100)).toBe(japanese.slice(0, 100));
     expect(cleanAndCut('ไม่สามารถเชื่อมต่อได้'.repeat(10), 50, '[cut]')).toMatch(/^ไม่สามารถ.{30,}\[cut\]$/);
     // What is split there is still left out, and so is a word with a letter that is not ASCII.
-    expect(cleanAndCut(`接続できません：postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe('接続できません');
+    expect(cleanAndCut(`接続できません：postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe('接続できません[REDACTED]');
+    expect(cleanAndCut(`接続できません：postgres://app:hunter2pw9@db.invalid/orders`, 15)).toBe('接続できません');
     expect(cleanAndCut('refused: password=geheimö2pw9', 26)).toBe('refused: ');
   });
 
@@ -85,7 +98,8 @@ describe('cleanAndCut (svc-954-01)', () => {
   });
 
   it.each(['。', '、', '」', '・', 'ー'])('can cut after "%s", which only scripts without spaces have', (sign) => {
-    expect(cleanAndCut(`接続できません${sign}postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe(`接続できません${sign}`);
+    expect(cleanAndCut(`接続できません${sign}postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe(`接続できません${sign}[REDACTED]`);
+    expect(cleanAndCut(`接続できません${sign}postgres://app:hunter2pw9@db.invalid/orders`, 15)).toBe(`接続できません${sign}`);
   });
 
   it('keeps to the limit with the suffix, in the unit asked for', () => {

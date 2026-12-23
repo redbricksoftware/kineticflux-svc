@@ -1,4 +1,4 @@
-import { hideInMessage } from './hideInError.js';
+import { hideInMessage, WITHOUT_SPACES } from './hideInError.js';
 
 /** Longer than any credential. What of it is read beyond the cut shows whether one crosses it. */
 const LOOKAHEAD = 8000;
@@ -6,13 +6,8 @@ const LOOKAHEAD = 8000;
 /** How much of a text `cleanAndCut` needs, for who reads it from the database: the last character says that there is more. */
 export const readLengthFor = (max: number): number => max + LOOKAHEAD + 1;
 
-/**
- * After what a text can be cut without splitting a word: a space, a double quotation mark (JSON often has no
- * spaces), and a letter or a mark of a script that is written without spaces, where a whole text would count as
- * one word (svc-963-03). Signs that Western texts have too, such as "§" and "·", are none of these, although
- * Unicode gives some of them to Han as well: a password can have them (svc-967-04).
- */
-const WORD_END = /[\s"]|(?![\0-\u0dff\u2000-\u2e7f])[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/u;
+/** After what a text can be cut without splitting a word. JSON often has no spaces, so also after a double quotation mark. */
+const WORD_END = new RegExp(`[\\s"]|${WITHOUT_SPACES.source}`, 'u');
 
 /** The text up to the last place where a word ends. */
 function withoutLastWord(text: string): string {
