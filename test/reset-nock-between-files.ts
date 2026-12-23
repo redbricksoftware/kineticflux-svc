@@ -26,6 +26,10 @@
 // of the file that starts, never the block that an earlier file's copy still
 // holds. So each file also releases its own copy when it ends. This runs after
 // the file's own afterAll hooks, whether or not they do the same.
+//
+// It also takes its copy off `http` (nock.restore). Otherwise the copies of all files
+// that ran before in this process stay around every request, one inside the other, and
+// with several of them a real connection that is destroyed stays open.
 import nock from 'nock';
 
 beforeAll(() => {
@@ -36,4 +40,5 @@ beforeAll(() => {
 afterAll(() => {
   nock.cleanAll();
   nock.enableNetConnect();
+  nock.restore();
 });
