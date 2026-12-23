@@ -3,9 +3,9 @@ import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { STORED_AT_ONCE, StepTraceFlushService } from './stepTraceFlush.service.js';
-import { omittedTraceLine, STEP_TRACE_MAX_LINE_CHARS } from '../../artifacts/artifact.constants.js';
-import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
+import { RENEW_EVERY_MS, STORED_AT_ONCE, STORED_AT_ONCE_FOR_ONE, StepTraceFlushService } from './stepTraceFlush.service.js';
+import { omittedTraceLine, STEP_TRACE_MAX_LINE_CHARS, stepTraceKey, stepTraceKeyOfRow } from '../../artifacts/artifact.constants.js';
+import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_STREAM_KEY, runEventsConsumerName } from '../runEvents.constants.js';
 import type { S3ArtifactStore, S3UploadInput, S3UploadResult } from '../../artifacts/services/s3-artifact-store.service.js';
 import type { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 
@@ -27,10 +27,25 @@ describe('StepTraceFlushService', () => {
   // run must be left out whatever the index holds.
   const setStream = (entries: Entry[]) => {
     stream = entries;
-    redis.smembers.mockResolvedValue(entries.map(([id]) => id));
+    noted = entries.map(([id]) => id);
+  };
+  let noted: string[];
+  /** The keys under which traces were uploaded, by run. */
+  let objects: Map<string, Set<string>>;
+  const objectsOf = (list: string) => {
+    const runId = list.slice(`${RUN_EVENTS_STREAM_KEY}:trace-objects:`.length);
+    return objects.get(runId) ?? objects.set(runId, new Set()).get(runId)!;
   };
   const redis = {
+    status: 'ready',
+    // The claims: with an idle time they are given back.
+    eval: jest.fn(),
     smembers: jest.fn(),
+    srem: jest.fn((list: string, ...keys: string[]) => Promise.resolve(keys.map((key) => objectsOf(list).delete(key)).length)),
+    multi: () => {
+      const chain = { sadd: (list: string, key: string) => (objectsOf(list).add(key), chain), expire: () => chain, exec: () => Promise.resolve([[null, 1]]) };
+      return chain;
+    },
     xpending: jest.fn(),
     del: jest.fn().mockResolvedValue(1),
     xdel: jest.fn().mockResolvedValue(1),
@@ -43,11 +58,14 @@ describe('StepTraceFlushService', () => {
   const artifactStore = {
     upload: jest.fn() as jest.Mock<Promise<S3UploadResult>, [S3UploadInput]>,
     isConfigured: jest.fn(),
+    delete: jest.fn(),
   };
   const runArtifactService = {
-    createInternal: jest.fn().mockResolvedValue({ runArtifactId: 'art-1' }),
-    existsStepTrace: jest.fn().mockResolvedValue(false),
+    createInternal: jest.fn(),
+    findStepTraceKey: jest.fn(),
   };
+  type Row = { organizationId: string; flowRunId: string; checksum: string; destination: { key: string } };
+  const rowOf = ({ destination, ...row }: Row) => ({ ...row, destinationRef: { bucketKey: destination.key } });
   const kfEvents = { emit: jest.fn() };
   const getInt = jest.fn();
 
@@ -66,13 +84,14 @@ describe('StepTraceFlushService', () => {
     redis.xpending.mockResolvedValue([]);
     redis.xdel.mockResolvedValue(1);
     artifactStore.isConfigured.mockReturnValue(true);
-    artifactStore.upload.mockResolvedValue({
-      bucket: 'kf-artifacts',
-      key: 'step-traces/org1/run1/steps.jsonl',
-      region: 'us-east-1',
-    });
-    runArtifactService.createInternal.mockResolvedValue({ runArtifactId: 'art-1' });
-    runArtifactService.existsStepTrace.mockResolvedValue(false);
+    artifactStore.upload.mockImplementation(({ key }) => Promise.resolve({ bucket: 'kf-artifacts', key, region: 'us-east-1' }));
+    artifactStore.delete.mockResolvedValue(undefined);
+    runArtifactService.createInternal.mockImplementation((row: Row) => Promise.resolve(rowOf(row)));
+    runArtifactService.findStepTraceKey.mockResolvedValue(null);
+    objects = new Map();
+    redis.status = 'ready';
+    redis.smembers.mockImplementation((key: string) => Promise.resolve(key.includes(':trace-objects:') ? [...objectsOf(key)] : noted));
+    redis.eval.mockImplementation((_lua: string, _n: number, _key: string, _group: string, _consumer: string, _idle: string, ...ids: string[]) => Promise.resolve(ids));
     kfEvents.emit.mockReturnValue(true);
     getInt.mockResolvedValue(30);
     const flowRunRead = {
@@ -196,13 +215,13 @@ describe('StepTraceFlushService', () => {
   });
 
   it('is idempotent — skips when a step-trace artifact already exists for the run', async () => {
-    runArtifactService.existsStepTrace.mockResolvedValue(true);
+    runArtifactService.findStepTraceKey.mockResolvedValue('step-traces/org1/run1/steps.jsonl');
     setStream([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'x' })]]]);
 
     await flush('9-0');
 
-    // existsStepTrace guard runs FIRST — no upload, no insert
-    expect(redis.smembers).not.toHaveBeenCalled();
+    // The look for the row comes first: the content is not read.
+    expect(redis.xpending).not.toHaveBeenCalled();
     expect(artifactStore.upload).not.toHaveBeenCalled();
     expect(runArtifactService.createInternal).not.toHaveBeenCalled();
   });
@@ -227,7 +246,7 @@ describe('StepTraceFlushService', () => {
 
   it('treats stream-trimmed case as no-op flush (the entries are gone)', async () => {
     setStream([]);
-    redis.smembers.mockResolvedValue(['1-0']);
+    noted = ['1-0'];
 
     await flush('9-0');
 
@@ -257,7 +276,7 @@ describe('StepTraceFlushService', () => {
       ['9-2', ['event', makeContentEvent('run1', 'v1', 'a', { type: 'text-delta', text: 'a' })]],
       ['8-0', ['event', makeContentEvent('other-run', 'v1', 'x', { type: 'text-delta', text: 'x' })]],
     ]);
-    redis.smembers.mockResolvedValue(['10-0', '9-2']);
+    noted = ['10-0', '9-2'];
     redis.xpending.mockResolvedValue([
       ['8-0', 'replica-b', 5, 1],
       ['9-10', 'replica-b', 5, 1],
@@ -282,7 +301,7 @@ describe('StepTraceFlushService', () => {
   });
 
   it.each([
-    ['look for the row', () => runArtifactService.existsStepTrace.mockRejectedValue(new Error('down'))],
+    ['look for the row', () => runArtifactService.findStepTraceKey.mockRejectedValue(new Error('down'))],
     ['read', () => redis.xpending.mockRejectedValue(new Error('down'))],
     ['upload', () => artifactStore.upload.mockRejectedValue(new Error('down'))],
     ['row', () => runArtifactService.createInternal.mockRejectedValue(new Error('down'))],
@@ -294,13 +313,61 @@ describe('StepTraceFlushService', () => {
     expect(redis.xdel).not.toHaveBeenCalled();
   });
 
+  it('has an object of its own for each content, which its row names (svc-1014-01)', async () => {
+    setStream([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text', text: 'x' })]]]);
+    await flush('9-0');
+    const { key } = artifactStore.upload.mock.calls[0][0];
+    const [row] = runArtifactService.createInternal.mock.calls[0] as [Row];
+    expect(key).toBe(stepTraceKey('org1', 'run1', row.checksum));
+    expect(row.checksum).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.destination.key).toBe(key);
+    expect(artifactStore.delete).not.toHaveBeenCalled();
+    expect([...objects.get('run1')!]).toEqual([]);
+  });
+
+  it('deletes its object when another server stored a trace of the run meanwhile', async () => {
+    const named = { organizationId: 'org1', flowRunId: 'run1', checksum: 'a'.repeat(64), destination: { key: stepTraceKey('org1', 'run1', 'a'.repeat(64)) } };
+    runArtifactService.createInternal.mockResolvedValue(rowOf(named));
+    setStream([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text', text: 'x' })]]]);
+    await flush('9-0');
+    expect(artifactStore.delete.mock.calls).toEqual([[artifactStore.upload.mock.calls[0][0].key]]);
+    expect(kfEvents.emit).not.toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalled();
+  });
+
+  it('deletes later what a crash left behind, and never the object that the row names', async () => {
+    const old = 'step-traces/org1/run1/steps.jsonl';
+    objects.set('run1', new Set(['step-traces/org1/run1/left.jsonl', old]));
+    runArtifactService.findStepTraceKey.mockResolvedValue(old);
+    artifactStore.delete.mockRejectedValue(new Error('down'));
+    await flush('9-0');
+    expect(artifactStore.delete.mock.calls).toEqual([['step-traces/org1/run1/left.jsonl']]);
+    // Not a reason to store the trace again.
+    expect(redis.xack).toHaveBeenCalled();
+  });
+
+  it('uploads nothing that could not be noted before', async () => {
+    jest.spyOn(redis, 'multi').mockReturnValue({ sadd: () => ({ expire: () => ({ exec: () => Promise.resolve([[new Error('READONLY'), null]]) }) }) } as never);
+    setStream([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text', text: 'x' })]]]);
+    await flush('9-0');
+    expect(artifactStore.upload).not.toHaveBeenCalled();
+    expect(redis.xack).not.toHaveBeenCalled();
+    jest.restoreAllMocks();
+  });
+
+  it('finds the object of rows from before the checksum was in the key', () => {
+    const row = { organizationId: 'org1', flowRunId: 'run1', checksum: 'a'.repeat(64) };
+    expect(stepTraceKeyOfRow({ ...row, destinationRef: { bucketKey: stepTraceKey('org1', 'run1') } })).toBe('step-traces/org1/run1/steps.jsonl');
+    expect(stepTraceKeyOfRow({ ...row, destinationRef: { bucketKey: stepTraceKey('org1', 'run1', row.checksum) } })).toBe(stepTraceKey('org1', 'run1', row.checksum));
+  });
+
   describe('with many at once (svc-1014-01)', () => {
     const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
     let ends: Array<{ runId: string; end: () => void }>;
     const uploading = () => ends.map(({ runId }) => runId);
     const finish = (n: number, text = 'x') => {
       for (let i = 1; i <= n; i++) stream.push([`${i}-0`, ['event', makeContentEvent(`run${i}`, 'v1', 't', { type: 'text', text })]]);
-      redis.smembers.mockResolvedValue(stream.map(([id]) => id));
+      noted = stream.map(([id]) => id);
       for (let i = 1; i <= n; i++) service.storeLater({ runId: `run${i}`, organizationId: 'org1', entryId: `${100 + i}-0` });
     };
     beforeEach(() => {
@@ -312,10 +379,10 @@ describe('StepTraceFlushService', () => {
     it('stores a few at a time, and the next when one is done', async () => {
       finish(STORED_AT_ONCE + 2);
       await settle();
-      expect(uploading()).toEqual(['run1', 'run2', 'run3', 'run4']);
+      expect(uploading()).toEqual(['run1', 'run2', 'run3']);
       ends[2].end();
       await settle();
-      expect(uploading()).toEqual(['run1', 'run2', 'run3', 'run4', 'run5']);
+      expect(uploading()).toEqual(['run1', 'run2', 'run3', 'run4']);
       expect(redis.xack.mock.calls.map(([, , id]: string[]) => id)).toEqual(['103-0']);
     });
 
@@ -332,15 +399,94 @@ describe('StepTraceFlushService', () => {
       expect(uploading()).toEqual(['run1', 'run2', 'run3']);
     });
 
-    it('leaves one to the reaper that could not begin in time, before the reaper would take it', async () => {
-      finish(STORED_AT_ONCE + 1);
+    /** Others with one run each, after those of org1. */
+    const others = (...orgs: string[]) => {
+      for (const org of orgs) {
+        stream.push([`${50 + stream.length}-0`, ['event', makeContentEvent(org, 'v1', 't', { type: 'text', text: 'x' })]]);
+        noted = stream.map(([id]) => id);
+        service.storeLater({ runId: org, organizationId: org, entryId: `${300 + stream.length}-0` });
+      }
+    };
+
+    it('keeps a place for other organizations, which take turns', async () => {
+      finish(20);
+      others('org2', 'org3', 'org4');
       await settle();
-      const now = Date.now();
-      jest.spyOn(Date, 'now').mockReturnValue(now + REAPER_IDLE_THRESHOLD_MS / 2);
-      for (const { end } of ends) end();
+      expect(uploading()).toEqual(['run1', 'run2', 'org2', 'org3']);
+      ends[1].end();
+      ends[2].end();
+      ends[3].end();
       await settle();
-      expect(uploading()).toHaveLength(STORED_AT_ONCE);
-      expect(redis.xack).toHaveBeenCalledTimes(STORED_AT_ONCE);
+      expect(uploading().slice(4).sort()).toEqual(['org4', 'run3', 'run4']);
+      ends[uploading().indexOf('org4')].end();
+      await settle();
+      // This place stays free for the next organization, however much waits here.
+      expect(uploading()).toHaveLength(7);
+      expect(STORED_AT_ONCE_FOR_ONE).toBeLessThan(STORED_AT_ONCE);
+      others('org5');
+      await settle();
+      expect(uploading().at(-1)).toBe('org5');
+    });
+
+    it('stores a run that ends again after its first trace, and never two of one run at once', async () => {
+      finish(1);
+      service.storeLater({ runId: 'run1', organizationId: 'org1', entryId: '200-0' });
+      await settle();
+      expect(uploading()).toEqual(['run1']);
+      runArtifactService.findStepTraceKey.mockResolvedValue(artifactStore.upload.mock.calls[0][0].key);
+      ends[0].end();
+      await settle();
+      expect(uploading()).toEqual(['run1']);
+      expect(redis.xack.mock.calls.map(([, , id]: string[]) => id)).toEqual(['101-0', '200-0']);
+      expect(artifactStore.delete).not.toHaveBeenCalled();
+    });
+
+    describe('that wait for long', () => {
+      const tick = async (ms: number) => {
+        await jest.advanceTimersByTimeAsync(ms);
+      };
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+      const renewed = () => (redis.eval.mock.calls as unknown[][]).map(([, , key, group, consumer, idle, ...ids]) => ({ key, group, consumer, idle, ids }));
+
+      it('keeps its claim on what waits and what is stored, which is no failed attempt', async () => {
+        const n = 1_200;
+        finish(n);
+        await tick(10 * REAPER_IDLE_THRESHOLD_MS);
+        expect(uploading()).toHaveLength(STORED_AT_ONCE_FOR_ONE);
+        const all = Array.from({ length: n }, (_, i) => `${101 + i}-0`);
+        const first = renewed().slice(0, 3);
+        expect(first.flatMap(({ ids }) => ids)).toEqual(all);
+        expect(first[0]).toMatchObject({ key: RUN_EVENTS_STREAM_KEY, group: RUN_EVENTS_CONSUMER_GROUP, consumer: runEventsConsumerName(), idle: '' });
+        expect(renewed()).toHaveLength((3 * 10 * REAPER_IDLE_THRESHOLD_MS) / RENEW_EVERY_MS);
+        expect(RENEW_EVERY_MS * 3).toBeLessThan(REAPER_IDLE_THRESHOLD_MS);
+        // However late, it is stored.
+        for (let i = 0; i < 5; i++) {
+          ends[i].end();
+          await tick(100);
+        }
+        expect(uploading()).toHaveLength(STORED_AT_ONCE_FOR_ONE + 5);
+        expect(redis.xack).toHaveBeenCalledTimes(5);
+      });
+
+      it('stops when nothing waits any more', async () => {
+        finish(1);
+        await tick(10);
+        ends[0].end();
+        await tick(REAPER_IDLE_THRESHOLD_MS);
+        expect(redis.eval).not.toHaveBeenCalled();
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it('does not store what another server took meanwhile, and goes on when a renewal fails', async () => {
+        finish(5);
+        await tick(10);
+        redis.eval.mockRejectedValueOnce(new Error('down')).mockResolvedValue(['101-0', '102-0', '103-0', '105-0']);
+        await tick(2 * RENEW_EVERY_MS);
+        ends[0].end();
+        await tick(10);
+        expect(uploading()).toEqual(['run1', 'run2', 'run3', 'run5']);
+      });
     });
 
     it('finishes at the shutdown what has begun, and begins nothing more', async () => {
@@ -354,8 +500,10 @@ describe('StepTraceFlushService', () => {
       for (const { end } of ends) end();
       await draining;
       await settle();
-      expect(uploading()).toHaveLength(STORED_AT_ONCE);
-      expect(redis.xack).toHaveBeenCalledTimes(STORED_AT_ONCE);
+      expect(uploading()).toHaveLength(STORED_AT_ONCE_FOR_ONE);
+      expect(redis.xack).toHaveBeenCalledTimes(STORED_AT_ONCE_FOR_ONE);
+      // What waited goes to another server at once, and without an attempt less.
+      expect((redis.eval.mock.calls as unknown[][]).map((call) => call.slice(5))).toEqual([[REAPER_IDLE_THRESHOLD_MS, '104-0', '105-0']]);
     });
   });
 });

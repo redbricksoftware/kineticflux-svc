@@ -223,17 +223,51 @@ describe('reaperSweep against a real Redis', () => {
   });
 });
 
+/** Entry, consumer, and how often it was delivered. */
+const pendingNow = async () => ((await redis.xpending(STREAM, GROUP, '-', '+', 10)) as Array<[string, string, number, number]>).map(([id, consumer, , times]) => [id, consumer, times]);
+
+describe('the claim on what waits in a server (svc-1014-01)', () => {
+  it('is renewed without counting a delivery, so that no reaper takes it; not for what another has by now', async () => {
+    const { renewClaims } = await import('./redisStreamHelpers.js');
+    const mine = await deliverPending('pod-a');
+    const theirs = await deliverPending('pod-b');
+    const done = await deliverPending('pod-a');
+    await redis.xack(STREAM, GROUP, done);
+    const upsert = jest.fn().mockResolvedValue(true);
+    for (let i = 0; i < 5; i++) {
+      await sleep(IDLE_MS / 2);
+      expect(await renewClaims(redis, STREAM, GROUP, 'pod-a', [mine, theirs, done])).toEqual([mine]);
+    }
+    expect(await pendingNow()).toEqual([
+      [mine, 'pod-a', 1],
+      [theirs, 'pod-b', 1],
+    ]);
+    await makePod('pod-c', upsert).reaperSweep();
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(await pendingNow()).toEqual([[mine, 'pod-a', 1]]);
+  });
+
+  it('is given back at a shutdown: the next sweep has it, and it has all its attempts', async () => {
+    const { giveBackClaims } = await import('./redisStreamHelpers.js');
+    const id = await deliverPending('pod-a');
+    expect(await giveBackClaims(redis, STREAM, GROUP, 'pod-a', IDLE_MS, [id])).toEqual([id]);
+    expect(await pendingNow()).toEqual([[id, 'pod-a', 0]]);
+    await makePod('pod-b', jest.fn().mockRejectedValue(new Error('down'))).reaperSweep();
+    expect(await pendingNow()).toEqual([[id, 'pod-b', 1]]);
+  });
+});
+
 describe('a bucket that does not answer (svc-1014-01)', () => {
   it('holds up no later entry, and the trace is stored when the entry comes again', async () => {
     const { StepTraceFlushService } = await import('./stepTraceFlush.service.js');
     let fail!: (err: Error) => void;
     const upload = jest.fn().mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)));
-    const createInternal = jest.fn().mockResolvedValue({});
+    const createInternal = jest.fn((row: { destination: { key: string } }) => Promise.resolve({ ...row, destinationRef: { bucketKey: row.destination.key } }));
     const traces = new (StepTraceFlushService as unknown as new (...args: unknown[]) => InstanceType<typeof StepTraceFlushService>)(
       redis,
       redis,
-      { isConfigured: () => true, upload },
-      { existsStepTrace: jest.fn().mockResolvedValue(false), createInternal },
+      { isConfigured: () => true, upload, delete: jest.fn() },
+      { findStepTraceKey: jest.fn().mockResolvedValue(null), createInternal },
       { emit: jest.fn() },
       { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1' }) },
       { getInt: jest.fn().mockResolvedValue(30) },
@@ -259,7 +293,7 @@ describe('a bucket that does not answer (svc-1014-01)', () => {
     await sleep(IDLE_MS + 20);
     expect(await pendingCount()).toBe(1);
 
-    upload.mockResolvedValue({ bucket: 'b', key: 'k', region: 'r' });
+    upload.mockImplementation(({ key }: { key: string }) => Promise.resolve({ bucket: 'b', key, region: 'r' }));
     await pod.reaperSweep();
     await traces.drain();
     expect(createInternal).toHaveBeenCalledTimes(1);

@@ -46,7 +46,7 @@ describe('StepTraceFlushService e2e', () => {
       imports: [AppModule],
     })
       .overrideProvider(S3ArtifactStore)
-      .useValue({ upload: s3UploadMock, isConfigured: () => true, onModuleDestroy: () => undefined })
+      .useValue({ upload: s3UploadMock, delete: () => Promise.resolve(), isConfigured: () => true, onModuleDestroy: () => undefined })
       .compile();
 
     app = moduleRef.createNestApplication();
@@ -168,7 +168,7 @@ describe('StepTraceFlushService e2e', () => {
       // serialized into the JSONL body (the mocked boundary — see file header).
       expect(s3UploadMock).toHaveBeenCalledTimes(1);
       const uploadCall = s3UploadMock.mock.calls[0][0];
-      expect(uploadCall.key).toBe(`step-traces/${org.organizationId}/${runId}/steps.jsonl`);
+      expect(uploadCall.key).toBe(`step-traces/${org.organizationId}/${runId}/${row!.checksum}.jsonl`);
       expect(uploadCall.mimeType).toBe('application/x-ndjson');
       const jsonlLines = uploadCall.body.toString('utf8').split('\n');
       expect(jsonlLines).toHaveLength(3);

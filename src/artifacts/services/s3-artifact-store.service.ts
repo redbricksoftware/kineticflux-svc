@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { AWS_CLIENT_BOUNDS, uploadBounds } from '../../shared/aws/awsClientBounds.js';
 
 /**
@@ -45,6 +45,8 @@ export interface S3UploadResult {
   /** optional endpoint override (for LocalStack / MinIO) */
   endpoint?: string;
 }
+
+const DELETE_TIMEOUT_MS = 10_000;
 
 @Injectable()
 export class S3ArtifactStore implements OnModuleDestroy {
@@ -105,6 +107,12 @@ export class S3ArtifactStore implements OnModuleDestroy {
   /** For SignedUrlService, to delete what `upload` stored. Null if not configured. */
   platformBucket(): { s3: S3Client; bucket: string } | null {
     return this.client && this.bucket ? { s3: this.client, bucket: this.bucket } : null;
+  }
+
+  /** For an object that no row names. */
+  async delete(key: string): Promise<void> {
+    if (!this.client || !this.bucket) return;
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal: AbortSignal.timeout(DELETE_TIMEOUT_MS) });
   }
 
   /**

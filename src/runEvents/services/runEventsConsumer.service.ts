@@ -1,7 +1,6 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { createHash } from 'node:crypto';
-import { hostname } from 'node:os';
 import { isUUID } from 'class-validator';
 import type { Redis } from 'ioredis';
 import type { BulkJobOptions, Queue } from 'bullmq';
@@ -21,7 +20,16 @@ import { connectorUsageIdempotencyKey, eventSeqToken, usageIdempotencyKey } from
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
-import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import {
+  REAPER_IDLE_THRESHOLD_MS,
+  RUN_EVENTS_CONSUMER_REDIS_CLIENT,
+  RUN_EVENTS_STREAM_KEY,
+  RUN_EVENTS_CONSUMER_GROUP,
+  RUN_EVENTS_DLQ_STREAM_KEY,
+  XGROUP_CREATE_TIMEOUT_MS,
+  isRunEventsConsumerEnabled,
+  runEventsConsumerName,
+} from '../runEvents.constants.js';
 import { forceDisconnectClient, isRedisReady } from '../../shared/redisShutdownGuard.js';
 import { withStorableText } from '../../shared/storableText.js';
 import { withTimeout } from '../../shared/withTimeout.js';
@@ -210,7 +218,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     // durable state — the reaper's retry budget lives on the group's own pending
     // list — so a rename (or an unset POD_NAME across a restart) costs nothing
     // beyond the entries this consumer still owned, which the next sweep claims.
-    this.consumerName = process.env.POD_NAME ?? hostname();
+    this.consumerName = runEventsConsumerName();
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
     this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
   }

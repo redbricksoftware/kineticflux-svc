@@ -12,6 +12,7 @@
  * that pull them from there keep working.
  */
 
+import { hostname } from 'node:os';
 import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
 
 /**
@@ -83,6 +84,11 @@ export const RUN_EVENTS_DLQ_STREAM_KEY = process.env.RUN_EVENTS_DLQ_STREAM_KEY ?
 export function isRunEventsConsumerEnabled(): boolean {
   const v = (process.env.RUN_EVENTS_CONSUMER_ENABLED ?? 'true').toLowerCase();
   return v !== 'false' && v !== '0';
+}
+
+/** The name of this server in the group. */
+export function runEventsConsumerName(): string {
+  return process.env.POD_NAME ?? hostname();
 }
 
 /** Approximate cap of the shared stream. The runner uses the same. */

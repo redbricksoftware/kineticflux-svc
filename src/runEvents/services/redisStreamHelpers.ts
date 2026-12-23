@@ -107,6 +107,49 @@ export function xclaim(redis: Redis, key: string, group: string, consumer: strin
 }
 
 /**
+ * Renews the claim of `consumer` on what it still holds, without counting a delivery. An entry that was
+ * acknowledged, trimmed away or taken by another consumer stays as it is. The look and the claim are one step.
+ *
+ * With `ARGV[3]` the entries are given back instead: idle for so long, and without their last delivery.
+ */
+const KEEP_CLAIMS_LUA = `
+local mine = {}
+for i = 4, #ARGV do
+  local id = ARGV[i]
+  local entry = redis.call('XPENDING', KEYS[1], ARGV[1], id, id, 1)[1]
+  if entry and entry[2] == ARGV[2] then
+    local got
+    if ARGV[3] == '' then
+      got = redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, id, 'JUSTID')
+    else
+      got = redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, id, 'IDLE', ARGV[3], 'RETRYCOUNT', math.max(entry[4] - 1, 0), 'JUSTID')
+    end
+    if #got > 0 then mine[#mine + 1] = id end
+  end
+end
+return mine
+`;
+const IDS_IN_ONE_SCRIPT = 500;
+
+async function keepOrGiveBack(redis: Redis, key: string, group: string, consumer: string, idleMs: number | '', ids: string[]): Promise<string[]> {
+  const mine: string[] = [];
+  for (let i = 0; i < ids.length; i += IDS_IN_ONE_SCRIPT) {
+    mine.push(...((await redis.eval(KEEP_CLAIMS_LUA, 1, key, group, consumer, idleMs, ...ids.slice(i, i + IDS_IN_ONE_SCRIPT))) as string[]));
+  }
+  return mine;
+}
+
+/** For entries that wait or are worked on: the reaper leaves them alone. Returns those that are still of this consumer. */
+export function renewClaims(redis: Redis, key: string, group: string, consumer: string, ids: string[]): Promise<string[]> {
+  return keepOrGiveBack(redis, key, group, consumer, '', ids);
+}
+
+/** For entries on which no work has begun: the next sweep of any reaper takes them, and no attempt is used up. */
+export function giveBackClaims(redis: Redis, key: string, group: string, consumer: string, idleMs: number, ids: string[]): Promise<string[]> {
+  return keepOrGiveBack(redis, key, group, consumer, idleMs, ids);
+}
+
+/**
  * XDEL <key> <id> [<id> ...]
  * Returns the number of entries removed.
  */
