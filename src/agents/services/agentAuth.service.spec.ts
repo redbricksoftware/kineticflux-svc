@@ -8,7 +8,7 @@ import * as argon2 from 'argon2';
 
 describe('AgentAuthService', () => {
   let svc: AgentAuthService;
-  let mockManager: { findOne: jest.Mock<Promise<Agent | null>, [unknown, unknown]>; find: jest.Mock };
+  let mockManager: { findOne: jest.Mock<Promise<Agent | null>, [unknown, unknown]>; find: jest.Mock; existsBy: jest.Mock };
 
   const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
     ({
@@ -28,7 +28,7 @@ describe('AgentAuthService', () => {
     // The 'deriveLookupKey throws when neither … is set' test clears both and
     // restores them in its own finally block.
     process.env.AGENT_TOKEN_LOOKUP_SECRET = 'test-hmac-key-for-unit-tests';
-    mockManager = { findOne: jest.fn<Promise<Agent | null>, [unknown, unknown]>(), find: jest.fn() };
+    mockManager = { findOne: jest.fn<Promise<Agent | null>, [unknown, unknown]>(), find: jest.fn(), existsBy: jest.fn().mockResolvedValue(true) };
     const module = await Test.createTestingModule({
       providers: [AgentAuthService, { provide: DataSource, useValue: { manager: mockManager } }],
     }).compile();
@@ -83,6 +83,14 @@ describe('AgentAuthService', () => {
     const hash = await argon2.hash(token, { type: argon2.argon2id });
     mockManager.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.REVOKED, sessionTokenHash: hash }));
     await expect(svc.verifyBearer(token, '1.2.3.4')).rejects.toThrow(/revoked/i);
+  });
+
+  it('rejects the agent of a deleted organization, and does not remember it as good (svc-962-04)', async () => {
+    const token = 'k'.repeat(64);
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: await argon2.hash(token, { type: argon2.argon2id }) }));
+    mockManager.existsBy.mockResolvedValue(false);
+    await expect(svc.verifyBearer(token, '1.2.3.4')).rejects.toThrow(/deleted/);
+    await expect(svc.verifyBearer(token, '1.2.3.4')).rejects.toThrow(/deleted/);
   });
 
   it('returns agent context on valid token', async () => {

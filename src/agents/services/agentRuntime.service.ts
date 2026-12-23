@@ -455,7 +455,7 @@ export class AgentRuntimeService {
         orgId: agentCtx.organizationId,
       })
       // As onlyClaimable, but on the primary and in the same statement as the claim.
-      .andWhere('(attempt > 1 OR EXISTS (SELECT 1 FROM "organizations" org WHERE org."organizationId" = :orgId AND org."isActive"))')
+      .andWhere('EXISTS (SELECT 1 FROM "organizations" org WHERE org."organizationId" = :orgId AND org."deletedDate" IS NULL AND (org."isActive" OR "flow_runs".attempt > 1))')
       .andWhere(FLOW_NOT_DELETED)
       .execute();
 
