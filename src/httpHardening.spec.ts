@@ -7,6 +7,7 @@ import {
   GLOBAL_JSON_BODY_LIMIT,
   getCspNonce,
   isSwaggerEnabled,
+  mountBodyParsers,
   oauthCallbackCspMiddleware,
   swaggerRequiresAuth,
   WEBHOOK_INGRESS_PREFIXES,
@@ -54,6 +55,32 @@ describe('resolveTrustProxy (L2 hardening)', () => {
 
   it('throws when set but empty', () => {
     expect(() => resolveTrustProxy(',  ,')).toThrow(/TRUST_PROXY is set but empty/);
+  });
+});
+
+describe('mountBodyParsers', () => {
+  const app = express();
+  mountBodyParsers(app);
+  app.post(/.*/, (req, res) => {
+    res.json({ raw: (req as unknown as { rawBody?: Buffer }).rawBody?.toString('utf8') ?? null });
+  });
+  const rawOf = async (path: string, type: string, body: string): Promise<unknown> => (await request(app).post(path).set('Content-Type', type).send(body).expect(200)).body as unknown;
+  const JSON_BODY = '{ "a":  1 }';
+  const FORM = 'payload=%7B%22a%22%3A1%7D';
+
+  it('keeps the bytes that a signature was computed over', async () => {
+    for (const path of ['/triggers/github/events/x', '/webhooks/x', '/flows']) expect(await rawOf(path, 'application/json', JSON_BODY)).toEqual({ raw: JSON_BODY });
+  });
+
+  it('also those of a form that GitHub sends, and of no other route (svc-027-03)', async () => {
+    expect(await rawOf('/triggers/github/events/x', 'application/x-www-form-urlencoded', FORM)).toEqual({ raw: FORM });
+    expect(await rawOf('/flows', 'application/x-www-form-urlencoded', FORM)).toEqual({ raw: null });
+  });
+
+  it('takes 2mb for webhooks and 1mb elsewhere', async () => {
+    const big = JSON.stringify('x'.repeat(1.5 * 1024 * 1024)).replace(/^(.*)$/, '[$1]');
+    const status = async (path: string) => (await request(app).post(path).set('Content-Type', 'application/json').send(big)).status;
+    expect([await status('/webhooks/x'), await status('/flows')]).toEqual([200, 413]);
   });
 });
 
