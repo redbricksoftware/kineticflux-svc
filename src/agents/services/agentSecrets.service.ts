@@ -2,13 +2,14 @@ import { ConflictException, GoneException, HttpException, Inject, Injectable, Lo
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { AgentSecretDelivery, AgentSecretsRefusalENUM, AgentStatusENUM, FlowRun, RunStatusENUM, SecretAccessLog } from '@kineticflux/shared-dto';
+import { AgentSecretDelivery, AgentSecretsRefusalENUM, AgentStatusENUM, FlowRun, OrgVaultStatusENUM, RunStatusENUM, SecretAccessLog } from '@kineticflux/shared-dto';
 import type { AgentSealedReplyDto, AgentSecretsReply, FlowGraph } from '@kineticflux/shared-dto';
 import { type AgentProof, agentReplyContext, type AgentRequestToSign, agentSigningText } from '@kineticflux/shared-dto/agents/agentSecrets';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { OrgVaultService } from '../../orgVault/services/orgVault.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { isSignedWith } from '../agentKeys.js';
 import { agentSecretsProblem, type AgentSecretsProblem, notEnrolled, secretsOf, VAULT_LOCKED_PROBLEM } from '../agentSecretsPolicy.js';
@@ -35,6 +36,13 @@ const ENDS_THE_RUN: ReadonlySet<AgentSecretsRefusalENUM> = new Set([
 class Refused extends Error {
   constructor(readonly problem: AgentSecretsProblem) {
     super(problem.code);
+  }
+}
+
+/** Somebody has stopped the run, and the agent does not know it yet. (svc-998-02) */
+class Stopped extends Refused {
+  constructor() {
+    super({ code: AgentSecretsRefusalENUM.RUN_NOT_CLAIMED, message: 'The run was stopped.' });
   }
 }
 
@@ -83,6 +91,7 @@ export class AgentSecretsService {
       // Before any value is read.
       if (!this.sealer.available) refuse(AgentSecretsRefusalENUM.TRY_AGAIN);
       await this.accept(request, proof.signature, agent);
+      await this.assertNotStopped(flowRunId);
 
       const graph = await this.graphOf(flowRunId, agent);
       await this.assertAllowed(agent, graph);
@@ -99,6 +108,7 @@ export class AgentSecretsService {
       await this.assertClaimed(this.ds.manager, request, agent, false);
       await this.assertKey(this.ds.manager, request, proof.signature, agent);
       await this.assertAllowed(agent, graph);
+      await this.assertNotStopped(flowRunId);
       return sealed;
     });
   }
@@ -124,10 +134,14 @@ export class AgentSecretsService {
       const request: AgentRequestToSign = { ...proof, agentId: agent.agentId, flowRunId, connectorInstanceId };
       if (!this.sealer.available) refuse(AgentSecretsRefusalENUM.TRY_AGAIN);
       await this.accept(request, proof.signature, agent);
+      const secretRefId = await this.secretOfConnection(connectorInstanceId, agent);
       const credentials = await read();
       const sealed = await this.sealer.seal(proof.replyKey, agentReplyContext(request), JSON.stringify(credentials));
       await this.recordConnection(flowRunId, agent, connectorInstanceId, ipAddress);
+      // As for saved secrets. A connection that was changed meanwhile is asked for again. (svc-998-03)
+      await this.assertClaimed(this.ds.manager, request, agent, false);
       await this.assertKey(this.ds.manager, request, proof.signature, agent);
+      if ((await this.secretOfConnection(connectorInstanceId, agent)) !== secretRefId) refuse(AgentSecretsRefusalENUM.TRY_AGAIN);
       return sealed;
     });
   }
@@ -184,6 +198,26 @@ export class AgentSecretsService {
     if (rows.length === 0 || (connectorInstanceId === undefined && !rows[0].fresh)) refuse(AgentSecretsRefusalENUM.RUN_NOT_CLAIMED);
   }
 
+  /** One that was stopped before its first step gets nothing. Without Redis nobody knows, so the agent asks again. */
+  private async assertNotStopped(flowRunId: string): Promise<void> {
+    const stopped = await isRunCancelRequested(this.redis, flowRunId).catch((err: unknown) => {
+      this.logger.warn(`cancel request of run ${flowRunId} could not be read: ${(err as Error).message}`);
+      return refuse(AgentSecretsRefusalENUM.TRY_AGAIN);
+    });
+    if (stopped) throw new Stopped();
+  }
+
+  /** Null for one that needs no secret, undefined when it is gone. Refuses while the vault is locked. */
+  private async secretOfConnection(connectorInstanceId: string, agent: AgentContext): Promise<string | null | undefined> {
+    const [row]: Array<{ secretRefId: string | null; vault: OrgVaultStatusENUM | null }> = await this.ds.query(
+      `SELECT c."secretRefId", v."status" AS "vault" FROM "connector_instances" c LEFT JOIN "organization_vaults" v ON v."organizationId" = c."organizationId"
+        WHERE c."connectorInstanceId" = $1 AND c."organizationId" = $2 AND c."deletedDate" IS NULL`,
+      [connectorInstanceId, agent.organizationId],
+    );
+    if (row?.secretRefId && row.vault === OrgVaultStatusENUM.LOCKED) throw new Refused(VAULT_LOCKED_PROBLEM);
+    return row?.secretRefId;
+  }
+
   private async assertAllowed(agent: AgentContext, graph: FlowGraph): Promise<void> {
     const problem = await agentSecretsProblem(this.ds.manager, agent.organizationId, agent.agentId, graph);
     if (problem) throw new Refused(problem);
@@ -230,6 +264,7 @@ export class AgentSecretsService {
         this.logger.error(`refusal ${code} for run ${flowRunId} could not be recorded: ${(recordErr as Error).message}`);
       }
       if (code !== AgentSecretsRefusalENUM.TRY_AGAIN) await this.countRefusal(flowRunId, agent, code);
+      if (err instanceof Stopped && proof) await this.runtime.cancelClaimedRun(flowRunId, agent, proof.attempt);
       if (ENDS_THE_RUN.has(code) && proof) await this.runtime.failClaimedRun(flowRunId, agent, { type: 'secret_unavailable', message }, proof.attempt);
       throw answerTo(code);
     }

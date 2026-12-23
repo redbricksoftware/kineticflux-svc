@@ -43,6 +43,7 @@ import { PlatformSettingsService } from '../../platform-settings/services/platfo
 import { withStorableText } from '../../shared/storableText.js';
 import { buildRunAssignedPayload, type RunAssignedPayload } from './runAssigned.payload.js';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
+import { withValidMasks } from '../../runs/maskedOutputs.util.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { agentSecretsProblem, notEnrolled, secretsOf } from '../agentSecretsPolicy.js';
 
@@ -502,6 +503,15 @@ export class AgentRuntimeService {
 
   /** FAILED, without another attempt, if this agent still has the run. A report of the agent that comes later changes nothing. */
   async failClaimedRun(flowRunId: string, agentCtx: AgentContext, error: { type: string; message: string }, attempt?: number): Promise<void> {
+    await this.endClaimedRun(flowRunId, agentCtx, { status: RunStatusENUM.FAILED, error }, attempt);
+  }
+
+  /** For a run that was stopped before its first step. */
+  async cancelClaimedRun(flowRunId: string, agentCtx: AgentContext, attempt: number): Promise<void> {
+    await this.endClaimedRun(flowRunId, agentCtx, { status: RunStatusENUM.CANCELLED }, attempt);
+  }
+
+  private async endClaimedRun(flowRunId: string, agentCtx: AgentContext, end: { status: RunStatusENUM.FAILED; error: { type: string; message: string } } | { status: RunStatusENUM.CANCELLED }, attempt?: number): Promise<void> {
     const mine = {
       flowRunId,
       organizationId: agentCtx.organizationId,
@@ -510,16 +520,19 @@ export class AgentRuntimeService {
       status: RunStatusENUM.RUNNING,
       ...(attempt === undefined ? {} : { attempt }),
     };
-    const { affected } = await this.flowRuns.update(mine, { status: RunStatusENUM.FAILED, finishedAt: new Date(), error });
+    const { affected } = await this.flowRuns.update(mine, { ...end, finishedAt: new Date() });
     if (!affected) return;
     const run = await this.flowRuns.findOne({ where: { flowRunId, organizationId: agentCtx.organizationId }, select: { flowRunId: true, flowId: true, actorUserId: true } });
-    this.events.emit(mapStatusToEventName(RunStatusENUM.FAILED), {
-      flowRunId,
-      flowId: run?.flowId,
-      organizationId: agentCtx.organizationId,
-      status: RunStatusENUM.FAILED,
-      actorUserId: run?.actorUserId ?? null,
-    });
+    const by = end.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: run?.actorUserId ?? null };
+    inPlaceOf(by, () =>
+      this.events.emit(mapStatusToEventName(end.status), {
+        flowRunId,
+        flowId: run?.flowId,
+        organizationId: agentCtx.organizationId,
+        status: end.status,
+        actorUserId: by.actorUserId,
+      }),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -712,7 +725,7 @@ export class AgentRuntimeService {
     // Cleaned last, once the size is known to be small: the agent takes a 400 as
     // final, so a NUL in the result would leave the run RUNNING (svc-914-05).
     const rawResult = typeof dto.result === 'object' && dto.result !== null ? (dto.result as Record<string, unknown>) : null;
-    const normalizedResult = withStorableText(rawResult ? normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : ((dto.result as object) ?? null));
+    const normalizedResult = withStorableText(rawResult ? withValidMasks(normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES)) : ((dto.result as object) ?? null));
     const rawError = typeof dto.error === 'object' && dto.error !== null ? (dto.error as unknown as Record<string, unknown>) : null;
     const normalizedError = withStorableText(rawError ? normalizeMeta(rawError, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : (dto.error ?? null));
 

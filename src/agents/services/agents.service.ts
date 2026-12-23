@@ -49,6 +49,11 @@ function isUniqueViolation(err: unknown): boolean {
   return err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505';
 }
 
+/** What the person who asks may do. */
+export interface AgentCaller {
+  managesSecrets?: boolean;
+}
+
 @Injectable()
 export class AgentsService {
   constructor(
@@ -67,7 +72,7 @@ export class AgentsService {
   // CRUD
   // -----------------------------------------------------------------------
 
-  async create(orgId: string, dto: CreateAgentDto, actorUserId: string): Promise<AgentRegistrationResponseDto> {
+  async create(orgId: string, dto: CreateAgentDto, actorUserId: string, caller: AgentCaller = {}): Promise<AgentRegistrationResponseDto> {
     // One-per-org fast path: reject if any active or pending agent already
     // exists. This pre-check alone is a TOCTOU race (SVC-BUG-004) — two
     // concurrent creates can both observe count=0 and both proceed to
@@ -103,6 +108,7 @@ export class AgentsService {
         status: AgentStatusENUM.PENDING_REGISTRATION,
         registrationTokenHash: hash,
         registrationTokenExpiresAt: expiry,
+        registrationBringsKey: caller.managesSecrets === true,
       } as Partial<Agent>);
     } catch (err) {
       if (isUniqueViolation(err)) {
@@ -169,7 +175,7 @@ export class AgentsService {
   // Token management
   // -----------------------------------------------------------------------
 
-  async regenerateRegistrationToken(orgId: string, agentId: string, actorUserId: string): Promise<AgentRegistrationResponseDto> {
+  async regenerateRegistrationToken(orgId: string, agentId: string, actorUserId: string, caller: AgentCaller = {}): Promise<AgentRegistrationResponseDto> {
     const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
     if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
     if (agent.status !== AgentStatusENUM.PENDING_REGISTRATION) {
@@ -181,7 +187,10 @@ export class AgentsService {
     const expiry = new Date(Date.now() + OTT_EXPIRY_MS);
 
     // Not after a registration that came in between: it has used the old token already.
-    const { affected } = await this.agents.update({ agentId, organizationId: orgId, status: AgentStatusENUM.PENDING_REGISTRATION }, { registrationTokenHash: hash, registrationTokenExpiresAt: expiry });
+    const { affected } = await this.agents.update(
+      { agentId, organizationId: orgId, status: AgentStatusENUM.PENDING_REGISTRATION },
+      { registrationTokenHash: hash, registrationTokenExpiresAt: expiry, registrationBringsKey: caller.managesSecrets === true },
+    );
     if (affected === 0) throw new ConflictException('The agent has been registered in the meantime.');
 
     this.events.emit('agent.registration_token_regenerated', {
@@ -259,7 +268,12 @@ export class AgentsService {
   // Registration (unauthenticated — cross-org by design)
   // -----------------------------------------------------------------------
 
-  async register(dto: AgentRegisterRequestDto, sourceIp: string, publicKey?: string): Promise<AgentRegisterResponseDto> {
+  /**
+   * `sentKey` counts only with a token that somebody who manages secrets has made: whoever
+   * brings in a key gets the secrets of the runs. Otherwise the answer names no key, the
+   * agent works without one, and an enrolment code can give it one later. (svc-998-01)
+   */
+  async register(dto: AgentRegisterRequestDto, sourceIp: string, sentKey?: string): Promise<AgentRegisterResponseDto> {
     // Cross-org PK lookup — caller is unauthenticated, org not yet known
     const OPAQUE_401 = new UnauthorizedException('Invalid agent or registration token');
 
@@ -290,6 +304,7 @@ export class AgentsService {
       tokenOk = false;
     }
     if (!tokenOk) throw OPAQUE_401;
+    const publicKey = agent.registrationBringsKey === true ? sentKey : undefined;
     // Finds no deleted one. (svc-973-05)
     if (!(await this.ds.manager.existsBy(Organization, { organizationId: agent.organizationId }))) throw OPAQUE_401;
 
@@ -366,6 +381,18 @@ export class AgentsService {
     const fingerprint = keyFingerprint(dto.publicKey);
     this.events.emit('agent.key_enrolled', { agentId, organizationId, keyFingerprint: fingerprint });
     return { keyFingerprint: fingerprint };
+  }
+
+  /**
+   * The way back to an agent that does not sign (svc-998-05): it then gets connection
+   * credentials as before, and no saved secrets. A code that is still out is void as well.
+   */
+  async removeKey(orgId: string, agentId: string, actorUserId: string): Promise<void> {
+    const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId }, select: { agentId: true, publicKey: true } });
+    if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
+    await this.agents.update({ agentId, organizationId: orgId }, { publicKey: null, publicKeyEnrolledAt: null, enrolmentCodeHash: null, enrolmentCodeExpiresAt: null, registrationBringsKey: false });
+    if (!agent.publicKey) return;
+    this.events.emit('agent.key_removed', { agentId, organizationId: orgId, keyFingerprint: keyFingerprint(agent.publicKey), actor: { userId: actorUserId } });
   }
 
   /** From the primary: whoever has just changed it sees the change. */

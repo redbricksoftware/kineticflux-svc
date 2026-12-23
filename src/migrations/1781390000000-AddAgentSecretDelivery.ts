@@ -8,7 +8,9 @@ export class AddAgentSecretDelivery1781390000000 implements MigrationInterface {
   name = 'AddAgentSecretDelivery1781390000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`ALTER TABLE "agents" ADD COLUMN "publicKey" text, ADD COLUMN "publicKeyEnrolledAt" timestamptz, ADD COLUMN "enrolmentCodeHash" text, ADD COLUMN "enrolmentCodeExpiresAt" timestamptz`);
+    await queryRunner.query(
+      `ALTER TABLE "agents" ADD COLUMN "publicKey" text, ADD COLUMN "publicKeyEnrolledAt" timestamptz, ADD COLUMN "enrolmentCodeHash" text, ADD COLUMN "enrolmentCodeExpiresAt" timestamptz, ADD COLUMN "registrationBringsKey" boolean NOT NULL DEFAULT false`,
+    );
     await queryRunner.query(`ALTER TABLE "organizations" ADD COLUMN "agentSecretsEnabled" boolean NOT NULL DEFAULT false`);
     await queryRunner.query(`ALTER TABLE "secret_refs" ADD COLUMN "allowedOnAgents" boolean NOT NULL DEFAULT false`);
     await queryRunner.query(`ALTER TABLE "secret_access_logs" ADD COLUMN "flowRunId" uuid`);
@@ -33,6 +35,6 @@ export class AddAgentSecretDelivery1781390000000 implements MigrationInterface {
     await queryRunner.query(`ALTER TABLE "secret_access_logs" DROP COLUMN "flowRunId"`);
     await queryRunner.query(`ALTER TABLE "secret_refs" DROP COLUMN "allowedOnAgents"`);
     await queryRunner.query(`ALTER TABLE "organizations" DROP COLUMN "agentSecretsEnabled"`);
-    await queryRunner.query(`ALTER TABLE "agents" DROP COLUMN "publicKey", DROP COLUMN "publicKeyEnrolledAt", DROP COLUMN "enrolmentCodeHash", DROP COLUMN "enrolmentCodeExpiresAt"`);
+    await queryRunner.query(`ALTER TABLE "agents" DROP COLUMN "publicKey", DROP COLUMN "publicKeyEnrolledAt", DROP COLUMN "enrolmentCodeHash", DROP COLUMN "enrolmentCodeExpiresAt", DROP COLUMN "registrationBringsKey"`);
   }
 }

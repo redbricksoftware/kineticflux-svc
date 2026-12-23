@@ -8,6 +8,7 @@ export const EVENT_NAMES = [
   'agent.deleted',
   'agent.enrolment_code_created',
   'agent.key_enrolled',
+  'agent.key_removed',
   'agent.registered',
   'agent.registration_token_regenerated',
   'agent.revoked',

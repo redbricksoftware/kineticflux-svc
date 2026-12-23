@@ -32,6 +32,7 @@ import { AGENT_PROOF_HEADER, AGENT_PUBLIC_KEY_HEADER, AGENT_SECRETS_HEADER, agen
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
 import { AgentReplySealer } from '../src/agents/services/agentReplySealer.service.js';
+import { requestRunCancel } from '../src/shared/runCancelRequest.js';
 import { VaultLockService } from '../src/orgVault/services/vaultLock.service.js';
 import { bootstrapTestUser, type BootstrappedUser, deleteBootstrappedUser } from './helpers/authBootstrap.js';
 import { deleteSeededOrg, type SeededFixture, seedOrgAndFlow } from './helpers/seedFixtures.js';
@@ -95,6 +96,10 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
         .post(`/organizations/${user === otherAdmin ? other.org.organizationId : orgId()}${path}`)
         .set('Authorization', `Bearer ${user.accessToken}`)
         .send(body),
+    delete: () =>
+      request(httpServer(app))
+        .delete(`/organizations/${user === otherAdmin ? other.org.organizationId : orgId()}${path}`)
+        .set('Authorization', `Bearer ${user.accessToken}`),
     put: (body: object) =>
       request(httpServer(app))
         .put(`/organizations/${user === otherAdmin ? other.org.organizationId : orgId()}${path}`)
@@ -338,6 +343,44 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
     });
   });
 
+  it.each(['before it asks', 'while the values are read'])('sends nothing when the run is stopped %s, and ends the run (svc-998-02)', async (when) => {
+    const flowRunId = await claimed();
+    const redis = new Redis(process.env.REDIS_URL!);
+    const stop = async () => void (await requestRunCancel(redis, flowRunId, admin.user.userId));
+    if (when === 'before it asks') await stop();
+    else sealer.beforeSealing = stop;
+    emitted.length = 0;
+    const res = await ask(flowRunId);
+    await redis.quit();
+    expect(res.status).toBe(410);
+    expect(res.body).toEqual(expect.not.objectContaining({ ciphertext: expect.anything() as unknown }));
+    expect((await runRow(flowRunId)).status).toBe(RunStatusENUM.CANCELLED);
+    // Stopped before: the vault is not even asked.
+    if (when === 'before it asks') expect(await logsOf(flowRunId)).toEqual([expect.objectContaining({ succeeded: false })]);
+    expect(emitted.filter(([name]) => name.startsWith('run.'))).toEqual([['run.cancelled', expect.objectContaining({ flowRunId, actorUserId: admin.user.userId })]]);
+  });
+
+  it('counts the deliveries of a run one request after another', async () => {
+    const flowRunId = await claimed();
+    const holding = ds.createQueryRunner();
+    await holding.startTransaction();
+    try {
+      await holding.query(`SELECT 1 FROM "flow_runs" WHERE "flowRunId" = $1 FOR UPDATE`, [flowRunId]);
+      let answered = false;
+      const asking = ask(flowRunId).then((res) => {
+        answered = true;
+        return res.status;
+      });
+      await new Promise((r) => setTimeout(r, 1_000));
+      expect(answered).toBe(false);
+      await holding.commitTransaction();
+      expect(await asking).toBe(200);
+    } finally {
+      if (holding.isTransactionActive) await holding.rollbackTransaction();
+      await holding.release();
+    }
+  });
+
   describe('which secrets', () => {
     const newSecret = async (row: { allowedOnAgents?: boolean; isActive?: boolean; madeFor?: SecretMadeForENUM }, user = admin): Promise<string> => {
       const created = await api('/secret-refs', user)
@@ -527,6 +570,26 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
       expect([404, 410]).toContain(res.status);
     });
 
+    it.each([
+      ['the run has ended', 410, () => ds.getRepository(FlowRun).update({ flowRunId, organizationId: orgId() }, { status: RunStatusENUM.CANCELLED })],
+      ['another agent has taken the run over', 410, () => ds.getRepository(FlowRun).update({ flowRunId, organizationId: orgId() }, { workerId: `agent:${randomUUID()}` })],
+      ['the vault is locked', 409, () => ds.query(`UPDATE "organization_vaults" SET "status" = 'LOCKED' WHERE "organizationId" = $1`, [orgId()])],
+      ['the connection is given another secret', 503, () => ds.query(`UPDATE "connector_instances" SET "secretRefId" = $2 WHERE "connectorInstanceId" = $1`, [connectorInstanceId, secretRefId])],
+      ['the connection is deleted', 503, () => ds.query(`UPDATE "connector_instances" SET "deletedDate" = now() WHERE "connectorInstanceId" = $1`, [connectorInstanceId])],
+    ])('do not come when %s while they are read (svc-998-03)', async (_what, status, change) => {
+      sealer.beforeSealing = async () => {
+        await change();
+      };
+      try {
+        const res = await askFor(proofFor(flowRunId, { connectorInstanceId }));
+        expect(res.status).toBe(status);
+        expect(res.body).not.toHaveProperty('ciphertext');
+      } finally {
+        await ds.query(`UPDATE "organization_vaults" SET "status" = 'ACTIVE' WHERE "organizationId" = $1`, [orgId()]);
+        await ds.query(`UPDATE "connector_instances" SET "secretRefId" = $2, "deletedDate" = NULL WHERE "connectorInstanceId" = $1`, [connectorInstanceId, connectionSecretId]);
+      }
+    });
+
     it('do not come after a revoke', async () => {
       await ds.getRepository(Agent).update({ agentId: agent.agentId, organizationId: orgId() }, { status: AgentStatusENUM.REVOKED });
       await askFor(proofFor(flowRunId, { connectorInstanceId })).expect(401);
@@ -552,6 +615,22 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
       expect(shown.text).not.toContain(key.publicKey);
       expect((await enrol(code, newKey())).body).toMatchObject({ code: 'ENROLMENT_CODE_INVALID' });
       expect(await publicKeyNow()).toBe(key.publicKey);
+    });
+
+    it('is enrolled once when two ask with one code at once', async () => {
+      const code = await newCode();
+      const answers = await Promise.all([1, 2, 3].map(() => enrol(code, newKey())));
+      expect(answers.map((r) => r.status).sort()).toEqual([200, 409, 409]);
+    });
+
+    it('can be removed, also after a step back to an agent that does not sign (svc-998-05)', async () => {
+      const code = await newCode();
+      await api(`/agents/${agent.agentId}/key`, otherAdmin).delete().expect(404);
+      await api(`/agents/${agent.agentId}/key`).delete().expect(204);
+      expect((await api(`/agents/${agent.agentId}`).get()).body).toMatchObject({ keyFingerprint: null, keyEnrolledAt: null, status: 'ACTIVE' });
+      expect(emitted.at(-1)).toEqual(['agent.key_removed', { agentId: agent.agentId, organizationId: orgId(), keyFingerprint: expect.stringMatching(/^SHA256:/) as string, actor: { userId: admin.user.userId } }]);
+      // A code that was given out before does not bring one back.
+      await enrol(code, newKey()).expect(409);
     });
 
     it('is not changed with a wrong code, the code of another agent, or a key that is not theirs', async () => {
@@ -592,6 +671,79 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
       await expectRefused(res, 503, 'TRY_AGAIN', flowRunId);
       expect(res.headers['retry-after']).toBe('5');
       expect(await logsOf(flowRunId)).toHaveLength(1);
+    });
+  });
+
+  describe('somebody who may change agents but not secrets (svc-998-01)', () => {
+    let org: SeededFixture;
+    let manager: BootstrappedUser;
+    let clerk: BootstrappedUser;
+    const call = (user: BootstrappedUser, method: 'post' | 'put' | 'delete' | 'get', path: string, body?: object) =>
+      request(httpServer(app))[method](`/organizations/${org.org.organizationId}/agents${path}`).set('Authorization', `Bearer ${user.accessToken}`).send(body);
+    const register = (created: Response, key: Key) =>
+      request(httpServer(app))
+        .post('/agent/register')
+        .set(AGENT_PUBLIC_KEY_HEADER, key.publicKey)
+        .send({ agentId: jsonBody<{ agentId: string }>(created).agentId, registrationToken: jsonBody<{ registrationToken: string }>(created).registrationToken });
+    const keyOf = async (agentId: string) => (await ds.getRepository(Agent).findOneByOrFail({ agentId, organizationId: org.org.organizationId })).publicKey;
+
+    beforeAll(async () => {
+      org = await seedOrgAndFlow(ds);
+      const agents = [PermissionENUM.AGENT_CREATE, PermissionENUM.AGENT_READ, PermissionENUM.AGENT_UPDATE, PermissionENUM.AGENT_DELETE];
+      const jwt = app.get(JwtService, { strict: false });
+      clerk = await bootstrapTestUser(ds, org.org.organizationId, jwt, agents);
+      manager = await bootstrapTestUser(ds, org.org.organizationId, jwt, [...agents, PermissionENUM.SECRET_MANAGE]);
+    });
+    afterEach(async () => {
+      await ds.getRepository(Agent).delete({ organizationId: org.org.organizationId });
+    });
+    afterAll(async () => {
+      await deleteBootstrappedUser(ds, clerk);
+      await deleteBootstrappedUser(ds, manager);
+      await deleteSeededOrg(ds, org.org.organizationId);
+    });
+
+    it('makes agents as before, but their key does not count', async () => {
+      const created = await call(clerk, 'post', '', { name: 'a' }).expect(201);
+      const { agentId } = jsonBody<{ agentId: string }>(created);
+      const registered = await register(created, newKey()).expect(201);
+      // The agent then keeps no key, and works as one of before.
+      expect(registered.body).not.toHaveProperty('keyFingerprint');
+      expect(await keyOf(agentId)).toBeNull();
+      await call(clerk, 'post', `/${agentId}/enrolment-code`).expect(403);
+      await call(manager, 'post', `/${agentId}/enrolment-code`).expect(200);
+    });
+
+    it('takes the key from an agent whose registration token they replace', async () => {
+      const { agentId } = jsonBody<{ agentId: string }>(await call(manager, 'post', '', { name: 'a' }).expect(201));
+      await register(await call(clerk, 'post', `/${agentId}/regenerate-registration-token`).expect(200), newKey()).expect(201);
+      expect(await keyOf(agentId)).toBeNull();
+    });
+
+    it.each(['', 'again'])('is not meant when a manager of secrets makes the token %s', async (again) => {
+      const key = newKey();
+      let created = await call(again ? clerk : manager, 'post', '', { name: 'a' }).expect(201);
+      const { agentId } = jsonBody<{ agentId: string }>(created);
+      if (again) created = await call(manager, 'post', `/${agentId}/regenerate-registration-token`).expect(200);
+      expect((await register(created, key).expect(201)).body).toHaveProperty('keyFingerprint');
+      expect(await keyOf(agentId)).toBe(key.publicKey);
+    });
+
+    it('cannot remove a key, which would make a stolen session enough for connections', async () => {
+      const created = await call(manager, 'post', '', { name: 'a' }).expect(201);
+      const { agentId } = jsonBody<{ agentId: string }>(created);
+      await register(created, newKey()).expect(201);
+      await call(clerk, 'delete', `/${agentId}/key`).expect(403);
+      expect(await keyOf(agentId)).not.toBeNull();
+    });
+
+    it('cannot turn the delivery on, and neither can somebody who manages only secrets', async () => {
+      const jwt = app.get(JwtService, { strict: false });
+      const secretsOnly = await bootstrapTestUser(ds, org.org.organizationId, jwt, [PermissionENUM.SECRET_MANAGE, PermissionENUM.AGENT_READ]);
+      await call(clerk, 'put', '/secret-delivery', { enabled: true }).expect(403);
+      await call(secretsOnly, 'put', '/secret-delivery', { enabled: true }).expect(403);
+      await call(manager, 'put', '/secret-delivery', { enabled: true }).expect(200);
+      await deleteBootstrappedUser(ds, secretsOnly);
     });
   });
 

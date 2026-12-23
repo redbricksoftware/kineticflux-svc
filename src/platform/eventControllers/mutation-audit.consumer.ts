@@ -1734,6 +1734,20 @@ export class MutationAuditConsumer {
     });
   }
 
+  @OnEvent('agent.key_removed')
+  async onAgentKeyRemoved(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.key_removed',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: { keyFingerprint: p['keyFingerprint'] ?? null },
+    });
+  }
+
   @OnEvent('agent.secret_delivery_changed')
   async onAgentSecretDeliveryChanged(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);

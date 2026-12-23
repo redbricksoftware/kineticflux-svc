@@ -634,6 +634,14 @@ describe('AgentRuntimeService', () => {
       expect(params.expectedWorkerId).toBe('agent:agent-1');
     });
 
+    it('stores a list of masked outputs that later runs can read (svc-998-04)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: { outputs: { a: 1 }, maskedOutputs: [null] } });
+
+      expect((qbMock.set.mock.calls as unknown[][])[0][0]).toMatchObject({ result: { outputs: { a: 1 }, maskedOutputs: [{ vertexId: 'a', mayRepeat: false }] } });
+    });
+
     it('emits run.completed on terminal write', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
 
