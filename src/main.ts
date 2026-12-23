@@ -5,6 +5,7 @@
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { KFLogger } from '@kineticflux/logger';
+import { logBootError } from './shared/logBootError.js';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
@@ -284,6 +285,6 @@ installProcessGuards();
 // rejection and (depending on Node flags) leave a half-initialized process
 // limping. Fail loud and exit non-zero so the orchestrator restarts us.
 bootstrap().catch((err) => {
-  console.error('FATAL boot error', err);
+  logBootError('fatal', 'FATAL boot error', err);
   process.exit(1);
 });
