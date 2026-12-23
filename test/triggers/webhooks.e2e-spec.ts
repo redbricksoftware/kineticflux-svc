@@ -318,4 +318,97 @@ describe('Webhook ingress (e2e)', () => {
     const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED } });
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
   });
+
+  describe('the deliveries that the author of the flow sees (svc-999-01)', () => {
+    interface List {
+      deliveries: Array<{ webhookDeliveryId: string; receivedAt: string; result: string; eventType: string | null; flowRunId: string | null }>;
+      nextBefore: string | null;
+      unverified: Array<{ result: string; count: number; lastReceivedAt: string }>;
+    }
+    const list = (triggerId: string, query = '', orgId = org.org.organizationId) =>
+      request(httpServer(app)).get(`/organizations/${orgId}/flows/${org.flow.flowId}/triggers/${triggerId}/deliveries${query}`).set('Authorization', `Bearer ${userEdit.accessToken}`);
+
+    const shopify = async (eventTypes: string[]) => {
+      const t = await createTrigger();
+      const versions = ds.getRepository(FlowVersion);
+      const { data } = await versions.findOneByOrFail({ flowVersionId: org.flow.publishedVersionId! });
+      data.nodes.find((n) => n.id === t.vertexId)!.data = { componentId: 'shopify.shopify_events_trigger', eventTypes };
+      await versions.update({ flowVersionId: org.flow.publishedVersionId! }, { data: data as never });
+      const send = (id: number, topic: string, signed = true) => {
+        const body = JSON.stringify({ id });
+        const signature = signed ? signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body) }) : 'sha256=deadbeef';
+        return request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signature).set('X-Shopify-Topic', topic).send(body);
+      };
+      return { ...t, send };
+    };
+
+    it('lists what the vendor sent, newest first, and only counts what a stranger sent', async () => {
+      const t = await shopify(['orders/create']);
+      const { flowRunId } = jsonBody<{ flowRunId: string }>(await t.send(1, 'orders/create').expect(202));
+      await t.send(2, 'orders/paid').expect(200);
+      for (const id of [3, 4]) await t.send(id, 'a stranger wrote this', false).expect(401);
+
+      const res = await list(t.triggerId).expect(200);
+      const { deliveries, nextBefore, unverified } = jsonBody<List>(res);
+      expect(deliveries.map(({ result, eventType, flowRunId: run }) => [result, eventType, run])).toEqual([
+        ['EVENT_NOT_SELECTED', 'orders/paid', null],
+        ['ACCEPTED', 'orders/create', flowRunId],
+      ]);
+      expect(Object.keys(deliveries[0]).sort()).toEqual(['eventType', 'flowRunId', 'receivedAt', 'result', 'webhookDeliveryId']);
+      expect(nextBefore).toBeNull();
+      expect(unverified).toEqual([{ result: 'SIGNATURE_INVALID', count: 2, lastReceivedAt: expect.stringMatching(/^\d{4}-.*Z$/) as string }]);
+      expect(res.text).not.toContain('stranger');
+    });
+
+    it('gives every row once over the pages, also those of the same moment', async () => {
+      const t = await shopify([]);
+      const receivedAt = new Date();
+      const rows = Array.from({ length: 5 }, () => ({ organizationId: org.org.organizationId, triggerId: t.triggerId, flowId: org.flow.flowId, result: WebhookDeliveryResultENUM.BAD_REQUEST, status: 400, verified: true, receivedAt }));
+      await ds.getRepository(WebhookDelivery).save(rows);
+      const seen: string[] = [];
+      let before: string | null = null;
+      let pages = 0;
+      do {
+        const page: List = jsonBody<List>(await list(t.triggerId, `?limit=2${before ? `&before=${before}` : ''}`).expect(200));
+        seen.push(...page.deliveries.map((d) => d.webhookDeliveryId));
+        before = page.nextBefore;
+        pages += 1;
+      } while (before);
+      expect(pages).toBe(3);
+      expect(new Set(seen).size).toBe(5);
+      expect(seen).toEqual([...seen].sort().reverse());
+    });
+
+    it('keeps one line of at most 100 characters of the name', async () => {
+      const t = await shopify(['orders/create']);
+      // A header cannot hold a line break; the others name the event in the body.
+      const versions = ds.getRepository(FlowVersion);
+      const { data } = await versions.findOneByOrFail({ flowVersionId: org.flow.publishedVersionId! });
+      data.nodes.find((n) => n.id === t.vertexId)!.data = { componentId: 'stripe.stripe_events_trigger', eventTypes: ['x'] };
+      await versions.update({ flowVersionId: org.flow.publishedVersionId! }, { data: data as never });
+      const body = JSON.stringify({ type: `a\n\u202Eb\u0000 ${'c '.repeat(200)}` });
+      await request(httpServer(app))
+        .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+        .set('Content-Type', 'application/json')
+        .set('X-Kf-Signature', signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body) }))
+        .send(body)
+        .expect(200);
+      const [{ eventType }] = jsonBody<List>(await list(t.triggerId).expect(200)).deliveries;
+      expect(eventType).toMatch(/^a b (c )+c?$/);
+      expect(eventType!.length).toBeLessThanOrEqual(100);
+    });
+
+    it('needs the right to read flows, and a trigger of this organization', async () => {
+      const t = await shopify([]);
+      await list(t.triggerId, '?limit=0').expect(400);
+      await list(t.triggerId, '?before=x').expect(400);
+      await list('7e2c4a30-7b9c-7f8a-8c1e-1234567890ab').expect(404);
+      const other = await bootstrapTestUser(ds, org.org.organizationId, jwt, [PermissionENUM.SECRET_MANAGE]);
+      try {
+        await list(t.triggerId).set('Authorization', `Bearer ${other.accessToken}`).expect(403);
+      } finally {
+        await deleteBootstrappedUser(ds, other);
+      }
+    });
+  });
 });

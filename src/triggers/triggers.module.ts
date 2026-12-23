@@ -26,6 +26,7 @@ import { TriggerStreamRuntime } from './services/triggerStreamRuntime.service.js
 import { TriggerSignatureService } from './services/triggerSignature.service.js';
 import { TriggerSyncService } from './services/triggerSync.service.js';
 import { WebhookDeliveryService } from './services/webhookDelivery.service.js';
+import { WebhookDeliveryListService } from './services/webhookDeliveryList.service.js';
 import { WebhookIngressService } from './services/webhookIngress.service.js';
 import { WebhookIgnoredEvents } from './services/webhookIgnoredEvents.service.js';
 import { WebhookHandshakeService } from './services/webhookHandshake.service.js';
@@ -88,6 +89,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     WebhookReplayGuardService,
     WebhookHandshakeService,
     WebhookIgnoredEvents,
+    WebhookDeliveryListService,
     WebhookIngressService,
     TriggerCrudService,
     TriggerPollScheduler,

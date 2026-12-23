@@ -10,7 +10,7 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { allowsArrayBody, awaitsVendorSecret, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
+import { allowsArrayBody, awaitsVendorSecret, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
@@ -622,6 +622,9 @@ export class WebhookIngressService {
       }
     } // end else (non-NONE strategy)
 
+    // Without a signature anybody can have sent it: what is refused then is only counted for the author.
+    const verified = cfg.signatureStrategy !== SignatureStrategyENUM.NONE;
+
     // W10: check trigger.enabled AFTER signature verification so the
     // TRIGGER_DISABLED state cannot be enumerated by probing disabled
     // triggers with arbitrary payloads (they would return 410 before
@@ -631,6 +634,7 @@ export class WebhookIngressService {
     // The delivery log still records TRIGGER_DISABLED for operator visibility.
     if (!trigger.enabled) {
       await this.recordReject({
+        verified,
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
@@ -653,6 +657,7 @@ export class WebhookIngressService {
     let body: unknown;
     if (args.rawBody.length === 0) {
       await this.recordReject({
+        verified,
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
@@ -671,6 +676,7 @@ export class WebhookIngressService {
       body = JSON.parse(args.rawBody.toString('utf8'));
     } catch {
       await this.recordReject({
+        verified,
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
@@ -687,6 +693,7 @@ export class WebhookIngressService {
     }
     if (body === null) {
       await this.recordReject({
+        verified,
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
@@ -714,6 +721,7 @@ export class WebhookIngressService {
     // before the parse) still bounds the payload — see the set's docblock.
     if (typeof body !== 'object' || (Array.isArray(body) && !allowsArrayBody(cfg.componentId))) {
       await this.recordReject({
+        verified,
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
@@ -750,6 +758,8 @@ export class WebhookIngressService {
       }
     }
 
+    const eventType = eventTypeOf(publishedVertexData['componentId'], body, args.headers);
+
     // Before the claims below: after the author has selected this type, the same
     // delivery sent again must start a run.
     if (!triggerAcceptsEvent(publishedVertexData, body, args.headers)) {
@@ -762,6 +772,8 @@ export class WebhookIngressService {
         userAgent: args.userAgent,
         bodyHash,
         sigHeader: this.redactSig(sigHeaderRaw),
+        verified,
+        eventType,
       });
       return { ignored: true };
     }
@@ -869,6 +881,7 @@ export class WebhookIngressService {
         sourceIp: args.sourceIp,
         userAgent: args.userAgent,
         sigHeader: this.redactSig(sigHeaderRaw),
+        eventType,
         dedupWindowMs: DEDUP_WINDOW_MS,
       });
     } catch (err) {
@@ -883,6 +896,7 @@ export class WebhookIngressService {
         org_id: trigger.organizationId,
       });
       await this.recordReject({
+        verified,
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
@@ -1192,7 +1206,7 @@ export class WebhookIngressService {
     } else {
       this.logger.warn('Answered vendor endpoint-ownership challenge on the UNSIGNED path (vendor sends no signature for this handshake); no run enqueued', detail);
     }
-    await this.recordWithoutRun(trigger, WebhookDeliveryResultENUM.CHALLENGE, answered.status, opts);
+    await this.recordWithoutRun(trigger, WebhookDeliveryResultENUM.CHALLENGE, answered.status, { ...opts, verified: opts.signatureVerified });
     return { challenge: answered };
   }
 
@@ -1204,7 +1218,12 @@ export class WebhookIngressService {
    * so no dedup claim is taken or consumed. Fire-and-forget from the caller's
    * perspective: `record()` already swallows its own write failures.
    */
-  private async recordWithoutRun(trigger: Trigger, result: WebhookDeliveryResultENUM, status: number, opts: { startedAt: number; bodyHash: string; sigHeaderRaw: string | undefined; sourceIp: string | null; userAgent: string | null }): Promise<void> {
+  private async recordWithoutRun(
+    trigger: Trigger,
+    result: WebhookDeliveryResultENUM,
+    status: number,
+    opts: { startedAt: number; bodyHash: string; sigHeaderRaw: string | undefined; sourceIp: string | null; userAgent: string | null; verified?: boolean },
+  ): Promise<void> {
     await this.delivery.record({
       organizationId: trigger.organizationId,
       triggerId: trigger.triggerId,
@@ -1218,6 +1237,7 @@ export class WebhookIngressService {
       bodyHash: opts.bodyHash,
       sigHeader: this.redactSig(opts.sigHeaderRaw),
       errorMessage: null,
+      verified: opts.verified,
     });
   }
 
@@ -1318,8 +1338,10 @@ export class WebhookIngressService {
     sourceIp: string | null;
     userAgent: string | null;
     errorMessage?: string | null;
+    verified?: boolean;
   }): Promise<void> {
     await this.delivery.record({
+      verified: args.verified ?? false,
       organizationId: args.organizationId,
       triggerId: args.triggerId,
       flowId: args.flowId,

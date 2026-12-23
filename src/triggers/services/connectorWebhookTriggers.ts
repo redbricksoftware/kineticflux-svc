@@ -1,6 +1,6 @@
 import { withDefaultInputs } from '../../cost/default-inputs.js';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SessionKeyStrategyENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { eventFilterFor, filterHeaders } from '@kineticflux/runner/challenges';
+import { eventFilterFor, eventNamesOf, filterHeaders } from '@kineticflux/runner/challenges';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
 
@@ -694,6 +694,15 @@ export function triggerAcceptsEvent(step: Record<string, unknown>, raw: unknown,
     return accepts({ settings, raw, headers: filterHeaders(headers) });
   } catch {
     return true;
+  }
+}
+
+/** What a verified event is, as that filter sees it. Null for a trigger that has none. */
+export function eventTypeOf(componentId: unknown, raw: unknown, headers: Record<string, string>): string | null {
+  try {
+    return eventNamesOf(typeof componentId === 'string' ? componentId : null, raw, filterHeaders(headers)).join(', ') || null;
+  } catch {
+    return null;
   }
 }
 
