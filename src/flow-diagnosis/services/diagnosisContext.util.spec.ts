@@ -146,8 +146,11 @@ describe('buildDiagnosisContext', () => {
 
     // What a reader of the flow may see, but the model provider must not get.
     it.each<[string, Record<string, unknown>, string]>([
-      ...['pwd', 'passwd', 'pass', 'passphrase', 'auth', 'jwt', 'smtpPass', 'db_pwd', 'basicAuth'].map((name): [string, Record<string, unknown>, string] => [`the name ${name}`, { [name]: 'hunter2' }, 'hunter2']),
+      ...['pwd', 'passwd', 'pass', 'passphrase', 'auth', 'jwt', 'smtpPass', 'db_pwd', 'basicAuth', 'pin', 'sas', 'pw', 'creds', 'otp', 'session', 'dsn', 'connectionString', 'db_connection_string', 'authHeader'].map(
+        (name): [string, Record<string, unknown>, string] => [`the name ${name}`, { [name]: 'hunter2' }, 'hunter2'],
+      ),
       ['a number as a password', { pwd: 48151623 }, '48151623'],
+      ['a PIN in a sentence', { body: 'the pin is 481516' }, '481516'],
       ['a list under its name', { apiKeys: ['hunter2', 'hunter3'] }, 'hunter'],
       ['an object under its name', { secrets: { a: 'hunter2' } }, 'hunter2'],
       ['what is in auth', { auth: { type: 'basic', login: 'bob', value: 'hunter2' } }, 'hunter2'],
@@ -207,6 +210,40 @@ describe('buildDiagnosisContext', () => {
         buildDiagnosisContext(input);
         expect(performance.now() - start).toBeLessThan(2000);
       }
+    });
+
+    describe('of a step with a lot in it', () => {
+      const configOf = (data: Record<string, unknown>) => {
+        const input = makeInput();
+        input.run.flowSnapshot!.nodes[0].data = { componentId: 'c', ...data };
+        return buildDiagnosisContext(input).failingVertices[0].config;
+      };
+      const small = { method: 'POST', timeout: 30, contentType: 'application/json' };
+
+      it.each<[string, unknown]>([
+        ['an object', Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`field${i}`, 'some words '.repeat(9)]))],
+        ['JSON', JSON.stringify(Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`field${i}`, 'some words '.repeat(9)])))],
+        ['a list', Array.from({ length: 5000 }, () => 'some words')],
+      ])('keeps the small fields beside a large one, which is %s', (_what, body) => {
+        const config = configOf({ url: 'https://a.example.com/x', body, ...small });
+        expect(config).toMatchObject({ url: 'https://a.example.com/x', ...small });
+        // A text is cut. Of the others the limit of a step takes the whole field away, and says so.
+        if (typeof body === 'string') expect(config.body).toContain('some words');
+        else expect(config).toHaveProperty('leftOut');
+      });
+
+      it('keeps the order of the fields', () => {
+        expect(Object.keys(configOf({ url: 'https://a.example.com/x', body: 'some words '.repeat(6000), ...small }))).toEqual(['componentId', 'url', 'body', 'method', 'timeout', 'contentType']);
+      });
+
+      it('keeps the beginning of a long text without blanks, but no half of a credential', () => {
+        const { japanese, json } = configOf({ japanese: 'これは長い文章です。'.repeat(2000), json: `[${'{"id":1,"name":"x"},'.repeat(1000)}` }) as Record<string, string>;
+        expect(japanese).toMatch(/^これは長い文章です。.*… \(\d+ characters left out\)$/);
+        expect(json).toMatch(/^\[\{"id":1,"name":"x"\},.*… \(\d+ characters left out\)$/);
+        // The text is cut in the middle of this one, wherever that is.
+        const secret = 'Zq7'.repeat(3000);
+        expect(JSON.stringify(configOf({ text: `${'長い'.repeat(5000)}${secret}${'長い'.repeat(5000)}` }))).not.toContain('Zq7');
+      });
     });
 
     it('cuts a long text at a blank, and says how much it lacks', () => {

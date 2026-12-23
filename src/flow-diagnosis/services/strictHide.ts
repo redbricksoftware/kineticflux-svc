@@ -7,7 +7,8 @@ import { isRow } from '../../shared/hideInError.js';
  * and in the path of an address. What is hidden too much costs a diagnosis a detail, never more.
  *
  * Long texts are cut first. The filters need time for each character, and nobody sends the model more than
- * that anyway. Never inside a word: half a credential would not be recognised.
+ * that anyway. Never inside a word: half a credential would not be recognised. Of an object its small
+ * fields come first, so that a large body does not push out the method and the address beside it.
  */
 const MAX_TEXT = 12_000;
 /** Of all that one hider is given. */
@@ -15,9 +16,11 @@ const MAX_TOTAL = 300_000;
 const MAX_DEPTH = 32;
 
 /** Named as a password: whatever its value is, it is one. */
-const PASSWORD_NAMES = new Set(['password', 'passwords', 'pwd', 'pwds', 'passwd', 'passwds', 'passphrase', 'passphrases', 'passcode', 'passcodes']);
+const PASSWORD_NAMES = new Set(['password', 'passwords', 'pwd', 'pwds', 'passwd', 'passwds', 'passphrase', 'passphrases', 'passcode', 'passcodes', 'pw', 'pin', 'otp']);
 /** May also name a way to sign in, a test that passed, or a number of tokens. */
-const OTHER_NAMES = new Set(['pass', 'auth', 'jwt', 'jwts', 'secrets', 'tokens', 'apikeys', 'keys', 'cookie', 'cookies', 'signature', 'sig']);
+const OTHER_NAMES = new Set(['pass', 'auth', 'jwt', 'jwts', 'secrets', 'tokens', 'apikeys', 'keys', 'cookie', 'cookies', 'signature', 'sig', 'sas', 'creds', 'session', 'dsn']);
+/** Named by two words. */
+const OTHER_ENDINGS = /(?:conn(?:ection)?[ _-]?str(?:ing)?|auth[ _-]?header)$/i;
 
 /** The last word says what a name stands for: `basicAuth` and `smtp_pass`, but not `authType`, `bypass` or `author`. */
 const lastWord = (name: string): string =>
@@ -33,7 +36,7 @@ function kindOf(name: string): Kind {
   const last = lastWord(name.slice(-200));
   if (PASSWORD_NAMES.has(last)) return 'password';
   if (last === 'keys') return /api|access|private|secret|signing|encryption/i.test(name) ? 'other' : null;
-  return OTHER_NAMES.has(last) || isSensitiveKey(name.slice(-200)) ? 'other' : null;
+  return OTHER_NAMES.has(last) || OTHER_ENDINGS.test(name.slice(-200)) || isSensitiveKey(name.slice(-200)) ? 'other' : null;
 }
 
 /** A value that names no credential: an expression, a variable, or the way to sign in. */
@@ -79,7 +82,7 @@ function isOpaque(segment: string): boolean {
 const HIDDEN = SECRET_REDACTION_SENTINEL;
 const VALUE = `"[^"\\n]{0,4000}"|'[^'\\n]{0,4000}'|[^\\s,;&"'}\\])]{1,4000}`;
 const ASSIGNED = new RegExp(`(?<![\\w.-])([a-z][\\w.-]{0,60})(\\\\?["']?\\s{0,3}[:=]\\s{0,3})((?:basic|bearer|digest|token)\\s{1,3})?(\\\\?["'][^"'\\n\\\\]{0,4000}|${VALUE})`, 'gi');
-const SAID = /\b(password|passwd|pwd|passphrase|passcode|secret|token|jwt|(?:api|access|private)[ _-]?key)(\s{1,3}(?:is|was|=|:)\s{1,3})(["'`]?[^\s"'`,;]{1,4000})/gi;
+const SAID = /\b(password|passwd|pwd|pw|pin|otp|passphrase|passcode|secret|token|jwt|(?:api|access|private)[ _-]?key)(\s{1,3}(?:is|was|=|:)\s{1,3})(["'`]?[^\s"'`,;]{1,4000})/gi;
 const FLAG = new RegExp(`(?<=^|[\\s"'\`])(--?[a-z][\\w-]{0,60})(\\s{1,3}|=)(${VALUE})`, 'gi');
 const USER_FLAG = /(?<=^|\s)((?:-u|--user|--proxy-user)(?:\s{1,3}|=)["']?[^\s:"']{1,200}:)[^\s"']{1,4000}/g;
 const SQL = /\b((?:password|identified\s{1,3}by(?:\s{1,3}password)?)\s{1,3}(?:=\s{0,3})?)(?:'(?:[^']|''){0,4000}'|"[^"]{0,4000}")/gi;
@@ -116,12 +119,37 @@ const VALUE_FIELDS = new Set(['val', 'value', 'values', 'content', 'data', 'defa
 
 const leftOut = (n: number): string => `… (${n} characters left out)`;
 
-/** At a blank, and if there is none, before the text. */
+/** What a credential, an address or a word is made of: ASCII without blanks, commas, double quotes and brackets. */
+const IN_WORD = /[!#-+.-Z\\^-z|~-]/;
+/** Before the word that would be cut. Goes back over it by hand: a pattern would try again from each of its letters. */
 function shortened(text: string, max: number): string {
   if (text.length <= max) return text;
-  const start = max > 0 && /\s/.test(text[max]) ? text.slice(0, max) : text.slice(0, max).replace(/\S+$/, '');
-  return start + leftOut(text.length - start.length);
+  let end = max;
+  if (IN_WORD.test(text[end])) while (end > 0 && IN_WORD.test(text[end - 1])) end--;
+  if (/[\uDC00-\uDFFF]/.test(text[end])) end = Math.max(0, end - 1);
+  return text.slice(0, end) + leftOut(text.length - end);
 }
+
+/** About how many characters there are to read in `value`, counted up to `most`. */
+function sizeOf(value: unknown, most: number): number {
+  let size = 0;
+  const open = [value];
+  while (open.length > 0 && size <= most) {
+    const one = open.pop();
+    size += 8;
+    if (typeof one === 'string') size += one.length;
+    else if (typeof one === 'object' && one !== null) {
+      for (const key in one) {
+        size += 8 + key.length;
+        if (size > most) break;
+        open.push((one as Record<string, unknown>)[key]);
+      }
+    }
+  }
+  return size;
+}
+/** What a field gets at least, as long as there is something left. */
+const LEAST_SHARE = 500;
 
 class Pass {
   constructor(private left: number) {}
@@ -140,7 +168,7 @@ class Pass {
   }
 
   private text(text: string, depth: number): string {
-    const json = depth < MAX_DEPTH && text.length <= MAX_TEXT && /^\s*[{[]/.test(text) ? parsed(text) : undefined;
+    const json = depth < MAX_DEPTH && text.length <= this.left && /^\s*[{[]/.test(text) ? parsed(text) : undefined;
     if (json !== undefined) {
       const hidden = JSON.stringify(this.walk(json, depth + 1));
       return hidden === JSON.stringify(json) ? text : hidden;
@@ -167,27 +195,54 @@ class Pass {
   }
 
   private row(row: Record<string, unknown>, depth: number): Record<string, unknown> {
-    const named = NAME_FIELDS.map((field) => Object.entries(row).find(([k]) => k.toLowerCase() === field)?.[1])
+    const all = Object.entries(row);
+    const named = NAME_FIELDS.map((field) => all.find(([k]) => k.toLowerCase() === field)?.[1])
       .map((name) => (typeof name === 'string' ? kindOf(name) : null))
       .find((kind) => kind !== null);
-    const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(row)) {
+    // Each costs 8 characters at least.
+    const fields = all.slice(0, Math.ceil(this.left / 8));
+    const shown = new Map<string, unknown>();
+    let isWhole = fields.length === all.length;
+    for (const [i, share] of this.shares(fields.map(([, value]) => value))) {
       if (this.left <= 0) {
-        out['…'] = 'left out';
+        isWhole = false;
         break;
       }
-      this.left -= key.length;
-      const kind = kindOf(key);
-      const isAuth = lastWord(key) === 'auth' && typeof value === 'object';
-      // Not even the name: it would say that there was one.
-      if (kind && !isAuth && !isHarmless(kind, value)) continue;
-      const shown = nameShown(key, out);
-      if (named && VALUE_FIELDS.has(key.toLowerCase()) && !isHarmless(named, value)) out[shown] = HIDDEN;
-      else out[shown] = isAuth ? withoutTexts(value) : this.walk(value, depth + 1);
+      const [key, value] = fields[i];
+      const before = this.left;
+      this.left = share - key.length;
+      const hidden = this.field(key, value, named ?? null, depth);
+      if (hidden !== undefined) shown.set(key, hidden);
+      this.left += before - share;
     }
+    const out: Record<string, unknown> = {};
+    for (const [key] of fields) if (shown.has(key)) out[nameShown(key, out)] = shown.get(key);
+    if (!isWhole) out['…'] = 'left out';
     return out;
   }
+
+  /** The index of each value and how much of it may be read, small ones first. What one does not need goes to the next. */
+  private *shares(values: unknown[]): Generator<[index: number, share: number]> {
+    const even = this.left / Math.max(1, values.length);
+    const sizes = values.map((value) => sizeOf(value, even));
+    let rest = values.length;
+    for (const i of [...values.keys()].sort((a, b) => sizes[a] - sizes[b])) {
+      yield [i, Math.min(this.left, Math.max(LEAST_SHARE, Math.floor(this.left / rest--)))];
+    }
+  }
+
+  /** `named`: what the row says about its value. Undefined: not even the name is shown, it would say that there was one. */
+  private field(key: string, value: unknown, named: Kind, depth: number): unknown {
+    const kind = kindOf(key);
+    const holdsSettings = typeof value === 'object' && SETTINGS.has(lastWord(key));
+    if (kind && !holdsSettings && !isHarmless(kind, value)) return undefined;
+    if (named && VALUE_FIELDS.has(key.toLowerCase()) && !isHarmless(named, value)) return HIDDEN;
+    return holdsSettings ? withoutTexts(value) : this.walk(value, depth + 1);
+  }
 }
+
+/** Names whose object also says how to sign in. */
+const SETTINGS = new Set(['auth', 'session']);
 
 /** `{ type: 'basic', user, value }`: of what is in there, only the way to sign in is of use. */
 function withoutTexts(value: unknown, depth = 0): unknown {
