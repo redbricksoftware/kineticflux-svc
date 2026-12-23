@@ -8,10 +8,11 @@ export const readLengthFor = (max: number): number => max + LOOKAHEAD + 1;
 
 /**
  * After what a text can be cut without splitting a word: a space, a double quotation mark (JSON often has no
- * spaces), punctuation that is not ASCII, and a character of a script that is written without spaces, where
- * a whole text would count as one word (svc-963-03). No credential has one of these in it.
+ * spaces), and a letter or a mark of a script that is written without spaces, where a whole text would count as
+ * one word (svc-963-03). Signs that Western texts have too, such as "§" and "·", are none of these, although
+ * Unicode gives some of them to Han as well: a password can have them (svc-967-04).
  */
-const WORD_END = /[\s"]|(?![\0-\x7f])\p{P}|[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/u;
+const WORD_END = /[\s"]|(?![\0-\u0dff\u2000-\u2e7f])[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/u;
 
 /** The text up to the last place where a word ends. */
 function withoutLastWord(text: string): string {

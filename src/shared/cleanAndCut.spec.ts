@@ -52,8 +52,16 @@ describe('cleanAndCut (svc-954-01)', () => {
     expect(cleanAndCut(japanese, 100)).toBe(japanese.slice(0, 100));
     expect(cleanAndCut('ไม่สามารถเชื่อมต่อได้'.repeat(10), 50, '[cut]')).toMatch(/^ไม่สามารถ.{30,}\[cut\]$/);
     // What is split there is still left out, and so is a word with a letter that is not ASCII.
-    expect(cleanAndCut(`接続できません：postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe('接続できません：');
+    expect(cleanAndCut(`接続できません：postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe('接続できません');
     expect(cleanAndCut('refused: password=geheimö2pw9', 26)).toBe('refused: ');
+  });
+
+  it.each(['§', '·', '–', '…', '’', '«', '¿', '€'])('shows no start of a password with a "%s" in it (svc-967-04)', (sign) => {
+    expect(cleanAndCut(`refused: password=geheim${sign}2pw9`, 26)).toBe('refused: ');
+  });
+
+  it.each(['。', '、', '」', '・', 'ー'])('can cut after "%s", which only scripts without spaces have', (sign) => {
+    expect(cleanAndCut(`接続できません${sign}postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe(`接続できません${sign}`);
   });
 
   it('keeps to the limit with the suffix, in the unit asked for', () => {
