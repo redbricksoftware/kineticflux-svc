@@ -262,7 +262,8 @@ export class SignedUrlService implements OnModuleDestroy {
     // of secretAccessKey). The secret suffix means a credential rotation
     // automatically evicts the stale client on the next request — no pod
     // restart required. The suffix is NOT logged anywhere.
-    const cacheKey = `${region}|${ref.endpoint ?? ''}|${creds.accessKeyId}|${creds.secretAccessKey.slice(-8)}`;
+    // As JSON, so that no text in a stored row can make two combinations read the same. (web-022-01)
+    const cacheKey = JSON.stringify([region, ref.endpoint ?? '', creds.accessKeyId, creds.secretAccessKey.slice(-8)]);
     let s3 = this.s3ClientCache.get(cacheKey);
     if (!s3) {
       s3 = new S3Client({

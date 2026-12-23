@@ -218,6 +218,19 @@ describe('AgentStreamController', () => {
     expect(res.write).not.toHaveBeenCalled();
   });
 
+  it('sends no ping to a stream that has ended while its client is slow to read (svc-980-03)', async () => {
+    const res = fakeResponse();
+    await ctrl.stream(fakeRequest() as unknown as Request, res as unknown as Response);
+    Object.assign(res, { writableEnded: true });
+    res.write.mockClear();
+    auth.verifyBearer.mockClear();
+    dispatcher.touchConnection.mockClear();
+    await jest.advanceTimersByTimeAsync(90_000);
+    expect(res.write).not.toHaveBeenCalled();
+    expect(dispatcher.touchConnection).not.toHaveBeenCalled();
+    expect(auth.verifyBearer).not.toHaveBeenCalled();
+  });
+
   it('clears the ping timer and unregisters on req close, independent of the metadata write outcome', async () => {
     agents.update.mockRejectedValueOnce(new Error('boom'));
     const res = fakeResponse();
