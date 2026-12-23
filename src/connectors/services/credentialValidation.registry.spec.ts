@@ -82,6 +82,8 @@ import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/c
 import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/redis-connection-credentials.dto';
 import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/rabbitmq-userpass-credentials.dto';
 import { CredentialValidationService, FORMAT_DTO_BY_AUTH_TYPE, GENERIC_HTTP_DTO_BY_AUTH_TYPE, VALIDATION_TABLE, buildCredentialValidationRegistry } from './credentialValidation.service.js';
+import { ConnectorRegistryService } from './connectorRegistry.service.js';
+import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import type { FormatOnlyEntry, ValidationEntry } from '../internal/credentials/validation.types.js';
 
 type Ctor = new () => object;
