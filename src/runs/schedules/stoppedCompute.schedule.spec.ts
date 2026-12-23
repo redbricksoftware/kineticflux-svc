@@ -1,20 +1,23 @@
 import { Logger } from '@nestjs/common';
+import { metrics } from '@opentelemetry/api';
 import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import type { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
-const add = jest.fn();
-jest.mock('@opentelemetry/api', () => ({ ...jest.requireActual<object>('@opentelemetry/api'), metrics: { getMeter: () => ({ createCounter: () => ({ add }) }) } }));
 import { StoppedComputeSchedule } from './stoppedCompute.schedule.js';
 
 describe('StoppedComputeSchedule (D117)', () => {
+  const add = jest.fn();
   const rows = ['a', 'b'].map((organizationId) => ({ organizationId, stops: 30, minutes: 1800, allowance: 600 }));
   const setUp = (acquire: () => Promise<boolean>, query: jest.Mock = jest.fn().mockResolvedValue(rows)) => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     return { warn, error, query, sut: new StoppedComputeSchedule({ query } as unknown as Repository<FlowRun>, { acquire } as unknown as RedisLeaderLockService) };
   };
-  beforeEach(() => add.mockClear());
+  beforeEach(() => {
+    add.mockClear();
+    jest.spyOn(metrics, 'getMeter').mockReturnValue({ createCounter: () => ({ add }) } as unknown as ReturnType<typeof metrics.getMeter>);
+  });
   afterEach(() => jest.restoreAllMocks());
 
   it('says and counts each organization once', async () => {
