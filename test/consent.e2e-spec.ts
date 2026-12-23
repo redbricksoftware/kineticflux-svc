@@ -271,6 +271,21 @@ describe('Consent notices (e2e)', () => {
       await request(httpServer(app)).get('/admin/consent-notices').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
     });
 
+    it('staff, who have no role in the org and cannot sign, are not blocked, impersonating or not (svc-045-01)', async () => {
+      const staff = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
+      const as = (method: 'get' | 'post', url: string) => request(httpServer(app))[method](url).set('Authorization', `Bearer ${staff.accessToken}`);
+      try {
+        await as('get', plainUrl(orgA.org.organizationId)).expect(200);
+        await as('get', pendingUrl(orgA.org.organizationId)).expect(200, []);
+        await as('post', '/platform/impersonate').send({ userId: member.user.userId, organizationId: orgA.org.organizationId, reason: 'consent e2e' }).expect(201);
+        await as('get', plainUrl(orgA.org.organizationId)).expect(200);
+        await as('post', '/platform/impersonate/end').expect(204);
+      } finally {
+        await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [staff.user.userId]);
+        await deleteBootstrappedUser(ds, staff);
+      }
+    });
+
     it("MEMBER's pending shows canSign:false for the ORG-mode notice", async () => {
       const res = await request(httpServer(app)).get(pendingUrl(orgA.org.organizationId)).set('Authorization', `Bearer ${member.accessToken}`).expect(200);
       const pending = jsonBody<PendingConsentNoticeDTO[]>(res);

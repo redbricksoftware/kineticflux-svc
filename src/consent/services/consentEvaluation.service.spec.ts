@@ -260,7 +260,8 @@ describe('ConsentEvaluationService', () => {
   });
 
   describe('computePending() — targeting, cache reuse, canSign, EVERY_TIME always-include', () => {
-    it('binds a notice with empty targetRoles to every caller, including one with no org role', async () => {
+    // Staff cannot sign for the organization, so a notice for "everybody" locked them out of its support routes.
+    it('asks nobody who has no role in the organization (svc-045-01)', async () => {
       const notice = makeNotice({ targetRoles: [] });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(null);
@@ -268,11 +269,8 @@ describe('ConsentEvaluationService', () => {
 
       const result = await service.computePending(ORG_ID, USER_ID);
 
-      // Bound (appears, unsatisfied) but NOT signable — canSign: false here
-      // reflects the PER_USER-requires-membership fix below: a caller with
-      // no active org role would 403 on the actual acknowledge() call.
-      expect(result).toHaveLength(1);
-      expect(result[0]).toMatchObject({ noticeId: NOTICE_ID, satisfied: false, canSign: false });
+      expect(result).toEqual([]);
+      await expect(service.assertFeatureConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, ORG_ID, USER_ID)).resolves.toBeUndefined();
     });
 
     it('excludes a notice whose targetRoles does not include the caller role', async () => {
@@ -319,14 +317,10 @@ describe('ConsentEvaluationService', () => {
       expect(result[0]).toMatchObject({ noticeId: NOTICE_ID, satisfied: true });
     });
 
-    it('PER_USER mode: canSign requires org membership — false with no org role, true with one', async () => {
+    it('PER_USER mode: a member can sign', async () => {
       const notice = makeNotice({ ackMode: ConsentAckModeENUM.PER_USER, targetRoles: [] });
       noticeReadRepo.find.mockResolvedValue([notice]);
       ackReadRepo.findOne.mockResolvedValue(null);
-
-      membershipReadRepo.findOne.mockResolvedValue(null);
-      const noRole = await service.computePending(ORG_ID, USER_ID);
-      expect(noRole[0]).toMatchObject({ canSign: false });
 
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
       const withRole = await service.computePending(ORG_ID, USER_ID);
@@ -345,17 +339,6 @@ describe('ConsentEvaluationService', () => {
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.ADMIN));
       const atThreshold = await service.computePending(ORG_ID, USER_ID);
       expect(atThreshold[0]).toMatchObject({ canSign: true });
-    });
-
-    it('ORG mode: canSign is false for a caller with no org role, even when targeted', async () => {
-      const notice = makeNotice({ ackMode: ConsentAckModeENUM.ORG, minAckRole: RoleENUM.ADMIN, targetRoles: [] });
-      noticeReadRepo.find.mockResolvedValue([notice]);
-      membershipReadRepo.findOne.mockResolvedValue(null);
-      ackReadRepo.findOne.mockResolvedValue(null);
-
-      const result = await service.computePending(ORG_ID, USER_ID);
-
-      expect(result[0]).toMatchObject({ canSign: false });
     });
 
     it('maps minAckRole and the full DTO field set', async () => {

@@ -159,14 +159,12 @@ export class ConsentEvaluationService {
     }
 
     const callerRole = await this.getCallerOrgRole(userId, organizationId);
-    if (!this.isTargeted(notice, callerRole)) {
-      throw new ForbiddenException('This consent notice does not target your org role');
-    }
-    // Both ORG and PER_USER acknowledgements require the signer to be an
-    // active org member — a platform admin browsing with no org role can be
-    // BOUND by an empty-targetRoles notice but can never sign one.
+    // Both ORG and PER_USER acknowledgements require the signer to be an active org member.
     if (callerRole === null) {
       throw new ForbiddenException('Only an active org member may acknowledge a consent notice');
+    }
+    if (!this.isTargeted(notice, callerRole)) {
+      throw new ForbiddenException('This consent notice does not target your org role');
     }
     if (notice.ackMode === ConsentAckModeENUM.ORG && !orgRoleAtLeast(callerRole, notice.minAckRole!)) {
       throw new ForbiddenException(`Role ${callerRole} does not meet the minimum role required to sign on behalf of the org`);
@@ -203,8 +201,9 @@ export class ConsentEvaluationService {
   }
 
   private isTargeted(notice: ConsentNotice, callerRole: RoleENUM | null): boolean {
-    if (notice.targetRoles.length === 0) return true;
-    return callerRole !== null && notice.targetRoles.includes(callerRole);
+    // Whoever has no role in the organization, such as staff, could never sign. (svc-045-01)
+    if (callerRole === null) return false;
+    return notice.targetRoles.length === 0 || notice.targetRoles.includes(callerRole);
   }
 
   private computeCanSign(notice: ConsentNotice, callerRole: RoleENUM | null): boolean {
