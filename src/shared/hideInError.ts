@@ -1,5 +1,5 @@
 import { hideSecretsInValue } from '../assist/tools/mutation/config-secrets.js';
-import { hideAddressCredentials, isTooLongToRead, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../assist/tools/mutation/secret-pattern-detector.js';
+import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../assist/tools/mutation/secret-pattern-detector.js';
 
 export const isRow = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value) as null);
 
@@ -15,16 +15,8 @@ const START_WITHOUT_SPACES = new RegExp(`^(?:${WITHOUT_SPACES.source})+`, 'u');
  * The message of an error, of a vendor or of a log stays readable, without the credentials in it. The
  * words that no name gives away are looked at one by one, so that the others stay.
  */
-export const hideInMessage = (text: string): string => hideInWords(redactSecretsFromText(text));
-
-/**
- * The same for what a model has written. The number of a commit, a document or an order belongs to such an
- * answer, so only what has the form or the name of a credential is hidden, not every random word (svc-1017-02).
- */
-export const hideInAnswer = (text: string): string => (isTooLongToRead(text) ? SECRET_REDACTION_SENTINEL : hideInWords(hideAddressCredentials(text)));
-
-/** @param known A text without the credentials that are found in it as a whole. */
-function hideInWords(known: string): string {
+export function hideInMessage(text: string): string {
+  const known = redactSecretsFromText(text);
   const hide = (part: string): string => hideSecretsInValue(part, undefined, true) as string;
   const isSecret = (part: string): boolean => hide(part) === SECRET_REDACTION_SENTINEL;
   const hidden = hide(known);

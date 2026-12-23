@@ -267,13 +267,16 @@ const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
  * with a comma or the like. Linear in the length of the text: each address is read once, and up to the next.
  */
 const ADDRESS_PASSWORD_RX =
-  /(?<=[a-z0-9]:(?:\/\/|\\\/\\\/)(?!\[)[^\s/?#:"]{0,200}:)(?!\d{1,5}(?:[\s/?#,;"'\\)\]}<>&|]|$))((?:(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]|"(?![,:}\]\s]))+|(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]){1,100}(?:(?<![,;.)\]}'>]) {1,3}(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]){1,100}){1,8})(?:@[^\s/?#@"',;]+)*)(?=@)/gi;
+  /(?<=[a-z0-9]:(?:\/\/|\\\/\\\/)(?!\[)[^\s/?#:"]{0,200}:)(?!\d{1,5}(?:[\s/?#,;"'\\)\]}<>&|]|:\s|$))((?:(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]|"(?![,:}\]\s]))+|(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]){1,100}(?:(?<![,;.)\]}'>]) {1,3}(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]){1,100}){1,8})(?:@[^\s/?#@"',;]+)*)(?=@)/gi;
 
 /** The user name of a web address that has no password: many vendors take an API key there, and git a token. */
 const ADDRESS_USER_RX = /(?<=https?:(?:\/\/|\\\/\\\/))([^\s/?#:"@\\]{1,2000})(?=:?@)/gi;
 
 /** `user:password@tcp(host)`, the address of a database as Go writes it. */
 const GO_DSN_PASSWORD_RX = /(?<=(?:^|[\s"'`=])[^\s:@/"'`=]{1,100}:)([^\s"]{1,200})(?=@(?:tcp|unix)\()/gi;
+
+/** `jdbc:oracle:thin:user/password@host` */
+const ORACLE_PASSWORD_RX = /(?<=\bjdbc:oracle:(?:thin|oci8?):[^\s/@"']{1,100}\/)([^\s@"']{1,200})(?=@)/gi;
 
 /** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
 const ADDRESS_PASSWORD_PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
@@ -284,6 +287,7 @@ export const ADDRESS_CREDENTIALS: ReadonlyArray<[form: RegExp, holds: (value: st
   [ADDRESS_PASSWORD_RX, isAddressPassword],
   [ADDRESS_USER_RX, looksLikeBearerToken],
   [GO_DSN_PASSWORD_RX, isAddressPassword],
+  [ORACLE_PASSWORD_RX, isAddressPassword],
 ];
 
 export const hideAddressCredentials = (text: string): string => ADDRESS_CREDENTIALS.reduce((rest, [form, holds]) => rest.replace(form, (value: string) => (holds(value) ? SECRET_REDACTION_SENTINEL : value)), text);

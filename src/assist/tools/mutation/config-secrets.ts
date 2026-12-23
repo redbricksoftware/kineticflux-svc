@@ -3,7 +3,7 @@ import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMP
 import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import type { AssistToolWorkingFlowData } from '../types.js';
 import { ADDRESS_CREDENTIALS, hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, isTooLongToRead, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
-import { credentialPlacesIn, type JsonPart, jsonPartsOf, withoutNamesOfCookie } from './secrets-in-text.js';
+import { credentialPlacesIn, type JsonPart, jsonPartsOf, type Place, withoutNamesOfCookie } from './secrets-in-text.js';
 
 /**
  * Secrets in the configuration of a step, told apart from ordinary values (svc-016-02, svc-023-02).
@@ -125,8 +125,7 @@ const namesSession = (name: string): boolean => /(?:^| )(?:session ids?|(?:php|j
 const holdsSession = (name: string, text: string): boolean => namesSession(name) && isLiteral(text) && isRandomWord(text.trim());
 
 /** Credentials that a mark beside or around them gives away. Each has to be linear in the length of the text: it is applied to what a vendor or a webhook sends. */
-const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> = [
-  [/-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g],
+export const MARKED_WITHOUT_NAME: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> = [
   [/\b(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{16,}/gi],
   ...ADDRESS_CREDENTIALS,
   // Who has the address of a webhook may post there.
@@ -137,8 +136,16 @@ const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> 
   [/\/(?:reset|(?:reset|forgot|set|new|change)[-_]?password|password[-_]?reset|(?:magic|login|signin)[-_]?link|verify[-_]?email|activate)(?:\/[A-Za-z0-9_=-]{1,12})?\/([A-Za-z0-9_~.-]{16,})/gi, (token) => UUID.test(token) || isRandomWord(token)],
   // Telegram bot.
   [/(?<![A-Za-z0-9])(?:bot)?\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g],
-  [/\b(?:api_?key|access_?token|client_?secret|password|pwd)=([^\s&;"',]{8,})/gi, hasLetterAndDigit],
   [/[?&](?:token|sig|signature|x-amz-signature|auth|secret)=([^\s&#"'<>]{16,})/gi, hasLetterAndDigit],
+  [/\bbasic\s+([A-Za-z0-9+/=]{8,})/gi, isBasicCredential],
+  [/\bbearer\s+([A-Za-z0-9+/=_~.-]{8,})/gi, (token) => looksLikeBearerToken(splitTrailing(token, '.')[0])],
+];
+
+/** With those that a name in the text gives away, and the first line of a private key. */
+const MARKED: typeof MARKED_WITHOUT_NAME = [
+  [/-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g],
+  ...MARKED_WITHOUT_NAME,
+  [/\b(?:api_?key|access_?token|client_?secret|password|pwd)=([^\s&;"',]{8,})/gi, hasLetterAndDigit],
   [
     new RegExp(
       `(?:password|passwort|kennwort|passwd|passphrase|passcode|mot de passe|contrase(?:ñ|n)a|senha|wachtwoord|parola|has(?:ł|l)o|l(?:ö|o)senord|пароль|密码|密碼|비밀번호|(?:ş|s)ifre|${NAMES_WITHOUT_SPACES})["']?\\s{0,3}[:=：＝]\\s{0,3}["']?([^\\s"'\`,;<>]{6,200})`,
@@ -146,12 +153,26 @@ const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> 
     ),
     hasLetterAndDigit,
   ],
-  [/\bbasic\s+([A-Za-z0-9+/=]{8,})/gi, isBasicCredential],
-  [/\bbearer\s+([A-Za-z0-9+/=_~.-]{8,})/gi, (token) => looksLikeBearerToken(splitTrailing(token, '.')[0])],
 ];
 
 /** No credential is longer. Of a longer run the start decides: whatever follows is of the same characters. */
 const LONGEST = 16_384;
+
+/** The words of a text that have the form of a credential, by their place. */
+export function wordsWithSecretForm(text: string): Place[] {
+  return [...text.matchAll(/[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g)].flatMap(({ index, 0: run }): Place[] => {
+    const [word] = splitTrailing(run, '.~-');
+    const hasForm = (part: string): boolean => part.length >= 8 && hasSecretForm(part.slice(0, LONGEST));
+    // An AWS secret access key has no prefix, but always this length and all kinds of characters.
+    if (hasForm(word) || (/^[A-Za-z0-9+/]{40}$/.test(word) && /\d/.test(word) && /[a-z]/.test(word) && /[A-Z]/.test(word) && !isMadeOfWords(word))) return [[index, index + word.length]];
+    let at = index;
+    return word.split('/').flatMap((part): Place[] => {
+      const start = at;
+      at += part.length + 1;
+      return hasForm(part) ? [[start, start + part.length]] : [];
+    });
+  });
+}
 
 /** `openaiCredential` with the id of a stored connection. The id opens nothing. */
 const isConnectionId = ({ name }: Label, text: string): boolean => /^credentials?$/.test(segmentsOf(name).at(-1) ?? '') && UUID.test(text);
@@ -166,12 +187,7 @@ function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean)
   // Asked of what is read from here on: what was left out stood between two runs.
   if (isTooLongToRead(text)) return true;
   if (MARKED.some(([form, holds]) => (holds ? [...text.matchAll(form)].some(([, value]) => holds(value)) : text.search(form) >= 0))) return true;
-  for (const run of text.match(/[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g) ?? []) {
-    const [word] = splitTrailing(run, '.~-');
-    if ([word, ...word.split('/')].some((part) => part.length >= 8 && hasSecretForm(part.slice(0, LONGEST)))) return true;
-    // An AWS secret access key has no prefix, but always this length and all kinds of characters.
-    if (/^[A-Za-z0-9+/]{40}$/.test(word) && /\d/.test(word) && /[a-z]/.test(word) && /[A-Z]/.test(word) && !isMadeOfWords(word)) return true;
-  }
+  if (wordsWithSecretForm(text).length > 0) return true;
   if (formsOnly) return false;
   const trimmed = text.trim();
   // Inside a value a bare `key` is a credential to `isSensitiveKey`, unless the text is that of a thing.

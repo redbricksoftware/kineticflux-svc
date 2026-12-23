@@ -39,7 +39,7 @@ import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, ConfirmedVersion, isDeferredResult } from '../tools/types.js';
 import { hideSecretsInGraph, hideSecretsInToolArgs, hideSecretsInValue, holdsSentinel } from '../tools/mutation/config-secrets.js';
-import { hideInAnswer } from '../../shared/hideInError.js';
+import { hideInAnswer } from '../../shared/hideInAnswer.js';
 import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';

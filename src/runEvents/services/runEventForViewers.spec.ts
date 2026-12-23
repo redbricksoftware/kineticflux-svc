@@ -25,13 +25,18 @@ describe('runEventForViewers', () => {
   });
 
   it.each([
-    ['a database address', 'postgres://admin:hunter2-Zq@db.invalid/x', '[REDACTED]'],
+    ['a database address', 'postgres://admin:hunter2-Zq@db.invalid/x', 'postgres://admin:[REDACTED]@db.invalid/x'],
     ['a key', 'sk_live_4eC39HqLyjWDarjtT1zdp7dc', '[REDACTED]'],
     ['a header', 'X-Api-Key: hunter2-Zq', 'X-Api-Key: [REDACTED]'],
     ['a GitHub token', 'ghp_ReaderEvent0123456789abcdefghABCDEFGH', '[REDACTED]'],
   ])('hides %s in what the model wrote, and nothing else of it (svc-1017-02)', (_, secret, shown) => {
     const text = (part: string) => `# Result\n\nI used:\n\n${part}\n\nCommit 4f2d8c1e9b7a6053d2e1f0a9b8c7d6e5f4a3b2c1, see https://docs.example.com/guide?page=2.\n\n| a | b |\n|---|---|\n結果は次のとおりです。`;
     expect(sent(event({ type: 'text-delta', text: text(secret) }))).toEqual(event({ type: 'text-delta', text: text(shown) }));
+  });
+
+  it('keeps the text around what only speaks of a password (svc-1017-02)', () => {
+    const block = { type: 'text-delta', text: 'Here is the schema:\n\npassword: z.string().min(8),\n\nand MYSQL_ROOT_PASSWORD: ${DB_PASS1}. Passwort: mind.8 Zeichen.' };
+    expect(sent(event(block))).toEqual(event(block));
   });
 
   it('reads a long answer quickly, with or without spaces', () => {

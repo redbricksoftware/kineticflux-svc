@@ -1,6 +1,7 @@
 import { redactSecrets } from '@kineticflux/runner/engine';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
-import { hideInAnswer, hideInError } from '../../shared/hideInError.js';
+import { hideInAnswer } from '../../shared/hideInAnswer.js';
+import { hideInError } from '../../shared/hideInError.js';
 import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
 
 type Hide = (value: unknown) => unknown;
