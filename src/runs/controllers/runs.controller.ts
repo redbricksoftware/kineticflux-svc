@@ -166,10 +166,6 @@ export class RunsController {
   @ApiNotFoundResponse({ description: 'Flow run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   get(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRun> {
-    // includeRerunOptions: true — this is the single-row REST detail route; the
-    // MCP wait-for-run/get-run-status tools call RunsQueryService.get() directly
-    // and deliberately leave it unset (they poll every ~1.5s and never read the
-    // field — see runsQuery.service.ts).
     return this.query.get(orgId, flowRunId, { includeRerunOptions: true });
   }
 
