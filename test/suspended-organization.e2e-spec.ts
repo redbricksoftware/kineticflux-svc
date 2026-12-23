@@ -233,6 +233,21 @@ describe('a suspended organization (e2e)', () => {
     expect(await runCount()).toBe(before);
   });
 
+  it.each([...Object.keys(STARTS), ...STARTS_MANY])('POST %s starts nothing in a deleted organization (svc-980-02)', async (route) => {
+    await setActive(true);
+    await ds.getRepository(Organization).softDelete({ organizationId: orgId });
+    try {
+      const before = await runCount();
+      const { path, body } = STARTS[route]?.() ?? { path: route.replace(':orgId', orgId).replace(':flowId', flowId), body: route.endsWith('bulk') ? { flowRunIds: [finishedRunId] } : {} };
+      const res = await http('post', path, route.endsWith('test-run') ? templateEditor : user).send(body);
+      if (route.endsWith('test-run')) expect([res.status, res.body]).toEqual([409, expect.objectContaining({ code: 'ORG_NOT_FOUND' })]);
+      expect(res.status).toBeLessThan(500);
+      expect(await runCount()).toBe(before);
+    } finally {
+      await ds.getRepository(Organization).restore({ organizationId: orgId });
+    }
+  });
+
   it.each(STARTS_MANY)('POST %s starts nothing and says why', async (route) => {
     const before = await runCount();
     const res = await http('post', route.replace(':orgId', orgId).replace(':flowId', flowId)).send(route.endsWith('bulk') ? { flowRunIds: [finishedRunId] } : {});
