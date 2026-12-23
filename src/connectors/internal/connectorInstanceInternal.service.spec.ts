@@ -2702,6 +2702,44 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
+  describe('the settings of Zuora and Greenhouse', () => {
+    const instance = (vendor: string, metadata: Record<string, unknown>) =>
+      ({
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        name: 'Mine',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        metadata: { clientId: 'id-1', ...metadata },
+        connector: connectorStub(vendor, ConnectorAuthTypeENUM.API_KEY),
+      }) as unknown as ConnectorInstance;
+    const vaultValue = JSON.stringify({ clientSecret: 'secret-1' });
+
+    it.each(['http://rest.zuora.com', 'rest.zuora.com', 'ftp://rest.zuora.com'])('the secret does not go to Zuora at %s (runner-149-03)', async (baseUrl) => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance('zuora', { baseUrl }), vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringContaining('must begin with https://') as string } });
+      expect(clientCredentialsMintFn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [4711, ['4711']],
+      ['4711', ['4711']],
+      ['', []],
+      [null, []],
+      [undefined, []],
+    ])('the token of Greenhouse is for the user %j (runner-076-01)', async (userId, user) => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance('greenhouse', { userId }), vaultValue });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(clientCredentialsMintFn.mock.calls).toEqual([['greenhouse', 'https://auth.greenhouse.io', 'id-1', 'secret-1', ...user]]);
+    });
+
+    it('a user of Greenhouse that is no ID is refused, not ignored', async () => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance('greenhouse', { userId: { id: 4711 } }), vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringContaining('User ID is not valid') as string } });
+      expect(clientCredentialsMintFn).not.toHaveBeenCalled();
+    });
+  });
+
   // ─── D2: Copper — apiKey (Vault) + email (metadata) ─────────────────────────
   describe('resolveCredentialsEnvelope (Copper — vendor-arm API_KEY intercept)', () => {
     function buildCopperInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {

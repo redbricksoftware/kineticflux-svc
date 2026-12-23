@@ -31,6 +31,7 @@ import { CredentialValidationService } from './credentialValidation.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
+import { assertZuoraUrl } from '../utils/zuoraUrl.util.js';
 import { assertSecretsForNewAddress, changedAddress } from '../utils/newAddress.util.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
@@ -123,9 +124,16 @@ function withOAuthAccountId(metadata: Record<string, unknown> | null, accountId:
   return accountId === undefined ? rest : { ...rest, [OAUTH_ACCOUNT_ID_KEY]: accountId };
 }
 
-/** The rule of a vendor whose hosts are known. For the others the guard at egress decides. */
-function assertVendorAddress(vendor: string, metadata: Record<string, unknown> | null): void {
-  if (vendor === 'dynamics365' && metadata?.dataverseUrl !== undefined) validDataverseUrl(metadata.dataverseUrl);
+const VENDOR_ADDRESS: Readonly<Record<string, { field: string; check: (address: unknown) => void } | undefined>> = {
+  dynamics365: { field: 'dataverseUrl', check: validDataverseUrl },
+  zuora: { field: 'baseUrl', check: assertZuoraUrl },
+};
+
+/** The rule of a vendor for its address, when that is new or changed. For the others the guard at egress decides. */
+function assertVendorAddress(vendor: string, metadata: Record<string, unknown> | null, previous?: Record<string, unknown>): void {
+  const rule = VENDOR_ADDRESS[vendor];
+  const address = rule && metadata?.[rule.field];
+  if (address !== undefined && address !== previous?.[rule!.field]) rule!.check(address);
 }
 
 function instanceSecretRefName(instanceName: string): string {
@@ -878,7 +886,7 @@ export class ConnectorInstanceService {
     if (dto.enabled !== undefined) instance.enabled = dto.enabled;
     if (dto.metadata !== undefined) instance.metadata = dto.metadata;
 
-    if (instance.metadata?.dataverseUrl !== previousMetadata.dataverseUrl) assertVendorAddress(instance.connector.vendor, instance.metadata);
+    assertVendorAddress(instance.connector.vendor, instance.metadata, previousMetadata);
     if (oldSecretRefId !== null && (pendingRotation !== null || instance.secretRefId === oldSecretRefId)) {
       const rotated = await this.secretsForNewAddress(instance, previousMetadata, storedVaultJson, pendingRotation?.vaultJson, dto.credsJson ?? dto.credsJsonPatch ?? {}, oldSecretRefId);
       if (rotated) pendingRotation = { vaultJson: rotated };

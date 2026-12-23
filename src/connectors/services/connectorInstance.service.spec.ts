@@ -1432,6 +1432,37 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  describe('zuora is saved with an https address only (runner-149-03)', () => {
+    const connector = buildConnector({ vendor: 'zuora', authType: ConnectorAuthTypeENUM.API_KEY, allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY] });
+    const baseUrl = 'http://rest.zuora.com';
+    const good = { baseUrl: 'https://rest.zuora.com', clientId: 'id-1' };
+    const REFUSED = { response: { code: 'ZUORA_BASE_URL_INVALID' } };
+
+    it.each<[string, UpdateConnectorInstanceDTO]>([
+      ['credsJsonPatch', { credsJsonPatch: { baseUrl, clientSecret: 's' } }],
+      ['credsJson', { credsJson: { ...good, baseUrl, clientSecret: 's' } }],
+      ['metadata', { metadata: { ...good, baseUrl } }],
+    ])('in an update by %s', async (_name, dto) => {
+      const { svc, instanceWrite, secretRefService } = build([buildInstance({ connector, metadata: good })], [connector]);
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ clientSecret: 's' }));
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toMatchObject(REFUSED);
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('in a new connection', async () => {
+      const { svc } = build([], [connector]);
+      const base = { connectorId: CONNECTOR_ID, name: 'Z', environment: ConnectorEnvironmentENUM.PRODUCTION };
+      await expect(svc.create(ORG_A, { ...base, credsJson: { ...good, baseUrl, clientSecret: 's' } }, ACTOR)).rejects.toMatchObject(REFUSED);
+      await expect(svc.create(ORG_A, { ...base, credsJson: { ...good, clientSecret: 's' } }, ACTOR)).resolves.toBeDefined();
+    });
+
+    it('an old row with another address can still be turned off', async () => {
+      const { svc, instanceWrite } = build([buildInstance({ connector, metadata: { ...good, baseUrl } })], [connector]);
+      await svc.update(ORG_A, INSTANCE_ID, { enabled: false }, ACTOR);
+      expect(instanceWrite.save).toHaveBeenCalled();
+    });
+  });
+
   // ─── update — credsJsonPatch ──────────────────────────────────────────────
   describe('update — credsJsonPatch', () => {
     it('fast-path: S3 patch of accessKeyId + bucket merges metadata without rotating Vault', async () => {
