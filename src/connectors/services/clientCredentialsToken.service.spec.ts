@@ -18,13 +18,14 @@ const KEYS = ['client-1', 'secret-key-1'] as const;
 const VENDORS = [
   ['helpscout', '/v2/oauth2/token', 172_800],
   ['zuora', '/oauth/token', 3600],
+  ['greenhouse', '/token', 3600],
 ] as const;
 
 describe('ClientCredentialsTokenService (runner-080-02, runner-149-03)', () => {
   const service = new ClientCredentialsTokenService();
   let store: http.Server;
   let baseUrl: string;
-  let asked: Array<{ method?: string; url?: string; type?: string; body: unknown }>;
+  let asked: Array<{ method?: string; url?: string; type?: string; auth?: string; body: unknown }>;
   let answer: { status: number; headers?: Record<string, string>; body?: string };
 
   beforeEach(async () => {
@@ -35,7 +36,7 @@ describe('ClientCredentialsTokenService (runner-080-02, runner-149-03)', () => {
       let body = '';
       req.on('data', (chunk: Buffer) => (body += chunk.toString()));
       req.on('end', () => {
-        asked.push({ method: req.method, url: req.url, type: req.headers['content-type'], body: Object.fromEntries(new URLSearchParams(body)) });
+        asked.push({ method: req.method, url: req.url, type: req.headers['content-type'], ...(req.headers.authorization ? { auth: req.headers.authorization } : {}), body: Object.fromEntries(new URLSearchParams(body)) });
         res.writeHead(answer.status, { 'content-type': 'application/json', ...answer.headers }).end(answer.body);
       });
     });
@@ -62,7 +63,8 @@ describe('ClientCredentialsTokenService (runner-080-02, runner-149-03)', () => {
     expect(accessToken).toBe('token-1');
     expect(expiresAt.getTime()).toBeGreaterThanOrEqual(before + 900_000);
     expect(expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 900_000);
-    expect(asked).toEqual([{ method: 'POST', url: path, type: 'application/x-www-form-urlencoded', body: { grant_type: 'client_credentials', client_id: KEYS[0], client_secret: KEYS[1] } }]);
+    const keys = vendor === 'greenhouse' ? { auth: `Basic ${Buffer.from(KEYS.join(':')).toString('base64')}`, body: { grant_type: 'client_credentials' } } : { body: { grant_type: 'client_credentials', client_id: KEYS[0], client_secret: KEYS[1] } };
+    expect(asked).toEqual([{ method: 'POST', url: path, type: 'application/x-www-form-urlencoded', ...keys }]);
   });
 
   it.each(VENDORS.flatMap(([vendor, , usual]) => [120, undefined, 'soon', -1, 1e300].map((seconds) => [vendor, seconds, seconds === 120 ? 120 : usual] as const)))(
@@ -73,6 +75,11 @@ describe('ClientCredentialsTokenService (runner-080-02, runner-149-03)', () => {
       expect(Math.round((expiresAt.getTime() - Date.now()) / 1000)).toBe(expected);
     },
   );
+
+  it('asks for the token of a user of the vendor', async () => {
+    await service.mintToken('greenhouse', baseUrl, ...KEYS, '4711');
+    expect(asked[0].body).toEqual({ grant_type: 'client_credentials', sub: '4711' });
+  });
 
   it.each([400, 401])('HTTP %i: the keys are wrong, and nobody tries again', async (status) => {
     answer = { status, body: JSON.stringify({ errors: [{ title: `no ${KEYS[1]}` }] }) };

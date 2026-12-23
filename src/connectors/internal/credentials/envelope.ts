@@ -62,6 +62,7 @@ import type { ResolvedYotpoApiKeyCredentials } from './vendors/yotpo.credentials
 import type { ResolvedShopwareCredentials } from './vendors/shopware.credentials.js';
 import type { ResolvedHelpScoutCredentials } from './vendors/helpscout.credentials.js';
 import type { ResolvedZuoraCredentials } from './vendors/zuora.credentials.js';
+import type { ResolvedGreenhouseCredentials } from './vendors/greenhouse.credentials.js';
 import type { ResolvedGustoOAuth2Credentials } from './vendors/gusto.credentials.js';
 import type { ResolvedSquareOAuth2Credentials } from './vendors/square.credentials.js';
 import type { ResolvedMondayOAuth2Credentials } from './vendors/monday.credentials.js';
@@ -417,7 +418,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Shopware: a token of 10 minutes. The runner keeps credentials for 15, but no longer than `expiresAt`, an ISO time.
   | { vendor: 'shopware'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedShopwareCredentials; expiresAt: string }
   | { vendor: 'helpscout'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedHelpScoutCredentials; expiresAt: string }
-  | { vendor: 'zuora'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedZuoraCredentials; expiresAt: string };
+  | { vendor: 'zuora'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedZuoraCredentials; expiresAt: string }
+  | { vendor: 'greenhouse'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedGreenhouseCredentials; expiresAt: string };
 
 /**
  * Auth-types this endpoint will serve. Any other auth-type results in a

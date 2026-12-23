@@ -1,7 +1,6 @@
-import { BadRequestException } from '@nestjs/common';
 import type { ClientCredentialsVendor } from '../../services/clientCredentialsToken.service.js';
 import type { MaterialiseContext } from './context.js';
-import { parseEpochMs, throwClassifiedMintError } from './helpers.js';
+import { parseEpochMs, ReconnectException, throwClassifiedMintError } from './helpers.js';
 
 /** Longer than the runner keeps a resolved credential (15 minutes), so a step does not start with a token that is about to end. */
 const EXPIRY_SAFETY_MS = 20 * 60 * 1000;
@@ -12,7 +11,9 @@ export function requireKeys<K extends string>(ctx: MaterialiseContext, label: st
   return Object.fromEntries(
     keys.map((key) => {
       const value = merged[key];
-      if (typeof value !== 'string' || !value) throw new BadRequestException(`${label} ConnectorInstance ${ctx.connectorInstanceId} has no ${key}. Reconnect it with ${names}.`);
+      if (typeof value !== 'string' || !value) {
+        throw new ReconnectException(`${label} ConnectorInstance ${ctx.connectorInstanceId} has no ${key}. Reconnect it with ${names}.`, `Enter it again with ${names}.`);
+      }
       return [key, value];
     }),
   ) as Record<K, string>;
@@ -24,15 +25,15 @@ export function requireKeys<K extends string>(ctx: MaterialiseContext, label: st
  * secret, with the app and the address that it is for: those can change without the secret. (A changed secret
  * takes the expiry away, see withoutTokenExpiry in connectorInstance.service.)
  */
-export async function clientCredentialsToken(vendor: ClientCredentialsVendor, label: string, ctx: MaterialiseContext, app: { baseUrl: string; clientId: string; clientSecret: string }): Promise<{ accessToken: string; expiresAt: string }> {
+export async function clientCredentialsToken(vendor: ClientCredentialsVendor, label: string, ctx: MaterialiseContext, app: { baseUrl: string; clientId: string; clientSecret: string; actAs?: string }): Promise<{ accessToken: string; expiresAt: string }> {
   const { connectorInstanceId, instance, parsed, secretRef, deps } = ctx;
-  const accessTokenFor = JSON.stringify([app.baseUrl, app.clientId]);
+  const accessTokenFor = JSON.stringify([app.baseUrl, app.clientId, ...(app.actAs ? [app.actAs] : [])]);
   const storedExpiry = parseEpochMs(parsed.accessTokenExpiresAt);
   if (typeof parsed.accessToken === 'string' && parsed.accessToken && parsed.accessTokenFor === accessTokenFor && storedExpiry !== undefined && Date.now() < storedExpiry - EXPIRY_SAFETY_MS) {
     return { accessToken: parsed.accessToken, expiresAt: new Date(storedExpiry).toISOString() };
   }
 
-  const { accessToken, expiresAt } = await deps.clientCredentialsToken.mintToken(vendor, app.baseUrl, app.clientId, app.clientSecret).catch((err: unknown) => throwClassifiedMintError(label, connectorInstanceId, err));
+  const { accessToken, expiresAt } = await deps.clientCredentialsToken.mintToken(vendor, app.baseUrl, app.clientId, app.clientSecret, ...(app.actAs ? [app.actAs] : [])).catch((err: unknown) => throwClassifiedMintError(label, connectorInstanceId, err));
   const value = JSON.stringify({ ...parsed, accessToken, accessTokenFor, accessTokenExpiresAt: expiresAt.getTime() });
   try {
     await deps.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value }, 'system-oauth-refresh');

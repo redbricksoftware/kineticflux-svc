@@ -49,6 +49,31 @@ export function requireFieldFromMerged(connectorInstanceId: string, schema: Cred
  * credential problems stay 400. Never reuses `err` as the cause (it may carry
  * the secret in its message) — we rebuild a redacted message upstream already.
  */
+/** 400 of the credential endpoints with a `userMessage` that the runner shows in the run (runner-238-01). */
+export const CONNECTION_NOT_USABLE = 'CONNECTION_NOT_USABLE';
+
+/** Credentials that must be entered again; `forUser` says with what. */
+export class ReconnectException extends BadRequestException {
+  constructor(
+    message: string,
+    readonly forUser: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Gives a 400 of a vendor's credential code a text for the user. `message` can hold what the vendor
+ * answered, and the runner drops it for that reason, so the text is made here and says nothing of it.
+ */
+export function withTextForUser(err: unknown, vendorName: string, connectionName: string): unknown {
+  if (!(err instanceof BadRequestException)) return err;
+  const response = err.getResponse();
+  if (typeof response === 'object' && 'code' in response) return err;
+  const what = err instanceof ReconnectException ? err.forUser : `Its credentials are incomplete, or ${vendorName} did not accept them. Open the connection, check or enter them again, and test it.`;
+  return new BadRequestException({ statusCode: 400, code: CONNECTION_NOT_USABLE, message: err.message, userMessage: `The ${vendorName} connection "${connectionName}" cannot be used. ${what}` }, { cause: err });
+}
+
 export function throwClassifiedMintError(vendor: string, connectorInstanceId: string, err: unknown): never {
   const msg = err instanceof Error ? err.message : String(err);
   if (isTransientMintError(err)) {

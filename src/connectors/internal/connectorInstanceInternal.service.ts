@@ -32,7 +32,7 @@ import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { SUPPORTED_AUTH_TYPES, type ResolvedConnectorCredentialsEnvelope } from './credentials/envelope.js';
-import { readMetadataString } from './credentials/helpers.js';
+import { readMetadataString, withTextForUser } from './credentials/helpers.js';
 import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
 import { materialiseGenericHttpApiKey, materialiseGenericHttpBasic, materialiseGenericHttpBearer, materialiseGenericHttpOAuth2 } from './credentials/vendors/generic-http.credentials.js';
 import type { ResolvedMcpBearerCredentials, ResolvedMcpNoneCredentials } from './credentials/vendors/mcp.credentials.js';
@@ -510,15 +510,19 @@ export class ConnectorInstanceInternalService {
       // silently leaking — same error as the old unreachable tail.
       throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
     }
-    return entry.materialise({
-      connectorInstanceId,
-      organizationId: instance.organizationId,
-      instance,
-      parsed,
-      secretRef,
-      vendor,
-      authType,
-      deps,
-    });
+    try {
+      return await entry.materialise({
+        connectorInstanceId,
+        organizationId: instance.organizationId,
+        instance,
+        parsed,
+        secretRef,
+        vendor,
+        authType,
+        deps,
+      });
+    } catch (err) {
+      throw withTextForUser(err, instance.connector?.displayName ?? vendor ?? 'saved', instance.name);
+    }
   }
 }
