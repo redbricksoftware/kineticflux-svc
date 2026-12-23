@@ -1,7 +1,6 @@
-import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from '../context.js';
-import { readMetadataString } from '../helpers.js';
+import { readMetadataString, ReconnectException } from '../helpers.js';
 import { refreshedAccessToken } from '../refreshedAccessToken.js';
 import { docusignApiAddress } from '../../../utils/docusignApiAddress.util.js';
 
@@ -23,7 +22,7 @@ export const docusignEntries: MaterialiserEntry[] = [
       const accountId = readMetadataString(metadata, 'accountId');
       const baseUrl = docusignApiAddress(readMetadataString(metadata, 'baseUrl'));
       if (!accountId || !baseUrl) {
-        throw new BadRequestException(`DocuSign ConnectorInstance ${ctx.connectorInstanceId} has no account or no address of DocuSign. Connect it again through the sign-in page of DocuSign.`);
+        throw new ReconnectException(`DocuSign ConnectorInstance ${ctx.connectorInstanceId} has no account or no address of DocuSign. Connect it again through the sign-in page of DocuSign.`, 'Reconnect it through the sign-in page of DocuSign.');
       }
       const accessToken = await refreshedAccessToken(readMetadataString(metadata, 'environment') === 'demo' ? 'docusign-demo' : 'docusign', ctx);
       return { authType: ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2, creds: { accessToken, accountId, baseUrl } };

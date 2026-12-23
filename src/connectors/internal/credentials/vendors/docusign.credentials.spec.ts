@@ -1,5 +1,7 @@
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiseContext } from '../context.js';
+import { ReconnectException } from '../helpers.js';
+import { TransientMintError } from '../../mintErrorClassifier.js';
 import { docusignEntries } from './docusign.credentials.js';
 
 describe('docusign credentials (runner-060-03)', () => {
@@ -19,7 +21,7 @@ describe('docusign credentials (runner-060-03)', () => {
       parsed: { accessToken: 'old-access', refreshToken: 'old-refresh', accessTokenExpiresAt },
       deps: { logger: { warn: jest.fn(), error: jest.fn() }, secretRefService: { update }, oauthRefreshToken: { refresh } },
     } as unknown as MaterialiseContext;
-    return { refresh, update, result: () => Promise.resolve(docusignEntries[0].materialise(ctx)) };
+    return { refresh, update, ctx, result: () => Promise.resolve(docusignEntries[0].materialise(ctx)) };
   }
   const metadata = { accountId: 'account-1', baseUrl: 'https://na3.docusign.net/restapi' };
 
@@ -43,5 +45,44 @@ describe('docusign credentials (runner-060-03)', () => {
     const { refresh, result } = run(bad);
     await expect(result()).rejects.toThrow(/Connect it again/);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['refuses the renewal', { refresh: () => Promise.reject(new Error('DocuSign refused to renew the access token')) }],
+    ['gave no refresh token', { parsed: { refreshToken: undefined } }],
+  ])('the user has to reconnect, not to enter anything, when DocuSign %s', async (_name, how) => {
+    const { refresh, ctx, result } = run({ ...metadata, environment: 'production' });
+    if ('refresh' in how) refresh.mockImplementation(how.refresh);
+    else Object.assign(ctx.parsed, how.parsed);
+    const e = (await result().catch((err: unknown) => err)) as ReconnectException;
+    expect(e).toBeInstanceOf(ReconnectException);
+    expect(e.forUser).toMatch(/Reconnect it through the sign-in page of DocuSign/);
+    expect(e.forUser).not.toMatch(/enter/i);
+  });
+
+  it('DocuSign that is not reached is tried again', async () => {
+    const { refresh, result } = run({ ...metadata, environment: 'production' });
+    refresh.mockRejectedValue(new TransientMintError('Unable to reach it'));
+    await expect(result()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('the run goes on when the new pair could not be stored', async () => {
+    const { update, result } = run({ ...metadata, environment: 'production' });
+    update.mockRejectedValue(new Error('vault down'));
+    await expect(result()).resolves.toMatchObject({ creds: { accessToken: 'new-access' } });
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it('the lifetime of the new token counts from before the request', async () => {
+    const { refresh, update, result } = run({ ...metadata, environment: 'production' }, 0);
+    let now = 1_000_000;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    refresh.mockImplementation(() => {
+      now += 25_000;
+      return Promise.resolve({ accessToken: 'new-access', refreshToken: 'new-refresh', expiresInSec: 100 });
+    });
+    await result();
+    clock.mockRestore();
+    expect(JSON.parse((update.mock.calls as [string, string, { value: string }][])[0][2].value)).toMatchObject({ accessTokenExpiresAt: 1_100_000 });
   });
 });

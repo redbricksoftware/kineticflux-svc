@@ -3,6 +3,7 @@ import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, StandardFields } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
+import { TransientMintError } from './mintErrorClassifier.js';
 import { SUPPORTED_AUTH_TYPES } from './credentials/envelope.js';
 import { ALL_MATERIALISER_ENTRIES } from './credentials/vendors/index.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -1236,6 +1237,80 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
+  describe('every refusal tells the user in the run what to do (runner-238-01)', () => {
+    const connection = (vendor: string, authType: ConnectorAuthTypeENUM, overrides: Partial<ConnectorInstance> = {}): ConnectorInstance =>
+      ({
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        name: 'Mine',
+        secretRefId: SECRET_REF_ID,
+        authType,
+        enabled: true,
+        metadata: {},
+        connector: connectorStub(vendor, authType),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      }) as ConnectorInstance;
+    const AT = ConnectorAuthTypeENUM;
+    const APP = { tokenUrl: 'https://auth.example.com/token' };
+    const keys = { clientId: 'app-1', clientSecret: 'secret-1' };
+    const refusalOf = (svc: ReturnType<typeof build>['svc'], only?: ConnectorAuthTypeENUM): Promise<{ code?: string; userMessage?: string }> =>
+      svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID, only).then(
+        () => Promise.reject(new Error('it was not refused')),
+        (e: BadRequestException) => {
+          expect(e).toBeInstanceOf(BadRequestException);
+          return e.getResponse() as object;
+        },
+      );
+    const CREDENTIALS = /cannot be used\. Its credentials are incomplete or were not accepted\./;
+
+    it.each<[string, ConnectorInstance, unknown, RegExp]>([
+      ['HTTP without a client id', connection('generic_http', AT.OAUTH2_CLIENT_CREDENTIALS, { metadata: APP }), { clientSecret: 'secret-1' }, CREDENTIALS],
+      ['HTTP without a token', connection('generic_http', AT.BEARER), {}, CREDENTIALS],
+      ['MCP without a token', connection('mcp', AT.BEARER, { metadata: { serverUrl: 'https://mcp.example.com' } }), {}, CREDENTIALS],
+      ['MCP without an address', connection('mcp', AT.NONE), {}, CREDENTIALS],
+      ['a secret that is not JSON', connection('generic_http', AT.BEARER), 'secret-1', CREDENTIALS],
+      ['no secret', connection('stripe', AT.API_KEY, { secretRefId: null }), {}, CREDENTIALS],
+      ['turned off', connection('stripe', AT.API_KEY, { enabled: false }), {}, /cannot be used\. It is turned off\./],
+      ['a kind that svc gives to nobody', connection('adp', AT.MTLS_OAUTH2), {}, /Connections of this kind do not work here/],
+    ])('%s', async (_name, instance, vault, text) => {
+      const { svc } = build({ instance, vaultValue: typeof vault === 'string' ? vault : JSON.stringify(vault) });
+      const { code, userMessage } = await refusalOf(svc);
+      expect(code).toBe('CONNECTION_NOT_USABLE');
+      expect(userMessage).toMatch(/connection "Mine"/);
+      expect(userMessage).toMatch(text);
+      expect(userMessage).not.toContain('secret-1');
+    });
+
+    it('another kind than is asked for', async () => {
+      const { svc } = build({ instance: connection('stripe', AT.API_KEY) });
+      expect((await refusalOf(svc, AT.OLLAMA_CONNECTION)).userMessage).toMatch(/of another kind/);
+    });
+
+    it('a client secret that the token endpoint of the user refuses, without what it answered', async () => {
+      const { svc, genericHttpMintFn } = build({ instance: connection('generic_http', AT.OAUTH2_CLIENT_CREDENTIALS, { metadata: APP }), vaultValue: JSON.stringify(keys) });
+      genericHttpMintFn.mockRejectedValue(new BadRequestException('endpoint said: secret-1'));
+      const { code, userMessage } = await refusalOf(svc);
+      expect(code).toBe('CONNECTION_NOT_USABLE');
+      expect(userMessage).toMatch(CREDENTIALS);
+      expect(userMessage).not.toContain('secret-1');
+    });
+
+    it('a token endpoint that is down for now is a 503, which is tried again', async () => {
+      const { svc, genericHttpMintFn } = build({ instance: connection('generic_http', AT.OAUTH2_CLIENT_CREDENTIALS, { metadata: APP }), vaultValue: JSON.stringify(keys) });
+      genericHttpMintFn.mockRejectedValue(new TransientMintError('Unable to reach it'));
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('a setting that the guard refuses for its form; a host that is not allowed keeps its own code', async () => {
+      const { svc, ssrfGuardFn } = build({ instance: connection('stripe', AT.API_KEY), vaultValue: JSON.stringify({ apiKey: 'k' }) });
+      ssrfGuardFn.mockRejectedValueOnce(new BadRequestException({ code: 'INVALID_CONNECTOR_HOST_LABEL', message: 'x' }));
+      expect(await refusalOf(svc)).toMatchObject({ code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringContaining('One of its settings is not valid') as string });
+      ssrfGuardFn.mockRejectedValueOnce(new BadRequestException({ code: 'CONNECTOR_HOST_NOT_ALLOWED', message: 'x' }));
+      expect(await refusalOf(svc)).toEqual({ code: 'CONNECTOR_HOST_NOT_ALLOWED', message: 'x' });
+    });
+  });
+
   describe('resolveCredentialsEnvelope for one kind of connection only (svc-979-01)', () => {
     it('refuses another kind before it reads, refreshes or writes a secret', async () => {
       const vaultValue = JSON.stringify({ clientSecret: 's', accessToken: 'a', refreshToken: 'r' });
@@ -1340,7 +1415,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildMicrosoftInstance('dynamics365', { metadata: { tenantId: 'tenant-abc', clientId: 'client-xyz', dataverseUrl } });
       const vaultValue = JSON.stringify({ ...(JSON.parse(MS_VAULT) as object), accessTokenExpiresAt: Date.now() + 60 * 60 * 1000 });
       const { svc, microsoftRefreshFn } = build({ instance, vaultValue });
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'DYNAMICS365_DATAVERSE_URL_INVALID' } });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'CONNECTION_NOT_USABLE', message: expect.stringContaining('must be the https URL of a Dataverse environment') as string } });
       expect(microsoftRefreshFn).not.toHaveBeenCalled();
     });
 
@@ -2506,6 +2581,9 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('an old connection without a secret key says that it has to be made again', async () => {
       const { svc, shopwareMintFn } = build({ instance: shopware({ baseUrl: 'https://shop.example' }), vaultValue: JSON.stringify({ accessKey: 'SWSC1' }) });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({
+        response: { code: 'CONNECTION_NOT_USABLE', userMessage: expect.stringMatching(/cannot be used\. Enter it again with the Access Key ID and the Secret Access Key of an integration\.$/) as string },
+      });
 
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/no secretKey\. Reconnect it/);
       expect(shopwareMintFn).not.toHaveBeenCalled();
@@ -2613,7 +2691,7 @@ describe('ConnectorInstanceInternalService', () => {
       refused.clientCredentialsMintFn.mockRejectedValue(new Error('vendor said: secret-1'));
       const body = (await bodyOf(refused.svc)) as { code: string; userMessage: string };
       expect(body.code).toBe('CONNECTION_NOT_USABLE');
-      expect(body.userMessage).toMatch(/did not accept them/);
+      expect(body.userMessage).toMatch(/were not accepted/);
       expect(body.userMessage).not.toContain('secret-1');
     });
 
