@@ -352,7 +352,7 @@ describe('connector instance lifecycle (e2e)', () => {
     });
 
     it('stays known when the metadata is replaced', async () => {
-      const instance = await connection('T9', { oauthAccountId: 'T9' });
+      const instance = await connection('T4', { oauthAccountId: 'T4' });
       const updated = await service.update(orgId, instance.connectorInstanceId, { metadata: { grantedScopes: 'x' } }, actor);
       expect(updated.metadata).toEqual({ grantedScopes: 'x', oauthAccountId: 'T4' });
     });
