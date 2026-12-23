@@ -1,3 +1,4 @@
+import type { EventName, TwoPartEventName } from './eventNames.js';
 import { Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
@@ -20,7 +21,7 @@ const EVENT_NAME_REGEX_PERMISSIVE = /^[a-z]+(?:_[a-z]+)*(?:\.[a-z]+(?:_[a-z]+)*)
 export class KFEventEmitterV2 {
   constructor(private readonly eventEmitter: EventEmitter2) {}
 
-  sendMessage(eventName: string, payload: unknown): Promise<void> {
+  sendMessage(eventName: TwoPartEventName, payload: unknown): Promise<void> {
     if (!EVENT_NAME_REGEX.test(eventName)) {
       return Promise.reject(new Error(`event name must match <feature>.<action>: got "${eventName}"`));
     }
@@ -29,7 +30,7 @@ export class KFEventEmitterV2 {
   }
 
   /** As sendMessage, but resolves when every listener has done its work. For whoever sends many. */
-  async sendAndWait(eventName: string, payload: unknown): Promise<void> {
+  async sendAndWait(eventName: TwoPartEventName, payload: unknown): Promise<void> {
     if (!EVENT_NAME_REGEX.test(eventName)) throw new Error(`event name must match <feature>.<action>: got "${eventName}"`);
     await this.eventEmitter.emitAsync(eventName, payload);
   }
@@ -40,7 +41,7 @@ export class KFEventEmitterV2 {
    * dispatched (mirrors EventEmitter2.emit). Use `sendMessage` for the
    * stricter two-segment vocabulary used by older feature areas.
    */
-  emit(eventName: string, payload: unknown): boolean {
+  emit(eventName: EventName, payload: unknown): boolean {
     if (!EVENT_NAME_REGEX_PERMISSIVE.test(eventName)) {
       throw new Error(`event name must match <feature>.<action> or <feature>.<subject>.<action>: got "${eventName}"`);
     }
