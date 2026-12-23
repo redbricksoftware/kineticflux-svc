@@ -84,3 +84,28 @@ describe('CredentialValidationService — schemaless path: validateCredsShape an
     expect((splitErr as BadRequestException).getResponse()).toMatchObject({ code: 'CREDS_JSON_NOT_YET_SUPPORTED' });
   });
 });
+
+describe('CredentialValidationService: the token of a bot has the form of its vendor (runner-132-02)', () => {
+  const service = new CredentialValidationService(
+    { tryGetSchema: (vendor: string) => ({ vendor, fields: [{ key: 'botToken', displayName: 'Bot token', type: 'password', required: true }] }) } as unknown as ConnectorRegistryService,
+    {} as unknown as GoogleOauthService,
+  );
+  const check = (vendor: string, botToken: string) => service.validateCredsShape({ vendor } as Connector, AT.BOT_TOKEN, { botToken });
+  const ofTelegram = '123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11'; // the example of core.telegram.org/bots/api
+  const ofSlack = 'xoxb-123456789012-abcdefghijkl';
+
+  it.each([
+    ['telegram', ofTelegram],
+    ['slack', ofSlack],
+  ])('%s takes its own', async (vendor, token) => {
+    await expect(check(vendor, token)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['telegram', ofSlack],
+    ['telegram', '123456'],
+    ['slack', ofTelegram],
+  ])('%s does not take %s', async (vendor, token) => {
+    await expect(check(vendor, token)).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
