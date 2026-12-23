@@ -347,7 +347,9 @@ function withoutInvisible(raw: string): { text: string; placeIn: (at: number) =>
  * Where the text can also be prose or the code of a program, only a value that is neither counts.
  */
 export function credentialPlacesIn(raw: string, isCredential: (name: string) => boolean, isLiteral: (value: string) => boolean): Place[] {
-  const { text: visible, placeIn } = withoutInvisible(raw);
+  const { text: seen, placeIn } = withoutInvisible(raw);
+  // The signs of a Japanese or Chinese keyboard, each as long as the other one.
+  const visible = seen.replaceAll('＝', '=').replaceAll('：', ':');
   // An expression is no value, and what stands in it is no name. `${ }` is one in a program or a command.
   const text = visible.replace(/\{\{[^{}]*\}\}|\$\{[^{}]*\}/g, (t) => '\0'.repeat(t.length)).replace(/%5([BD])/gi, (_, c: string) => (c.toUpperCase() === 'B' ? '\0\0[' : '\0\0]'));
   // `$API_KEY` in a command is a reference too.

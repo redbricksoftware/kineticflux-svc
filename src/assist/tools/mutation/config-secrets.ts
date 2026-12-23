@@ -112,6 +112,9 @@ function isBasicCredential(text: string): boolean {
 
 const hasLetterAndDigit = (text: string): boolean => /\d/.test(text) && /[a-z]/i.test(text);
 
+/** Password, token, API key, secret key and client secret in Japanese and Thai (svc-981-03). */
+const NAMES_WITHOUT_SPACES = 'パスワード|トークン|APIキー|秘密鍵|シークレット|รหัสผ่าน';
+
 /** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
 const PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
 
@@ -130,7 +133,10 @@ const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> 
   [/\b(?:api_?key|access_?token|client_?secret|password|pwd)=([^\s&;"',]{8,})/gi, hasLetterAndDigit],
   [/[?&](?:token|sig|signature|x-amz-signature|auth|secret)=([^\s&#"'<>]{16,})/gi, hasLetterAndDigit],
   [
-    /(?:password|passwort|kennwort|passwd|passphrase|passcode|mot de passe|contrase(?:ñ|n)a|senha|wachtwoord|parola|has(?:ł|l)o|l(?:ö|o)senord|пароль|密码|密碼|パスワード|비밀번호|(?:ş|s)ifre)["']?\s{0,3}[:=：]\s{0,3}["']?([^\s"'`,;<>]{6,200})/giu,
+    new RegExp(
+      `(?:password|passwort|kennwort|passwd|passphrase|passcode|mot de passe|contrase(?:ñ|n)a|senha|wachtwoord|parola|has(?:ł|l)o|l(?:ö|o)senord|пароль|密码|密碼|비밀번호|(?:ş|s)ifre|${NAMES_WITHOUT_SPACES})["']?\\s{0,3}[:=：＝]\\s{0,3}["']?([^\\s"'\`,;<>]{6,200})`,
+      'giu',
+    ),
     hasLetterAndDigit,
   ],
   [/\bbasic\s+([A-Za-z0-9+/=]{8,})/gi, isBasicCredential],

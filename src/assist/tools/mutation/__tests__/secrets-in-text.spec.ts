@@ -66,6 +66,11 @@ describe('a credential in a text that holds names with values', () => {
     ['rows of a program', "h = [{'name': 'X-Api-Key', 'value': 'hunter'}]", `h = [{'name': 'X-Api-Key', 'value': '${MARK}'}]`],
     ['rows of YAML', 'env:\n  - name: MODE\n    value: fast\n  - name: API_KEY\n    value: zq7secret\n', `env:\n  - name: MODE\n    value: fast\n  - name: API_KEY\n    value: ${MARK}\n`],
     ['a word after another one', 'password: x1 is wrong', `password: ${MARK} is wrong`],
+    ['a token before a word (svc-981-01)', 'refresh_token: Qz7hW3xKp9vR2 expired', `refresh_token: ${MARK} expired`],
+    ['a token before a word, between other lines', 'status: 401\nrefresh_token: Qz7hW3xKp9vR2 expired\nhint: ask again', `status: 401\nrefresh_token: ${MARK} expired\nhint: ask again`],
+    ['only the word that can be one', 'password: sha256 hash differs in row 14', `password: ${MARK} hash differs in row 14`],
+    ['a full-width equals sign (svc-981-03)', 'refresh_token＝Qz7hW3xKp9vR2 expired', `refresh_token＝${MARK} expired`],
+    ['a full-width colon', 'refresh_token：Qz7hW3xKp9vR2 expired', `refresh_token：${MARK} expired`],
     // svc-968-09
     ['an invisible character in a name', 'a=b to\u200Bken=zq7\u200Bsecret c', `a=b to\u200Bken=${MARK} c`],
     ['an invisible character in a header', '\uFEFFX-Api\u00AD-Key: zq7 secret\nA: b', `\uFEFFX-Api\u00AD-Key: ${MARK}\nA: b`],
