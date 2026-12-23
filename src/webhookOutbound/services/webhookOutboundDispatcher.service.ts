@@ -103,7 +103,7 @@ export class WebhookOutboundDispatcherService {
     }
     if (orgDeliveryCount > WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_PER_MIN) {
       this.log.warn(`webhook outbound rate limit exceeded org=${payload.organizationId} count=${orgDeliveryCount} limit=${WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_PER_MIN} — dropping delivery flow=${payload.flowId} run=${payload.flowRunId}`);
-      await this.events.sendMessage('webhook.outbound.rateLimited', {
+      this.events.emit('webhook.outbound.rate_limited', {
         flowId: payload.flowId,
         flowRunId: payload.flowRunId,
         organizationId: payload.organizationId,
@@ -198,7 +198,7 @@ export class WebhookOutboundDispatcherService {
       // Malformed URL — omit webhookUrl from the event rather than leaking anything.
       sanitizedWebhookUrl = '[invalid-url]';
     }
-    await this.events.sendMessage('webhook.outbound.dispatched', {
+    this.events.emit('webhook.outbound.dispatched', {
       deliveryId,
       flowId: payload.flowId,
       flowRunId: payload.flowRunId,
