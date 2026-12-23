@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../entities.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { AlertService, type CreateAlertInput } from './alerts.service.js';
 
 /** Runs against the migrated test database, like run-artifact.sweep.int-spec.ts. */
@@ -22,6 +23,7 @@ describe('AlertService.create with `once` (svc-111-01)', () => {
       database: process.env.DB_NAME ?? 'kineticflux_svc_test',
       entities: ENTITIES,
     }).initialize();
+    installMissingOrgFilterGuard(ds); // as main.ts does it outside production
     await ds.query(`INSERT INTO "organizations" ("organizationId", "name", "slug") VALUES ($1, 'once', $2)`, [organizationId, `once-${organizationId}`]);
     service = new AlertService(ds.getRepository(Alert), ds, { sendMessage } as unknown as KFEventEmitterV2);
   });
@@ -51,5 +53,13 @@ describe('AlertService.create with `once` (svc-111-01)', () => {
 
     expect(await ds.getRepository(Alert).countBy({ organizationId })).toBe(2);
     expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('a recovery resolves its incident with the org filter guard on (svc-1021-03)', async () => {
+    const input = { organizationId, severity: AlertSeverityENUM.WARNING, title: 'flow', source: AlertSourceENUM.FLOW, sourceId: randomUUID() };
+    const incident = await service.create({ ...input, kind: AlertKindENUM.RUN_FAILED });
+    const recovery = await service.create({ ...input, kind: AlertKindENUM.RUN_RECOVERED, recoversKind: AlertKindENUM.RUN_FAILED });
+    expect(recovery?.relatedAlertId).toBe(incident?.alertId);
+    expect((await ds.getRepository(Alert).findOneByOrFail({ organizationId, alertId: incident!.alertId })).resolvedAt).not.toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, type OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM, WebhookDirectionENUM } from '@kineticflux/shared-dto';
 import { signWebhookBody } from '@kineticflux/shared-dto/network';
@@ -7,8 +7,10 @@ import { Repository } from 'typeorm';
 import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { SecretReservedException } from '../../secretRefs/secretRefNames.js';
+import { isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
-import { fetchPinned, SsrfPolicyError, RedirectPolicyError } from '../../shared/network/fetchPinned.js';
+import { DnsUnavailableError, fetchPinned, SsrfPolicyError, RedirectPolicyError } from '../../shared/network/fetchPinned.js';
 import { WEBHOOK_DELIVERY_LIMITER_MAX, WEBHOOK_DELIVERY_LIMITER_DURATION_MS } from '../services/webhookOutboundRateLimit.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { WebhookCircuitBreakerService } from '../services/webhookCircuitBreaker.service.js';
@@ -51,9 +53,9 @@ const ATTEMPT_WARN_SAMPLE_RATE = 0.1;
  * `webhook_deliveries` table (direction='outbound'), and throws on failure.
  *
  * Retry classification:
- *  - TRANSIENT failures (network error, non-2xx response) throw a plain `Error`
- *    so BullMQ retries with exponential backoff.
- *  - PERMANENT failures (SSRF-blocked URL, unresolvable/empty signing secret)
+ *  - TRANSIENT failures (network error, DNS or Vault that does not answer, non-2xx response)
+ *    throw a plain `Error` so BullMQ retries with exponential backoff.
+ *  - PERMANENT failures (SSRF-blocked URL, missing/empty signing secret)
  *    throw `UnrecoverableError` so the job moves straight to failed — retrying
  *    can't succeed (the URL/secret won't change) and would only spam the
  *    delivery log with duplicate ERROR rows and delay the final FAILED state.
@@ -64,7 +66,7 @@ const ATTEMPT_WARN_SAMPLE_RATE = 0.1;
  *
  * Circuit breaker (RES-SVC-11r): `WebhookCircuitBreakerService` counts host-level
  * failures in Redis and, past a threshold, defers further deliveries to that host
- * for a cooldown. It is scoped per HOST, so a dead receiver stops consuming the
+ * for a cooldown. It is scoped per organization and HOST, so a dead receiver stops consuming the
  * 8 concurrency slots without touching any other host's deliveries, and it fails
  * OPEN in every direction — Redis down, no job token, `moveToDelayed` rejected,
  * or `WEBHOOK_CB_ENABLED=false` all fall straight through to a normal delivery.
@@ -134,7 +136,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
     // RES-SVC-11r: per-host breaker gate, ahead of ALL work — before the secret
     // resolve, before the wire. A host that is already known-down should cost
     // this worker one Redis EXISTS, not a Vault round-trip plus a 10s timeout.
-    const host = this.breaker.hostOf(webhookUrl);
+    const host = this.breaker.targetOf(organizationId, webhookUrl);
     if (host !== null && (await this.breaker.isOpen(host)) && (await this.deferForCooldown(job, token, host))) {
       // BullMQ contract (pinned by webhookDelivery.breaker.int-spec.ts against
       // bullmq@5.80.5): after a successful in-processor `moveToDelayed` the
@@ -164,9 +166,11 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
       try {
         secret = await this.secretRefService.resolve(organizationId, webhookSecretRefId);
       } catch (err) {
-        // A configured-but-unresolvable signing secret is a permanent config
-        // error (the ref won't start resolving on retry). Fail closed AND
-        // non-retryable so we don't burn 5 attempts on a misconfiguration.
+        // Never unsigned. Vault, the database or a locked vault can be back at the next
+        // attempt (svc-121-02).
+        if (!(err instanceof NotFoundException || err instanceof SecretReservedException || isVaultValueMissing(err))) throw err;
+        // A secret that is not there is a permanent config error: not retryable, so we
+        // don't burn 5 attempts on a misconfiguration.
         await this.recordError(organizationId, flowId, flowRunId, `signing secret unresolvable: ${(err as Error).message}`);
         throw new UnrecoverableError(`Webhook signing secret ${webhookSecretRefId} unresolvable: ${(err as Error).message}`);
       }
@@ -235,7 +239,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
         { field: 'webhookUrl', maxResponseBytes: RESPONSE_BODY_CAP * 8 },
       );
     } catch (err) {
-      if (err instanceof SsrfPolicyError) {
+      if (err instanceof SsrfPolicyError && !(err instanceof DnsUnavailableError)) {
         this.log.warn(`webhook SSRF blocked: ${err.message}`);
         await this.recordError(organizationId, flowId, flowRunId, `SSRF blocked: ${err.message}`);
         throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${err.message}`);
@@ -261,24 +265,6 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
 
     const latencyMs = Date.now() - startMs;
 
-    await this.deliveryRepo.save(
-      this.deliveryRepo.create({
-        organizationId,
-        triggerId: null,
-        flowId,
-        flowRunId,
-        result: outcome.ok ? WebhookDeliveryResultENUM.ACCEPTED : WebhookDeliveryResultENUM.ERROR,
-        status: outcome.status,
-        latencyMs,
-        sourceIp: null,
-        userAgent: null,
-        bodyHash: null,
-        sigHeader: sigHeaderStored,
-        errorMessage: outcome.ok ? null : outcome.responseBody,
-        direction: WebhookDirectionENUM.OUTBOUND,
-      }),
-    );
-
     // RES-SVC-11r: feed the breaker the host-health verdict for this attempt.
     // A 2xx CLOSES the breaker outright (clears the window's failures) — the
     // receiver demonstrably works, so nothing from an earlier outage should
@@ -289,6 +275,27 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
       if (outcome.ok) await this.breaker.recordSuccess(host);
       else if (isHostFailureStatus(outcome.status)) await this.breaker.recordFailure(host);
     }
+
+    await this.deliveryRepo
+      .save(
+        this.deliveryRepo.create({
+          organizationId,
+          triggerId: null,
+          flowId,
+          flowRunId,
+          result: outcome.ok ? WebhookDeliveryResultENUM.ACCEPTED : WebhookDeliveryResultENUM.ERROR,
+          status: outcome.status,
+          latencyMs,
+          sourceIp: null,
+          userAgent: null,
+          bodyHash: null,
+          sigHeader: sigHeaderStored,
+          errorMessage: outcome.ok ? null : outcome.responseBody,
+          direction: WebhookDirectionENUM.OUTBOUND,
+        }),
+        // The receiver has the webhook: only its answer decides whether it is sent again (svc-121-04).
+      )
+      .catch((err: unknown) => this.log.error(`failed to record webhook delivery deliveryId=${deliveryId}: ${err instanceof Error ? err.message : String(err)}`));
 
     if (!outcome.ok) {
       const err = new Error(`Webhook returned ${outcome.status}`);

@@ -262,7 +262,7 @@ describe('AlertService.create', () => {
       expect(recoveryArg.relatedAlertId).toBe('incident-1');
 
       const [updateCriteria, updatePatch] = writeRepo.update.mock.calls[0];
-      expect(updateCriteria).toEqual({ alertId: 'incident-1' });
+      expect(updateCriteria).toEqual({ alertId: 'incident-1', organizationId: ORG_A });
       expect(updatePatch.resolvedAt).toBeInstanceOf(Date);
 
       expect(events.sendMessage).toHaveBeenCalledWith('alert.created', expect.objectContaining({ relatedAlertId: 'incident-1' }));

@@ -12,7 +12,7 @@
   },
   "testTimeout": 180000,
   "setupFiles": ["dotenv/config", "<rootDir>/setup-env.ts"],
-  "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts", "<rootDir>/clean-run-events-stream.ts"],
+  "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts", "<rootDir>/clean-run-events-stream.ts", "<rootDir>/guard-org-filter.ts"],
   "globalSetup": "<rootDir>/global-setup-vault.ts",
   "globalTeardown": "<rootDir>/global-teardown-vault.ts",
   "transformIgnorePatterns": ["node_modules/(?!(@kineticflux/runner|@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))"],

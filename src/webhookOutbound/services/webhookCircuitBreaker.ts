@@ -46,8 +46,8 @@ export const WEBHOOK_CB_COOLDOWN_MS = requirePosIntEnv('WEBHOOK_CB_COOLDOWN_MS',
  * `debitOrgTokenBucket`, which is the shared INCR+EXPIRE-on-establish
  * primitive this reuses.
  */
-export function webhookCircuitBreakerKey(host: string): string {
-  return `kf:webhook:cb:${host}`;
+export function webhookCircuitBreakerKey(target: string): string {
+  return `kf:webhook:cb:${target}`;
 }
 
 /**
@@ -61,8 +61,8 @@ export function webhookCircuitBreakerKey(host: string): string {
  * there would be no half-open probe at all. The short-TTL marker is what makes
  * the cooldown, and therefore recovery, actually happen.
  */
-export function webhookCircuitBreakerOpenKey(host: string): string {
-  return `kf:webhook:cb:${host}:open`;
+export function webhookCircuitBreakerOpenKey(target: string): string {
+  return `kf:webhook:cb:${target}:open`;
 }
 
 /**

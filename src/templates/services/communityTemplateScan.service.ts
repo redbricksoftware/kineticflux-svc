@@ -2,12 +2,12 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import type { QueryDeepPartialEntity } from 'typeorm';
 import { Template } from '@kineticflux/shared-dto/templates/template.entity';
 import { TemplateReviewStatusENUM } from '@kineticflux/shared-dto/enums/templateReviewStatus.enum';
 import type { TemplateScanVerdict } from '@kineticflux/shared-dto/templates/templateScanVerdict';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_SCAN_COMPLETED } from '../events/template.events.js';
+import { isNameCollision } from './templateNameCollision.js';
 import { promoteTemplateMetadataSet } from './pendingTemplateMetadata.js';
 import { runDeterministicScan, SCANNER_VERSION } from './communityTemplateScan.rules.js';
 import { boundFindings } from './templateScanFindings.js';
@@ -106,35 +106,44 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
           ? { reviewStatus: TemplateReviewStatusENUM.LIVE, scanVerdict: verdict, approvedAt: new Date() }
           : { reviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW, scanVerdict: verdict };
 
-      const writeResult = await this.templateWrite
-        .createQueryBuilder()
-        .comment('@cross-org: community-template scan verdict write')
-        .update(Template)
-        // Cast via `as unknown as QueryDeepPartialEntity<Template>` — the jsonb
-        // nodes/edges/scanVerdict columns are typed as FlowNode[]/FlowEdge[]/
-        // TemplateScanVerdict (nested Record<string, unknown> shapes) in the
-        // entity, which otherwise conflicts with the recursive
-        // _QueryDeepPartialEntity constraint (same pattern as
-        // conversation.service.ts / rbacSeed.service.ts).
-        .set(set as unknown as QueryDeepPartialEntity<Template>)
-        .where('"templateId" = :templateId', { templateId })
-        // Durability guard (fix wave 1, Important 1): only complete the
-        // transition out of SCANNING if the row is STILL SCANNING on the
-        // column this scan owns. Without this, a straggler/duplicate scan()
-        // (an LLM call that outlives the 15-min reconciler window, or a
-        // duplicate `template.community_published` delivery) could complete
-        // CLEAN and clobber a reconciler-set PENDING_REVIEW, or a later admin
-        // REJECTED/SUSPENDED, with LIVE. affected===0 means the row already
-        // moved on under us — that is the correct no-op; never retry/force.
-        .andWhere(pendingMode ? `"pendingReviewStatus" = 'SCANNING'` : `"reviewStatus" = 'SCANNING'`)
-        .execute();
+      const write = (columns: object) =>
+        this.templateWrite
+          .createQueryBuilder()
+          .comment('@cross-org: community-template scan verdict write')
+          .update(Template)
+          // Cast via `as unknown as QueryDeepPartialEntity<Template>` — the jsonb
+          // nodes/edges/scanVerdict columns are typed as FlowNode[]/FlowEdge[]/
+          // TemplateScanVerdict (nested Record<string, unknown> shapes) in the
+          // entity, which otherwise conflicts with the recursive
+          // _QueryDeepPartialEntity constraint (same pattern as
+          // conversation.service.ts / rbacSeed.service.ts).
+          .set(columns)
+          .where('"templateId" = :templateId', { templateId })
+          // Durability guard (fix wave 1, Important 1): only complete the
+          // transition out of SCANNING if the row is STILL SCANNING on the
+          // column this scan owns. Without this, a straggler/duplicate scan()
+          // (an LLM call that outlives the 15-min reconciler window, or a
+          // duplicate `template.community_published` delivery) could complete
+          // CLEAN and clobber a reconciler-set PENDING_REVIEW, or a later admin
+          // REJECTED/SUSPENDED, with LIVE. affected===0 means the row already
+          // moved on under us — that is the correct no-op; never retry/force.
+          .andWhere(pendingMode ? `"pendingReviewStatus" = 'SCANNING'` : `"reviewStatus" = 'SCANNING'`)
+          .execute();
+      let promoted = clean;
+      const writeResult = await write(set).catch((err: unknown) => {
+        if (!pendingMode || !isNameCollision(err)) throw err;
+        // Another template of the publisher took the name meanwhile: a moderator sees why it waits (svc-107-04).
+        promoted = false;
+        const nameTaken = { code: 'name_taken', field: 'name', detail: 'The publisher has another template with this name by now, so the update cannot go live under it.' };
+        return write({ pendingScanVerdict: { ...verdict, findings: [...findings, nameTaken] }, pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW });
+      });
 
       // Gate the event on the guarded write actually landing — a 0-affected
       // straggler means this scan's verdict was NOT applied, so emitting
       // scan_completed (with a `clean` value describing a write that never
       // happened) would misrepresent the row's true current state.
       if ((writeResult.affected ?? 0) > 0) {
-        await this.events.sendMessage(TEMPLATE_SCAN_COMPLETED, { templateId, organizationId: row.organizationId, clean, mode: pendingMode ? 'UPDATE' : 'INITIAL' });
+        await this.events.sendMessage(TEMPLATE_SCAN_COMPLETED, { templateId, organizationId: row.organizationId, clean: promoted, mode: pendingMode ? 'UPDATE' : 'INITIAL' });
       } else {
         this.logger.warn(`scan(${templateId}) verdict write matched 0 rows (row already left SCANNING) — skipping scan_completed event`);
       }

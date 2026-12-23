@@ -13,6 +13,7 @@ import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { requestRunCancel, runCancelRequestKey } from '../../shared/runCancelRequest.js';
 import { getImpersonationContext, withImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
@@ -166,6 +167,7 @@ describe('AgentRuntimeService', () => {
         { provide: AGENT_STREAM_REDIS_CLIENT, useValue: streamRedis },
         { provide: SHARED_REDIS_CLIENT, useValue: sharedRedis },
         { provide: PlatformSettingsService, useValue: platformSettings },
+        PayloadOffloadService,
       ],
     }).compile();
 
@@ -298,6 +300,19 @@ describe('AgentRuntimeService', () => {
       expect(result.flow.flowId).toBe('flow-1');
       expect(result.actorContext.organizationId).toBe('org-1');
       expect(result.resolvedSecrets).toEqual({});
+    });
+
+    it('gives the agent the inputs themselves when they were put in the bucket (svc-079-01)', async () => {
+      const run = makeFlowRun({ enqueueNonce: 'nonce-1', inputs: { $ref: 's3://b/payloads/org-1/nonce-1/inputs.json.gz', sizeBytes: 300_000 } });
+      flowRunsWrite.findOne.mockResolvedValue(run);
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+      dsManager.findOne.mockResolvedValue(makeFlowVersion());
+      const resolve = jest.spyOn(PayloadOffloadService.prototype, 'resolve').mockResolvedValue({ large: 'inputs' });
+
+      expect((await svc.getSnapshot('run-1', agentCtx)).flowRun.inputs).toEqual({ large: 'inputs' });
+      expect(resolve).toHaveBeenCalledWith('org-1', run.inputs, 'nonce-1');
+      expect(flowRunsWrite.findOne).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ enqueueNonce: true }) as unknown }));
+      resolve.mockRestore();
     });
 
     it('reads the run from the primary, because the replica may still show an earlier attempt, with agentId + orgId scope', async () => {

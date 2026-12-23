@@ -1,3 +1,4 @@
+import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { TierResolutionService } from './tier-resolution.service.js';
 import { TierCapabilityMissError, TierNotPublishedError } from '../errors/tierResolution.errors.js';
 
@@ -38,6 +39,22 @@ describe('resolveTier', () => {
   it('drops a candidate that cannot meet the request need (tools) — a tools request never lands on a no-tools model', async () => {
     const res = await build().resolveTier({ ...base, needs: { ...base.needs, tools: true } });
     expect(res.candidates.map((c) => c.provider)).toEqual(['anthropic']); // openai (no tools) filtered out
+  });
+
+  it.each(['its credential', 'its capabilities'])('leaves out a candidate when %s cannot be had, and fails with that only when no other is left (svc-110-04)', async (what) => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const unusable = new Set(['openai']);
+    const down = (provider: string) => {
+      if (unusable.has(provider)) throw new ServiceUnavailableException(`${provider} is not configured`);
+    };
+    const svc = build(what === 'its capabilities' ? { tokenSvc: { resolveModelCapabilities: jest.fn((p: string) => Promise.resolve().then(() => (down(p), capFull))) } } : {});
+    if (what === 'its credential') (svc as unknown as { creds: { resolveFor: jest.Mock } }).creds.resolveFor.mockImplementation((p: string) => (down(p), { kind: 'api_key', apiKey: 'k', baseUrl: null }));
+
+    expect((await svc.resolveTier(base)).candidates.map((c) => c.provider)).toEqual(['anthropic']);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('openai/gpt5'));
+    unusable.add('anthropic');
+    await expect(svc.resolveTier(base)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    error.mockRestore();
   });
 
   it('hard-fails when NO candidate can serve the need', async () => {

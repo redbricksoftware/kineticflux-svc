@@ -61,7 +61,7 @@ export async function describeTestRun(graph: Graph, ctx: AssistToolContext): Pro
     const componentId = node.data?.componentId;
     const own = cardName(manifest?.displayName ?? (typeof componentId === 'string' ? componentId : node.id));
     const used = [...new Set(idsIn(node).flatMap((id) => connections.get(id) ?? []))];
-    const text = used.length > 0 ? `${own} with the connection ${used.map(cardName).join(' and ')}` : own;
+    const text = used.length > 0 ? `${own} with the connection ${used.map((name) => cardName(name)).join(' and ')}` : own;
     const count = manifest ? known : unknown;
     count.set(text, (count.get(text) ?? 0) + 1);
   }

@@ -11,8 +11,8 @@ import { WEBHOOK_CB_COOLDOWN_MS, WEBHOOK_CB_ENABLED, WEBHOOK_CB_THRESHOLD, WEBHO
  * ## State machine
  *
  * Two Redis keys per host (see `webhookCircuitBreaker.ts` for why two):
- *  - `kf:webhook:cb:<host>`      — failure counter, TTL = `WEBHOOK_CB_WINDOW_MS`
- *  - `kf:webhook:cb:<host>:open` — open marker,     TTL = `WEBHOOK_CB_COOLDOWN_MS`
+ *  - `kf:webhook:cb:<organization>:<host>`      — failure counter, TTL = `WEBHOOK_CB_WINDOW_MS`
+ *  - `kf:webhook:cb:<organization>:<host>:open` — open marker,     TTL = `WEBHOOK_CB_COOLDOWN_MS`
  *
  * CLOSED    → no marker, counter under threshold. Deliver.
  * OPEN      → marker present. Defer without burning an attempt.
@@ -48,31 +48,33 @@ export class WebhookCircuitBreakerService {
   ) {}
 
   /**
-   * Lowercased host of a delivery URL, or `null` when it will not parse.
+   * What one breaker stands for: the organization and the lowercased host of a delivery URL, or
+   * `null` when it will not parse.
    *
    * Host, not origin: a receiver that is down is down on every port and scheme
    * it exposes, and grouping by host is what makes the breaker protect the
-   * delivery slots rather than just one endpoint path.
+   * delivery slots rather than just one endpoint path. Many organizations may share a host
+   * and each chooses what its own path answers, so none may stop the others (svc-121-05).
    */
-  hostOf(rawUrl: string): string | null {
+  targetOf(organizationId: string, rawUrl: string): string | null {
     try {
-      return new URL(rawUrl).hostname.toLowerCase();
+      return `${organizationId}:${new URL(rawUrl).hostname.toLowerCase()}`;
     } catch {
       return null;
     }
   }
 
   /**
-   * True when deliveries to `host` should be deferred right now.
+   * True when deliveries to `target` should be deferred right now.
    *
    * Fails OPEN (returns `false`, i.e. "deliver") on any Redis error.
    */
-  async isOpen(host: string): Promise<boolean> {
+  async isOpen(target: string): Promise<boolean> {
     if (!WEBHOOK_CB_ENABLED) return false;
     try {
-      return (await this.redis.exists(webhookCircuitBreakerOpenKey(host))) === 1;
+      return (await this.redis.exists(webhookCircuitBreakerOpenKey(target))) === 1;
     } catch (err) {
-      this.log.warn(`webhook circuit breaker unavailable host=${host} — failing OPEN (delivering): ${(err as Error).message}`);
+      this.log.warn(`webhook circuit breaker unavailable target=${target} — failing OPEN (delivering): ${(err as Error).message}`);
       return false;
     }
   }
@@ -88,17 +90,17 @@ export class WebhookCircuitBreakerService {
    * half-open probe fails, the NX succeeds again and the re-trip is logged as
    * the genuinely new event it is.
    */
-  async recordFailure(host: string): Promise<void> {
+  async recordFailure(target: string): Promise<void> {
     if (!WEBHOOK_CB_ENABLED) return;
     try {
       // Reuses the shared INCR + EXPIRE-on-establish Lua so the counter's
       // window mechanics are the same single implementation the org rate
       // limiters use, rather than a second hand-rolled INCR/EXPIRE pair with
       // its own race between the two commands.
-      const failures = await debitOrgTokenBucket(this.redis, webhookCircuitBreakerKey(host), 1, Math.ceil(WEBHOOK_CB_WINDOW_MS / 1000));
+      const failures = await debitOrgTokenBucket(this.redis, webhookCircuitBreakerKey(target), 1, Math.ceil(WEBHOOK_CB_WINDOW_MS / 1000));
       if (failures < WEBHOOK_CB_THRESHOLD) return;
 
-      const claimedTrip = await this.redis.set(webhookCircuitBreakerOpenKey(host), '1', 'PX', WEBHOOK_CB_COOLDOWN_MS, 'NX');
+      const claimedTrip = await this.redis.set(webhookCircuitBreakerOpenKey(target), '1', 'PX', WEBHOOK_CB_COOLDOWN_MS, 'NX');
       if (claimedTrip !== 'OK') return;
 
       // Push the counter's expiry out a full window on every trip, so a host
@@ -114,12 +116,12 @@ export class WebhookCircuitBreakerService {
       // WEBHOOK_CB_COOLDOWN_MS being shorter than WEBHOOK_CB_WINDOW_MS, which the
       // defaults of 5min/10min satisfy: a probe has to happen while the counter
       // is still alive for its failure to re-trip immediately.)
-      await this.redis.pexpire(webhookCircuitBreakerKey(host), WEBHOOK_CB_WINDOW_MS);
+      await this.redis.pexpire(webhookCircuitBreakerKey(target), WEBHOOK_CB_WINDOW_MS);
 
-      this.log.warn(`webhook circuit breaker TRIPPED host=${host} failures=${failures} threshold=${WEBHOOK_CB_THRESHOLD} cooldownMs=${WEBHOOK_CB_COOLDOWN_MS} — deferring deliveries to this host`);
-      KFMetrics.webhookCbTripped.add(1, { host });
+      this.log.warn(`webhook circuit breaker TRIPPED target=${target} failures=${failures} threshold=${WEBHOOK_CB_THRESHOLD} cooldownMs=${WEBHOOK_CB_COOLDOWN_MS} — deferring deliveries to this host`);
+      KFMetrics.webhookCbTripped.add(1, { host: target.slice(target.indexOf(':') + 1) });
     } catch (err) {
-      this.log.warn(`webhook circuit breaker failure-record failed host=${host} — breaker degraded (delivering): ${(err as Error).message}`);
+      this.log.warn(`webhook circuit breaker failure-record failed target=${target} — breaker degraded (delivering): ${(err as Error).message}`);
     }
   }
 
@@ -127,12 +129,12 @@ export class WebhookCircuitBreakerService {
    * Clears both keys — the host answered, so nothing about the previous window
    * of failures should carry forward. Closes a half-open breaker.
    */
-  async recordSuccess(host: string): Promise<void> {
+  async recordSuccess(target: string): Promise<void> {
     if (!WEBHOOK_CB_ENABLED) return;
     try {
-      await this.redis.del(webhookCircuitBreakerKey(host), webhookCircuitBreakerOpenKey(host));
+      await this.redis.del(webhookCircuitBreakerKey(target), webhookCircuitBreakerOpenKey(target));
     } catch (err) {
-      this.log.warn(`webhook circuit breaker success-clear failed host=${host}: ${(err as Error).message}`);
+      this.log.warn(`webhook circuit breaker success-clear failed target=${target}: ${(err as Error).message}`);
     }
   }
 

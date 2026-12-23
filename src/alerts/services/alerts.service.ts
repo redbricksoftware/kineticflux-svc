@@ -273,7 +273,7 @@ export class AlertService {
 
     // Resolve the incident; ackAt deliberately untouched (resolution and
     // acknowledgement are independent — spec §4.4).
-    await repo.update({ alertId: incident.alertId }, { resolvedAt: recovery.createdAt });
+    await repo.update({ alertId: incident.alertId, organizationId: incident.organizationId }, { resolvedAt: recovery.createdAt });
 
     await this.events.sendMessage('alert.created', {
       alertId: recovery.alertId,

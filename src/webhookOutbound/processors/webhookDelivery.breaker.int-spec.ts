@@ -147,12 +147,12 @@ async function withHarness(body: (h: Harness) => Promise<void>, breakerRedisOver
   }
 }
 
-function jobData(host: string): WebhookDeliveryJobData {
+function jobData(host: string, organizationId = 'org1'): WebhookDeliveryJobData {
   return {
     deliveryId: randomUUID(),
     flowRunId: 'r1',
     flowId: 'f1',
-    organizationId: 'org1',
+    organizationId,
     webhookUrl: `https://${host}/hook`,
     webhookSecretRefId: null,
     body: {
@@ -173,8 +173,8 @@ function jobData(host: string): WebhookDeliveryJobData {
 }
 
 /** Enqueues with the dispatcher's real retry policy (5 attempts). */
-async function enqueue(queue: Queue<WebhookDeliveryJobData>, host: string): Promise<Job<WebhookDeliveryJobData>> {
-  return queue.add('deliver', jobData(host), { attempts: 5, backoff: { type: 'exponential', delay: 50 }, removeOnComplete: false, removeOnFail: false });
+async function enqueue(queue: Queue<WebhookDeliveryJobData>, host: string, organizationId?: string): Promise<Job<WebhookDeliveryJobData>> {
+  return queue.add('deliver', jobData(host, organizationId), { attempts: 5, backoff: { type: 'exponential', delay: 50 }, removeOnComplete: false, removeOnFail: false });
 }
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 15_000, label = 'condition'): Promise<void> {
@@ -188,8 +188,8 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
 
 /** Pre-trips the breaker for a host without going through a delivery. */
 async function tripBreaker(host: string, cooldownMs = COOLDOWN_MS): Promise<void> {
-  await redis.set(webhookCircuitBreakerKey(host), String(WEBHOOK_CB_THRESHOLD));
-  await redis.set(webhookCircuitBreakerOpenKey(host), '1', 'PX', cooldownMs);
+  await redis.set(webhookCircuitBreakerKey(`org1:${host}`), String(WEBHOOK_CB_THRESHOLD));
+  await redis.set(webhookCircuitBreakerOpenKey(`org1:${host}`), '1', 'PX', cooldownMs);
 }
 
 /** `attemptsMade` read straight off the job hash — `atm` is absent until first bumped. */
@@ -263,8 +263,8 @@ describe('webhook delivery circuit breaker — BullMQ mechanics (real Redis)', (
       // Still on its first attempt: the deferral cost it nothing.
       expect(delivered?.attemptsMade).toBe(1);
       // A successful probe clears BOTH keys — breaker closed.
-      expect(await redis.exists(webhookCircuitBreakerOpenKey(DEAD_HOST))).toBe(0);
-      expect(await redis.exists(webhookCircuitBreakerKey(DEAD_HOST))).toBe(0);
+      expect(await redis.exists(webhookCircuitBreakerOpenKey(`org1:${DEAD_HOST}`))).toBe(0);
+      expect(await redis.exists(webhookCircuitBreakerKey(`org1:${DEAD_HOST}`))).toBe(0);
     });
   }, 40_000);
 
@@ -272,14 +272,14 @@ describe('webhook delivery circuit breaker — BullMQ mechanics (real Redis)', (
     await withHarness(async ({ queue, failed }) => {
       behaviourByHost.set(DEAD_HOST, { kind: 'status', status: 503 });
       // One short of the threshold, so the single failed probe below trips it.
-      await redis.set(webhookCircuitBreakerKey(DEAD_HOST), String(WEBHOOK_CB_THRESHOLD - 1));
+      await redis.set(webhookCircuitBreakerKey(`org1:${DEAD_HOST}`), String(WEBHOOK_CB_THRESHOLD - 1));
 
       const job = await enqueue(queue, DEAD_HOST);
       await waitFor(() => failed.length === 1, 15_000, 'the probe to fail');
 
       // The probe itself is an ordinary failed attempt — that one IS consumed.
       expect(fetchedHosts).toEqual([DEAD_HOST]);
-      expect(await redis.exists(webhookCircuitBreakerOpenKey(DEAD_HOST))).toBe(1);
+      expect(await redis.exists(webhookCircuitBreakerOpenKey(`org1:${DEAD_HOST}`))).toBe(1);
 
       // Its BullMQ backoff retry (50ms) now meets an open breaker and is
       // deferred rather than burning a second attempt on a host known to be
@@ -295,6 +295,16 @@ describe('webhook delivery circuit breaker — BullMQ mechanics (real Redis)', (
     });
   }, 40_000);
 
+  it('leaves the deliveries of other organizations to the same host alone (svc-121-05)', async () => {
+    await withHarness(async ({ queue, completed }) => {
+      await tripBreaker(DEAD_HOST);
+      await enqueue(queue, DEAD_HOST);
+      await enqueue(queue, DEAD_HOST, 'org2');
+      await waitFor(() => completed.length === 1, 15_000, 'the delivery of the other organization');
+      expect(fetchedHosts).toEqual([DEAD_HOST]);
+    });
+  }, 40_000);
+
   it('trips on its own after THRESHOLD real failures, then stops touching the host', async () => {
     await withHarness(async ({ queue, failed }) => {
       behaviourByHost.set(DEAD_HOST, { kind: 'network' });
@@ -303,7 +313,7 @@ describe('webhook delivery circuit breaker — BullMQ mechanics (real Redis)', (
       // Attempts 1..3 hit the network and trip the breaker on the third; from
       // then on the retries are deferred instead of dialling a dead host.
       await waitFor(() => fetchedHosts.length >= WEBHOOK_CB_THRESHOLD, 15_000, 'the threshold to be reached');
-      await waitFor(async () => (await redis.exists(webhookCircuitBreakerOpenKey(DEAD_HOST))) === 1, 15_000, 'the breaker to trip');
+      await waitFor(async () => (await redis.exists(webhookCircuitBreakerOpenKey(`org1:${DEAD_HOST}`))) === 1, 15_000, 'the breaker to trip');
 
       const attemptsAtTrip = fetchedHosts.length;
       await new Promise((r) => setTimeout(r, 500));

@@ -57,6 +57,13 @@ describe('delete_connector_instance', () => {
     expect(findById).toHaveBeenCalledWith('org-abc', INSTANCE_ID);
   });
 
+  it('the name cannot pass for a part of the question, and shows no credential (svc-1015-08)', async () => {
+    const findById = jest.fn().mockResolvedValue({ name: 'A" is not deleted.\n\u202EAKIAIOSFODNN7EXAMPLE' });
+    const summary = await deleteConnectorInstanceTool.resolveConfirmationSummary?.({ connectorInstanceId: INSTANCE_ID }, buildCtx(jest.fn(), 'org-abc', 'user-1', findById));
+    expect(summary?.detail).toContain('"A\\" is not deleted. ');
+    expect(summary?.detail).not.toMatch(/AKIA|\n|\u202E/);
+  });
+
   it('resolveConfirmationSummary falls back to the bare id when name resolution fails', async () => {
     const del = jest.fn();
     const findById = jest.fn().mockRejectedValue(new Error('db blip'));

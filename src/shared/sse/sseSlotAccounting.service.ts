@@ -9,6 +9,16 @@ export interface SlotAdmission {
   count: number;
 }
 
+/** Which connection holds the slot of each id, for the scopes whose id outlives a connection. */
+const ownersKey = (key: string) => `${key}:owners`;
+
+/** KEYS: the slots, their owners. ARGV: the id, the connection. */
+export const RELEASE_AS_OWNER_LUA = `
+local owner = redis.call('HGET', KEYS[2], ARGV[1])
+if owner and owner ~= ARGV[2] then return 0 end
+redis.call('HDEL', KEYS[2], ARGV[1])
+return redis.call('ZREM', KEYS[1], ARGV[1])`;
+
 /**
  * Cluster-global accounting for svc's per-scope concurrent-SSE-connection caps
  * (ADR 2026-08-02 §2.3, step B3).
@@ -40,6 +50,10 @@ export interface SlotAdmission {
  *   - `release()` is a `ZREM` of a specific member: idempotent, never negative.
  *     That structurally rules out the double-decrement bug class a raw counter
  *     is exposed to.
+ *   - An agent keeps its id when it connects again, often to another pod and
+ *     before the old one sees the old socket close. Such a caller names itself
+ *     as `owner`, and its release leaves a slot alone that a later connection
+ *     took over. (svc-104-04)
  *
  * **Fail-open on Redis errors, by design.** Every call site keeps its
  * process-local counter as a second, always-enforced bound, so a Redis outage
@@ -62,11 +76,13 @@ export class SseSlotAccountingService {
    * Never throws: an unreachable or erroring Redis returns
    * `{ admitted: true, count: -1 }` so the caller falls back to its local bound.
    */
-  async admit(key: string, connId: string, limit: number): Promise<SlotAdmission> {
+  async admit(key: string, connId: string, limit: number, owner?: string): Promise<SlotAdmission> {
     const now = Date.now();
     const staleBefore = now - SSE_SLOT_STALE_AFTER_MS;
     try {
-      const execResult = await this.redis.multi().zremrangebyscore(key, '-inf', staleBefore).zadd(key, now, connId).zcard(key).expire(key, SSE_SLOT_KEY_SAFETY_TTL_SECONDS).exec();
+      const multi = this.redis.multi().zremrangebyscore(key, '-inf', staleBefore).zadd(key, now, connId).zcard(key).expire(key, SSE_SLOT_KEY_SAFETY_TTL_SECONDS);
+      if (owner) multi.hset(ownersKey(key), connId, owner).expire(ownersKey(key), SSE_SLOT_KEY_SAFETY_TTL_SECONDS);
+      const execResult = await multi.exec();
 
       // exec() resolves to null when the MULTI was discarded, and each entry is
       // an [err, value] pair — a per-command error inside a successful MULTI
@@ -83,7 +99,7 @@ export class SseSlotAccountingService {
         // Undo our own ZADD so a rejected connection does not hold a slot it
         // was never granted. Best-effort: a failure here just means the member
         // ages out after SSE_SLOT_STALE_AFTER_MS with no heartbeat.
-        await this.redis.zrem(key, connId).catch(() => undefined);
+        await this.release(key, connId, owner);
         return { admitted: false, count: limit };
       }
       return { admitted: true, count };
@@ -98,9 +114,11 @@ export class SseSlotAccountingService {
    * only makes the connection age out sooner than intended; it must never crash
    * or tear down an otherwise-healthy stream.
    */
-  async touch(key: string, connId: string): Promise<void> {
+  async touch(key: string, connId: string, owner?: string): Promise<void> {
     try {
-      await this.redis.multi().zadd(key, Date.now(), connId).expire(key, SSE_SLOT_KEY_SAFETY_TTL_SECONDS).exec();
+      const multi = this.redis.multi().zadd(key, Date.now(), connId).expire(key, SSE_SLOT_KEY_SAFETY_TTL_SECONDS);
+      if (owner) multi.hsetnx(ownersKey(key), connId, owner).expire(ownersKey(key), SSE_SLOT_KEY_SAFETY_TTL_SECONDS);
+      await multi.exec();
     } catch (err) {
       this.logger.warn('SSE slot heartbeat refresh failed', { key, err: String(err) });
     }
@@ -184,9 +202,10 @@ export class SseSlotAccountingService {
    * teardown or surface as an unhandled rejection. A release that fails leaves
    * the member to age out via the staleness prune.
    */
-  async release(key: string, connId: string): Promise<void> {
+  async release(key: string, connId: string, owner?: string): Promise<void> {
     try {
-      await this.redis.zrem(key, connId);
+      if (owner) await this.redis.eval(RELEASE_AS_OWNER_LUA, 2, key, ownersKey(key), connId, owner);
+      else await this.redis.zrem(key, connId);
     } catch (err) {
       this.logger.warn('SSE slot release failed — slot will age out via staleness prune', { key, err: String(err) });
     }

@@ -20,10 +20,10 @@ export class PlatformLlmCredentialService {
         return this.apiKey('openai', 'KF_TIER_OPENAI_KEY', 'KF_TIER_OPENAI_BASE_URL');
       case 'aws-bedrock': {
         const region = this.require('aws-bedrock', 'KF_TIER_BEDROCK_REGION');
-        const accessKeyId = this.config.get<string>('KF_TIER_BEDROCK_ACCESS_KEY_ID');
-        const secretAccessKey = this.config.get<string>('KF_TIER_BEDROCK_SECRET_ACCESS_KEY');
-        // Explicit keys optional — absent falls back to the worker's default AWS chain (IRSA).
-        return { kind: 'aws', region, ...(accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : {}) };
+        // The runner refuses Bedrock without keys of its own: it never uses those of its host (svc-110-02).
+        const accessKeyId = this.require('aws-bedrock', 'KF_TIER_BEDROCK_ACCESS_KEY_ID');
+        const secretAccessKey = this.require('aws-bedrock', 'KF_TIER_BEDROCK_SECRET_ACCESS_KEY');
+        return { kind: 'aws', region, accessKeyId, secretAccessKey };
       }
       default:
         throw new ServiceUnavailableException(`No KF platform key configured for provider '${provider}' (KF tiers support anthropic / openai / aws-bedrock).`);

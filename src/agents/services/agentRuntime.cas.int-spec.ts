@@ -15,6 +15,7 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import type { Redis } from 'ioredis';
 
@@ -138,6 +139,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
       {} as unknown as Redis,
       {} as unknown as PlatformSettingsService,
       { get: () => Promise.resolve(null) } as unknown as Redis,
+      new PayloadOffloadService(),
     );
     return { svc, emit };
   }

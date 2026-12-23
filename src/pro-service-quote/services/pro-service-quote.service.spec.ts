@@ -248,6 +248,18 @@ describe('ProServiceQuoteService.submit — webhook failure observability (ASMIS
   });
 });
 
+/** What patchOrg and patchAdmin use of the EntityManager: a change of columns, and the row as it is then. */
+function quoteWrites(loaded: () => unknown) {
+  const changes: Record<string, unknown> = {};
+  return {
+    update: jest.fn((entity: unknown, _key: unknown, columns: Record<string, unknown>) => {
+      if (entity === ProServiceQuote) Object.assign(changes, columns);
+      return Promise.resolve({ affected: 1 });
+    }),
+    findOneByOrFail: jest.fn(async () => ({ ...((await loaded()) as object), ...changes })),
+  };
+}
+
 // ─── svc-30-F1 / SVC-BUG-034: org-scoped, transactional flow flag updates ────
 // Both patchOrg (org-surface close) and patchAdmin (admin close) must include
 // organizationId in the flow-flag UPDATE criteria so every tenant-scoped
@@ -273,7 +285,7 @@ describe('ProServiceQuoteService — flow flag update includes organizationId an
     } as unknown as ProServiceQuote;
   }
 
-  type TxEm = { create: jest.Mock; save: jest.Mock; update: jest.Mock; createQueryBuilder: jest.Mock };
+  type TxEm = { create: jest.Mock; save: jest.Mock; createQueryBuilder: jest.Mock } & ReturnType<typeof quoteWrites>;
 
   async function buildSvc(writeRepo: ReturnType<typeof repoMock>, flowWriteRepo: ReturnType<typeof repoMock>): Promise<{ svc: ProServiceQuoteService; txEm: TxEm }> {
     process.env.PRO_SERVICE_WEBHOOK_KEY = 'a'.repeat(64);
@@ -283,7 +295,7 @@ describe('ProServiceQuoteService — flow flag update includes organizationId an
       // `quote` in place before calling save(), so the echoed row already
       // carries the right post-mutation fields (status, closedAt, etc.).
       save: jest.fn((_cls: unknown, row: Record<string, unknown>) => Promise.resolve({ ...row, id: QUOTE_ID })),
-      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      ...quoteWrites(() => writeRepo.findOne() as unknown),
       createQueryBuilder: jest.fn().mockReturnValue({ update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({ affected: 1 }) }),
     };
     const moduleRef = await Test.createTestingModule({
@@ -338,7 +350,7 @@ describe('ProServiceQuoteService — flow flag update includes organizationId an
 
     // SVC-BUG-034: the flag clear must go through the SAME transactional EntityManager
     // as the quote save, not a standalone repo call outside the transaction.
-    expect(txEm.save).toHaveBeenCalled();
+    expect(txEm.update).toHaveBeenCalledWith(ProServiceQuote, expect.anything(), expect.objectContaining({ status: QuoteStatusENUM.CLOSED }));
     // The update criteria MUST include organizationId so the tenant-scoped UPDATE
     // convention is honoured (svc-30-F1 regression guard).
     expect(txEm.update).toHaveBeenCalledWith(Flow, expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
@@ -353,11 +365,12 @@ describe('ProServiceQuoteService — flow flag update includes organizationId an
     // patchAdmin uses createQueryBuilder, so mock that for the quote lookup
     const qb = { comment: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(quote) };
     (writeRepo as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn().mockReturnValue(qb);
+    writeRepo.findOne.mockResolvedValue(quote);
 
     const { svc: svc2, txEm } = await buildSvc(writeRepo, flowWriteRepo);
     await (svc2 as unknown as { patchAdmin: (args: Record<string, unknown>) => Promise<unknown> }).patchAdmin({ quoteId: QUOTE_ID, actorUserId: ACTOR_ID, body: { status: QuoteStatusENUM.CLOSED } });
 
-    expect(txEm.save).toHaveBeenCalled();
+    expect(txEm.update).toHaveBeenCalledWith(ProServiceQuote, expect.anything(), expect.objectContaining({ status: QuoteStatusENUM.CLOSED }));
     expect(txEm.update).toHaveBeenCalledWith(Flow, expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
     expect(flowWriteRepo.update).not.toHaveBeenCalled();
   });
@@ -397,7 +410,7 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
     const txEm = {
       create: jest.fn((_: unknown, row: Record<string, unknown>) => row),
       save: jest.fn((_cls: unknown, row: Record<string, unknown>) => Promise.resolve({ ...row, id: QUOTE })),
-      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      ...quoteWrites(() => quote),
       createQueryBuilder: jest.fn().mockReturnValue({ update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({ affected: 1 }) }),
     };
     const moduleRef = await Test.createTestingModule({
@@ -494,14 +507,14 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
     const { svc, events, txEm } = await buildSvcWithQuote(openQuote());
     await (svc as unknown as { patchAdmin: (a: Record<string, unknown>) => Promise<unknown> }).patchAdmin({ quoteId: QUOTE, actorUserId: ACTOR, body: { status: QuoteStatusENUM.IN_PROGRESS } });
     expect(events.emit).toHaveBeenCalledWith('pro_service_quote.in_progress', expect.objectContaining({ organizationId: ORG, actorUserId: ACTOR }));
-    expect(txEm.update).not.toHaveBeenCalled();
+    expect(txEm.update).not.toHaveBeenCalledWith(Flow, expect.anything(), expect.anything());
   });
 
   it('patchOrg / patchAdmin close: quote save + flow-flag clear commit inside ONE transaction (SVC-BUG-034)', async () => {
     const { svc, txEm } = await buildSvcWithQuote(openQuote());
     await (svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: ACTOR, actorIsRequester: true, body: { status: QuoteStatusENUM.CLOSED } });
 
-    expect(txEm.save).toHaveBeenCalled();
+    expect(txEm.update).toHaveBeenCalledWith(ProServiceQuote, expect.anything(), expect.objectContaining({ status: QuoteStatusENUM.CLOSED }));
     expect(txEm.update).toHaveBeenCalledWith(Flow, expect.objectContaining({ flowId: FLOW, organizationId: ORG }), expect.objectContaining({ proServiceQuoteActive: false }));
   });
 });
@@ -694,7 +707,7 @@ interface Harness {
   estimate: { aggregateMinutes: jest.Mock; computeCost: jest.Mock } | EstimateService;
   quoteTextGenerate: jest.Mock;
   txQb: { update: jest.Mock; set: jest.Mock; where: jest.Mock; execute: jest.Mock };
-  txEm: { create: jest.Mock; save: jest.Mock; update: jest.Mock; createQueryBuilder: jest.Mock };
+  txEm: { create: jest.Mock; save: jest.Mock; createQueryBuilder: jest.Mock } & ReturnType<typeof quoteWrites>;
   readQb: { comment: jest.Mock; where: jest.Mock; andWhere: jest.Mock; orderBy: jest.Mock; take: jest.Mock; getMany: jest.Mock; getOne: jest.Mock };
   /** Chronological log of the transactional writes, for ordering assertions. */
   txCallLog: string[];
@@ -753,7 +766,7 @@ async function buildHarness(o: HarnessOverrides = {}): Promise<Harness> {
   const txEm = {
     create: jest.fn((_: unknown, row: Record<string, unknown>) => row),
     save,
-    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    ...quoteWrites(() => o.quoteRow),
     createQueryBuilder: jest.fn().mockReturnValue(txQb),
   };
 
@@ -1266,17 +1279,15 @@ describe('ProServiceQuoteService — patch status transitions are a compare-and-
 
   it('patchOrg close loser (claim matches zero rows): throws ConcurrentModificationError, saves NOTHING, emits NOTHING', async () => {
     const h = await buildHarness({ quoteRow: openRow(), claimAffected: 0 });
-    await expect(
-      h.svc.patchOrg({ organizationId: 'o1', quoteId: 'q1', actorUserId: 'u1', actorIsRequester: true, body: { status: QuoteStatusENUM.CLOSED } }),
-    ).rejects.toBeInstanceOf(ConcurrentModificationError);
-    expect(h.txEm.save).not.toHaveBeenCalled();
+    await expect(h.svc.patchOrg({ organizationId: 'o1', quoteId: 'q1', actorUserId: 'u1', actorIsRequester: true, body: { status: QuoteStatusENUM.CLOSED } })).rejects.toBeInstanceOf(ConcurrentModificationError);
+    expect(h.txEm.update).not.toHaveBeenCalled();
     expect(h.events.emit).not.toHaveBeenCalledWith('pro_service_quote.closed', expect.anything());
   });
 
   it('patchAdmin close loser (claim matches zero rows): throws ConcurrentModificationError, does not double-emit', async () => {
     const h = await buildHarness({ quoteRow: openRow(), claimAffected: 0 });
     await expect(h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { status: QuoteStatusENUM.CLOSED } })).rejects.toBeInstanceOf(ConcurrentModificationError);
-    expect(h.txEm.save).not.toHaveBeenCalled();
+    expect(h.txEm.update).not.toHaveBeenCalled();
     expect(h.events.emit).not.toHaveBeenCalledWith('pro_service_quote.closed', expect.anything());
   });
 
@@ -1291,6 +1302,12 @@ describe('ProServiceQuoteService — patch status transitions are a compare-and-
 // ─── psq-2: patchAdmin persists orgNotes (was silently dropped) ─────────────
 describe('ProServiceQuoteService.patchAdmin — persists orgNotes (psq-2)', () => {
   const row = () => ({ id: 'q1', organizationId: 'o1', flowId: 'f1', status: QuoteStatusENUM.OPEN, requesterUserId: 'u1', adminNotes: null, orgNotes: null });
+
+  it('writes the columns that it changes only (svc-089-01)', async () => {
+    const h = await buildHarness({ quoteRow: row() });
+    await h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { adminNotes: 'admin note' } });
+    expect(h.txEm.update.mock.calls).toEqual([[ProServiceQuote, { id: 'q1', organizationId: 'o1' }, { adminNotes: 'admin note' }]]);
+  });
 
   it('writes body.orgNotes and emits notes_updated with field=orgNotes', async () => {
     const h = await buildHarness({ quoteRow: row() });
@@ -1323,7 +1340,7 @@ describe('ProServiceQuoteService.patchAdmin — assignee must be a platform admi
   it('rejects a nonexistent / non-admin assignee with a 400, before any write (no FK 500)', async () => {
     const h = await buildHarness({ quoteRow: row(), membershipRow: null });
     await expect(h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { assignedAdminUserId: UUID } })).rejects.toBeInstanceOf(BadRequestException);
-    expect(h.txEm.save).not.toHaveBeenCalled();
+    expect(h.txEm.update).not.toHaveBeenCalled();
   });
 
   it('assigns when the assignee holds a PLATFORM_ADMIN membership + emits assigned, scoped to a platform (org-null) active membership', async () => {

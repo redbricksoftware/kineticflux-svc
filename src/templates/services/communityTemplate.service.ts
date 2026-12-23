@@ -287,6 +287,9 @@ export class CommunityTemplateService {
         updatedBy: userId,
       };
     } else {
+      // The name is taken at the promotion only, where nobody could tell the publisher (svc-107-04).
+      const namesake = await this.templateWrite.createQueryBuilder('t').where('t."organizationId" = :orgId AND lower(t."name") = lower(:name) AND t."templateId" <> :templateId', { orgId, name: dto.name, templateId }).withDeleted().getExists();
+      if (namesake) throw new ConflictException('Template name already exists in this scope');
       // LIVE: stage the update; the old graph AND the old metadata stay live
       // until the new ones clear scan/review (SVC-SEC-242).
       template.pendingNodes = blanked;
