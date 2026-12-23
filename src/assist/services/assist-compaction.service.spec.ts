@@ -127,7 +127,7 @@ describe('AssistCompactionService.maybeCompact', () => {
 });
 
 describe('serializeForSummary', () => {
-  it('renders role-tagged text and one-line tool shapes, skipping form/error blocks', () => {
+  it('renders role-tagged text and one-line tool shapes, skipping error blocks', () => {
     const rows = [
       { id: 'a', role: U, blocks: [{ kind: 'text', text: 'hello' }] },
       {
@@ -144,6 +144,18 @@ describe('serializeForSummary', () => {
     expect(out).toContain('hello');
     expect(out).toContain('add_node');
     expect(out).not.toContain('boom');
+  });
+
+  it('keeps what the user answered, beside the question, without secrets (svc-011-06)', () => {
+    const rows = [
+      { id: 'b', role: A, blocks: [{ kind: 'tool-call', callId: 'c1', toolName: 'request_user_input', args: { title: 'Which region?' } }] },
+      { id: 'c', role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'form-submission', callId: 'c1', values: { region: 'EMEA only', note: 'sk-ant-api03-MadeUpForThisTest00000' } }] },
+      { id: 'd', role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'form-submission', callId: 'c2', values: { __confirmation: true, confirmed: false } }] },
+    ] as unknown as AssistMessage[];
+    const out = serializeForSummary(rows);
+    expect(out).toMatch(/request_user_input c1\(.*Which region.*\nuser answered c1: .*EMEA only/);
+    expect(out).toContain('user answered c2: no');
+    expect(out).not.toContain('MadeUpForThisTest');
   });
 
   // Round-4 Task 1 (forensics finding A): the compaction fold is a SECOND

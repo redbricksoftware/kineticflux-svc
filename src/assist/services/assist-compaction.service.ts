@@ -138,7 +138,7 @@ export function serializeForSummary(rows: AssistMessage[]): string {
       } else if (b.kind === 'tool-call') {
         // svc-04-F5: redact before serializing so any secret that slipped the
         // persist-time redactor is not sent to the summarizer model.
-        lines.push(`${r.role} called ${b.toolName}(${cap(JSON.stringify(hideSecretsInValue(b.args)), 200)})`);
+        lines.push(`${r.role} called ${b.toolName} ${b.callId}(${cap(JSON.stringify(hideSecretsInValue(b.args)), 200)})`);
       } else if (b.kind === 'tool-result') {
         // svc-04-F5: same defense-in-depth for tool results — except tools in
         // REDACTION_EXEMPT_TOOL_RESULTS (Round-4 Task 1, forensics finding A):
@@ -151,8 +151,13 @@ export function serializeForSummary(rows: AssistMessage[]): string {
         const callingTool = r.blocks.find((sib) => sib.kind === 'tool-call' && sib.callId === b.callId) as Extract<AssistMessageBlock, { kind: 'tool-call' }> | undefined;
         const resultForSummary = callingTool && REDACTION_EXEMPT_TOOL_RESULTS.has(callingTool.toolName) ? b.result : hideSecretsInValue(b.result);
         lines.push(`tool ${b.callId} → ${cap(JSON.stringify(resultForSummary), 200)}`);
+      } else if (b.kind === 'form-submission') {
+        // The question is in the arguments of the call. Secrets were taken out before this was stored.
+        const { values } = b;
+        const answer = '__confirmation' in values ? (values.confirmed ? 'yes' : 'no') : cap(JSON.stringify(hideSecretsInValue(values, undefined, true)));
+        lines.push(`user answered ${b.callId}: ${answer}`);
       }
-      // form-prompt / form-submission / confirmation-required / error: skipped — not useful summary signal
+      // form-prompt / confirmation-required / error: skipped — not useful summary signal
     }
   }
   return lines.join('\n');
