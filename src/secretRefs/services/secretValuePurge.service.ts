@@ -120,7 +120,7 @@ export class SecretValuePurgeService {
         const inUse: unknown[] = await em.query(`SELECT 1 FROM "secret_refs" WHERE "organizationId" = $1 AND "vaultPath" = $2`, [organizationId, vaultPath]);
         if (inUse.length === 0) {
           await this.vault.kvDeleteMetadata(vaultPath, { organizationId, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: 'secret-value-purge', source: SecretAccessSourceENUM.SVC }, (access) => void accesses.push(access));
-          await em.insert(SecretAccessLog, accesses.map(accessLogRow));
+          await em.insert(SecretAccessLog, (await this.withoutMissingOrganization(em, accesses)).map(accessLogRow));
         }
         await em.query(`DELETE FROM "secret_value_purges" WHERE "vaultPath" = $1 AND "organizationId" = $2`, [vaultPath, organizationId]);
       });
@@ -128,9 +128,18 @@ export class SecretValuePurgeService {
     } catch (err) {
       this.logger.warn(`could not destroy an unused secret value of org ${organizationId} (will be retried): ${err instanceof Error ? err.message : String(err)}`);
       // They were rolled back, or never written.
-      for (const access of accesses) await this.accessLog.record(access);
+      for (const access of await this.withoutMissingOrganization(this.dataSource, accesses).catch(() => accesses)) await this.accessLog.record(access);
       return err instanceof VaultUnavailableException ? 'vault is down' : 'failed';
     }
+  }
+
+  /** An organization that has been deleted cannot be named in the audit log, and its values are destroyed all the same (svc-944-06). The entry says which one it was. */
+  private async withoutMissingOrganization(m: Pick<EntityManager, 'query'>, accesses: SecretAccessLogEntry[]): Promise<SecretAccessLogEntry[]> {
+    const organizationId = accesses[0]?.organizationId;
+    if (!organizationId) return accesses;
+    const found: unknown[] = await m.query(`SELECT 1 FROM "organizations" WHERE "organizationId" = $1`, [organizationId]);
+    if (found.length > 0) return accesses;
+    return accesses.map((access) => ({ ...access, organizationId: null, errorReason: [`organization ${organizationId} is deleted`, access.errorReason].filter(Boolean).join(': ') }));
   }
 
   async oldValues(organizationId: string): Promise<OldValues> {
