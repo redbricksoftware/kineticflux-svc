@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMPLE_OUTPUTS_KEY } from '@kineticflux/shared-dto';
 import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import type { AssistToolWorkingFlowData } from '../types.js';
-import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
+import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, isTooLongToRead, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
 import { credentialPlacesIn, type JsonPart, jsonPartsOf } from './secrets-in-text.js';
 
 /**
@@ -145,6 +145,7 @@ const isConnectionId = ({ name }: Label, text: string): boolean => /^credentials
 
 function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean): boolean {
   if (label && holdsCredential(label) && isLiteral(raw) && !isConnectionId(label, raw)) return true;
+  if (isTooLongToRead(raw)) return true;
   const text = withoutTemplates(raw.replace(INVISIBLE, ''));
   if (MARKED.some(([form, holds]) => (holds ? [...text.matchAll(form)].some(([, value]) => holds(value)) : text.search(form) >= 0))) return true;
   for (const run of text.match(/[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g) ?? []) {
@@ -226,6 +227,7 @@ function hideInText(text: string, label: Label | undefined, formsOnly: boolean, 
     const places = inside.flatMap((i) => i ?? []);
     return { hidden: replaceIn(text, places), found: places.length > 0 };
   }
+  if (isTooLongToRead(text)) return WHOLE;
   const places = credentialPlacesIn(text, (name) => holdsCredential({ name, declared: false }), isLiteral);
   const rest = replaceIn(
     text,

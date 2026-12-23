@@ -197,9 +197,26 @@ export function looksLikeSecret(value: string): boolean {
   return secretKind(value) !== null;
 }
 
+/** A regular expression keeps a place to go back to for each character of a run, and throws for one of 6 million. */
+const LONGEST_RUN = 4_000_000;
+
+/**
+ * Whether a text holds a longer run, without a space or a quote, than the expressions here can read
+ * (svc-968-02). Nobody reads such a text, so it is hidden as a whole where credentials are hidden.
+ */
+export function isTooLongToRead(text: string): boolean {
+  let start = 0;
+  for (let at = 0; text.length - start > LONGEST_RUN; at++) {
+    if (at - start > LONGEST_RUN) return true;
+    if (/[\s"']/.test(text.charAt(at))) start = at + 1;
+  }
+  return false;
+}
+
 /** Which layer of `looksLikeSecret` matches: a known form is certain, high entropy is a guess. */
 export function secretKind(value: string): 'pattern' | 'entropy' | null {
   if (typeof value !== 'string') return null;
+  if (isTooLongToRead(value)) return 'entropy';
   const trimmed = value.replace(INVISIBLE, '').trim();
   // O4 HIGH-1: a canonical UUID is an org-owned identifier, never a credential —
   // exempt it BEFORE the entropy check so a flowId/flowRunId is never redacted.
@@ -312,6 +329,7 @@ export function looksLikeBearerToken(token: string): boolean {
  */
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
+  if (isTooLongToRead(text)) return SECRET_REDACTION_SENTINEL;
   const bearerScrubbed = text.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
     const [core, suffix] = splitTrailing(token, BEARER_TRAILING_PUNCT);
     return looksLikeBearerToken(core) ? prefix + SECRET_REDACTION_SENTINEL + suffix : match;

@@ -200,9 +200,14 @@ export function credentialPlacesIn(raw: string, isCredential: (name: string) => 
     else add(at, valueAt(at, { name, nameEnd, sign, before: text.charAt(m.index - 1), isLine: LINE_START.test(text.slice(Math.max(0, m.index - 20), m.index)) }));
   }
   if (!/\bcurl\b/.test(text)) return places;
+  let next = 0;
   const users = [...text.matchAll(USER_OF_CURL)]
     .filter(([, password]) => isLiteral(password.replaceAll('\0', '')))
     .map((m) => [m.index + m[0].length - m[1].length, m.index + m[0].length] as const)
-    .filter(([start, end]) => !places.some((p) => p[0] < end && start < p[1]));
+    .filter(([start, end]) => {
+      // Both lists go from the start of the text to its end, so each place is passed once (svc-968-01).
+      while (next < places.length && places[next][1] <= start) next++;
+      return next === places.length || places[next][0] >= end;
+    });
   return [...places, ...users].sort(([a], [b]) => a - b);
 }
