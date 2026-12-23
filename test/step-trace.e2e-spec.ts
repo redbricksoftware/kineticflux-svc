@@ -10,7 +10,7 @@ import { Test } from '@nestjs/testing';
 import { DestinationKindENUM, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import request from 'supertest';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import { StepTraceService } from '../src/artifacts/services/stepTrace.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -37,6 +37,8 @@ describe('Step trace of a finished run (e2e)', () => {
   let reader: BootstrappedUser;
   let stranger: BootstrappedUser;
   let noReader: BootstrappedUser;
+  /** The first is the one that most tests read. */
+  let runIds: string[];
   let flowRunId: string;
 
   const path = (org = 0, run = flowRunId) => `/organizations/${fixtures[org].org.organizationId}/runs/${run}/step-trace`;
@@ -51,16 +53,16 @@ describe('Step trace of a finished run (e2e)', () => {
         res.on('end', () => done(null, text));
         res.on('error', (err: Error) => done(err, text));
       });
-  const trace = async (expiresAt: Date | null, metadataJson: Record<string, unknown> = { kind: 'step-trace', schemaVersion: 1 }) => {
+  const trace = async (expiresAt: Date | null, metadataJson: Record<string, unknown> = { kind: 'step-trace', schemaVersion: 1 }, run = flowRunId) => {
     const repo = ds.getRepository(RunArtifact);
     const organizationId = fixtures[0].org.organizationId;
     await repo.save(
       repo.create({
         organizationId,
-        flowRunId,
+        flowRunId: run,
         vertexId: 'run',
         destinationKind: DestinationKindENUM.S3,
-        destinationRef: { connectorInstanceId: '__platform_s3__', bucket: BUCKET, bucketKey: `step-traces/${organizationId}/${flowRunId}/steps.jsonl`, region: 'us-east-1' },
+        destinationRef: { connectorInstanceId: '__platform_s3__', bucket: BUCKET, bucketKey: `step-traces/${organizationId}/${run}/steps.jsonl`, region: 'us-east-1' },
         filename: 'steps.jsonl',
         mimeType: 'application/x-ndjson',
         sizeBytes: String(LINES.length),
@@ -91,31 +93,35 @@ describe('Step trace of a finished run (e2e)', () => {
     noReader = await bootstrapTestUser(ds, own, jwt, [], RoleENUM.MEMBER);
     stranger = await bootstrapTestUser(ds, other, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
     const runs = ds.getRepository(FlowRun);
-    ({ flowRunId } = await runs.save(
-      runs.create({
-        organizationId: own,
-        flowId: fixtures[0].flow.flowId,
-        status: RunStatusENUM.SUCCEEDED,
-        triggeredBy: RunTriggerENUM.API,
-        priorityTier: RunPriorityTierENUM.DEFAULT,
-        attempt: 1,
-        maxRetries: 3,
-        autoRetry: false,
-        inputs: {},
-        flowSnapshot: fixtures[0].flow as unknown as FlowRun['flowSnapshot'],
-      }),
-    ));
+    const saved = await runs.save(
+      Array.from({ length: 6 }, () =>
+        runs.create({
+          organizationId: own,
+          flowId: fixtures[0].flow.flowId,
+          status: RunStatusENUM.SUCCEEDED,
+          triggeredBy: RunTriggerENUM.API,
+          priorityTier: RunPriorityTierENUM.DEFAULT,
+          attempt: 1,
+          maxRetries: 3,
+          autoRetry: false,
+          inputs: {},
+          flowSnapshot: fixtures[0].flow as unknown as FlowRun['flowSnapshot'],
+        }),
+      ),
+    );
+    runIds = saved.map((run) => run.flowRunId);
+    [flowRunId] = runIds;
   });
 
   beforeEach(async () => {
     asked = [];
     answer = (res) => res.writeHead(200, { 'content-length': LINES.length, 'content-type': 'application/octet-stream' }).end(LINES);
-    await ds.getRepository(RunArtifact).delete({ flowRunId });
+    await ds.getRepository(RunArtifact).delete({ flowRunId: In(runIds) });
   });
 
   afterAll(async () => {
-    await ds.getRepository(RunArtifact).delete({ flowRunId });
-    await ds.getRepository(FlowRun).delete({ flowRunId });
+    await ds.getRepository(RunArtifact).delete({ flowRunId: In(runIds) });
+    await ds.getRepository(FlowRun).delete({ flowRunId: In(runIds) });
     for (const user of [reader, noReader, stranger]) await deleteBootstrappedUser(ds, user).catch(() => undefined);
     for (const f of fixtures) await deleteSeededOrg(ds, f.org.organizationId).catch(() => undefined);
     await app?.close();
@@ -153,7 +159,7 @@ describe('Step trace of a finished run (e2e)', () => {
     await read().expect(404);
     expect(asked).toEqual([]);
 
-    await ds.getRepository(RunArtifact).delete({ flowRunId });
+    await ds.getRepository(RunArtifact).delete({ flowRunId: In(runIds) });
     await trace(null);
     answer = refuse(404, 'NoSuchKey');
     await read().expect(404);
@@ -191,6 +197,12 @@ describe('Step trace of a finished run (e2e)', () => {
     expect(list.body).toEqual([expect.objectContaining({ filename: 'steps.jsonl', signedUrl: null })]);
   });
 
+  it('puts a line in the place of one that it cannot read, also the first, and goes on', async () => {
+    await trace(inAnHour());
+    answer = (res) => res.writeHead(200).end(`{"block":{"password":"x"\n${LINES}`);
+    expect((await read().expect(200)).body).toBe(`{"vertexId":"","ts":"","block":{"type":"error","reason":"unknown","message":"This part of the trace could not be read."}}\n${LINES}`);
+  });
+
   it('is found by ids in capitals, and an empty file is an empty answer', async () => {
     await trace(inAnHour());
     answer = (res) => res.writeHead(200, { 'content-length': 0 }).end();
@@ -220,7 +232,7 @@ describe('Step trace of a finished run (e2e)', () => {
     });
 
     it('breaks off for a reader that takes nothing, who then has room again; the sixth at once is a 429', async () => {
-      await trace(inAnHour());
+      for (const run of runIds) await trace(inAnHour(), undefined, run);
       const piece = `${JSON.stringify({ vertexId: 'a', block: { type: 'text', text: 'x'.repeat(100_000) } })}\n`;
       let open = 0;
       answer = (res) => {
@@ -234,15 +246,15 @@ describe('Step trace of a finished run (e2e)', () => {
         more();
       };
       const { port } = httpServer(app).address() as AddressInfo;
-      const sockets = Array.from({ length: 5 }, () => {
+      const sockets = Array.from({ length: 5 }, (_, n) => {
         const socket = connect(port, '127.0.0.1');
         socket.on('error', () => undefined);
-        socket.write(`GET ${path()} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${reader.accessToken}\r\n\r\n`);
+        socket.write(`GET ${path(0, runIds[n])} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${reader.accessToken}\r\n\r\n`);
         // Nobody reads it, so the kernel takes some and then no more.
         return socket.pause();
       });
       await until(() => open === 5);
-      const busy = await request(httpServer(app)).get(path()).set('Authorization', `Bearer ${reader.accessToken}`).expect(429);
+      const busy = await request(httpServer(app)).get(path(0, runIds[5])).set('Authorization', `Bearer ${reader.accessToken}`).expect(429);
       // The exception filter makes the header of it.
       expect(busy.body).toMatchObject({ code: 'STEP_TRACE_BUSY', retryAfterSeconds: 30 });
 

@@ -4,7 +4,8 @@ import type { FlowRun } from '@kineticflux/shared-dto';
 import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
-import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
+import { omittedTraceLine, STEP_TRACE_MAX_LINE_CHARS } from '../../artifacts/artifact.constants.js';
+import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import type { S3ArtifactStore, S3UploadInput, S3UploadResult } from '../../artifacts/services/s3-artifact-store.service.js';
 import type { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 
@@ -113,6 +114,16 @@ describe('StepTraceFlushService', () => {
     expect(runArtifactService.createInternal).toHaveBeenCalledWith(expect.objectContaining({ sizeBytes: Buffer.byteLength(body) }));
   });
 
+  it('stores another line in the place of one that nobody would be shown', async () => {
+    setStream([
+      ['1-0', ['event', makeContentEvent('run1', 'v1', 't1', { type: 'text-delta', text: 'x'.repeat(STEP_TRACE_MAX_LINE_CHARS) })]],
+      ['2-0', ['event', makeContentEvent('run1', 'v1', 't2', { type: 'text-delta', text: 'y' })]],
+    ]);
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
+    const lines = artifactStore.upload.mock.calls[0][0].body.toString('utf8').split('\n');
+    expect(lines).toEqual([omittedTraceLine('too long', { vertexId: 'v1', ts: 't1' }), JSON.stringify({ vertexId: 'v1', ts: 't2', block: { type: 'text-delta', text: 'y' } })]);
+  });
+
   it('is no failure, which would be tried again, when there is no bucket', async () => {
     artifactStore.isConfigured.mockReturnValue(false);
     setStream([['1-0', ['event', makeContentEvent('run1', 'v1', 't1', { type: 'text', text: 'x' })]]]);
@@ -131,6 +142,8 @@ describe('StepTraceFlushService', () => {
     expect(artifactStore.upload).toHaveBeenCalledTimes(1);
     const uploadCall = artifactStore.upload.mock.calls[0][0];
     expect(uploadCall.organizationId).toBe('org1');
+    // The reaper takes an entry that nobody has touched for so long, and would store the trace again. (svc-1013-01)
+    expect(uploadCall.withinMs).toBeLessThan(REAPER_IDLE_THRESHOLD_MS);
     expect(uploadCall.flowRunId).toBe('run1');
     expect(uploadCall.mimeType).toBe('application/x-ndjson');
     expect(uploadCall.body).toBeInstanceOf(Buffer);

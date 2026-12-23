@@ -6,12 +6,12 @@ import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { stepTraceKey } from '../../artifacts/artifact.constants.js';
+import { omittedTraceLine, STEP_TRACE_MAX_LINE_CHARS, stepTraceKey } from '../../artifacts/artifact.constants.js';
 import { vertexPayloadRetentionDays } from '../../flowRunVertexResults/services/vertexPayloadPurge.schedule.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
-import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
+import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { type StreamEntry, xdel, xpending } from './redisStreamHelpers.js';
 import { runEventForViewers } from './runEventForViewers.js';
 
@@ -102,9 +102,9 @@ export class StepTraceFlushService {
 
     // Step 4: Serialize as JSONL, in the order of the stream = ts order.
     const jsonl = contentEntries
-      .map(({ ev }) =>
+      .map(({ ev }) => {
         // What the live view hides is not stored either. (svc-1011-01)
-        runEventForViewers(
+        const line = runEventForViewers(
           JSON.stringify({
             vertexId: ev.vertexId,
             ts: ev.ts,
@@ -112,8 +112,9 @@ export class StepTraceFlushService {
             ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
             ...(ev.agentDepth !== undefined ? { agentDepth: ev.agentDepth } : {}),
           }),
-        ),
-      )
+        );
+        return line.length > STEP_TRACE_MAX_LINE_CHARS ? omittedTraceLine('too long', ev) : line;
+      })
       .join('\n');
     const body = Buffer.from(jsonl, 'utf8');
     const checksum = createHash('sha256').update(body).digest('hex');
@@ -128,6 +129,8 @@ export class StepTraceFlushService {
       key: stepTraceKey(organizationId, runId),
       body,
       mimeType: 'application/x-ndjson',
+      // Else the reaper takes the entry for abandoned, and stores the trace a second time.
+      withinMs: REAPER_IDLE_THRESHOLD_MS / 2,
     });
 
     // Step 6: INSERT run_artifacts row.
