@@ -37,6 +37,7 @@ import type { CreditHoldHeartbeat } from '../../budget/services/creditHoldHeartb
 import type { OrgConversationTitleService } from './org-conversation-title.service.js';
 import { AnthropicProvider } from '../llm/anthropic.provider.js';
 import type { LlmProvider } from '../llm/types.js';
+import { getImpersonationContext, withImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
@@ -476,7 +477,7 @@ function fakeFlowTemplateContext() {
 // Returns a UserService stub that resolves with the given permission entries.
 // Defaults to an empty permission set (no special permissions), which is fine
 // for tools without requiredPermissions (the gate is a no-op for empty arrays).
-function fakeUserService(perms: UserPermissionEntryDTO[] = []): UserService {
+function fakeUserService(perms: UserPermissionEntryDTO[] = [{ organizationId: 'org-1', permissions: [] }]): UserService {
   return { computeUserPermissions: jest.fn().mockResolvedValue(perms) } as unknown as UserService;
 }
 
@@ -1583,6 +1584,94 @@ describe('AssistService — sendUserMessage', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-ask', values: { channel: 'general' } } }, fakeSink());
     expect(draft).toEqual({ nodes: [], edges: [] });
     expect(await undo.getAvailability('org-1', 'flow-1')).toMatchObject({ available: true, preGraph: start });
+  });
+
+  describe('access that ends during a turn (svc-1015-09)', () => {
+    const end = { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 7, output_tokens: 3 } };
+    const says = (text: string) => asyncIterable([{ type: 'content_block_delta', delta: { type: 'text_delta', text } }, end]);
+    const ACT = { sessionId: 's-1', adminUserId: 'user-1', effectiveUserId: 'member-1', effectiveOrgId: 'org-1' };
+    let rights: { active: boolean; session: boolean; staff: boolean; member: UserPermissionEntryDTO[] };
+    let updateData: jest.Mock;
+
+    beforeEach(() => {
+      rights = { active: true, session: true, staff: true, member: AUTHORIZED_ASSIST_PERMS };
+      const parts = svc as unknown as { flowsService: Record<string, unknown>; userService: unknown; msgRepo: { manager: unknown } };
+      updateData = jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] });
+      Object.assign(parts.flowsService, { getById: () => Promise.resolve({ id: 'flow-1', flowVersionId: 'v1', data: { nodes: [OLD_STEP], edges: [] } }), updateData });
+      Object.assign(parts.msgRepo.manager as object, {
+        countBy: (_entity: unknown, { userId }: { userId: { value: string[] } }) => Promise.resolve(rights.active ? userId.value.length : userId.value.length - 1),
+        existsBy: () => Promise.resolve(rights.session),
+      });
+      parts.userService = {
+        computeUserPermissions: (userId: string) => Promise.resolve(userId === ACT.adminUserId && getImpersonationContext() ? [{ organizationId: null, permissions: rights.staff ? [PermissionENUM.PLATFORM_IMPERSONATE] : [] }] : rights.member),
+      };
+    });
+
+    /** The model changes the flow, access is lost while it answers for the second time with `then`. */
+    const turn = async (lose: () => void, then: () => AsyncIterable<unknown>, isStaff = false) => {
+      async function* later() {
+        await Promise.resolve();
+        lose();
+        yield* then();
+      }
+      anthropicMock.messages.stream.mockReturnValueOnce(asyncIterable([removesOldStep, end])).mockReturnValueOnce(later());
+      const sink = fakeSink();
+      const send = () => svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'tidy up' }, sink);
+      await (isStaff ? withImpersonationContext(ACT, send) : send());
+      const answer = repos.messages.findLast((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)!;
+      return { asked: anthropicMock.messages.stream.mock.calls.length, errors: (answer.blocks as Array<{ kind: string; code?: string }>).flatMap((b) => (b.kind === 'error' ? [b] : [])), answer, sink };
+    };
+    const lost: Array<[name: string, lose: () => void, why: string, isStaff: boolean]> = [
+      ['the account is closed', () => (rights.active = false), 'the account is closed', false],
+      ['the person is out of the organization', () => (rights.member = [{ organizationId: 'org-2', permissions: [PermissionENUM.FLOW_EDIT] }]), 'you are no longer in this organization', false],
+      ['the impersonation is ended', () => (rights.session = false), 'the impersonation is over', true],
+      ['staff may not impersonate any more', () => (rights.staff = false), 'the impersonation is over', true],
+    ];
+
+    it.each(lost)('nothing is saved, and the model is not asked again: %s', async (_name, lose, why, isStaff) => {
+      const anotherTool = () => asyncIterable([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-2', name: AssistToolNameENUM.GET_CREDENTIAL_SCHEMA, input: { vendor: 'slack' } } }, end]);
+      const { asked, errors, answer, sink } = await turn(lose, anotherTool, isStaff);
+      expect(asked).toBe(2);
+      expect(updateData).not.toHaveBeenCalled();
+      expect(errors).toEqual([{ kind: 'error', code: 'assist_access_ended', message: `Assist stopped: ${why}. Changes to the flow that were not saved yet are not kept.` }]);
+      expect(sink.events.filter((e) => e.type === 'error')).toHaveLength(1);
+      // The organization pays for what was used.
+      expect(answer).toMatchObject({ inputTokens: 14, outputTokens: 6 });
+    });
+
+    it.each(lost)('nothing is saved at the end of the last answer: %s', async (_name, lose, _why, isStaff) => {
+      const { errors } = await turn(lose, () => says('Done.'), isStaff);
+      expect(updateData).not.toHaveBeenCalled();
+      expect(errors.map((e) => e.code)).toEqual(['assist_access_ended']);
+    });
+
+    it('a changed role refuses only what the person may no longer do', async () => {
+      const { errors, asked } = await turn(
+        () => (rights.member = [{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_READ] }]),
+        () => says('Done.'),
+      );
+      expect(asked).toBe(2);
+      expect(updateData).not.toHaveBeenCalled();
+      expect(errors).toMatchObject([{ code: 'assist_flow_read_only' }]);
+    });
+
+    it('saves when nothing was lost, also for staff', async () => {
+      await turn(
+        () => undefined,
+        () => says('Done.'),
+        true,
+      );
+      expect(updateData).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not begin a turn that waited for another until access was lost', async () => {
+      rights.active = false;
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'tidy up' }, sink);
+      expect(anthropicMock.messages.stream).not.toHaveBeenCalled();
+      expect(repos.messages).toEqual([]);
+      expect(sink.events).toMatchObject([{ type: 'error', code: 'assist_access_ended' }]);
+    });
   });
 
   it('does NOT wedge the conversation when the suspend persist throws (finalizes the form-prompt anyway)', async () => {
@@ -2836,6 +2925,7 @@ describe('AssistService — sendUserMessage', () => {
     };
 
     const sink = fakeSink();
+    (svc as unknown as { userService: UserService }).userService = fakeUserService([{ organizationId: 'org-cap', permissions: [] }]);
     await svc.sendUserMessage('org-cap', 'flow-cap', 'user-1', { text: 'hi' }, sink);
 
     // maybeCompact was called exactly once (the mock returns msgs unchanged).
@@ -2980,7 +3070,7 @@ describe('AssistService — sendUserMessage', () => {
       // Empty per-turn perms → the FLOW_READ-gated get_run_status is denied before
       // its handler runs (so the null runsQuery is never touched).
       // Permission check runs before schema validation, so any string arg works here.
-      const denySvc = makeSvc({ perms: [] });
+      const denySvc = makeSvc({ perms: [{ organizationId: 'org-1', permissions: [] }] });
       toolUseThenText(AssistToolNameENUM.GET_RUN_STATUS, { flowRunId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' });
       const sink = fakeSink();
       await denySvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'status' }, sink);
@@ -5005,7 +5095,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
   });
 
   it.each([
-    ['one that is taken away counts at once (svc-1008-02)', () => Promise.resolve([]), 'tool_permission_denied'],
+    ['one that is taken away counts at once (svc-1008-02)', () => Promise.resolve([{ organizationId: 'org-1', permissions: [] }]), 'tool_permission_denied'],
     ['a tool does not run when they cannot be read (svc-1015-11)', () => Promise.reject(new Error('connection lost')), 'svc could not check whether you may use it'],
   ])('the rights are read from the primary for each of two tools: %s', async (_name, second, refusal) => {
     jest.resetModules();
@@ -5020,7 +5110,9 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     };
     const userSvc = fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]);
     const computeSpy = jest.spyOn(userSvc, 'computeUserPermissions');
-    computeSpy.mockResolvedValueOnce([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]).mockImplementationOnce(second);
+    // The start of the turn and the first tool, then the second.
+    const first = [{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }];
+    computeSpy.mockResolvedValueOnce(first).mockResolvedValueOnce(first).mockImplementationOnce(second);
 
     const localSvc = new LocalAssistService(
       repos.conv as unknown as Repository<AssistConversation>,
@@ -5097,12 +5189,11 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
 
     const primary = (repos.msg as unknown as { manager: EntityManager }).manager;
-    expect(computeSpy.mock.calls).toEqual([
-      ['user-1', primary],
-      ['user-1', primary],
-    ]);
+    // And before the model is asked again: only a tool is refused, the turn goes on (svc-1015-09).
+    expect(computeSpy.mock.calls).toEqual(Array.from({ length: 4 }, () => ['user-1', primary]));
     expect(handlerSpy).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(sink.emit.mock.calls)).toContain(refusal);
+    expect(anthropicMockPerms.messages.stream).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -5197,7 +5288,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
 
   it('(a) actor WITHOUT required permission → handler NOT called, tool_permission_denied emitted', async () => {
     jest.resetModules();
-    const { localSvc, repos } = await buildRbacSvc([]); // no permissions
+    const { localSvc, repos } = await buildRbacSvc([{ organizationId: 'org-1', permissions: [] }]);
 
     const anthropicMockDenied = {
       messages: {

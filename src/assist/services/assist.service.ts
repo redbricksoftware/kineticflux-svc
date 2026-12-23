@@ -126,6 +126,22 @@ function isVariableNameRef(v: unknown): boolean {
   return keys.length === 1 && keys[0] === 'variableName' && typeof obj.variableName === 'string';
 }
 
+/** The person of a turn has no access any more. Nothing goes on for them. */
+const ASSIST_ACCESS_ENDED = 'assist_access_ended';
+/** They still have access, but may not change flows any more. */
+const ASSIST_FLOW_READ_ONLY = 'assist_flow_read_only';
+
+class AccessLostException extends ForbiddenException {
+  constructor(
+    readonly code: typeof ASSIST_ACCESS_ENDED | typeof ASSIST_FLOW_READ_ONLY,
+    message: string,
+  ) {
+    super({ code, message });
+  }
+}
+
+const accessEnded = (why: string): AccessLostException => new AccessLostException(ASSIST_ACCESS_ENDED, `Assist stopped: ${why}. Changes to the flow that were not saved yet are not kept.`);
+
 /**
  * Build a concise, user-facing message from a working-flow persist failure
  * (used by persistFlowSafely). For an UnprocessableEntityException from the flow
@@ -139,7 +155,7 @@ function isVariableNameRef(v: unknown): boolean {
 export function describeFlowPersistError(e: unknown): string {
   const { code, errors } = (e as { response?: { code?: string; errors?: Array<{ code?: string; componentId?: string }> } })?.response ?? {};
   if (code === TURN_TAKEN_OVER_CODE) return TURN_TAKEN_OVER_MESSAGE;
-  if (isFlowChangedMeanwhile(e)) return e.message;
+  if (isFlowChangedMeanwhile(e) || e instanceof AccessLostException) return e.message;
   if (Array.isArray(errors) && errors.length > 0) {
     const summary = errors
       .slice(0, 3)
@@ -772,21 +788,37 @@ export class AssistService {
   }
 
   /**
-   * What a tool may do now, by the primary. During impersonation the rights of the target in the organization
-   * of the session, as for a request over HTTP; the administrator stays the one who did it. (svc-1003-02)
-   * None when that session is over (svc-1008-02), when one of the accounts is closed, or when staff may not
-   * impersonate any more: over HTTP the next request would be refused (svc-1015-09).
+   * What the person of a turn may do now, by the primary. During impersonation the rights of the target in the
+   * organization of the session, as for a request over HTTP; the administrator stays the one who did it. (svc-1003-02)
+   * Throws when over HTTP the next request would be refused: that session is over (svc-1008-02), one of the accounts
+   * is closed, staff may not impersonate any more, or the person is out of the organization (svc-1015-09).
    */
-  private async actingPermissions(actorUserId: string): Promise<UserPermissionEntryDTO[]> {
+  private async actingPermissions(orgId: string, actorUserId: string): Promise<UserPermissionEntryDTO[]> {
     const em = this.msgRepo.manager;
     const session = getImpersonationContext();
     const people = session ? [...new Set([actorUserId, session.adminUserId, session.effectiveUserId])] : [actorUserId];
-    if ((await em.countBy(User, { userId: In(people), isAccountActive: true })) !== people.length) return [];
-    if (!session) return this.userService.computeUserPermissions(actorUserId, em);
-    const ofStaff = { sub: session.adminUserId, userPermissions: await this.userService.computeUserPermissions(session.adminUserId, em) };
-    if (!evaluateUserPermissions(ofStaff, null, { requireAny: [PermissionENUM.PLATFORM_IMPERSONATE] })) return [];
-    if (!(await em.existsBy(ImpersonationSession, { id: session.sessionId, endedAt: IsNull(), expiresAt: MoreThan(new Date()) }))) return [];
-    return (await this.userService.computeUserPermissions(session.effectiveUserId, em)).filter((entry) => entry.organizationId === session.effectiveOrgId);
+    if ((await em.countBy(User, { userId: In(people), isAccountActive: true })) !== people.length) throw accessEnded('the account is closed');
+    if (session) {
+      const ofStaff = { sub: session.adminUserId, userPermissions: await this.userService.computeUserPermissions(session.adminUserId, em) };
+      const mayImpersonate = evaluateUserPermissions(ofStaff, null, { requireAny: [PermissionENUM.PLATFORM_IMPERSONATE] });
+      if (!mayImpersonate || !(await em.existsBy(ImpersonationSession, { id: session.sessionId, endedAt: IsNull(), expiresAt: MoreThan(new Date()) }))) throw accessEnded('the impersonation is over');
+    }
+    const all = await this.userService.computeUserPermissions(session?.effectiveUserId ?? actorUserId, em);
+    const permissions = session ? all.filter((entry) => entry.organizationId === session.effectiveOrgId) : all;
+    // An entry without an organization is one of the platform.
+    if (!permissions.some(({ organizationId }) => !organizationId || organizationId === orgId)) throw accessEnded('you are no longer in this organization');
+    return permissions;
+  }
+
+  /** Null while the person of the turn has access. When it cannot be read the turn goes on: each tool and each save asks again. */
+  private async lostAccess(orgId: string, actorUserId: string): Promise<AccessLostException | null> {
+    try {
+      await this.actingPermissions(orgId, actorUserId);
+    } catch (e) {
+      if (e instanceof AccessLostException) return e;
+      this.logger.warn(`could not read the rights of ${actorUserId}: ${(e as Error).message}`);
+    }
+    return null;
   }
 
   private async runOrgTurn(
@@ -1242,6 +1274,13 @@ export class AssistService {
 
       let endedEarly = false;
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
+        // A tool can take minutes. Without access the model is not asked again, at the cost of the organization (svc-1015-09).
+        const lost = (loop > 0 || body.formSubmission) && !abortCtrl.signal.aborted ? await this.lostAccess(orgId, actorUserId) : null;
+        if (lost) {
+          this.reportPersistFailure(lost, blocks, sink, assistantMsg.id);
+          endedEarly = true;
+          break;
+        }
         // The hold covers one response, and grows only when a turn spends more: with few
         // credits an organization can still ask. Billable work is under way, so an
         // unreachable token-svc does not end it.
@@ -1671,6 +1710,13 @@ export class AssistService {
     sink: SseSink,
   ): Promise<{ persistedUserMessage: AssistMessage; assistantMsg: AssistMessage; holds: TurnSpendHolds } | null> {
     const holds: TurnSpendHolds = { credits: [], heldCents: 0 };
+    // It may have waited for the turn before it (svc-1015-09).
+    const lost = await this.lostAccess(orgId, actorUserId);
+    if (lost) {
+      this.stream.emitError(sink, '', lost.code, lost.message);
+      sink.close();
+      return null;
+    }
     try {
       if (body.formSubmission) {
         const denial = await this.reserveTurnCredits(orgId, modelId, holds);
@@ -1799,7 +1845,9 @@ export class AssistService {
   private reportPersistFailure(e: unknown, blocks: AssistMessageBlock[], sink: SseSink, messageId: string): void {
     const message = describeFlowPersistError(e);
     this.logger.error(`flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
-    const code = isFlowChangedMeanwhile(e) ? FLOW_CHANGED_MEANWHILE_CODE : 'flow_persist_failed';
+    const code = isFlowChangedMeanwhile(e) ? FLOW_CHANGED_MEANWHILE_CODE : e instanceof AccessLostException ? e.code : 'flow_persist_failed';
+    // Said once: neither comes back within a turn.
+    if (e instanceof AccessLostException && blocks.some((b) => b.kind === 'error' && b.code === code)) return;
     // Every later save of the turn is refused too. The last one names all that was not saved.
     const earlier = code === FLOW_CHANGED_MEANWHILE_CODE ? blocks.findIndex((b) => b.kind === 'error' && b.code === code) : -1;
     if (earlier >= 0) blocks.splice(earlier, 1);
@@ -1878,9 +1926,9 @@ export class AssistService {
     return note ?? this.notSavedNote(blocks);
   }
 
-  /** For the model, when a change of its turn was not saved because the flow had changed. */
+  /** For the model, when a change of its turn was not saved because the flow had changed, or may not be changed any more. */
   private notSavedNote(blocks: AssistMessageBlock[]): string | undefined {
-    const refused = blocks.find((b) => b.kind === 'error' && b.code === FLOW_CHANGED_MEANWHILE_CODE);
+    const refused = blocks.find((b) => b.kind === 'error' && (b.code === FLOW_CHANGED_MEANWHILE_CODE || b.code === ASSIST_FLOW_READ_ONLY));
     return refused?.kind === 'error' ? noteForModel(refused.message) : undefined;
   }
 
@@ -1979,6 +2027,10 @@ export class AssistService {
           })
           .join(',')}]`,
     );
+    // The tools have changed the graph in memory only. This is where all of it becomes a change of the flow (svc-1015-09).
+    if (!this.actorHolds(await this.actingPermissions(orgId, actorUserId), orgId, [PermissionENUM.FLOW_EDIT])) {
+      throw new AccessLostException(ASSIST_FLOW_READ_ONLY, "I couldn't save the flow: you may no longer edit flows in this organization. The changes on the canvas are not kept.");
+    }
     const graph = structuredClone<FlowGraph>(workingFlowData);
     let written: Written | SavedByPerson;
     try {
@@ -2089,8 +2141,10 @@ export class AssistService {
     const required = normalizePerms(tool.requiredPermissions);
     let permissions: UserPermissionEntryDTO[];
     try {
-      permissions = await this.actingPermissions(actorUserId);
+      permissions = await this.actingPermissions(orgId, actorUserId);
     } catch (err) {
+      // runTurn ends the turn after this answer.
+      if (err instanceof AccessLostException) return failed('tool_permission_denied', `${tu.name} was not run. ${err.message}`);
       this.logger.error(`dispatch: could not read the rights of ${actorUserId} for ${tu.name}: ${(err as Error).message}`);
       return failed('tool_error', `${tu.name} was not run: svc could not check whether you may use it. Try again.`);
     }

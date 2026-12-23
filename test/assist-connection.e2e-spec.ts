@@ -127,14 +127,20 @@ describe('Assist creates a connection (e2e)', () => {
         }
         model.messages.stream.mockReturnValueOnce(answer('before', () => Promise.resolve())).mockReturnValueOnce(answer('after', between));
         model.enqueue([textDelta('Done.'), stop()]);
+        const before = model.messages.stream.mock.calls.length;
         const { text } = await post(`/organizations/${orgId}/flows/${flowId}/assist/messages`, { text: 'which fields has Slack' });
+        // Without access the turn ends, and the model is not asked for the last answer (svc-1015-09).
+        const isOver = text.includes('"code":"assist_access_ended"');
+        expect(model.messages.stream.mock.calls.length - before).toBe(isOver ? 2 : 3);
+        model.reset();
         return ['before', 'after'].map((id) => text.split('\n').some((l) => l.includes('"type":"tool-result"') && l.includes(`"callId":"${id}"`) && !l.includes('tool_permission_denied')));
       };
       const reads = jest.spyOn(app.get(UserService), 'computeUserPermissions');
       expect(await asked(() => Promise.resolve())).toEqual([true, true]);
-      // From the primary, for each of the two tools: those of staff and those of the person (svc-1015-11).
+      // From the primary, those of staff and those of the person: at the start of the turn, for each of the two tools,
+      // and before each further answer of the model (svc-1015-11, svc-1015-09).
       const fromPrimary = reads.mock.calls.filter(([, em]) => em?.connection === ds).map(([userId]) => userId);
-      expect(fromPrimary).toEqual([staff, member, staff, member].map((account) => account.user.userId));
+      expect(fromPrimary).toEqual(Array.from({ length: 5 }, () => [staff.user.userId, member.user.userId]).flat());
       reads.mockRestore();
       expect(await asked(endSession)).toEqual([true, false]);
 
@@ -187,7 +193,10 @@ describe('Assist creates a connection (e2e)', () => {
         ['before', false],
         ['after', true],
       ]);
+      expect(text).toContain('"code":"assist_access_ended"');
+      expect(text).not.toContain('Done.');
     } finally {
+      model.reset();
       await deleteBootstrappedUser(ds, member);
     }
   });
