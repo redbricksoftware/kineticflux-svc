@@ -101,8 +101,8 @@ export type NewSecret = CreateSecretRefDTO & { madeFor?: SecretMadeForENUM };
 export interface NewSecrets {
   /** Name all secrets that the transaction will create besides the `wanted` ones, by a key each. For a key that is known already nothing changes, also not its value. */
   require(more: Record<string, NewSecret>): void;
-  /** Insert one. Returns the value too, because it is the one of the first run. */
-  create(key: string): Promise<{ ref: SecretRef; value: string }>;
+  /** Insert one. Returns the value too, because it is the one of the first run. `numbered`: its name gets its id, because it is taken. */
+  create(key: string, numbered?: boolean): Promise<{ ref: SecretRef; value: string }>;
 }
 
 /** A value that is stored, for a secret that has no row yet. */
@@ -134,6 +134,9 @@ class ReadFailure extends Error {
     super(reason.message, { cause: reason });
   }
 }
+
+/** For a secret whose name another one has. */
+export const numberedName = (name: string, secretRefId: string): string => `${name} (${secretRefId})`;
 
 const isPhase2Ref = (ref: SecretRef): boolean => ref.migrationState === SecretRefMigrationStateENUM.PHASE2 || ref.wrappedDek != null;
 
@@ -304,10 +307,11 @@ export class SecretRefService {
             const missing = Object.entries(more).filter(([key]) => !wantedNow.has(key));
             if (missing.length > 0) throw new MoreSecretsWanted(missing);
           },
-          create: async (key) => {
+          create: async (key, numbered) => {
             const secret = prepared.get(key);
             if (!secret) throw new Error(`secret "${key}" was not required before it was created`);
-            const ref = await this.insertPrepared(em, organizationId, secret, actorUserId);
+            const dto = numbered ? { ...secret.dto, name: numberedName(secret.dto.name, secret.secretRefId) } : secret.dto;
+            const ref = await this.insertPrepared(em, organizationId, { ...secret, dto }, actorUserId);
             created.push(ref);
             return { ref, value: secret.dto.value };
           },
@@ -457,6 +461,10 @@ export class SecretRefService {
    * regardless of each vendor's instance model (constant-name vendors like
    * Intercom/Airtable included, where a single name is reused across reconnects).
    *
+   * Only one that svc made for the same purpose is the prior ref. A person can have
+   * given a secret of their own this name: that one stays as it is, and the new one
+   * gets another name ({@link numberedName}, svc-994-01).
+   *
    * `markInactive(old)` + `create(new)` run in the SAME transaction: the old ref
    * MUST flip `isActive=false` before the new INSERT runs, otherwise two active
    * rows would momentarily share `(org, name)` and the partial index rejects the
@@ -464,7 +472,7 @@ export class SecretRefService {
    * `inTransaction` is what the caller has to do with the new ref in that same
    * transaction. It may run more than once: {@link transactionWithNewSecrets}.
    */
-  async reissueActive<T>(organizationId: string, dto: NewSecret, actorUserId: string, inTransaction: (em: EntityManager, secret: SecretRef) => Promise<T>): Promise<T> {
+  async reissueActive<T>(organizationId: string, dto: NewSecret & { madeFor: SecretMadeForENUM }, actorUserId: string, inTransaction: (em: EntityManager, secret: SecretRef) => Promise<T>): Promise<T> {
     return this.transactionWithNewSecrets(organizationId, { it: dto }, actorUserId, async (em, secrets) => {
       // Two reconnects at once would both find the same prior ref, or none, and the second
       // insert would fail with "A secret with that name already exists". Held to the end of the txn.
@@ -474,8 +482,9 @@ export class SecretRefService {
       if (live.length === 0) throw new NotFoundException('Organization not found');
       // The prior ACTIVE ref for this exact (org, name) slot — the columns of the partial unique index.
       const prior = await em.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true } });
-      if (prior) await this.markInactive(em, organizationId, prior.secretRefId, actorUserId);
-      return inTransaction(em, (await secrets.create('it')).ref);
+      const taken = prior !== null && prior.madeFor !== dto.madeFor;
+      if (prior && !taken) await this.markInactive(em, organizationId, prior.secretRefId, actorUserId);
+      return inTransaction(em, (await secrets.create('it', taken)).ref);
     });
   }
 

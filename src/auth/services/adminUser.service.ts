@@ -9,7 +9,7 @@ import { MailService } from '../../mail/mail.service.js';
 import type { AccountDetailDTO, CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
 import { WEB_BASE_URL_INJECT } from './auth.service.js';
 import { StringUtil } from '../../utils/string.util.js';
-import { assertAnotherSuperAdmin, assertMayClosePlatformAccount, assertMayReopenPlatformAccount } from '../helpers/closePlatformAccount.js';
+import { assertAnotherSuperAdmin, assertMayClosePlatformAccount, assertMayReopenPlatformAccount, closeAccount } from '../helpers/closePlatformAccount.js';
 import { endPendingLinks } from '../helpers/pendingPasswordLinks.js';
 import { keepAnAdministrator } from '../helpers/keepAnAdministrator.js';
 import { auditActorFields, type AuditActor } from '../helpers/auditActor.js';
@@ -284,11 +284,7 @@ export class AdminUserService {
     if (dto.isAccountActive === false) {
       await this.dataSource.transaction((em) =>
         keepAnAdministrator(em, userId, null, async () => {
-          await assertMayClosePlatformAccount(em, userId, actor);
-          await em.update(User, { userId }, patch);
-          await em.increment(User, { userId }, 'tokenVersion', 1);
-          // Or an old refresh cookie would work again once the account is reopened (svc-914-03).
-          await em.delete(RefreshTokenSession, { user: { userId } });
+          await closeAccount(em, userId, actor, patch);
         }),
       );
     } else if (dto.isAccountActive) {

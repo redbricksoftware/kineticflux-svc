@@ -717,6 +717,12 @@ describe('mutation tools', () => {
   });
 
   describe('create_connector_instance — credential leak guard', () => {
+    it('svc-994-04: links no stored secret, because that takes SECRET_MANAGE', () => {
+      const input = { vendor: 'stripe', name: 'My Stripe' };
+      expect(createConnectorInstanceTool.inputSchema.safeParse(input).success).toBe(true);
+      expect(createConnectorInstanceTool.inputSchema.safeParse({ ...input, secretRefId: '11111111-1111-4111-8111-111111111111' }).success).toBe(false);
+    });
+
     it('throws a tool_error when credsJson contains a secret-shaped string', async () => {
       const ctx = buildCtx();
       await expect(createConnectorInstanceTool.handler({ connectorId: '11111111-1111-1111-1111-111111111111', name: 'My Stripe', credsJson: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } }, ctx)).rejects.toThrow(/request_user_input/i);

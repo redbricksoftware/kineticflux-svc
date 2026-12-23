@@ -27,7 +27,7 @@ export interface VaultHandover {
  *
  * A new vault has no old key (web-910-02). Its place takes a random key that the
  * caller of initialize sends with the request, and only that person may ask.
- * 'init-own' when they chose the token themselves: they have it, but not the shares.
+ * 'init-own' is of a version before, when they could choose the token themselves (D80).
  */
 export type ReturnTo = 'token' | `shares:${string}` | `init:${string}` | `init-own:${string}`;
 export function returnToShares(shares: readonly string[]): ReturnTo {
@@ -60,8 +60,8 @@ type SealedHandover = Pick<VaultHandover, 'fromCanaryCiphertext' | 'sealedToken'
  * the NEW one, so that the holder of the new token or shares can finish too.
  * Both need Transit as well, like every secret does.
  *
- * HOW LONG IT LIVES. Until the change is complete, if the caller sent the new
- * token. If it was generated, until somebody has shown it: as long as there is a
+ * HOW LONG IT LIVES. Until the change is complete, if the caller sent its new
+ * token (resume). If not, until somebody has shown it: as long as there is a
  * record, nobody may know the token, and the status says so. The caller may not
  * have got the answer, so the same request returns the same token again (see
  * {@link ReturnTo}), but only for ten minutes, and never once the new token was

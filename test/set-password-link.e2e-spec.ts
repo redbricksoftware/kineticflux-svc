@@ -1,12 +1,12 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
-import { DataSource } from 'typeorm';
+import { DataSource, type Repository } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, PlatformAuditLog, RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
-import { UserService } from '../src/auth/services/user.service.js';
 import { MailService, type SendMailParams } from '../src/mail/mail.service.js';
 import { bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -257,17 +257,17 @@ describe('The link to set a first password (e2e)', () => {
         link.arrive();
         await until(async () => (await codeOf(userId)) !== before);
       };
-      const users = app.get(UserService, { strict: false });
-      const read = users.findActiveById.bind(users);
-      const spy = jest.spyOn(users, 'findActiveById').mockImplementationOnce(async (id) => {
+      const users = app.get<Repository<User>>(getRepositoryToken(User), { strict: false });
+      const read = users.findOne.bind(users);
+      const spy = jest.spyOn(users, 'findOne').mockImplementationOnce(async (options) => {
         if (when === 'before') await goesOut();
-        const user = await read(id);
+        const user = await read(options);
         if (when === 'after') await goesOut();
         return user;
       });
       try {
         await confirm(link.token).expect(204);
-        expect(spy).toHaveBeenCalledWith(userId);
+        expect(spy).toHaveBeenCalledWith({ where: { userId, isAccountActive: true } });
       } finally {
         spy.mockRestore();
       }

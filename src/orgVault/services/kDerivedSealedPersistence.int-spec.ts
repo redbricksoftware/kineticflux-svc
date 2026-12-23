@@ -18,6 +18,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { deriveKDerived } from '../utils/hkdf.util.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../../../test/helpers/seedFixtures.js';
 import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
+import { withNewToken } from '../../../test/helpers/vaultToken.js';
 
 /**
  * RES-X-4 (K_derived sealed persistence) — real-Postgres + real-Vault int
@@ -109,7 +110,7 @@ describeVault('K_derived sealed persistence — auto-unseal (RES-X-4, real Postg
     fixtures.push(fixture);
     const orgId = fixture.org.organizationId;
     seededOrgIds.push(orgId);
-    await orgVaultService.initialize(orgId, { orgToken: token }, USER_ID);
+    await withNewToken(orgVaultService, token).initialize(orgId, {}, USER_ID);
     return { orgId, fixture };
   }
 
@@ -318,7 +319,7 @@ describeVault('K_derived sealed persistence — auto-unseal (RES-X-4, real Postg
     expect(before.sealedKekVersion).toBe(1);
     const sealedBefore = before.sealedKDerived;
 
-    await orgVaultService.rotate(orgId, { currentToken: oldToken, newToken }, USER_ID);
+    await withNewToken(orgVaultService, newToken).rotate(orgId, { currentToken: oldToken }, USER_ID);
 
     const after = await ds.getRepository(OrganizationVault).findOneOrFail({ where: { organizationId: orgId } });
     expect(after.kekVersion).toBe(2);

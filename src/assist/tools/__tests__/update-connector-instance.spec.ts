@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { updateConnectorInstanceTool } from '../mutation/update-connector-instance.tool.js';
 import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
@@ -12,6 +12,7 @@ function buildCtx(updateMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
     messageId: 'msg-1',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
+    maySendSecret: () => Promise.resolve(true),
     services: {
       components: {},
       flows: {},
@@ -58,6 +59,12 @@ describe('update_connector_instance', () => {
     expect(forwardedDto).not.toHaveProperty('credsJson');
     expect(forwardedDto).not.toHaveProperty('lastTestStatus');
     expect(forwardedDto).not.toHaveProperty('lastTestedAt');
+  });
+
+  it('says that a new address needs the secret again (D70)', async () => {
+    const update = jest.fn().mockRejectedValue(new BadRequestException({ code: 'SECRET_REENTRY_REQUIRED', message: 'Enter its credentials again: password.', requiredFields: ['password'] }));
+    const result = await updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID, credsJson: { host: 'new.example.com' } }, buildCtx(update));
+    expect(result).toEqual({ error: true, code: 'SECRET_REENTRY_REQUIRED', message: 'Enter its credentials again: password.' });
   });
 
   it('forwards all optional fields when provided', async () => {
@@ -177,5 +184,12 @@ describe('update_connector_instance', () => {
     const update = jest.fn().mockRejectedValue(new Error('boom'));
     const ctx = buildCtx(update);
     await expect(updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx)).rejects.toThrow('boom');
+  });
+
+  it("refuses a colleague's secret without SECRET_MANAGE (svc-994-01)", async () => {
+    const update = jest.fn();
+    const ctx = { ...buildCtx(update), maySendSecret: () => Promise.resolve(false) };
+    await expect(updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID, credsJson: { apiKey: { variableName: 'theirs' } } }, ctx)).resolves.toMatchObject({ error: true, code: 'SECRET_MANAGE_REQUIRED' });
+    expect(update).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { rerunRunTool } from '../rerun-run.tool.js';
 import { AssistToolContext } from '../../types.js';
 import { AssistToolNameENUM, PermissionENUM, RerunVersionModeENUM, RunStatusENUM } from '@kineticflux/shared-dto';
@@ -69,6 +70,33 @@ describe('rerun_run tool', () => {
 
     it('is still shown when the run cannot be read', async () => {
       expect((await card(undefined, jest.fn().mockRejectedValue(new Error('gone')))).detail).toContain(`Run the flow again in production, after run ${VALID_UUID}.`);
+    });
+  });
+
+  describe('the yes is for the version that was published when it was asked (svc-016-06)', () => {
+    const confirms = (versionMode: RerunVersionModeENUM | undefined, get: jest.Mock) => {
+      const ctx = buildCtx();
+      ctx.services.runsQuery = { get } as never;
+      return Promise.resolve(rerunRunTool.confirmsVersionOf!({ flowRunId: VALID_UUID, versionMode }, ctx));
+    };
+
+    it('of the flow of that run', async () => {
+      expect(await confirms(undefined, jest.fn().mockResolvedValue({ flowId: 'flow-9' }))).toEqual({ flowId: 'flow-9', which: 'published' });
+    });
+
+    it('not for the version of the run, which cannot change, nor for a run that does not exist', async () => {
+      expect(await confirms(ORIGINAL, jest.fn().mockResolvedValue({ flowId: 'flow-9' }))).toBeUndefined();
+      expect(await confirms(undefined, jest.fn().mockRejectedValue(new NotFoundException()))).toBeUndefined();
+    });
+
+    it('does not take a failed read for a run that does not exist', async () => {
+      await expect(confirms(undefined, jest.fn().mockRejectedValue(new Error('down')))).rejects.toThrow('down');
+    });
+
+    it('is passed on to the run', async () => {
+      const rerun = jest.fn().mockResolvedValue({ flowRunId: 'r', status: RunStatusENUM.QUEUED });
+      await rerunRunTool.handler({ flowRunId: VALID_UUID }, { ...buildCtx(rerun), confirmedVersionId: 'v7' });
+      expect(rerun).toHaveBeenCalledWith('org-abc', VALID_UUID, { inputs: undefined, versionMode: undefined }, 'user-xyz', { autoRetry: false, expectedVersionId: 'v7' });
     });
   });
 

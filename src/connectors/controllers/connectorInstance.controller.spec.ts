@@ -4,6 +4,7 @@ import { ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM
 import { ConnectorInstanceController } from './connectorInstance.controller.js';
 import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
+import type { ActingRequest } from '../../auth/services/permission-evaluator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 type MockedInstanceService = {
@@ -91,7 +92,38 @@ function build() {
   return { ctrl, instanceService, dependencyGraph, mockUser };
 }
 
+const requestOf = (user: RequestUser, impersonation: ActingRequest['impersonation'] = null): ActingRequest => ({ user, impersonation });
+
 describe('ConnectorInstanceController', () => {
+  describe('svc-994-04: whether the caller may link a secret', () => {
+    const holds = (organizationId: string | null, ...permissions: PermissionENUM[]) => ({ organizationId, permissions });
+    const { CONNECTOR_MANAGE, SECRET_MANAGE } = PermissionENUM;
+
+    it.each([
+      ['in this organization', [holds(ORG_A, CONNECTOR_MANAGE, SECRET_MANAGE)], true],
+      ['in every one', [holds(null, SECRET_MANAGE), holds(ORG_A, CONNECTOR_MANAGE)], true],
+      ['in another one', [holds(INSTANCE_ID_2, SECRET_MANAGE), holds(ORG_A, CONNECTOR_MANAGE)], false],
+    ])('SECRET_MANAGE %s', async (_name, userPermissions, managesSecrets) => {
+      const { ctrl, instanceService, mockUser } = build();
+      const user = { ...mockUser, userPermissions };
+      const dto = { secretRefId: INSTANCE_ID_2 };
+      await ctrl.create(ORG_A, dto as CreateConnectorInstanceDTO, user, requestOf(user));
+      expect(instanceService.create).toHaveBeenCalledWith(ORG_A, dto, USER_ID, { managesSecrets });
+      await ctrl.update(ORG_A, INSTANCE_ID, dto, user, requestOf(user));
+      expect(instanceService.update).toHaveBeenLastCalledWith(ORG_A, INSTANCE_ID, dto, USER_ID, { managesSecrets });
+      await ctrl.patchByVendor(ORG_A, 'adp', INSTANCE_ID, dto, user, requestOf(user));
+      expect(instanceService.update).toHaveBeenLastCalledWith(ORG_A, INSTANCE_ID, dto, USER_ID, { managesSecrets });
+    });
+
+    it('counts what the person holds that an administrator acts as', async () => {
+      const { ctrl, instanceService, mockUser } = build();
+      const administrator = { ...mockUser, userPermissions: [holds(null, SECRET_MANAGE)] };
+      const request = requestOf(administrator, { effectiveUserId: 'target', effectiveUserPermissions: [holds(ORG_A, CONNECTOR_MANAGE)] });
+      await ctrl.update(ORG_A, INSTANCE_ID, { secretRefId: INSTANCE_ID_2 }, administrator, request);
+      expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { secretRefId: INSTANCE_ID_2 }, USER_ID, { managesSecrets: false });
+    });
+  });
+
   describe('list', () => {
     it('delegates to instanceService.listForOrg with the org id', async () => {
       const { ctrl, instanceService } = build();
@@ -146,8 +178,8 @@ describe('ConnectorInstanceController', () => {
     it('delegates to instanceService.create with the org id and actor', async () => {
       const { ctrl, instanceService, mockUser } = build();
       const dto: CreateConnectorInstanceDTO = { connectorId: 'dddddddd-dddd-dddd-dddd-dddddddddddd', name: 'New ADP', environment: ConnectorEnvironmentENUM.PRODUCTION };
-      await ctrl.create(ORG_A, dto, mockUser);
-      expect(instanceService.create).toHaveBeenCalledWith(ORG_A, dto, USER_ID);
+      await ctrl.create(ORG_A, dto, mockUser, requestOf(mockUser));
+      expect(instanceService.create).toHaveBeenCalledWith(ORG_A, dto, USER_ID, { managesSecrets: false });
     });
   });
 
@@ -155,8 +187,8 @@ describe('ConnectorInstanceController', () => {
     it('delegates to instanceService.update with correct args', async () => {
       const { ctrl, instanceService, mockUser } = build();
       const dto: UpdateConnectorInstanceDTO = { enabled: false };
-      await ctrl.update(ORG_A, INSTANCE_ID, dto, mockUser);
-      expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, dto, USER_ID);
+      await ctrl.update(ORG_A, INSTANCE_ID, dto, mockUser, requestOf(mockUser));
+      expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, dto, USER_ID, { managesSecrets: false });
     });
   });
 
@@ -239,8 +271,8 @@ describe('ConnectorInstanceController', () => {
       const updated = { ...buildInstance(), name: 'New' };
       instanceService.update.mockResolvedValue(updated);
       instanceService.findById.mockResolvedValue(updated);
-      const result = await ctrl.patchByVendor(ORG_A, 'adp', INSTANCE_ID, { name: 'New' }, mockUser);
-      expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { name: 'New' }, USER_ID);
+      const result = await ctrl.patchByVendor(ORG_A, 'adp', INSTANCE_ID, { name: 'New' }, mockUser, requestOf(mockUser));
+      expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { name: 'New' }, USER_ID, { managesSecrets: false });
       expect(result.name).toBe('New');
     });
   });

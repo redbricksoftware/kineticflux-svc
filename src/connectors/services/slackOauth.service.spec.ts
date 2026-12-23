@@ -1,5 +1,5 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
-import { Connector, ConnectorInstance, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorAuthTypeENUM, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
@@ -268,8 +268,15 @@ describe('SlackOauthService', () => {
     it('updates in place (upsert) when reconnecting the same Slack workspace — emits connectorInstance.updated (svc-14-F1)', async () => {
       const { svc, events, em } = build();
       // Simulate an existing instance for this workspace.
-      const existingInstance: Partial<ConnectorInstance> = { connectorInstanceId: 'existing-id', secretRefId: 'old-secret-id', enabled: true, connectorId: CONNECTOR_ID, metadata: { workspaceId: 'T123', oauthAccountId: 'T123' } };
-      em.find.mockResolvedValueOnce([existingInstance]);
+      const existingInstance: Partial<ConnectorInstance> = {
+        connectorInstanceId: 'existing-id',
+        secretRefId: 'old-secret-id',
+        secretRef: { madeFor: SecretMadeForENUM.OAUTH } as SecretRef,
+        enabled: true,
+        connectorId: CONNECTOR_ID,
+        metadata: { workspaceId: 'T123', oauthAccountId: 'T123' },
+      };
+      em.find.mockResolvedValue([existingInstance]); // read twice: to lock the rows, then with their secrets
 
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,

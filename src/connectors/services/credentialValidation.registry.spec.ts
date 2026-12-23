@@ -81,6 +81,8 @@ import { MssqlCredentialsDTO } from '@kineticflux/shared-dto/connectors/credenti
 import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paypal-oauth2-credentials.dto';
 import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/redis-connection-credentials.dto';
 import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/rabbitmq-userpass-credentials.dto';
+import { ConnectorRegistryService } from './connectorRegistry.service.js';
+import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService, FORMAT_DTO_BY_AUTH_TYPE, GENERIC_HTTP_DTO_BY_AUTH_TYPE, VALIDATION_TABLE, buildCredentialValidationRegistry } from './credentialValidation.service.js';
 import type { FormatOnlyEntry, ValidationEntry } from '../internal/credentials/validation.types.js';
 
@@ -248,11 +250,24 @@ describe('credential validation registry (SVC-QUAL-005 parity)', () => {
     });
   });
 
+  describe('a Telegram bot token is not a Slack one (seen in the check of svc-994)', () => {
+    const service = new CredentialValidationService(new ConnectorRegistryService(new CredentialSsrfGuardService()), {} as never);
+    const connector = (vendor: string) => ({ vendor }) as Connector;
+
+    it('is accepted for Telegram, and what looks like one is refused for Slack', async () => {
+      const creds = { botToken: '123456789:AAF-abcdefghijklmnopqrstuvwxyz012345' };
+      await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, creds)).resolves.toBeUndefined();
+      await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, {})).rejects.toThrow("Invalid credentials for 'telegram'");
+      await expect(service.validateCredsShape(connector('slack'), AT.BOT_TOKEN, creds)).rejects.toThrow("Invalid credentials for 'slack'");
+      await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, { botToken: 'xoxb-1-2-abc' })).rejects.toThrow("Invalid credentials for 'telegram'");
+    });
+  });
+
   describe('getCredsDTOClass consumes the same registry (no third structure to drift)', () => {
     const service = new CredentialValidationService({} as never, {} as never);
 
     it.each(Object.values(ConnectorAuthTypeENUM))('non-generic vendor: %s resolves via FORMAT_DTO_BY_AUTH_TYPE', (authType) => {
-      const connector = { vendor: 'some_vendor' } as Connector;
+      const connector = { vendor: authType === AT.BOT_TOKEN ? 'slack' : 'some_vendor' } as Connector;
       expect(service.getCredsDTOClass(connector, authType)).toBe(FORMAT_DTO_BY_AUTH_TYPE.get(authType) ?? null);
     });
 
