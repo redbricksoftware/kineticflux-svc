@@ -304,7 +304,7 @@ export interface UsageResultInput {
  * is "many events for the same run", which keeps the run hot at the head).
  */
 export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
-  private readonly cache = new Map<string, { componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string }>();
+  private readonly cache = new Map<string, { componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string; flowId: string }>();
 
   constructor(
     private readonly runs: Repository<FlowRun>,
@@ -320,6 +320,11 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
   async getOrganizationId(flowRunId: string): Promise<string | null> {
     const entry = await this.loadRun(flowRunId);
     return entry?.organizationId ?? null;
+  }
+
+  async getFlowId(flowRunId: string): Promise<string | null> {
+    const entry = await this.loadRun(flowRunId);
+    return entry?.flowId ?? null;
   }
 
   /**
@@ -338,7 +343,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
     return entry.vertexIds.has(vertexId);
   }
 
-  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string } | null> {
+  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string; flowId: string } | null> {
     const cached = this.cache.get(flowRunId);
     if (cached) return cached;
 
@@ -353,7 +358,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
     const run = await this.runs
       .createQueryBuilder('r')
       .comment('@cross-org: runEventsConsumer resolves orgId from FlowRun row; payload lacks orgId.')
-      .select(['r.flowRunId', 'r.organizationId', 'r.flowSnapshot'])
+      .select(['r.flowRunId', 'r.organizationId', 'r.flowId', 'r.flowSnapshot'])
       .where('r.flowRunId = :flowRunId', { flowRunId })
       .getOne();
     if (!run) return null;
@@ -373,7 +378,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
         }
       }
     }
-    const entry = { componentByVertex, vertexIds, organizationId: run.organizationId };
+    const entry = { componentByVertex, vertexIds, organizationId: run.organizationId, flowId: run.flowId };
 
     if (this.cache.size >= this.capacity) {
       // Evict the oldest entry (insertion-ordered Map)
@@ -1137,8 +1142,12 @@ export class FlowRunVertexResultService {
     );
   }
 
-  /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
   async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultResponseDTO[]> {
+    return (await this.listByRunId(orgId, flowRunId)).results;
+  }
+
+  /** Read-replica: list the per-vertex rows for a run, ordered for the snapshot viewer, and whether there are more. */
+  async listByRunId(orgId: string, flowRunId: string): Promise<{ results: FlowRunVertexResultResponseDTO[]; truncated: boolean }> {
     // Assert ownership — a miss collapses both "wrong org" and "no such run" into
     // 404 (svc-flows-runs-9: the "don't confirm existence" idiom, standardized
     // across every run-scoped route — SSE, vertex-results, and runs detail/list).
@@ -1163,9 +1172,10 @@ export class FlowRunVertexResultService {
       .orderBy('r.eventSeq', 'ASC')
       // SVC-PERF-015: bound the worst case (a large loop can produce one row
       // per iteration) instead of returning an unbounded row set.
-      .limit(VERTEX_RESULTS_LIST_CAP)
+      // One more tells whether the list is whole (web-064-04).
+      .limit(VERTEX_RESULTS_LIST_CAP + 1)
       .getMany();
-    return rows.map(toDTO);
+    return { results: rows.slice(0, VERTEX_RESULTS_LIST_CAP).map(toDTO), truncated: rows.length > VERTEX_RESULTS_LIST_CAP };
   }
 
   /**

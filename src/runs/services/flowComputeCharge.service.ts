@@ -63,7 +63,7 @@ export class FlowComputeChargeService {
       // blob) off this path.
       const run = await this.runRead.findOne({
         where: { flowRunId, organizationId },
-        select: { flowRunId: true, organizationId: true, status: true, startedAt: true, finishedAt: true, computeChargedAt: true },
+        select: { flowRunId: true, flowId: true, organizationId: true, status: true, startedAt: true, finishedAt: true, computeChargedAt: true },
       });
 
       if (!run) {
@@ -86,7 +86,7 @@ export class FlowComputeChargeService {
         durationMs: String(durationMs),
         occurredAt: finishedAt.toISOString(),
         idempotencyKey: flowRunId,
-        metadata: { status: run.status },
+        metadata: { status: run.status, flowId: run.flowId },
       };
 
       const result = await this.tokenSvc.recordFlowComputeAdmin(body);

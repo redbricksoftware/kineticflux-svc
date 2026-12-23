@@ -5,6 +5,8 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { Response } from 'express';
 import { RunEventsService, SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service.js';
+import { isLaterStreamId, RunEventsTailService } from './runEventsTail.service.js';
+import { RUN_EVENTS_TAIL_REDIS_CLIENT } from '../runEvents.constants.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
 import { runEventsSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
@@ -17,11 +19,14 @@ function makeRepo(overrides: Partial<{ findOne: jest.Mock }> = {}) {
 
 function makeRedis() {
   return {
-    xread: jest.fn(),
+    // Like Redis with BLOCK: no answer while nothing new comes.
+    xread: jest.fn((..._args: unknown[]): Promise<unknown> => new Promise(() => {})),
+    // What a viewer with a Last-Event-ID reads first.
+    xrange: jest.fn().mockResolvedValue([]),
     // svc-flows-runs-7: fresh connections (no Last-Event-ID) default to the stream
-    // TAIL via XREVRANGE COUNT 1. Default the tail to entry '9-9' so tests that
+    // TAIL via XREVRANGE COUNT 1. Default the tail to entry '0-9' so tests that
     // don't pass a Last-Event-ID assert the tail cursor rather than '0'.
-    xrevrange: jest.fn().mockResolvedValue([['9-9', ['event', '{}']]]),
+    xrevrange: jest.fn().mockResolvedValue([['0-9', ['event', '{}']]]),
     publish: jest.fn(),
   };
 }
@@ -87,7 +92,14 @@ describe('RunEventsService', () => {
     slotStore = new FakeRedisZSetStore();
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [RunEventsService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: repo }, { provide: REDIS_TOKEN, useValue: redis }, { provide: SseSlotAccountingService, useValue: new SseSlotAccountingService(slotStore.client()) }],
+      providers: [
+        RunEventsService,
+        RunEventsTailService,
+        { provide: RUN_EVENTS_TAIL_REDIS_CLIENT, useValue: redis },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: repo },
+        { provide: REDIS_TOKEN, useValue: redis },
+        { provide: SseSlotAccountingService, useValue: new SseSlotAccountingService(slotStore.client()) },
+      ],
     }).compile();
 
     svc = module.get(RunEventsService);
@@ -142,11 +154,11 @@ describe('RunEventsService', () => {
       await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
 
       // The shared stream key, not a per-run key. A FRESH connection (no
-      // Last-Event-ID) starts at the stream TAIL ('9-9' from the xrevrange mock),
+      // Last-Event-ID) starts at the stream TAIL ('0-9' from the xrevrange mock),
       // not '0' — see svc-flows-runs-7. We still read from the tail forward, so a
       // run-finished arriving after connect is delivered.
       expect(redis.xrevrange).toHaveBeenCalledWith(SHARED_RUN_EVENTS_STREAM_KEY, '+', '-', 'COUNT', 1);
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '9-9');
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 200, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
       expect(res.write).toHaveBeenCalledWith(`id: 1-1\nevent: run-finished\ndata: ${runFinishedPayload}\n\n`);
       expect(res.end).toHaveBeenCalled();
     });
@@ -163,12 +175,12 @@ describe('RunEventsService', () => {
         ts: new Date().toISOString(),
         status: 'SUCCEEDED',
       });
-      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['6-0', ['event', payload]]]]]);
+      redis.xrange.mockResolvedValueOnce([['6-0', ['event', payload]]]);
 
       await svc.pipeStream(orgId, flowRunId, lastEventId, res as unknown as Response);
 
-      // Verify the cursor passed to XREAD was lastEventId, on the shared key
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, lastEventId);
+      // Read after lastEventId, on the shared key
+      expect(redis.xrange).toHaveBeenCalledWith(SHARED_RUN_EVENTS_STREAM_KEY, `(${lastEventId}`, '+', 'COUNT', 200);
       expect(res.end).toHaveBeenCalled();
     });
 
@@ -183,9 +195,9 @@ describe('RunEventsService', () => {
 
       await svc.pipeStream(orgId, flowRunId, malformedId, res as unknown as Response);
 
-      // The malformed value is NOT injected into XREAD; cursor resets to the tail.
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '9-9');
-      expect(redis.xread).not.toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, malformedId);
+      // The malformed value never reaches Redis; the stream begins at the tail.
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 200, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
+      expect(redis.xrange).not.toHaveBeenCalled();
     });
 
     it('falls back to the stream TAIL when Last-Event-ID is an empty string', async () => {
@@ -198,7 +210,7 @@ describe('RunEventsService', () => {
 
       await svc.pipeStream(orgId, flowRunId, '', res as unknown as Response);
 
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '9-9');
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 200, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
     });
 
     it('starts at "0" only when the stream is EMPTY and no Last-Event-ID is supplied', async () => {
@@ -212,20 +224,30 @@ describe('RunEventsService', () => {
 
       await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
 
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 200, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
     });
 
-    it('does NOT call xrevrange when a valid Last-Event-ID is supplied (reconnect resumes from the exact cursor)', async () => {
+    it('a reconnect resumes from the exact cursor, and writes what is in the replay and in the live events once', async () => {
       const orgId = 'org-1';
       const flowRunId = 'run-reconnect';
       const res = makeRes();
       const payload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
-      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['43-0', ['event', payload]]]]]);
+      const built = JSON.stringify({ type: 'vertex-built', runId: flowRunId, ts: '' });
+      redis.xrange.mockResolvedValueOnce([['43-0', ['event', built]]]);
+      redis.xread.mockResolvedValueOnce([
+        [
+          SHARED_RUN_EVENTS_STREAM_KEY,
+          [
+            ['43-0', ['event', built]],
+            ['44-0', ['event', payload]],
+          ],
+        ],
+      ]);
 
       await svc.pipeStream(orgId, flowRunId, '42-0', res as unknown as Response);
 
-      expect(redis.xrevrange).not.toHaveBeenCalled();
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '42-0');
+      expect(redis.xrange).toHaveBeenCalledWith(SHARED_RUN_EVENTS_STREAM_KEY, '(42-0', '+', 'COUNT', 200);
+      expect((res.writes as string[]).map((w) => w.split('\n')[0])).toEqual(['id: 43-0', 'id: 44-0']);
     });
 
     it('accepts a valid multi-digit stream id as the cursor (1748392847123-42)', async () => {
@@ -235,11 +257,11 @@ describe('RunEventsService', () => {
       const res = makeRes();
 
       const payload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
-      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1748392847124-0', ['event', payload]]]]]);
+      redis.xrange.mockResolvedValueOnce([['1748392847124-0', ['event', payload]]]);
 
       await svc.pipeStream(orgId, flowRunId, validId, res as unknown as Response);
 
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, validId);
+      expect(redis.xrange).toHaveBeenCalledWith(SHARED_RUN_EVENTS_STREAM_KEY, `(${validId}`, '+', 'COUNT', 200);
     });
 
     it('terminates the loop on run-finished event', async () => {
@@ -264,8 +286,6 @@ describe('RunEventsService', () => {
       expect(res.write).toHaveBeenCalledTimes(2);
       // Should have ended after run-finished
       expect(res.end).toHaveBeenCalled();
-      // Should NOT have called xread a second time
-      expect(redis.xread).toHaveBeenCalledTimes(1);
     });
 
     it('filters out events whose runId does not match the requested flowRunId (shared-stream filter)', async () => {
@@ -512,9 +532,9 @@ describe('RunEventsService', () => {
 
       // A new connection should work fine
       const payload2 = JSON.stringify({ type: 'run-finished', runId: 'run-decrement-2', ts: '', status: 'SUCCEEDED' });
-      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', payload2]]]]]);
+      redis.xrange.mockResolvedValueOnce([['2-0', ['event', payload2]]]);
       const res2 = makeRes();
-      await svc.pipeStream(orgId, 'run-decrement-2', undefined, res2 as unknown as Response);
+      await svc.pipeStream(orgId, 'run-decrement-2', '1-0', res2 as unknown as Response);
 
       expect(res2.end).toHaveBeenCalled();
       // Should not have received a 429
@@ -534,27 +554,13 @@ describe('RunEventsService', () => {
       const flowRunId = 'run-timeout-1';
       const res = makeRes();
 
-      // Simulate XREAD returning null (block window expired, no messages).
-      // The while loop will re-enter and check the time condition.
-      // With fake timers, Date.now() advances when we call advanceTimersByTime,
-      // so we need xread to return null (not a pending promise) so the loop
-      // iterates and re-checks the condition.
-      // We advance time before each xread call by returning null synchronously.
-      let callCount = 0;
-      redis.xread.mockImplementation(() => {
-        callCount++;
-        if (callCount === 1) {
-          // Advance the fake clock past the 5-minute idle window on first call
-          jest.advanceTimersByTime(5 * 60 * 1000 + 100);
-        }
-        return Promise.resolve(null);
-      });
-
-      await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      await jest.advanceTimersByTimeAsync(5 * 60 * 1000 - 100);
+      expect(res.end).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(200);
+      await p;
 
       expect(res.end).toHaveBeenCalled();
-      // xread was called at least once (the loop ran at least one iteration)
-      expect(redis.xread).toHaveBeenCalled();
 
       jest.useRealTimers();
     });
@@ -628,7 +634,7 @@ describe('RunEventsService', () => {
       slotStore.failing = true;
       const orgId = 'org-redis-down';
       const finished = JSON.stringify({ type: 'run-finished', runId: 'run-redis-down', ts: '', status: 'SUCCEEDED' });
-      redis.xread.mockResolvedValue([[SHARED_RUN_EVENTS_STREAM_KEY, [['3-0', ['event', finished]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['3-0', ['event', finished]]]]]);
 
       const res = makeRes();
       await svc.pipeStream(orgId, 'run-redis-down', undefined, res as unknown as Response);
@@ -646,12 +652,8 @@ describe('RunEventsService', () => {
       const orgId = 'org-xread-err';
       const flowRunId = 'run-xread-err';
       const finished = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
-      let call = 0;
-      redis.xread.mockImplementation(() => {
-        call++;
-        if (call === 1) return Promise.reject(new Error('ECONNRESET'));
-        return Promise.resolve([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', finished]]]]]);
-      });
+      redis.xread.mockRejectedValueOnce(new Error('ECONNRESET'));
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', finished]]]]]);
       const res = makeRes();
       const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
       await jest.advanceTimersByTimeAsync(1000); // the backoff before retry
@@ -660,20 +662,40 @@ describe('RunEventsService', () => {
       jest.useRealTimers();
     });
 
+    it('a viewer that fell behind reads what it missed from Redis, without a gap or a repetition', async () => {
+      const flowRunId = 'run-slow';
+      const entry = (id: string, type = 'vertex-built') => [id, ['event', JSON.stringify({ type, runId: flowRunId, ts: '' })]];
+      const all = Array.from({ length: 1_200 }, (_, i) => entry(`1-${i}`));
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [all[0]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, all.slice(1)]]);
+      redis.xrange.mockImplementation((_key: string, from: string) => Promise.resolve([...all, entry('2-0', 'run-finished')].filter(([id]) => isLaterStreamId(id as string, from.slice(1))).slice(0, 200)));
+      // The first write waits until the rest is there.
+      let first = true;
+      const res = makeRes();
+      (res.write as jest.Mock).mockImplementation((chunk: string) => {
+        (res.writes as string[]).push(chunk);
+        if (!first) return true;
+        first = false;
+        setTimeout(() => (res.emit as (ev: string) => void)('drain'), 50);
+        return false;
+      });
+
+      await svc.pipeStream('org-slow', flowRunId, undefined, res as unknown as Response);
+
+      const ids = (res.writes as string[]).map((w) => /^id: (\S+)/.exec(w)?.[1]);
+      expect(ids).toEqual([...all.map(([id]) => id), '2-0']);
+    });
+
     it('writes a heartbeat comment on an idle tick', async () => {
       jest.useFakeTimers();
       const orgId = 'org-hb';
       const flowRunId = 'run-hb';
-      let call = 0;
-      redis.xread.mockImplementation(() => {
-        call++;
-        if (call === 1) return Promise.resolve(null); // idle
-        jest.advanceTimersByTime(5 * 60 * 1000 + 100); // then time out
-        return Promise.resolve(null);
-      });
       const res = makeRes();
-      await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      await jest.advanceTimersByTimeAsync(30 * 1000);
       expect((res.writes as string[]).some((w) => w.includes(': heartbeat'))).toBe(true);
+      (res.emit as (ev: string) => void)('close');
+      await p;
       jest.useRealTimers();
     });
 
@@ -682,34 +704,15 @@ describe('RunEventsService', () => {
       const orgId = 'org-reset';
       const flowRunId = 'run-reset';
       const ev = (id: string, type: string) => [[SHARED_RUN_EVENTS_STREAM_KEY, [[id, ['event', JSON.stringify({ type, runId: flowRunId, ts: '', status: 'RUNNING' })]]]]];
-      // Three-event schedule advancing ~200s INSIDE xread before EACH event so the
-      // loop-top time check (which runs BEFORE xread) sees the cumulative elapsed:
-      //   loop-top before event 1 → 0
-      //   loop-top before event 2 → 200000
-      //   loop-top before event 3 → 400000
-      // Under the OLD absolute-cap bug (Date.now() - startedAt) the third loop-top
-      // sees 400000 >= 300000 and EXITS *before* writing run-finished → assertion fails.
-      // Under the correct TRUE idle timeout (Date.now() - lastEventAt, window reset to
-      // ~0 on each written event) every loop-top sees ~0, so run-finished is streamed.
-      let call = 0;
-      redis.xread.mockImplementation(() => {
-        call++;
-        if (call === 1) {
-          jest.advanceTimersByTime(200000);
-          return Promise.resolve(ev('1-0', 'vertex-built'));
-        }
-        if (call === 2) {
-          jest.advanceTimersByTime(200000);
-          return Promise.resolve(ev('2-0', 'vertex-built'));
-        }
-        if (call === 3) {
-          jest.advanceTimersByTime(200000);
-          return Promise.resolve(ev('3-0', 'run-finished'));
-        }
-        return Promise.resolve(null);
-      });
+      // An event every 200 s: with an absolute limit of 300 s the last one never arrives.
+      const after200s = (result: unknown) => () => new Promise((resolve) => setTimeout(() => resolve(result), 200_000));
+      redis.xread.mockImplementationOnce(after200s(ev('1-0', 'vertex-built')));
+      redis.xread.mockImplementationOnce(after200s(ev('2-0', 'vertex-built')));
+      redis.xread.mockImplementationOnce(after200s(ev('3-0', 'run-finished')));
       const res = makeRes();
-      await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      await jest.advanceTimersByTimeAsync(600_000);
+      await p;
       const writes = res.writes as string[];
       expect(writes.some((w) => w.includes('event: run-finished'))).toBe(true);
       jest.useRealTimers();
@@ -732,9 +735,8 @@ describe('RunEventsService', () => {
 
       const vertexPayload = JSON.stringify({ type: 'vertex-built', runId: flowRunId, vertexId: 'v1', ts: '', outputs: {} });
       redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', vertexPayload]]]]]);
-      // Would resolve run-finished on a second read, but the wedged write must
-      // stop the loop before a second xread ever happens.
-      redis.xread.mockResolvedValue([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
+      // The next event is there too, but the wedged write must stop the loop before it.
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
 
       // res.write() always reports backpressure and NEVER emits 'drain' or
       // 'close' on its own — only the bounded drain-wait timeout may end this.

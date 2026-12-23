@@ -144,6 +144,22 @@ describe('Token-svc proxy (e2e)', () => {
   describe('admin webhooks', () => {
     const orgId = '11111111-2222-3333-4444-555555555555';
 
+    it('GET webhooks returns the settings of the org, and no secret', async () => {
+      tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}`).reply(200, {
+        orgId,
+        alertWebhookUrl: 'https://hooks.example.com/alerts',
+        alertWebhookConfigured: true,
+        alertWebhookSecret: 'do-not-show',
+        billingWebhookUrl: null,
+        billingWebhookConfigured: false,
+        emailRecipients: [],
+        billingExportDayOfMonth: 1,
+      });
+      const res = await request(httpServer(app)).get(`/admin/token-svc/orgs/${orgId}/webhooks`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+      expect(res.body).toMatchObject({ alertWebhookUrl: 'https://hooks.example.com/alerts', alertWebhookConfigured: true });
+      expect(res.text).not.toContain('do-not-show');
+    });
+
     it('PUT webhooks returns the upstream row', async () => {
       const upstream = {
         orgId,

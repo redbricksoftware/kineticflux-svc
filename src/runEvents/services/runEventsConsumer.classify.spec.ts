@@ -1,5 +1,5 @@
 import { BadRequestException, InternalServerErrorException, GatewayTimeoutException } from '@nestjs/common';
-import { classifyMeteringError } from './runEventsConsumer.service.js';
+import { classifyMeteringError } from '../../token-svc/tokenSvcErrorClass.js';
 
 describe('classifyMeteringError', () => {
   it('labels a permanent token-svc 4xx truthfully (not "unknown")', () => {

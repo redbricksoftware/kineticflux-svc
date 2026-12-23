@@ -17,18 +17,22 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { workerSentRunFinished } from '../runs/runTerminalEvent.js';
 import { RunFinishedEventController } from './eventControllers/runFinished.eventController.js';
 import { RunEventsService } from './services/runEvents.service.js';
+import { RunEventsTailService } from './services/runEventsTail.service.js';
 import { PUBLISH_REDIS_CLIENT } from './services/streamToPubSubBridge.service.js';
 
 let container: StartedTestContainer;
 let app: TestingModule;
 let publisher: Redis;
 let reader: Redis;
+/** Blocks, so it needs a connection of its own. */
+let follower: Redis;
 
 beforeAll(async () => {
   container = await new GenericContainer('redis:7').withExposedPorts(6379).withStartupTimeout(60_000).start();
   const url = `redis://${container.getHost()}:${container.getMappedPort(6379)}`;
   publisher = new Redis(url);
   reader = new Redis(url);
+  follower = new Redis(url);
   app = await Test.createTestingModule({
     imports: [EventEmitterModule.forRoot()],
     providers: [KFEventEmitterV2, RunFinishedEventController, { provide: PUBLISH_REDIS_CLIENT, useValue: publisher }],
@@ -40,6 +44,7 @@ afterAll(async () => {
   await app?.close();
   publisher?.disconnect();
   reader?.disconnect();
+  follower?.disconnect();
   await container?.stop();
 }, 60_000);
 
@@ -60,7 +65,7 @@ function openView(flowRunId: string): { ended: Promise<string>; close: () => voi
     },
   });
   const slots = { admit: () => Promise.resolve({ admitted: true, count: 1 }), touch: () => Promise.resolve(), release: () => Promise.resolve() } as unknown as SseSlotAccountingService;
-  const view = new RunEventsService({} as Repository<FlowRun>, reader, slots).pipeStream('org-1', flowRunId, '0-0', res as unknown as Response);
+  const view = new RunEventsService({} as Repository<FlowRun>, reader, slots, new RunEventsTailService(follower)).pipeStream('org-1', flowRunId, '0-0', res as unknown as Response);
   return { ended: view.then(() => body), close: () => res.emit('close') };
 }
 

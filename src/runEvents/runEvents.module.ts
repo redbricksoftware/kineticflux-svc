@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
-import { defaultRedisUrl, makeRedisClient, STREAM_REDIS_SOCKET_TIMEOUT_MS, streamRedisUrl, WITHOUT_COMMAND_TIMEOUT } from '../shared/redisClientFactory.js';
+import { defaultRedisUrl, makeRedisClient, streamRedisUrl, WITHOUT_COMMAND_TIMEOUT } from '../shared/redisClientFactory.js';
 import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../shared/shutdownCoordinator.js';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
@@ -9,32 +9,43 @@ import { AuthModule } from '../auth/auth.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { CostModule } from '../cost/cost.module.js';
 import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVertexResults.module.js';
+import { PlatformSettingsModule } from '../platform-settings/platform-settings.module.js';
 import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
-import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT } from './runEvents.constants.js';
+import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_TAIL_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT } from './runEvents.constants.js';
 import { RunEventsController } from './controllers/runEvents.controller.js';
 import { RunEventsConsumerService } from './services/runEventsConsumer.service.js';
 import { RunEventsService, IB_REDIS_CLIENT, STREAM_REDIS_CLIENT } from './services/runEvents.service.js';
+import { RunEventsTailService } from './services/runEventsTail.service.js';
 import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './services/streamToPubSubBridge.service.js';
 import { RunFinishedEventController } from './eventControllers/runFinished.eventController.js';
 import { StepTraceFlushService } from './services/stepTraceFlush.service.js';
 import { UsageRetryProcessor } from './processors/usage-retry.processor.js';
-import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.js';
 
 const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD');
 
 @Module({
-  imports: [AuthModule, ArtifactsModule, TypeOrmModule.forFeature([FlowRun], 'read'), TypeOrmModule.forFeature([FlowRunVertexResult], 'read'), FlowRunVertexResultsModule, CostModule, TokenSvcModule, BullModule.registerQueue({ name: 'usage-retry' })],
+  imports: [
+    AuthModule,
+    ArtifactsModule,
+    TypeOrmModule.forFeature([FlowRun], 'read'),
+    TypeOrmModule.forFeature([FlowRunVertexResult], 'read'),
+    FlowRunVertexResultsModule,
+    PlatformSettingsModule,
+    CostModule,
+    TokenSvcModule,
+    BullModule.registerQueue({ name: 'usage-retry' }),
+  ],
   controllers: [RunEventsController],
   providers: [
     RunEventsService,
+    RunEventsTailService,
     RunEventsConsumerService,
     StepTraceFlushService,
     StreamToPubSubBridge,
     RunFinishedEventController,
     KFEventEmitterV2,
     UsageRetryProcessor,
-    UsageRetryReconciler,
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>
@@ -48,7 +59,7 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
         }),
     },
     {
-      // Separate Redis client for stream read operations. Uses STREAM_REDIS_URL
+      // Separate Redis client for what browser streams read, which must not block. Uses STREAM_REDIS_URL
       // when set (e.g. a dedicated Redis instance for run-events streams),
       // falling back to REDIS_URL so existing single-Redis deployments are
       // unaffected when STREAM_REDIS_URL is not configured.
@@ -57,7 +68,6 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
         makeRedisClient('STREAM_REDIS_CLIENT', streamRedisUrl(), {
           ...WITHOUT_COMMAND_TIMEOUT,
           maxRetriesPerRequest: null,
-          socketTimeout: STREAM_REDIS_SOCKET_TIMEOUT_MS,
           lazyConnect: false,
         }),
     },
@@ -76,8 +86,8 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
           lazyConnect: false,
         }),
     },
-    // One connection per background reader (svc-905-03). They block, so no `commandTimeout`.
-    ...[RUN_EVENTS_CONSUMER_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT].map((provide) => ({
+    // One connection per loop that reads the stream (svc-905-03, svc-091-01). They block, so no `commandTimeout`.
+    ...[RUN_EVENTS_CONSUMER_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT, RUN_EVENTS_TAIL_REDIS_CLIENT].map((provide) => ({
       provide,
       useFactory: () => makeRedisClient(provide, streamRedisUrl(), { ...WITHOUT_COMMAND_TIMEOUT, maxRetriesPerRequest: null, lazyConnect: false }),
     })),

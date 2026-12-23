@@ -41,7 +41,7 @@ export class DroppedLlmUsageRecord {
   /** The exact token-svc admin-usage body that was rejected — replay source of truth. */
   @Column({ type: 'jsonb', nullable: true }) submissionBody!: Record<string, unknown> | null;
 
-  /** Set when a platform admin successfully replays this reject row. */
+  /** Set when a platform admin replays this reject row, or the sweep bills its key. */
   @Column({ type: 'timestamp with time zone', nullable: true }) resolvedAt!: Date | null;
   @Column({ type: 'text', nullable: true }) resolvedUsageEventId!: string | null;
 }

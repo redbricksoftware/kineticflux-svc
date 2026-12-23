@@ -41,6 +41,7 @@ export class CostEstimatorController {
     const inputWithArrayLengths = {
       ...body,
       sampleArrayLengthsByLoopVertexId: sample.sampleArrayLengthsByLoopVertexId,
+      atLimitVertexIds: sample.atLimitVertexIds.filter((id) => body.sampleSizesByVertexId[id] === sample.sampleSizesByVertexId[id]),
     };
 
     // Run propagateSizes once and reuse: missing-sample check feeds 422 here,
@@ -60,7 +61,8 @@ export class CostEstimatorController {
   @Get('sample-sizes')
   async getSampleSizes(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<CostEstimateSampleSizesDTO> {
     await this.assertFlowInOrg(orgId, flowId);
-    return this.flowSampleSizesService.compute(orgId, flowId);
+    const { sampleSizesByVertexId, sourcedFromRunId, sampleArrayLengthsByLoopVertexId } = await this.flowSampleSizesService.compute(orgId, flowId);
+    return { sampleSizesByVertexId, sourcedFromRunId, sampleArrayLengthsByLoopVertexId };
   }
 
   private async assertFlowInOrg(orgId: string, flowId: string): Promise<void> {

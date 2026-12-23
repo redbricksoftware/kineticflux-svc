@@ -19,11 +19,9 @@ export function disableUpstreamNet(): void {
 
 /**
  * Persistent catch-all for the two fire-and-forget metering endpoints. Any
- * suite that boots `AppModule` runs three background paths that POST here on
+ * suite that boots `AppModule` runs two background paths that POST here on
  * their own schedule, outside a test body's awaited control:
- *   - `RunEventsConsumerService` read loop (a cross-suite-leaked stream entry),
- *   - `UsageRetryReconciler.onApplicationBootstrap` (a leaked DB orphan row,
- *     re-enqueued with a 5s delay), and
+ *   - `RunEventsConsumerService` read loop (a cross-suite-leaked stream entry), and
  *   - `UsageRetryProcessor` (a leaked `usage-retry` BullMQ job).
  * Under `disableUpstreamNet()` such a stray POST becomes an async
  * `NetConnectNotAllowedError` on the keepAlive socket — an UNHANDLED rejection

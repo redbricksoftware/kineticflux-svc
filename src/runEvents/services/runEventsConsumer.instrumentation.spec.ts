@@ -4,7 +4,6 @@ import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_STREAM_KEY, RunEventsConsumerServ
 import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
@@ -38,18 +37,13 @@ function makeRedis() {
 
 function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromEvent: jest.Mock; getSnapshotCache?: jest.Mock }) {
   const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
-  const tokenSvc = {
-    recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'uuid', replayed: false, costCents: '0', costUsd: '$0' }),
-    recordConnectorUsageAdmin: jest.fn().mockResolvedValue({ id: 'connector-uuid' }),
-  };
-  const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue('flow-1') };
-  const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+  const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue('flow-1') };
+  const usageRetryQueue = { addBulk: jest.fn().mockResolvedValue([]) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
   return new RunEventsConsumerService(
     redis as unknown as Redis,
     results as unknown as FlowRunVertexResultService,
     pricingCache as unknown as PricingCacheService,
-    tokenSvc as unknown as TokenSvcClientService,
     stepTraceFlush as unknown as StepTraceFlushService,
     droppedUsage as unknown as DroppedLlmUsageService,
     usageRetryQueue as unknown as Queue,

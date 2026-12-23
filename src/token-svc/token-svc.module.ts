@@ -8,6 +8,7 @@ import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { TokenWebhookConfig } from './entities/token-webhook-config.entity.js';
 import { TokenSvcProvisioningService } from './services/token-svc-provisioning.service.js';
+import { TokenSvcProvisioningScheduler } from './services/token-svc-provisioning.scheduler.js';
 import { TokenSvcClientService } from './services/token-svc-client.service.js';
 import { OrgKeyResolverService } from './services/org-key-resolver.service.js';
 import { TopFlowsEnrichmentService } from './services/topFlowsEnrichment.service.js';
@@ -23,7 +24,7 @@ const ENTITIES = [TokenWebhookConfig];
 @Module({
   imports: [AuthModule, AlertsModule, SecretRefsModule, ConfigModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), TypeOrmModule.forFeature([Organization], 'read'), TypeOrmModule.forFeature([FlowRun, Flow], 'read')],
   controllers: [TokenWebhookController, AdminTokenSvcController, OrgTokenSvcController, PublicCatalogController],
-  providers: [KFEventEmitterV2, TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService, TokenWebhookSignatureGuard, TopFlowsEnrichmentService, CreditEstimateService],
+  providers: [KFEventEmitterV2, TokenSvcProvisioningService, TokenSvcProvisioningScheduler, TokenSvcClientService, OrgKeyResolverService, TokenWebhookSignatureGuard, TopFlowsEnrichmentService, CreditEstimateService],
   exports: [TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService],
 })
 export class TokenSvcModule {}

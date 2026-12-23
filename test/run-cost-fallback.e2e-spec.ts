@@ -13,6 +13,8 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
+import { getQueueToken } from '@nestjs/bullmq';
+import type { Queue } from 'bullmq';
 import nock from 'nock';
 import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
@@ -62,6 +64,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
   let ds: DataSource;
   let redis: Redis;
   let retrySchedule: UsageEventRetrySchedule;
+  let usageQueue: Queue;
 
   let orgId: string;
   let flowId: string;
@@ -84,6 +87,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
     ds = app.get(DataSource);
     redis = moduleRef.get<Redis>(IB_REDIS_CLIENT, { strict: false });
     retrySchedule = app.get(UsageEventRetrySchedule);
+    usageQueue = moduleRef.get<Queue>(getQueueToken('usage-retry'), { strict: false });
 
     const { org, flow } = await seedOrgAndFlow(ds, {
       flowGraph: {
@@ -155,6 +159,14 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
     return id;
   }
 
+  /** Waits until the queue has had the first answer of token-svc for these runs, and holds the jobs for the next attempt. */
+  async function firstAttemptsFailed(runs: string[]): Promise<void> {
+    await pollUntil(
+      () => usageQueue.getJobs(['delayed']),
+      (jobs) => runs.every((run) => jobs?.some((job) => (job.data as { flowRunId: string }).flowRunId === run)),
+    );
+  }
+
   // ─── Test 4: token-svc 503 fallback ───────────────────────────────────────
 
   describe('token-svc 503 → local-pricing fallback', () => {
@@ -206,6 +218,23 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
     });
   });
 
+  // ─── svc-092-02: token-svc that takes long ────────────────────────────────
+
+  it('writes the rows of later events at once while token-svc does not answer', async () => {
+    tokenSvcAdminNock().persist().post(TOKEN_SVC_USAGE_PATH).delay(4_000).reply(503, { code: 'SERVICE_UNAVAILABLE', message: 'token-svc down' });
+    const runs = [await seedRunningRun('v-slow'), await seedRunningRun('v-slow'), await seedRunningRun('v-slow')];
+
+    const start = Date.now();
+    for (const run of runs) await pushVertexBuiltWithUsage(run, 'v-slow');
+    await pollUntil(
+      () => ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: runs[2], vertexId: 'v-slow', organizationId: orgId } }),
+      (row) => BigInt(String(row?.costMicros ?? 0)) > 0n,
+    );
+    expect(Date.now() - start).toBeLessThan(4_000);
+    // Their answers are of this test, not of the next.
+    await firstAttemptsFailed(runs);
+  }, 40_000);
+
   // ─── Test 5: Retry cron writeback ─────────────────────────────────────────
 
   describe('retry cron writeback: 503 then sweep with 201', () => {
@@ -229,6 +258,8 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
         (v) => v != null && v.row !== null && BigInt(String(v.row.costMicros ?? 0)) > 0n && v.run !== null && BigInt(String(v.run.totalCostMicros ?? 0)) > 0n,
       );
 
+      await firstAttemptsFailed([retryRunId]);
+
       // Verify the row has null usageEventId before the sweep
       const rowBefore = await ds.getRepository(FlowRunVertexResult).findOne({
         where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId },
@@ -240,6 +271,12 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
       // would otherwise exhaust a single-use interceptor and throw Nock: No match).
       // afterEach's nock.cleanAll() removes unused interceptors after the test.
       tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).times(100).reply(201, { id: EVT_RETRY_WRITTEN_01, replayed: false, costCents: '0.7', costUsd: '0.00700000' });
+
+      // The cron leaves a row alone while the jobs of the queue may still be at work on it.
+      await retrySchedule.sweep();
+      const early = await ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId: retryRunId, vertexId: 'v-retry-503', organizationId: orgId } });
+      expect(early?.usageEventId).toBeNull();
+      await ds.query(`UPDATE "flow_run_vertex_results" SET "updatedAt" = NOW() - interval '41 minutes' WHERE "flowRunId" = $1`, [retryRunId]);
 
       // Trigger the cron directly (don't wait 5 minutes)
       await retrySchedule.sweep();
