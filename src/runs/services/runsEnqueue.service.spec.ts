@@ -1043,6 +1043,71 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  describe('what a saved output lacks is made again (runner-157-05)', () => {
+    type Step = [id: string, componentId: string, data?: Record<string, unknown>];
+    const at = (from: string, output: string, to: string, input: string) => ({ id: `${from}-${to}`, source: from, target: to, sourceHandle: output, targetHandle: input });
+    async function preview(steps: Step[], edges: ReturnType<typeof at>[], outputs: Record<string, unknown>, maskedOutputs: object[] = []) {
+      const data = { nodes: steps.map(([id, componentId, rest]) => ({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId, ...rest } })), edges, viewport: { x: 0, y: 0, zoom: 1 } };
+      flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data }));
+      recentRunsGetMany.mockResolvedValue([{ flowRunId: 'fr-1', status: RunStatusENUM.SUCCEEDED, result: { outputs, maskedOutputs }, vertexConfigHashes: computeHashesFor(data), enqueuedAt: new Date() } as unknown as FlowRun]);
+      const { reusable, mustReExecute, seedOutputs } = await service.previewReuse({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: steps.at(-1)![0] });
+      return { again: mustReExecute.sort(), reusable: reusable.sort(), seeds: Object.keys(seedOutputs ?? {}).sort() };
+    }
+    const target: Step = ['z', 'kineticflux.http_request', { url: 'https://a.example', body: 'Get {{a.signedUrl}}' }];
+
+    it('a step that is only used by a template', async () => {
+      const wires = [at('a', 'expiresAt', 'z', 'headers')];
+      expect(await preview([['a', 's3.s3_signed_url'], target], wires, { a: { expiresAt: 'x' } })).toEqual({ again: ['a', 'z'], reusable: [], seeds: [] });
+      expect(
+        await preview(
+          [
+            ['a', 's3.s3_signed_url'],
+            ['z', target[1], { url: 'https://a.example' }],
+          ],
+          wires,
+          { a: { expiresAt: 'x' } },
+        ),
+      ).toEqual({ again: ['z'], reusable: ['a'], seeds: ['a'] });
+    });
+
+    it('never a step that writes', async () => {
+      const speech: Step = ['a', 'core.text-to-speech', { provider: 'elevenlabs', text: 'hi' }];
+      expect(await preview([speech, ['z', target[1], { url: 'https://a.example' }]], [at('a', 'file', 'z', 'body')], { a: { mimeType: 'audio/mpeg' } })).toMatchObject({ again: ['z'], reusable: ['a'] });
+      const reading: Step = ['a', 'core.text-to-speech', { provider: 'openai', text: 'hi' }];
+      expect(await preview([reading, ['z', target[1], { url: 'https://a.example' }]], [at('a', 'file', 'z', 'body')], { a: { mimeType: 'audio/mpeg' } })).toMatchObject({ again: ['a', 'z'] });
+    });
+
+    it('the tools of an agent, whatever they do', async () => {
+      expect(
+        await preview(
+          [
+            ['a', 'kineticflux.http_request_tool', { method: 'POST' }],
+            ['z', 'kineticflux.agent'],
+          ],
+          [at('a', 'tools', 'z', 'tools')],
+          { a: {} },
+        ),
+      ).toMatchObject({ again: ['a', 'z'] });
+    });
+
+    it('a step that failed, and whose error was handled, runs again, and what comes after it', async () => {
+      const chain = makeChain('A', 'B', 'C');
+      const steps = chain.nodes.map((n): Step => [n.id, n.data.componentId]);
+      expect(await preview(steps, chain.edges, { A: { __error__: { message: 'm' } }, B: { v: 1 } })).toMatchObject({ again: ['A', 'B', 'C'] });
+    });
+
+    it('and a step that only runs because of that one gets what it lacks too', async () => {
+      const steps: Step[] = [
+        ['a', 's3.s3_signed_url'],
+        ['b', 'kineticflux.http_request', { url: 'https://a.example' }],
+        ['z', 'kineticflux.http_request', { url: 'https://a.example' }],
+      ];
+      const wires = [at('a', 'signedUrl', 'b', 'url'), at('b', 'body', 'z', 'body')];
+      expect(await preview(steps, wires, { a: { expiresAt: 'x' }, b: { body: '***' } }, [{ vertexId: 'b', mayRepeat: true }])).toMatchObject({ again: ['a', 'b', 'z'] });
+      expect(await preview(steps, wires, { a: { expiresAt: 'x' }, b: { body: 'x' } })).toMatchObject({ again: ['z'], reusable: ['a', 'b'] });
+    });
+  });
+
   describe('masked outputs (runner-003-03)', () => {
     const preview = (graphData: ReturnType<typeof makeChain>, maskedOutputs: object[], target = 'D') => {
       flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphData }));
