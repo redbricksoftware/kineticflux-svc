@@ -174,6 +174,49 @@ describe('CostEstimatorService', () => {
     }
   });
 
+  // svc-047-10
+  describe('templates in a prompt', () => {
+    const manifests: Record<string, ComponentManifestDTO> = {
+      ...baseManifests,
+      webhook: manifest('core.webhook', { kind: 'apiCall', pricePerCallMicros: '0', outputSize: { kind: 'unknown' } }, { outputs: [{ type: 'DATA', name: 'body', displayName: 'Body' }] }),
+    };
+    const flow = (input: string, edges: FlowGraph['edges'] = []): FlowGraph => {
+      const graph = flowAgentLlm(5, input);
+      return { ...graph, nodes: [...graph.nodes, { id: 'hook-1', position: { x: 0, y: 0 }, data: { componentId: 'webhook' } }], edges: [...graph.edges, ...edges] };
+    };
+    const estimate = (flowData: FlowGraph) => {
+      const r = new CostEstimatorService(makeCache(), manifests).estimate({ flowData, sampleSizesByVertexId: { 'hook-1': 9000 } });
+      return { tokens: Number(r.perVertex.find((v) => v.vertexId === 'agent')?.inputTokens), warnings: r.warnings };
+    };
+
+    it('count as the output they stand for, next to the text around them', () => {
+      expect(estimate(flow('{{hook-1.body}}'))).toEqual({ tokens: 2250, warnings: [] });
+      const { tokens } = estimate(flow('Summarize this: {{hook-1.body.a}} and {{ hook-1.body.b | default("-") }}'));
+      expect(tokens).toBeGreaterThan(4500);
+      expect(tokens).toBeLessThan(4515);
+    });
+
+    it('win over a wire to the same input, as they do in the runner', () => {
+      const wire = [{ id: 'e2', source: 'hook-1', target: 'agent', sourceHandle: 'body', targetHandle: 'input' }];
+      expect(estimate(flow('{{hook-1.body}}{{hook-1.body}}', wire)).tokens).toBe(4500);
+      expect(estimate(flow('not a template', wire)).tokens).toBe(2250);
+    });
+
+    it('are named in a warning when their size is not known', () => {
+      const { tokens, warnings } = estimate(flow('{{$loop.item}} {{gone.body}} {{now | date("iso")}}'));
+      expect(tokens).toBeLessThan(20);
+      expect(warnings).toEqual([expect.stringContaining('the size of {{$loop.item}}, {{gone.body}} is not known')]);
+    });
+
+    it('are plain text when they do not parse, or when the component reads them itself', () => {
+      expect(estimate(flow('{{hook-1.}} }}')).tokens).toBeLessThan(20);
+      const agent = manifests['kineticflux.agent'];
+      const own = { ...manifests, 'kineticflux.agent': { ...agent, inputs: agent.inputs.map((i) => (i.name === 'input' ? { ...i, templateExpressions: false } : i)) as typeof agent.inputs } };
+      const r = new CostEstimatorService(makeCache(), own).estimate({ flowData: flow('{{hook-1.body}}'), sampleSizesByVertexId: { 'hook-1': 9000 } });
+      expect(Number(r.perVertex.find((v) => v.vertexId === 'agent')?.inputTokens)).toBeLessThan(20);
+    });
+  });
+
   it('emits warning when Agent has no upstream Llm', () => {
     const flowData: FlowGraph = {
       nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } }],
