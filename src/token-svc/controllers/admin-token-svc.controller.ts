@@ -463,6 +463,35 @@ export class AdminTokenSvcController {
     return row;
   }
 
+  @Get('credit/tier-rates/drafts')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_VIEW)
+  @ApiOperation({ summary: 'Every DRAFT tier rate card with its id, newest first' })
+  @ApiOkResponse({ description: 'token-svc {items,nextCursor} list envelope, passed through unchanged.' })
+  async tierRateDrafts(): Promise<{ items: TierCreditRateDTO[]; nextCursor: null }> {
+    return this.client.adminGet<{ items: TierCreditRateDTO[]; nextCursor: null }>('/v1/admin/credit/tier-rates/drafts');
+  }
+
+  @Patch('credit/tier-rates/:id')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Edit a DRAFT tier rate card: only the fields that are given change, not tierKey or version. 409 once it is published.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: TierCreditRateDTO })
+  async updateTierRate(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<TierCreditRateDTO> {
+    const row = await this.client.adminPatch<TierCreditRateDTO>(`/v1/admin/credit/tier-rates/${id}`, body);
+    this.events.emit('token_svc.tier_rate.draft_updated', { rateId: id, fields: Object.keys(body), actorUserId: user.sub });
+    return row;
+  }
+
+  @Delete('credit/tier-rates/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Delete a DRAFT tier rate card, so that its version can be used again. 409 once it is published.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deleteTierRate(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/credit/tier-rates/${id}`);
+    this.events.emit('token_svc.tier_rate.draft_deleted', { rateId: id, actorUserId: user.sub });
+  }
+
   @Post('credit/tier-rates/:id/publish')
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)

@@ -667,6 +667,39 @@ describe('AdminTokenSvcController — catalog routes', () => {
     });
   });
 
+  describe('drafts of tier rates (web-032-02)', () => {
+    const permsOf = (method: keyof AdminTokenSvcController) => new Reflector().get<PermissionENUM[]>(PERMISSIONS_KEY, AdminTokenSvcController.prototype[method]);
+
+    it('lists them', async () => {
+      const page = { items: [{ id: 'rate-1', status: 'DRAFT' }], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(page);
+      expect(await controller.tierRateDrafts()).toBe(page);
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/credit/tier-rates/drafts');
+      expect(permsOf('tierRateDrafts')).toEqual([PermissionENUM.FLUX_PRICING_VIEW]);
+    });
+
+    it('forwards an edit and audits the names of the changed fields', async () => {
+      const row = { id: 'rate-1', status: 'DRAFT', inPerCredit: 7 };
+      clientMock.adminPatch.mockResolvedValueOnce(row);
+      expect(await controller.updateTierRate('rate-1', { inPerCredit: 7 }, PRICING_ADMIN)).toBe(row);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith('/v1/admin/credit/tier-rates/rate-1', { inPerCredit: 7 });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.tier_rate.draft_updated', { rateId: 'rate-1', fields: ['inPerCredit'], actorUserId: PRICING_ADMIN.sub });
+      expect(permsOf('updateTierRate')).toEqual([PermissionENUM.FLUX_PRICING_CONFIGURE]);
+    });
+
+    it('forwards a delete and audits it, but not one that token-svc refused', async () => {
+      await controller.deleteTierRate('rate-1', PRICING_ADMIN);
+      expect(clientMock.adminDelete).toHaveBeenCalledWith('/v1/admin/credit/tier-rates/rate-1');
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.tier_rate.draft_deleted', { rateId: 'rate-1', actorUserId: PRICING_ADMIN.sub });
+      expect(permsOf('deleteTierRate')).toEqual([PermissionENUM.FLUX_PRICING_CONFIGURE]);
+
+      eventsMock.emit.mockClear();
+      clientMock.adminDelete.mockRejectedValueOnce(new Error('409'));
+      await expect(controller.deleteTierRate('rate-1', PRICING_ADMIN)).rejects.toThrow('409');
+      expect(eventsMock.emit).not.toHaveBeenCalled();
+    });
+  });
+
   // ─── Task 17b: POST admin/token-svc/credit/tier-rates/:id/publish ──────────
 
   describe('POST credit/tier-rates/:id/publish', () => {

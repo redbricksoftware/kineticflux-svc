@@ -788,6 +788,15 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  it('token_svc.tier_rate.draft_updated and draft_deleted write a row of their own (web-032-02)', async () => {
+    const updated = build();
+    await updated.consumer.onTokenSvcTierRateDraftUpdated({ rateId: 'rate-1', fields: ['inPerCredit'], actorUserId: ACTOR_ID });
+    expect(saved(updated.auditWrite)).toMatchObject({ action: 'token_svc.tier_rate.draft_updated', actorUserId: ACTOR_ID, targetResourceType: 'tier_credit_rate', targetResourceId: 'rate-1', metadata: { fields: ['inPerCredit'] } });
+    const deleted = build();
+    await deleted.consumer.onTokenSvcTierRateDraftDeleted({ rateId: 'rate-1', actorUserId: ACTOR_ID });
+    expect(saved(deleted.auditWrite)).toMatchObject({ action: 'token_svc.tier_rate.draft_deleted', actorUserId: ACTOR_ID, targetResourceId: 'rate-1' });
+  });
+
   describe('token_svc.tier_rate.published', () => {
     it('captures the snapshotted blended margin — the publish is irreversible', async () => {
       const { consumer, auditWrite } = build();

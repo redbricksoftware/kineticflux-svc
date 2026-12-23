@@ -177,6 +177,8 @@ export const EVENT_NAMES = [
   'token_svc.org.updated',
   'token_svc.promo_code.minted',
   'token_svc.tier_rate.created',
+  'token_svc.tier_rate.draft_deleted',
+  'token_svc.tier_rate.draft_updated',
   'token_svc.tier_rate.published',
   'token_svc.webhooks.updated',
   'token_webhook.alert.received',

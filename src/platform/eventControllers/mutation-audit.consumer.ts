@@ -133,7 +133,7 @@ const saysItWasNobody = (payload: Record<string, unknown>): boolean => ACTOR_KEY
  *    auditActorFields(auditActorOf(user)). SYSTEM remains the fallback for any
  *    payload that omits actorUserId (e.g. org-token-svc's sibling
  *    credit_policy.updated emitter, which is out of this fix's scope).
- *  - token_svc.credit_peg.set + tier_rate.created/published (the pricing writes
+ *  - token_svc.credit_peg.set + tier_rate.created/draft_updated/draft_deleted/published (the pricing writes
  *    that set what every tenant is charged) — actor threaded, role left to
  *    actor()'s 'UNKNOWN' because these routes gate on FLUX_PRICING_CONFIGURE.
  *
@@ -1043,6 +1043,34 @@ export class MutationAuditConsumer {
       targetResourceType: 'tier_credit_rate',
       targetResourceId: asStringOrNull(p['rateId']),
       metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
+    });
+  }
+
+  @OnEvent('token_svc.tier_rate.draft_updated')
+  async onTokenSvcTierRateDraftUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.tier_rate.draft_updated',
+      targetOrgId: null,
+      targetResourceType: 'tier_credit_rate',
+      targetResourceId: asStringOrNull(p['rateId']),
+      metadata: { fields: p['fields'] ?? null },
+    });
+  }
+
+  @OnEvent('token_svc.tier_rate.draft_deleted')
+  async onTokenSvcTierRateDraftDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.tier_rate.draft_deleted',
+      targetOrgId: null,
+      targetResourceType: 'tier_credit_rate',
+      targetResourceId: asStringOrNull(p['rateId']),
+      metadata: {},
     });
   }
 
