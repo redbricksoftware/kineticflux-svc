@@ -1,5 +1,6 @@
 import * as https from 'node:https';
 import * as http from 'node:http';
+import { createHash } from 'node:crypto';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -339,6 +340,8 @@ interface TokenCacheEntry {
   token: string;
   /** Epoch-ms when the token expires (as reported by `expires_in` from ADP). */
   expiresAt: number;
+  /** `adpCredentialsId` of the credentials it was minted with. */
+  credentialsId: string;
 }
 
 // ─── ADP credential shape (loaded from Vault + metadata) ─────────────────────
@@ -352,6 +355,16 @@ interface AdpCreds {
   /** NEVER log. */
   privateKeyPem: string;
   tokenUrl: string;
+}
+
+/**
+ * Tells one set of credentials from another. The user can change them on the same
+ * connection, in any of the replicas, and the token of the old ones is still good. (svc-028-04)
+ */
+export function adpCredentialsId(creds: AdpCreds): string {
+  return createHash('sha256')
+    .update(JSON.stringify([creds.clientId, creds.clientSecret, creds.certificatePem, creds.privateKeyPem, creds.tokenUrl]))
+    .digest('hex');
 }
 
 // ─── Service ─────────────────────────────────────────────────────────────────
@@ -483,7 +496,7 @@ export class AdpProxyService {
     assertAllowedTokenUrl(creds.tokenUrl);
 
     // ── 7. Get or mint access token (cached) ──────────────────────────────────
-    let token = this.getCachedToken(connectorInstanceId);
+    let token = this.getCachedToken(connectorInstanceId, creds);
     if (!token) {
       token = await this.mintToken(connectorInstanceId, creds, deadlineAt);
     }
@@ -516,6 +529,8 @@ export class AdpProxyService {
       } catch (mintErr) {
         const msg = mintErr instanceof Error ? mintErr.message : 'unknown error';
         this.logger.error(`ADP proxy token re-mint failed for instance=${connectorInstanceId}: ${msg}`);
+        // ADP cannot be reached at the moment. To the runner a 401 means wrong credentials. (svc-028-05)
+        if (mintErr instanceof ServiceUnavailableException) throw mintErr;
         // Return the original 401 — the runner sees the terminal state.
         return { statusCode: result.statusCode, body: result.body };
       }
@@ -700,16 +715,16 @@ export class AdpProxyService {
     const expiresIn = typeof tokenBody.expires_in === 'number' ? tokenBody.expires_in : 3600;
     const expiresAt = Date.now() + expiresIn * 1000;
 
-    this.cacheToken(connectorInstanceId, { token: accessToken, expiresAt });
+    this.cacheToken(connectorInstanceId, { token: accessToken, expiresAt, credentialsId: adpCredentialsId(creds) });
     this.logger.debug(`ADP proxy: token minted and cached for instance=${connectorInstanceId}, expiresIn=${expiresIn}s`);
 
     return accessToken;
   }
 
-  /** Return cached token if still valid within the safety margin; else null. */
-  getCachedToken(connectorInstanceId: string): string | null {
+  /** Return the cached token if it is of these credentials and still valid within the safety margin; else null. */
+  getCachedToken(connectorInstanceId: string, creds: AdpCreds): string | null {
     const entry = this.tokenCache.get(connectorInstanceId);
-    if (!entry) return null;
+    if (entry?.credentialsId !== adpCredentialsId(creds)) return null;
     // Evict when the token has LESS than the safety margin remaining (strict >).
     if (Date.now() + ADP_TOKEN_EXPIRY_SAFETY_MS > entry.expiresAt) {
       this.tokenCache.delete(connectorInstanceId);

@@ -375,6 +375,27 @@ describe('AdpProxyService', () => {
       expect(requestMock).toHaveBeenCalledTimes(3);
     });
 
+    // svc-028-04: the id of the connection stays the same when its credentials are changed.
+    it.each([
+      ['another client', { metadata: { ...ADP_METADATA, clientId: 'the-right-client' } }, ADP_VAULT_PAYLOAD],
+      ['another secret', {}, JSON.stringify({ clientSecret: 'new', certificatePem: GOOD_CERT, privateKeyPem: GOOD_KEY })],
+      ['another certificate', {}, JSON.stringify({ clientSecret: 'my-secret-value', certificatePem: 'new', privateKeyPem: GOOD_KEY })],
+    ])('does not send the token of the credentials before: %s', async (_name, instance, vaultPayload) => {
+      const authorizations: unknown[] = [];
+      const answers = [{ access_token: 'tok-old', expires_in: 3600 }, {}, { access_token: 'tok-new', expires_in: 3600 }, {}, {}];
+      requestMock.mockImplementation((opts: { headers: Record<string, unknown> }, cb: RequestCb) => {
+        authorizations.push(opts.headers['Authorization']);
+        return makeHttpsMockImpl(200, JSON.stringify(answers[authorizations.length - 1]))(opts, cb);
+      });
+      const instanceRead = { findOne: jest.fn().mockResolvedValueOnce(buildInstance()).mockResolvedValue(buildInstance(instance)) };
+      const secretRefService = { resolve: jest.fn().mockResolvedValueOnce(ADP_VAULT_PAYLOAD).mockResolvedValue(vaultPayload) };
+      const svc = buildService(buildDeps({ instanceRead, secretRefService }));
+
+      for (let i = 0; i < 3; i++) await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+
+      expect(authorizations).toEqual([undefined, 'Bearer tok-old', undefined, 'Bearer tok-new', 'Bearer tok-new']);
+    });
+
     it('re-mints when cached token is within the safety margin', async () => {
       requestMock
         .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-old', expires_in: 60 })))
@@ -435,6 +456,18 @@ describe('AdpProxyService', () => {
 
       // Returns the original 401 body.
       expect(result.statusCode).toBe(401);
+    });
+
+    it('says that ADP is not available when the re-mint fails for that reason, and not that the credentials are wrong (svc-028-05)', async () => {
+      requestMock
+        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-first', expires_in: 3600 })))
+        .mockImplementationOnce(makeHttpsMockImpl(401, JSON.stringify({ error: 'unauthorized' })))
+        .mockImplementationOnce(makeHttpsMockImpl(503, JSON.stringify({ error: 'unavailable' })));
+      const reached: boolean[] = [];
+
+      await expect(buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec({ method: 'POST' }), (r) => reached.push(r))).rejects.toBeInstanceOf(ServiceUnavailableException);
+      // ADP refused the request with the 401, so the runner may send it again.
+      expect(reached.at(-1)).toBe(false);
     });
   });
 
@@ -525,14 +558,20 @@ describe('AdpProxyService', () => {
       expect(deps.flowRunPrimary.findOne).toHaveBeenCalledTimes(1);
     });
 
-    it('throws NotFoundException when the instance does not belong to the run org', async () => {
-      const deps = buildDeps({
-        flowRunRead: { findOne: jest.fn().mockResolvedValue(buildRun({ organizationId: 'different-org' })), manager: { connection: REPLICA_CONNECTION } },
-        instanceRead: { findOne: jest.fn().mockResolvedValue(null) }, // org predicate miss
+    // svc-028-06: the rows are there, and only the organization in the query keeps them apart.
+    it.each([
+      ['the connection', { organizationId: 'other-org' }, { organizationId: 'other-org' }],
+      ['the secret', {}, { organizationId: 'other-org' }],
+    ])('throws NotFoundException when %s belongs to another organization than the run', async (_name, instance, secretRef) => {
+      const tableOf = (row: Record<string, unknown>) => ({
+        findOne: jest.fn(({ where }: { where: Record<string, unknown> }) => Promise.resolve(Object.entries(where).every(([key, value]) => row[key] === value) ? row : null)),
       });
-      const svc = buildService(deps);
+      const secretRefService = { resolve: jest.fn() };
+      const svc = buildService(buildDeps({ instanceRead: tableOf(buildInstance(instance)), secretRefRead: tableOf(buildSecretRef(secretRef)), secretRefService }));
 
       await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(NotFoundException);
+      expect(secretRefService.resolve).not.toHaveBeenCalled();
+      expect(requestMock).not.toHaveBeenCalled();
     });
 
     it('throws BadRequestException when the instance has wrong authType', async () => {
@@ -763,7 +802,7 @@ describe('AdpProxyService', () => {
       // Fill to the cap with entries nowhere near expiry, so the expired-first
       // sweep cannot make room and the FIFO evictor has to.
       const farFuture = Date.now() + 24 * 60 * 60 * 1000;
-      for (let i = 0; i < ADP_TOKEN_CACHE_MAX_ENTRIES; i++) svc.tokenCache.set(`inst-${i}`, { token: `t${i}`, expiresAt: farFuture });
+      for (let i = 0; i < ADP_TOKEN_CACHE_MAX_ENTRIES; i++) svc.tokenCache.set(`inst-${i}`, { token: `t${i}`, expiresAt: farFuture, credentialsId: 'x' });
 
       requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-new', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
       await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
@@ -778,8 +817,8 @@ describe('AdpProxyService', () => {
       const svc = buildService(buildDeps());
       const farFuture = Date.now() + 24 * 60 * 60 * 1000;
       // One entry inside the safety margin (unusable) plus one healthy entry.
-      svc.tokenCache.set('stale', { token: 'stale-tok', expiresAt: Date.now() + 1_000 });
-      svc.tokenCache.set('healthy', { token: 'healthy-tok', expiresAt: farFuture });
+      svc.tokenCache.set('stale', { token: 'stale-tok', expiresAt: Date.now() + 1_000, credentialsId: 'x' });
+      svc.tokenCache.set('healthy', { token: 'healthy-tok', expiresAt: farFuture, credentialsId: 'x' });
 
       requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-new', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
       await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());

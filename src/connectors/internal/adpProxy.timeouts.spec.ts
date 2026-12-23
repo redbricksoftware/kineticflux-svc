@@ -15,7 +15,7 @@ import type { SecretRefService } from '../../secretRefs/services/secretRef.servi
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import type { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
-import { AdpProxyService, mtlsRequest } from './adpProxy.service.js';
+import { adpCredentialsId, AdpProxyService, DEFAULT_TOKEN_URL, mtlsRequest } from './adpProxy.service.js';
 import { LOCALHOST_TLS_CERT as cert, LOCALHOST_TLS_KEY as key } from '../../../test/fixtures/localhostTls.js';
 
 const CONNECT_MS = 400;
@@ -105,7 +105,11 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
         { resolve: () => Promise.resolve(JSON.stringify({ clientSecret: 's', certificatePem: cert, privateKeyPem: key })) } as unknown as SecretRefService,
         { getSchema: () => ({ fields: ['clientId', 'clientSecret', 'certificatePem', 'privateKeyPem'].map((k) => ({ key: k, type: 'text' })) }) } as unknown as ConnectorRegistryService,
       );
-      service.tokenCache.set('inst', { token: 't', expiresAt: Date.now() + 3_600_000 });
+      service.tokenCache.set('inst', {
+        token: 't',
+        expiresAt: Date.now() + 3_600_000,
+        credentialsId: adpCredentialsId({ clientId: 'id', clientSecret: 's', certificatePem: cert, privateKeyPem: key, tokenUrl: DEFAULT_TOKEN_URL }),
+      });
       reached.length = 0;
       const port = Number(new URL(url).port);
       https.globalAgent.options.lookup = (_host, _options, callback) => callback(null, [{ address: '127.0.0.1', family: 4 }]);
