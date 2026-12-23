@@ -6,11 +6,25 @@ import { randomBytes } from 'node:crypto';
 import * as argon2 from 'argon2';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
+import { InvalidClientMetadataError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { OauthAuditService } from './oauthAudit.service.js';
 import { OAUTH_EVENTS } from '../events/oauth.events.js';
 
 const OPAQUE_401 = () => new UnauthorizedException('invalid client credentials');
+
+/** The length of the columns for the name and the scope; PostgreSQL counts characters. */
+const MAX_TEXT = 255;
+
+/** Anybody can register, so what the database would refuse is refused here, as RFC 7591 says it (svc-974-02, svc-979-03). */
+function checkText(field: 'client_name' | 'scope' | 'redirect_uris' | 'grant_types', text: string): void {
+  // PostgreSQL takes neither a NUL nor, in jsonb, half a surrogate pair.
+  if (text.includes('\0') || /\p{Surrogate}/u.test(text)) throw new InvalidClientMetadataError(`${field} contains a character that cannot be stored`);
+}
+
+function checkLength(field: 'client_name' | 'scope', text: string): void {
+  if ([...text].length > MAX_TEXT) throw new InvalidClientMetadataError(`${field} must have at most ${MAX_TEXT} characters`);
+}
 
 function generateClientId(): string {
   return `client_${randomBytes(16).toString('hex')}`;
@@ -49,6 +63,12 @@ export class OAuthClientService {
     const grantTypes = meta.grant_types ?? ['authorization_code', 'refresh_token'];
     const scope = meta.scope ?? 'mcp';
     const clientName = meta.client_name ?? clientId;
+    checkText('client_name', clientName);
+    checkText('scope', scope);
+    checkLength('client_name', clientName);
+    checkLength('scope', scope);
+    for (const uri of meta.redirect_uris) checkText('redirect_uris', uri);
+    for (const type of grantTypes) checkText('grant_types', type);
     const createdAt = new Date();
 
     await this.clients.save({

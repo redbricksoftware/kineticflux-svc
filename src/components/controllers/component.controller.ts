@@ -4,6 +4,7 @@ import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { IsRead } from '../../platform/decorators/isRead.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { ComponentService } from '../services/component.service.js';
 import { LoadOptionsService, type LoadedOption } from '../services/loadOptions.service.js';
@@ -83,6 +84,7 @@ export class ComponentController {
   })
   @ApiBadRequestResponse({ description: 'Unknown component / input, or activeWhen mismatch.' })
   @Post(':componentName/inputs/:inputName/options')
+  @IsRead()
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async invokeLoadOptions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('componentName') componentName: string, @Param('inputName') inputName: string, @Body() body: InvokeLoadOptionsBody): Promise<{ options: LoadedOption[] }> {
     return this.loadOptionsService.invoke(organizationId, componentName, inputName, body.inputs ?? {});
