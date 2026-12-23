@@ -120,6 +120,7 @@ export class AgentStreamController {
         if (!(err instanceof UnauthorizedException)) return; // such as a database fault: asked again at the next tick
         clearInterval(pingTimer);
         this.logger.log(`Agent ${agentCtx.agentId} is no longer let in, so its stream ends: ${err.message}`);
+        if (res.writableEnded) return; // ended while the token was looked up; a write now would be an error that nobody handles (svc-980-03)
         res.write(`event: revoked\ndata: ${JSON.stringify({ reason: err.message })}\n\n`);
         res.end();
         this.dispatcher.unregisterConnection(agentCtx.agentId, res);

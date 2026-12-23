@@ -206,6 +206,18 @@ describe('AgentStreamController', () => {
     expect(res.write).not.toHaveBeenCalled();
   });
 
+  it('writes nothing to a stream that ended while the token was looked up (svc-980-03)', async () => {
+    const res = fakeResponse();
+    await ctrl.stream(fakeRequest() as unknown as Request, res as unknown as Response);
+    auth.verifyBearer.mockImplementation(() => {
+      Object.assign(res, { writableEnded: true });
+      res.write.mockClear();
+      return Promise.reject(new UnauthorizedException('revoked'));
+    });
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(res.write).not.toHaveBeenCalled();
+  });
+
   it('clears the ping timer and unregisters on req close, independent of the metadata write outcome', async () => {
     agents.update.mockRejectedValueOnce(new Error('boom'));
     const res = fakeResponse();
