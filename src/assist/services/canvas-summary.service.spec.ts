@@ -92,6 +92,27 @@ describe('CanvasSummaryService', () => {
     expect(out).toContain('v-9 ');
   });
 
+  it('keeps every edge of a flow of 45 steps, and drops settings instead (svc-013-10)', () => {
+    const id = (i: number) => `0199a000-0000-7000-8000-${String(i).padStart(12, '0')}`;
+    const nodes = Array.from({ length: 45 }, (_, i) => ({ id: id(i), data: { componentId: 'kineticflux.http_request', label: 'x'.repeat(50), url: 'https://example.com/a/b/c', method: 'POST', timeout: 30 } }));
+    const edges = Array.from({ length: 44 }, (_, i) => ({ source: id(i), sourceHandle: 'body', target: id(i + 1), targetHandle: 'inputData' }));
+    const out = svc.summarize({ nodes, edges });
+    for (const n of nodes) expect(out).toContain(n.id);
+    for (let i = 1; i < 45; i++) expect(out).toContain(`  - #${i}.body -> #${i + 1}.inputData\n`);
+    expect(out).toContain('#1 0199a000-0000-7000-8000-000000000000 [kineticflux.http_request] (label=');
+    expect(out).toMatch(/not shown: 0 edges, the settings of \d\d vertices/);
+    expect(out.length).toBeLessThan(8200);
+  });
+
+  it('says how many edges it leaves out', () => {
+    const edges = Array.from({ length: 1000 }, () => ({ source: 'a', sourceHandle: 'out', target: 'b', targetHandle: 'in' }));
+    const out = svc.summarize({ nodes: [{ id: 'a' }, { id: 'b' }], edges });
+    const lines = out.match(/ -> /g)!.length;
+    expect(out).toContain(`not shown: ${1000 - lines} edges`);
+    expect(lines).toBeGreaterThan(300);
+    expect(out.length).toBeLessThan(8200);
+  });
+
   it('clamps total output to ~8000 chars and keeps the closing delimiter well-formed', () => {
     // 50 nodes each with a long field value → assembled body would exceed 8000.
     const longVal = 'x'.repeat(300);
