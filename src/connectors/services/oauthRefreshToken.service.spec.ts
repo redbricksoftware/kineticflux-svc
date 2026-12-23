@@ -32,6 +32,19 @@ describe('OauthRefreshTokenService', () => {
     expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value' });
   });
 
+  it('waits 30 seconds for an answer and no longer (svc-1008-07)', async () => {
+    const end = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(end.signal);
+    fetchSpy.mockImplementation((_url, init) => new Promise((_, reject) => init!.signal!.addEventListener('abort', () => reject(new Error('timed out')))));
+    const refreshed = service.refresh('airtable', OPTS).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    end.abort();
+    expect(isTransientMintError(await refreshed)).toBe(true);
+    expect(timeout.mock.calls).toEqual([[30_000]]);
+  });
+
   it('Linear: client credentials in the body', async () => {
     await service.refresh('linear', OPTS);
     const { url, headers, body } = sent();

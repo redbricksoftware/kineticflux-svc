@@ -108,6 +108,17 @@ describe('Dynamics365OauthController', () => {
       expect(svc.buildAuthorizeUrl).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['DNS that does not answer can be tried again', 'EAI_AGAIN', { status: 503, response: { code: 'CONNECTOR_DNS_UNAVAILABLE' } }],
+      ['a host that does not exist is refused', 'ENOTFOUND', { status: 400, response: { code: 'DYNAMICS365_DATAVERSE_URL_BLOCKED' } }],
+    ])('%s (svc-1015-02)', async (_name, code, expected) => {
+      const { ctrl, svc } = build();
+      assertPublicUrlAsync.mockRejectedValue(new Error('dataverseUrl: host not allowed', { cause: { code } }));
+      const body = Object.assign(new Dynamics365StartDTO(), { dataverseUrl: 'https://yourorg.crm.dynamics.com' });
+      await expect(ctrl.start(ORG, { sub: USER } as unknown as RequestUser, body)).rejects.toMatchObject(expected);
+      expect(svc.buildAuthorizeUrl).not.toHaveBeenCalled();
+    });
+
     it('the SSRF rejection is a BadRequestException (400), not a 500', async () => {
       const { ctrl } = build();
       assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
