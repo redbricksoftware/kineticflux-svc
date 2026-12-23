@@ -30,7 +30,7 @@ import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
-import type { RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { fakeUsageQueue } from '../../../test-support/fakeUsageQueue.js';
 import { RunEventsConsumerService } from './runEventsConsumer.service.js';
 
 const STREAM_ID = '1716249600123-0';
@@ -55,20 +55,17 @@ function makeConsumer() {
     upsertFromEvent: jest.fn<Promise<boolean>, [RunEvent, string, UsageResultInput | undefined]>().mockResolvedValue(true),
   };
   const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
-  const tokenSvc = {
-    recordUsageAdmin: jest.fn<Promise<RecordUsageAdminResponse>, [Record<string, unknown>]>().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null }),
-  };
   const stepTraceFlush = { resolveFlowId: jest.fn().mockResolvedValue(null), noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
-  const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+  const usageQueue = fakeUsageQueue();
 
-  const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvc, stepTraceFlush, droppedUsage, usageRetryQueue);
-  return { consumer, results, tokenSvc };
+  const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, stepTraceFlush, droppedUsage, usageQueue);
+  return { consumer, results, usageQueue };
 }
 
 /** Drives one vertex-built event carrying a single LLM usage record. */
 async function ingest(usageOverrides: Record<string, unknown>) {
-  const { consumer, results, tokenSvc } = makeConsumer();
+  const { consumer, results, usageQueue } = makeConsumer();
   const event: RunEvent = {
     type: 'vertex-built',
     runId: 'fr-1',
@@ -82,7 +79,7 @@ async function ingest(usageOverrides: Record<string, unknown>) {
 
   return {
     /** What token-svc would bill. */
-    posted: tokenSvc.recordUsageAdmin.mock.calls[0]?.[0],
+    posted: usageQueue.llm.mock.calls[0]?.[0],
     /** What gets persisted on the vertex row (drives read-side masking). */
     persisted: results.upsertFromEvent.mock.calls[0]?.[2],
   };

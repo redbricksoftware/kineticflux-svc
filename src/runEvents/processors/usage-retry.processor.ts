@@ -5,7 +5,7 @@ import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
-import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
+import { classifyMeteringError, isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
 import { DROPPED_USAGE_REASON, DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import { BULL_WORKER_OPTIONS } from '../../shared/bullWorkerOptions.js';
@@ -25,18 +25,23 @@ export interface UsageRetryJobData {
   eventSeq?: string;
 }
 
+/** How many submissions one replica has open: with one, a token-svc that hangs lets six through in a minute. */
+const USAGE_CONCURRENCY = 10;
+
 /**
  * BullMQ processor for the `usage-retry` queue.
  *
- * Re-POSTs failed usage events to token-svc. On successful LLM re-POST,
- * backfills `usageEventId` onto the FlowRunVertexResult row.
+ * Submits the usage of finished vertices to token-svc, the first time as well as again
+ * after a failure (`RunEventsConsumerService` only queues it). When token-svc has taken
+ * LLM usage, writes `usageEventId` onto the FlowRunVertexResult row.
  *
  * Spec: meta/docs/superpowers/specs/2026-05-24-metering-and-usage-alerts-design.md §4.5.4
  */
-@Processor('usage-retry', BULL_WORKER_OPTIONS)
+@Processor('usage-retry', { ...BULL_WORKER_OPTIONS, concurrency: USAGE_CONCURRENCY })
 @Injectable()
 export class UsageRetryProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly logger = new Logger(UsageRetryProcessor.name);
+  private readonly meteringEventsCounter: Counter;
   private readonly meteringFailuresCounter: Counter;
 
   constructor(
@@ -47,6 +52,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
   ) {
     super();
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
+    this.meteringEventsCounter = meter.createCounter('kf_metering_events_total', { description: 'Total metering events processed' });
     this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
   }
 
@@ -70,8 +76,8 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
           // idempotencyKey on the body is the reject dedup key. insertRejection
           // is NOT caught here — if persisting the reject record itself fails,
           // the job must fail (rethrow) so BullMQ's attempt machinery keeps the
-          // record alive for a later retry, mirroring runEventsConsumer's
-          // ingress-a swallow (safe there because the row stays re-sweepable).
+          // record alive for a later retry.
+          this.meteringEventsCounter.add(1, { status: 'dropped', type: 'llm', org_id: orgId });
           this.meteringFailuresCounter.add(1, { reason: 'upstream_rejected', type: 'llm', org_id: orgId });
           await this.droppedUsage.insertRejection({
             organizationId: orgId,
@@ -101,8 +107,10 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
           return;
         }
         await this.keepIfLastAttempt(job, err, () => this.resolveRejectIdempotencyKey(body, flowRunId, vertexId, eventSeq));
+        this.countFailedAttempt(type, orgId, err);
         throw err; // transient → let BullMQ retry
       }
+      this.meteringEventsCounter.add(1, { status: 'success', type, org_id: orgId });
       if (resp.id && eventSeq !== undefined) {
         // SVC-BUG-084: `eventSeq` here is a TOKEN, not necessarily a bigint — a
         // record ≥1 of a multi-record event carries `<seq>:<recordIndex>`. The
@@ -134,10 +142,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
         await this.tokenSvc.recordConnectorUsageAdmin(body as never);
       } catch (err) {
         if (isPermanentTokenSvcError(err)) {
-          // Same reasoning as the LLM arm above, and it applies here even though
-          // ingress now parks permanent rejections itself: a first attempt can
-          // fail transiently (a 5xx, a timeout) and a LATER attempt come back
-          // 400. Without this the job would keep retrying a body token-svc will
+          // Same reasoning as the LLM arm above. Without this the job would keep retrying a body token-svc will
           // never accept, exhaust its attempts, raise the retry_exhausted
           // billing-integrity alarm and disappear under removeOnFail.
           //
@@ -146,6 +151,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
           // There is no eventSeq to park on the connector lane — connector calls
           // are not applied to a vertex row's appliedEventSeqs — so parking is
           // the reject record alone.
+          this.meteringEventsCounter.add(1, { status: 'dropped', type: 'connector', org_id: orgId });
           this.meteringFailuresCounter.add(1, { reason: 'upstream_rejected', type: 'connector', org_id: orgId });
           await this.droppedUsage.insertRejection({
             organizationId: orgId,
@@ -158,12 +164,19 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
           return;
         }
         await this.keepIfLastAttempt(job, err, () => this.requireConnectorIdempotencyKey(body, flowRunId, vertexId));
+        this.countFailedAttempt(type, orgId, err);
         throw err; // transient → let BullMQ retry
       }
+      this.meteringEventsCounter.add(1, { status: 'success', type, org_id: orgId });
       this.logger.log(`usage-retry connector success`, { flowRunId, vertexId });
     } else {
       this.logger.warn(`usage-retry unknown type: ${String(type)}; dropping job`);
     }
+  }
+
+  private countFailedAttempt(type: UsageRetryJobData['type'], orgId: string, err: unknown): void {
+    this.meteringEventsCounter.add(1, { status: 'failed', type, org_id: orgId });
+    this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type, org_id: orgId });
   }
 
   /**
@@ -208,7 +221,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
    * No derivation fallback exists here, unlike the LLM lane: the connector key
    * is `<flowRunId>:<vertexId>:<callSeq>`, and `callSeq` is not carried on the
    * job outside the body. Every connector job built by
-   * `RunEventsConsumerService.enqueueRetry` carries an idempotencyKey, so an
+   * `RunEventsConsumerService` carries an idempotencyKey, so an
    * absent one means a malformed job — throw and let BullMQ hold it rather than
    * persist a trace under a key token-svc's dedup will never match, which is
    * how the same call gets billed twice on replay.

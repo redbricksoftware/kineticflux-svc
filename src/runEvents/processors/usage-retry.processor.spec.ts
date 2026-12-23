@@ -495,7 +495,42 @@ describe('UsageRetryProcessor', () => {
     });
   });
 
-  describe('connector arm — permanent rejection mid-retry', () => {
+  // The first submission is a job as well since svc-092-02, so these count here.
+  it.each([
+    [undefined, 'success', undefined],
+    [new InternalServerErrorException('token-svc 503'), 'failed', 'token_svc_5xx'],
+    [new BadRequestException('Unknown model'), 'dropped', 'upstream_rejected'],
+  ])('counts each submission by what came of it (%s)', async (answer, status, reason) => {
+    const tokenSvc = makeTokenSvc();
+    if (answer) {
+      tokenSvc.recordUsageAdmin.mockRejectedValue(answer);
+      tokenSvc.recordConnectorUsageAdmin.mockRejectedValue(answer);
+    }
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      makeVertexResultSvc() as unknown as FlowRunVertexResultService,
+      makeDroppedUsage() as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
+    const events = { add: jest.fn() };
+    const failures = { add: jest.fn() };
+    Object.assign(processor, { meteringEventsCounter: events, meteringFailuresCounter: failures });
+
+    for (const type of ['llm', 'connector'] as const) {
+      const run = processor.process(makeJob({ type, orgId: 'org-1', flowRunId: 'run-1', vertexId: 'v1', eventSeq: '17', body: { idempotencyKey: 'run-1:v1:17' } }));
+      await (status === 'failed' ? expect(run).rejects.toBe(answer) : run);
+      expect(events.add.mock.calls).toEqual([[1, { status, type, org_id: 'org-1' }]]);
+      expect(failures.add.mock.calls).toEqual(reason ? [[1, { reason, type, org_id: 'org-1' }]] : []);
+      events.add.mockClear();
+      failures.add.mockClear();
+    }
+  });
+
+  it('submits several at a time, so a token-svc that hangs does not let the queue grow at once', () => {
+    expect(Reflect.getMetadata('bullmq:worker_metadata', UsageRetryProcessor)).toMatchObject({ concurrency: 10 });
+  });
+
+  describe('connector arm — permanent rejection', () => {
     const CONNECTOR_BODY = {
       orgId: 'org-1',
       connectorSlug: 'github',

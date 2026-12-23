@@ -88,10 +88,9 @@ function makePod(podName: string, upsert: jest.Mock) {
     redis,
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) },
     { lookup: jest.fn().mockReturnValue(null) },
-    { recordUsageAdmin: jest.fn(), recordConnectorUsageAdmin: jest.fn() },
     { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) },
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) },
-    { add: jest.fn().mockResolvedValue(undefined) },
+    { addBulk: jest.fn().mockResolvedValue([]) },
   );
   if (prev === undefined) delete process.env.POD_NAME;
   else process.env.POD_NAME = prev;

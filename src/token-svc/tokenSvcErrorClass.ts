@@ -46,3 +46,17 @@ export function isPermanentTokenSvcError(err: unknown): boolean {
   const s = tokenSvcStatus(err);
   return s !== undefined && PERMANENT_4XX.has(s);
 }
+
+/** The `reason` of `kf_metering_failures_total` for a failed submission. */
+export function classifyMeteringError(err: unknown): string {
+  const status = tokenSvcStatus(err);
+  if (status !== undefined) {
+    if (status >= 500) return 'token_svc_5xx';
+    if (status >= 400) return isPermanentTokenSvcError(err) ? 'upstream_rejected' : 'token_svc_4xx_retryable';
+  }
+  const msg = String((err as Error)?.message ?? err);
+  if (msg.includes('timeout') || msg.includes('ETIMEDOUT')) return 'token_svc_timeout';
+  if (/\b5[0-9]{2}\b/.test(msg)) return 'token_svc_5xx';
+  if (msg.includes('pricing') || msg.includes('No pricing')) return 'pricing_cache_miss';
+  return 'unknown';
+}

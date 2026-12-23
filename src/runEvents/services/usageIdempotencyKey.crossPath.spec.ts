@@ -17,12 +17,13 @@ import { BadRequestException } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import type { RunEvent, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
-import type { RecordUsageAdminResponse, TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { aggregateUsageTraceKey, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
 import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { UsageEventRetrySchedule } from '../../flowRunVertexResults/services/usage-event-retry.schedule.js';
 import { UsageRetryProcessor, type UsageRetryJobData } from '../processors/usage-retry.processor.js';
+import { fakeUsageQueue } from '../../../test-support/fakeUsageQueue.js';
 import { RunEventsConsumerService, parseEventSeqFromStreamId } from './runEventsConsumer.service.js';
 
 const STREAM_ID = '1716249600123-0';
@@ -57,12 +58,11 @@ function makeConsumer() {
     upsertFromEvent: jest.fn().mockResolvedValue(true),
   };
   const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
-  const tokenSvc = { recordUsageAdmin: jest.fn<Promise<RecordUsageAdminResponse>, [Record<string, unknown>]>().mockRejectedValue(PERMANENT()) };
   const stepTraceFlush = { resolveFlowId: jest.fn().mockResolvedValue(null), noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
-  const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
-  const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvc, stepTraceFlush, droppedUsage, usageRetryQueue);
-  return { consumer, tokenSvc, droppedUsage, usageRetryQueue };
+  const usageQueue = fakeUsageQueue();
+  const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, stepTraceFlush, droppedUsage, usageQueue);
+  return { consumer, usageQueue };
 }
 
 function usageEvent(records: Array<{ provider: string; model: string }>): RunEvent {
@@ -76,11 +76,11 @@ function usageEvent(records: Array<{ provider: string; model: string }>): RunEve
   } as unknown as RunEvent;
 }
 
-/** Every idempotencyKey the ingress path traced, in record order. */
-async function ingressTracedKeys(records: Array<{ provider: string; model: string }>): Promise<string[]> {
-  const { consumer, droppedUsage } = makeConsumer();
+/** Every idempotencyKey the ingress path queued, in record order. */
+async function ingressKeys(records: Array<{ provider: string; model: string }>): Promise<string[]> {
+  const { consumer, usageQueue } = makeConsumer();
   await consumer.processEntry(STREAM_ID, ['event', JSON.stringify(usageEvent(records))]);
-  return tracedArgs(droppedUsage.insertRejection).map((a) => a.idempotencyKey);
+  return usageQueue.llm.mock.calls.map(([body]) => String(body.idempotencyKey));
 }
 
 // ---------------------------------------------------------------------------
@@ -151,7 +151,7 @@ describe('idempotency-key equality across every submit/trace path', () => {
     const EXPECTED = usageIdempotencyKey(RUN_ID, VERTEX_ID, EVENT_SEQ);
 
     it('ingress, processor fallback, cron retry window and age-out belt all derive the same key', async () => {
-      const [ingress] = await ingressTracedKeys([{ provider: 'anthropic', model: 'claude-sonnet-4-6' }]);
+      const [ingress] = await ingressKeys([{ provider: 'anthropic', model: 'claude-sonnet-4-6' }]);
       const processor = await processorTracedKey(EVENT_SEQ);
       const [cron] = await scheduleTraces([retryRow()], []);
       const [belt] = await scheduleTraces([], [retryRow()]);
@@ -172,7 +172,7 @@ describe('idempotency-key equality across every submit/trace path', () => {
     ];
 
     it('ingress traces one key per record, record 0 keeping the legacy 3-segment shape', async () => {
-      expect(await ingressTracedKeys(RECORDS)).toEqual([usageIdempotencyKey(RUN_ID, VERTEX_ID, EVENT_SEQ, 0), usageIdempotencyKey(RUN_ID, VERTEX_ID, EVENT_SEQ, 1)]);
+      expect(await ingressKeys(RECORDS)).toEqual([usageIdempotencyKey(RUN_ID, VERTEX_ID, EVENT_SEQ, 0), usageIdempotencyKey(RUN_ID, VERTEX_ID, EVENT_SEQ, 1)]);
     });
 
     it('the processor fallback reproduces the ingress key for a record >=1 from its compound eventSeq', async () => {

@@ -177,7 +177,8 @@ describe('UsageEventRetrySchedule', () => {
     const [sql, params] = repo.query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('"usageEventId" IS NULL');
     expect(sql).toContain('("inputTokens" + "outputTokens") > 0');
-    expect(params).toEqual([200, 24]); // BATCH, MAX_AGE_HOURS (svc-18-F8: parameterized)
+    expect(params).toEqual([200, 24, 40]); // BATCH, MAX_AGE_HOURS, QUIET_MINUTES (svc-18-F8: parameterized)
+    expect(sql).toContain('COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)');
   });
 
   it('reconstructs PostAdminUsageDTO from row + calls recordUsageAdmin per appliedEventSeq', async () => {
@@ -349,9 +350,10 @@ describe('UsageEventRetrySchedule', () => {
     await sched.sweep();
     const beltSql = String(repo.query.mock.calls[1][0]);
     const beltParams = repo.query.mock.calls[1][1] as unknown[];
-    // Only a lower bound remains: one make_interval, params [BATCH, MAX_AGE_HOURS].
-    expect(beltSql).not.toMatch(/make_interval\(hours => \$3\)/);
-    expect(beltParams).toHaveLength(2);
+    // One bound on the age. The third parameter is how long the row must have been left alone.
+    expect(beltSql.match(/make_interval\(hours => /g)).toHaveLength(1);
+    expect(beltSql).toContain('COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)');
+    expect(beltParams).toEqual([200, 24, 40]);
   });
 
   it('retry loop skips an already-parked seq (no re-POST) and still retries the unparked seq', async () => {

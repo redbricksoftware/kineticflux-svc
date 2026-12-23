@@ -13,6 +13,11 @@ import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 
 const BATCH = 200;
 const MAX_AGE_HOURS = 24;
+/**
+ * The jobs of `usage-retry` try for 31 minutes, and have the exact numbers of each event;
+ * this sweep only has their sum. So it takes no row that was written since. (svc-092-02)
+ */
+const QUIET_MINUTES = 40;
 
 interface RetryRow {
   flowRunVertexResultId: string;
@@ -174,10 +179,11 @@ export class UsageEventRetrySchedule {
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
           AND "createdAt" > NOW() - make_interval(hours => $2)
+          AND COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)
           AND NOT ("appliedEventSeqs" <@ "parkedEventSeqs")
         ORDER BY "createdAt" ASC
         LIMIT $1`,
-      [BATCH, MAX_AGE_HOURS],
+      [BATCH, MAX_AGE_HOURS, QUIET_MINUTES],
     );
 
     if (rows.length > 0) {
@@ -260,10 +266,11 @@ export class UsageEventRetrySchedule {
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
           AND "createdAt" <= NOW() - make_interval(hours => $2)
+          AND COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)
           AND NOT ("appliedEventSeqs" <@ "parkedEventSeqs")
         ORDER BY "createdAt" ASC
         LIMIT $1`,
-      [BATCH, MAX_AGE_HOURS],
+      [BATCH, MAX_AGE_HOURS, QUIET_MINUTES],
     );
     for (const row of agedRows) {
       const parked = new Set(row.parkedEventSeqs);

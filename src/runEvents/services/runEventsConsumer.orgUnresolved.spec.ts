@@ -20,12 +20,12 @@
 import type { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
 import type { RunEvent } from '@kineticflux/shared-dto';
+import { fakeUsageQueue } from '../../../test-support/fakeUsageQueue.js';
 import { RunEventsConsumerService } from './runEventsConsumer.service.js';
 import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import type { StepTraceFlushService } from './stepTraceFlush.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 
 const STREAM_ID = '1716249600000-0';
 
@@ -41,7 +41,6 @@ const STREAM_ID = '1716249600000-0';
  * the failures counter would be indistinguishable objects.
  */
 const failuresAdd = jest.fn();
-const eventsAdd = jest.fn();
 
 function makeHarness(orgId: string | null) {
   const redis = {
@@ -55,25 +54,20 @@ function makeHarness(orgId: string | null) {
   };
   const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue(orgId), getComponentId: jest.fn().mockResolvedValue(null) };
   const results = { upsertFromEvent: jest.fn().mockResolvedValue(true), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
-  const tokenSvc = {
-    recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '0', costUsd: '$0' }),
-    recordConnectorUsageAdmin: jest.fn().mockResolvedValue({ id: 'c-1' }),
-  };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(1), insertRejection: jest.fn().mockResolvedValue(true) };
+  const usageQueue = fakeUsageQueue();
   const consumer = new RunEventsConsumerService(
     redis as unknown as Redis,
     results as unknown as FlowRunVertexResultService,
     { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3, outputPerMtok: 15 }) } as unknown as PricingCacheService,
-    tokenSvc as unknown as TokenSvcClientService,
     { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
     droppedUsage as unknown as DroppedLlmUsageService,
-    { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue,
+    usageQueue as unknown as Queue,
   );
   Object.assign(consumer as unknown as Record<string, unknown>, {
     meteringFailuresCounter: { add: failuresAdd },
-    meteringEventsCounter: { add: eventsAdd },
   });
-  return { consumer, redis, results, tokenSvc, droppedUsage };
+  return { consumer, redis, results, usageQueue, droppedUsage };
 }
 
 /** A terminal vertex event carrying one of each metering payload. */
@@ -99,24 +93,23 @@ function failureReasons(): string[] {
 
 beforeEach(() => {
   failuresAdd.mockClear();
-  eventsAdd.mockClear();
 });
 
 describe('processEntry — unresolvable orgId is observable, not silent (F2)', () => {
   it('counts the skipped LLM metering with reason=org_unresolved', async () => {
-    const { consumer, tokenSvc } = makeHarness(null);
+    const { consumer, usageQueue } = makeHarness(null);
     await consumer.processEntry(STREAM_ID, ['event', JSON.stringify(makeEvent({ usage: USAGE }))]);
 
-    expect(tokenSvc.recordUsageAdmin).not.toHaveBeenCalled();
+    expect(usageQueue.llm).not.toHaveBeenCalled();
     expect(failureReasons()).toContain('org_unresolved');
     expect(failuresAdd).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'org_unresolved', type: 'llm' }));
   });
 
   it('counts the skipped connector metering with reason=org_unresolved', async () => {
-    const { consumer, tokenSvc } = makeHarness(null);
+    const { consumer, usageQueue } = makeHarness(null);
     await consumer.processEntry(STREAM_ID, ['event', JSON.stringify(makeEvent({ connectorApiCalls: CONNECTOR_CALLS }))]);
 
-    expect(tokenSvc.recordConnectorUsageAdmin).not.toHaveBeenCalled();
+    expect(usageQueue.connector).not.toHaveBeenCalled();
     expect(failuresAdd).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'org_unresolved', type: 'connector' }));
   });
 
@@ -143,10 +136,10 @@ describe('processEntry — unresolvable orgId is observable, not silent (F2)', (
   });
 
   it('stays quiet when the org resolves — no false org_unresolved signal', async () => {
-    const { consumer, tokenSvc } = makeHarness('org-1');
+    const { consumer, usageQueue } = makeHarness('org-1');
     await consumer.processEntry(STREAM_ID, ['event', JSON.stringify(makeEvent({ usage: USAGE, connectorApiCalls: CONNECTOR_CALLS, droppedUsage: DROPPED }))]);
 
-    expect(tokenSvc.recordUsageAdmin).toHaveBeenCalled();
+    expect(usageQueue.llm).toHaveBeenCalled();
     expect(failureReasons()).not.toContain('org_unresolved');
   });
 
