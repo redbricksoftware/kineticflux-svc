@@ -153,6 +153,7 @@ export class RunsQueryService {
     'executionTargetAgentId',
     'retryAvailableAt',
     'totalCostMicros',
+    'unpricedCallCount',
   ];
 
   async list(organizationId: string, q: ListRunsQueryDTO): Promise<ListedRun[]> {

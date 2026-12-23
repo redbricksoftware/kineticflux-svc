@@ -44,7 +44,8 @@ const CREATE_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS "flow_runs" (
     "flowRunId"       uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
     "organizationId"  uuid NOT NULL,
-    "totalCostMicros" bigint NOT NULL DEFAULT 0
+    "totalCostMicros" bigint NOT NULL DEFAULT 0,
+    "unpricedCallCount" integer NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS "flow_run_vertex_results" (
@@ -83,6 +84,7 @@ const CREATE_SCHEMA_SQL = `
     "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
     -- ROULETTE-2B-FU(e): explicit per-record replayability signal for the retry cron.
     "recordCount"           integer NOT NULL DEFAULT 0,
+    "unpricedCallCount"     integer NOT NULL DEFAULT 0,
     "componentVersion"      integer,
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
@@ -215,6 +217,7 @@ function makeUsage(costMicros: bigint, usageEventId: string | null = null): Usag
     tierVersion: null,
     usageOccurredAt: now,
     recordCount: 1,
+    unpricedCallCount: 0,
   };
 }
 

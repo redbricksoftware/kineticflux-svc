@@ -290,6 +290,8 @@ export interface UsageResultInput {
    * inferring it from a null modelSlug (ROULETTE-2B-FU(e)).
    */
   recordCount: number;
+  /** How many of them have a price that is not known, so that `costMicros` is not the whole cost. */
+  unpricedCallCount: number;
   /**
    * What `appliedEventSeqs` counts the event by. The same for an event that is in the
    * stream twice, unlike `eventSeq`, which is the order. Left out: `eventSeq`.
@@ -725,7 +727,8 @@ export class FlowRunVertexResultService {
    *   depending on whether the row exists. The SQL-level CASE expressions
    *   re-check the appliedEventSeqs array so token/cost accumulation is
    *   idempotent even under concurrent redelivery.
-   * - Step 3: UPDATE flow_runs only when costMicros > 0 AND the pre-flight
+   * - Step 3: UPDATE flow_runs only when there is a cost, or a call whose cost is
+   *   not known (`unpricedCallCount`), AND the pre-flight
    *   confirmed the seq was NOT yet applied (seqAlreadyApplied=false).
    *
    * SVC-BUG-038: the per-row token/seq bookkeeping is gated on USAGE BEING
@@ -734,14 +737,14 @@ export class FlowRunVertexResultService {
    * says nothing about whether tokens were spent — gating on it meant a second
    * distinct-seq zero-cost usage on the same vertex (agent multi-call, loop
    * iteration) skipped token accumulation entirely, and appliedEventSeqs never
-   * tracked those seqs so the row had no idempotency guard at all. ONLY the
-   * step-3 `flow_runs` money rollup stays gated on costMicros > 0.
+   * tracked those seqs so the row had no idempotency guard at all.
    *
    * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.4-6.6
    */
   async upsertWithCost(input: VertexResultUpsertInput & { usage?: UsageResultInput }): Promise<void> {
     const usage = input.usage;
     const costMicros = usage?.costMicros ?? 0n;
+    const unpricedCallCount = usage?.unpricedCallCount ?? 0;
     const appliedSeqText = usage?.billingSeq ?? input.eventSeq; // text — cast to ::bigint at every SQL site
 
     // Capture values needed for post-commit emission. We thread them out via
@@ -783,8 +786,8 @@ export class FlowRunVertexResultService {
       const seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
 
       // Step 2: INSERT when no row exists, UPDATE when it does.
-      // The param array ($1-$34) is identical for both branches; the UPDATE
-      // branch appends $35 = the existing row's PK for its WHERE clause.
+      // The param array ($1-$35) is identical for both branches; the UPDATE
+      // branch appends $36 = the existing row's PK for its WHERE clause.
       // Partitioned tables cannot have a unique constraint on (flowRunId,
       // vertexId, loopIterationPath) without the partition key createdAt, so
       // ON CONFLICT is not usable here — explicit SELECT→branch replaces it.
@@ -845,6 +848,8 @@ export class FlowRunVertexResultService {
         // row for the model, while the tokens were spent all the same. Appended
         // at the END so the existing $1-$33 references are untouched.
         usage !== undefined,
+        // $35: calls without a known price, counted like the records
+        unpricedCallCount,
       ];
 
       if (!rowExists) {
@@ -872,7 +877,8 @@ export class FlowRunVertexResultService {
             "componentVersion",
             "providerSource", "tierKey", "tierVersion",
             "recordCount",
-            "loopIterationPath"
+            "loopIterationPath",
+            "unpricedCallCount"
           ) VALUES (
             $1, $2, $3, $4, $5, $6,
             $7, $8,
@@ -892,7 +898,8 @@ export class FlowRunVertexResultService {
             -- Same gate as appliedEventSeqs above: a seq that did not contribute
             -- tokens did not contribute records either, so the two never diverge.
             CASE WHEN $34::boolean THEN $32::integer ELSE 0 END,
-            $33
+            $33,
+            $35::integer
           )
           `,
           upsertParams,
@@ -972,8 +979,13 @@ export class FlowRunVertexResultService {
               WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN "recordCount" + $32::integer
               ELSE "recordCount"
+            END,
+            "unpricedCallCount" = CASE
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN "unpricedCallCount" + $35::integer
+              ELSE "unpricedCallCount"
             END
-          WHERE "flowRunVertexResultId" = $35
+          WHERE "flowRunVertexResultId" = $36
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text
@@ -991,10 +1003,8 @@ export class FlowRunVertexResultService {
         );
       }
 
-      // Step 3: accumulate MONEY onto flow_runs. This is the ONE place that
-      // legitimately gates on costMicros > 0 (SVC-BUG-038) — adding a zero delta
-      // would be a no-op write and would emit a meaningless cost_rolled_up event.
-      // Skip if no usage, no cost, or the seq was already applied.
+      // Step 3: accumulate MONEY onto flow_runs, and the calls whose cost is not known.
+      // Skip if there is neither (it would be a no-op write), or the seq was already applied.
       // RETURNING captures the post-update total for the run.cost_rolled_up event.
       //
       // `organizationId` predicate is required (not just `flowRunId`) — the
@@ -1003,13 +1013,12 @@ export class FlowRunVertexResultService {
       //
       // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE
       // queries (this differs from raw `pg` which returns just rows).
-      if (costMicros > 0n && !seqAlreadyApplied) {
+      if ((costMicros > 0n || unpricedCallCount > 0) && !seqAlreadyApplied) {
         // postgres driver returns [rows, rowCount] for UPDATE ... RETURNING.
-        const updateResult = await mgr.query<[Array<{ totalCostMicros: string }>, number]>(`UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 AND "organizationId" = $3 RETURNING "totalCostMicros"`, [
-          costMicros.toString(),
-          input.flowRunId,
-          input.organizationId,
-        ]);
+        const updateResult = await mgr.query<[Array<{ totalCostMicros: string }>, number]>(
+          `UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint, "unpricedCallCount" = "unpricedCallCount" + $2::integer WHERE "flowRunId" = $3 AND "organizationId" = $4 RETURNING "totalCostMicros"`,
+          [costMicros.toString(), unpricedCallCount, input.flowRunId, input.organizationId],
+        );
         const [totalRows] = updateResult;
         newTotalMicros = totalRows[0]?.totalCostMicros ?? null;
         costDelta = costMicros;
@@ -1479,6 +1488,7 @@ export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultResponseDTO 
     cacheCreationTokens: String(row.cacheCreationTokens ?? '0'),
     cacheReadTokens: String(row.cacheReadTokens ?? '0'),
     costMicros: String(row.costMicros ?? '0'),
+    unpricedCallCount: row.unpricedCallCount ?? 0,
     usageEventId: row.usageEventId ?? null,
     modelSlug: maskServedIdentity ? null : (row.modelSlug ?? null),
     providerSlug: maskServedIdentity ? null : (row.providerSlug ?? null),

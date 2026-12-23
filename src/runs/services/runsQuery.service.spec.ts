@@ -378,6 +378,7 @@ describe('RunsQueryService', () => {
     expect(projected).toContain('run.status');
     expect(projected).toContain('run.enqueuedAt');
     expect(projected).toContain('run.totalCostMicros');
+    expect(projected).toContain('run.unpricedCallCount');
     // Heavy jsonb columns are NOT shipped on the list page.
     for (const heavy of ['run.inputs', 'run.flowSnapshot', 'run.result', 'run.vertexConfigHashes', 'run.seedOutputs', 'run.error']) {
       expect(projected).not.toContain(heavy);

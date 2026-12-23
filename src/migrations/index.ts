@@ -108,6 +108,7 @@ import { AddEventNotSelectedWebhookDeliveryResult1781410000000 } from './1781410
 import { AddWebhookDeliveryListColumns1781420000000 } from './1781420000000-AddWebhookDeliveryListColumns.js';
 import { AddDocusignOauth2AuthType1781430000000 } from './1781430000000-AddDocusignOauth2AuthType.js';
 import { CreateUnsentUsage1781440000000 } from './1781440000000-CreateUnsentUsage.js';
+import { AddUnpricedCallCount1781460000000 } from './1781460000000-AddUnpricedCallCount.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -226,4 +227,5 @@ export const MIGRATIONS = [
   AddWebhookDeliveryListColumns1781420000000,
   AddDocusignOauth2AuthType1781430000000,
   CreateUnsentUsage1781440000000,
+  AddUnpricedCallCount1781460000000,
 ];

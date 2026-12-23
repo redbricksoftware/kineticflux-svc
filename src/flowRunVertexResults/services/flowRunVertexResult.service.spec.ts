@@ -386,6 +386,7 @@ describe('FlowRunVertexResultService', () => {
   let writeRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock; setSnapshotResolver: (v: SnapshotResolver) => void };
   let readRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock };
   let dataSourceMock: ReturnType<typeof makeDataSourceMock>;
+  let eventsMock: { emit: jest.Mock };
 
   beforeEach(async () => {
     writeRepo = makeRepoMock();
@@ -402,6 +403,7 @@ describe('FlowRunVertexResultService', () => {
     };
     readRuns = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
     dataSourceMock = makeDataSourceMock(writeRepo);
+    eventsMock = { emit: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -411,7 +413,7 @@ describe('FlowRunVertexResultService', () => {
         { provide: getRepositoryToken(FlowRun), useValue: writeRuns },
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: readRuns },
         { provide: getDataSourceToken(), useValue: dataSourceMock },
-        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+        { provide: KFEventEmitterV2, useValue: eventsMock },
       ],
     }).compile();
 
@@ -493,6 +495,7 @@ describe('FlowRunVertexResultService', () => {
         tierVersion: '1.0',
         usageOccurredAt: new Date(),
         recordCount: 1,
+        unpricedCallCount: 0,
       };
 
       await svc.upsertWithCost({
@@ -551,6 +554,7 @@ describe('FlowRunVertexResultService', () => {
         tierVersion: null,
         usageOccurredAt: new Date(),
         recordCount: 1,
+        unpricedCallCount: 1,
         ...overrides,
       };
     }
@@ -581,7 +585,7 @@ describe('FlowRunVertexResultService', () => {
     }
 
     it('INSERT gates appliedEventSeqs/recordCount on $34 (usage present), never on costMicros > 0', async () => {
-      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockImplementation((sql: string) => Promise.resolve(sql.includes('UPDATE "flow_runs"') ? [[], 0] : []));
       dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
 
       await svc.upsertWithCost(upsertInput(zeroCostUsage()));
@@ -604,11 +608,11 @@ describe('FlowRunVertexResultService', () => {
       expect(params[33]).toBe(false);
     });
 
-    it('UPDATE accumulates tokens/seqs on the usage-present gate and keeps the PK param at $35', async () => {
+    it('UPDATE accumulates tokens/seqs on the usage-present gate and keeps the PK param at $36', async () => {
       const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockImplementation((sql: string) => {
         // Row already exists and has NOT applied this seq -> UPDATE branch.
         if (sql.includes('FOR UPDATE')) return Promise.resolve([{ flowRunVertexResultId: 'row-1', seqApplied: false }]);
-        return Promise.resolve([]);
+        return Promise.resolve(sql.includes('UPDATE "flow_runs"') ? [[], 0] : []);
       });
       dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
 
@@ -619,30 +623,39 @@ describe('FlowRunVertexResultService', () => {
       const updateSql = String(updateCall![0]);
       // Every accumulator moved off the cost gate...
       expect(updateSql).not.toContain('$22::bigint > 0 AND NOT');
-      for (const col of ['"inputTokens"', '"outputTokens"', '"cacheCreationTokens"', '"cacheReadTokens"', '"costMicros"', '"appliedEventSeqs"', '"recordCount"']) {
+      for (const col of ['"inputTokens"', '"outputTokens"', '"cacheCreationTokens"', '"cacheReadTokens"', '"costMicros"', '"appliedEventSeqs"', '"recordCount"', '"unpricedCallCount"']) {
         expect(updateSql).toContain(col);
       }
-      // Exactly SEVEN accumulators are gated: the 4 token columns, costMicros,
-      // appliedEventSeqs and recordCount. A future column that forgets the gate
+      // Exactly EIGHT accumulators are gated: the 4 token columns, costMicros,
+      // appliedEventSeqs, recordCount and unpricedCallCount. A future column that forgets the gate
       // (or one that loses it) moves this count.
-      expect(updateSql.match(/\$34::boolean AND NOT \(\$27::bigint = ANY\("appliedEventSeqs"\)\)/g)).toHaveLength(7);
+      expect(updateSql.match(/\$34::boolean AND NOT \(\$27::bigint = ANY\("appliedEventSeqs"\)\)/g)).toHaveLength(8);
       // ...and the out-of-order gate lets a zero-cost usage event through too.
       expect(updateSql).toContain('AND ("eventSeq" <= $17::bigint OR $34::boolean)');
-      // The appended usagePresent param shifted the PK predicate to $35.
-      expect(updateSql).toContain('WHERE "flowRunVertexResultId" = $35');
+      // The params appended at the end shifted the PK predicate to $36.
+      expect(updateSql).toContain('WHERE "flowRunVertexResultId" = $36');
       const updateParams = updateCall![1] as unknown[];
       expect(updateParams[33]).toBe(true); // $34
-      expect(updateParams[34]).toBe('row-1'); // $35
+      expect(updateParams[34]).toBe(1); // $35: unpricedCallCount
+      expect(updateParams[35]).toBe('row-1'); // $36
     });
 
-    it('does NOT roll money onto flow_runs for a zero-cost (pricing-miss) usage event', async () => {
+    it('does NOT touch flow_runs for a usage event that cost nothing', async () => {
       const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
+      await svc.upsertWithCost(upsertInput(zeroCostUsage({ unpricedCallCount: 0 })));
+      expect(mgrQuery.mock.calls.some((c) => String(c[0]).includes('UPDATE "flow_runs"'))).toBe(false);
+    });
+
+    it('counts a call without a price on the run, and tells nobody that the cost has changed', async () => {
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockImplementation((sql: string) => Promise.resolve(sql.includes('UPDATE "flow_runs"') ? [[{ totalCostMicros: '500' }], 1] : []));
       dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
 
       await svc.upsertWithCost(upsertInput(zeroCostUsage()));
 
-      // The flow_runs rollup is the ONE place costMicros > 0 still gates.
-      expect(mgrQuery.mock.calls.some((c) => String(c[0]).includes('UPDATE "flow_runs"'))).toBe(false);
+      expect(mgrQuery.mock.calls.find((c) => String(c[0]).includes('UPDATE "flow_runs"'))?.[1]).toEqual(['0', 1, 'r', 'org-1']);
+      expect(eventsMock.emit).not.toHaveBeenCalledWith('run.cost_rolled_up', expect.anything());
     });
 
     it('DOES roll money onto flow_runs when the usage carries a real cost', async () => {
@@ -1207,11 +1220,13 @@ describe('toDTO', () => {
       reusedFromRunId: null,
       eventSeq: '999',
       createdAt: new Date('2026-01-01T00:00:00.500Z'),
+      unpricedCallCount: 2,
     } as unknown as FlowRunVertexResult;
     const dto = toDTO(row);
     expect(dto.startedAt).toBe('2026-01-01T00:00:00.000Z');
     expect(dto.finishedAt).toBeNull();
     expect(dto.eventSeq).toBe('999');
+    expect(dto.unpricedCallCount).toBe(2);
     expect(dto.createdAt).toBe('2026-01-01T00:00:00.500Z');
   });
 
