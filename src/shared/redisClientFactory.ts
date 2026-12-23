@@ -79,18 +79,17 @@ export function attachSampledErrorListener(client: Redis, label: string, interva
   });
 }
 
-/** Every client of svc is made here, those of BullMQ as well. What it reports does not show its address. (svc-973-01) */
+/** Every client of svc is made here, those of BullMQ as well. What it reports does not show its password. (svc-973-01) */
 function newClient(label: string, address: string, options: RedisOptions): Redis {
   const url = redisAddress(address, label);
   const client = new GuardedRedis(url, options);
-  const { hostname, password } = new URL(url);
-  const secrets = [password, decodeURIComponent(password), hostname].filter(Boolean);
+  const { password } = new URL(url);
+  const secrets = [password, decodeURIComponent(password)].filter(Boolean);
   const hide = (text: string): string => secrets.reduce((rest, secret) => rest.replaceAll(secret, '***'), text);
   // The first listener, so that all others get it like this.
-  client.on('error', (err: Error & { hostname?: string }) => {
+  client.on('error', (err: Error) => {
     err.message = hide(err.message);
     if (err.stack) err.stack = hide(err.stack);
-    if (err.hostname) err.hostname = hide(err.hostname);
   });
   return client;
 }
