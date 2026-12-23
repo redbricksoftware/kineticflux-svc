@@ -9,6 +9,7 @@ import type { Relation } from 'typeorm';
 import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
+import { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { GITHUB_DELIVERY_DEDUP_KEY_PREFIX } from './github-webhook.constants.js';
@@ -98,6 +99,18 @@ describe('GitHubWebhookTriggerController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [GitHubWebhookTriggerController],
       providers: [
+        {
+          // Which version has the selected types, and the rows, are tested on a real database in webhookSync.e2e-spec.ts.
+          provide: VendorWebhookDeliveries,
+          useValue: {
+            filterSettings: jest.fn((t: Trigger) => Promise.resolve(t.config)),
+            accepted: jest.fn().mockResolvedValue(undefined),
+            ignore: jest.fn().mockResolvedValue(undefined),
+            refusedUnverified: jest.fn().mockResolvedValue(undefined),
+            refused: jest.fn().mockResolvedValue(undefined),
+            failed: jest.fn().mockResolvedValue(undefined),
+          },
+        },
         {
           provide: getRepositoryToken(Trigger, 'read'),
           useValue: triggersRead,

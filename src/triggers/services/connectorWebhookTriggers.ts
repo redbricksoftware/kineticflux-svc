@@ -697,6 +697,17 @@ export function triggerAcceptsEvent(step: Record<string, unknown>, raw: unknown,
   }
 }
 
+/**
+ * Where the event types are that the author of a trigger selected: in its step of the published version,
+ * since `Trigger.config` has those of the first draft (svc-1001-03). The canvas of Slack offers none, so there
+ * they are what somebody set through the API, in `Trigger.config`.
+ */
+export function eventFilterSettings(publishedStep: Record<string, unknown> | undefined, config: Record<string, unknown>): Record<string, unknown> {
+  const { componentId } = config;
+  const onCanvas = typeof componentId === 'string' && MANIFEST_BY_ID[componentId]?.inputs?.some((input) => input.name === EVENT_TYPES_KEY);
+  return onCanvas && publishedStep ? publishedStep : config;
+}
+
 /** What a verified event is, as that filter sees it. Null for a trigger that has none. */
 export function eventTypeOf(componentId: unknown, raw: unknown, headers: Record<string, string>): string | null {
   try {

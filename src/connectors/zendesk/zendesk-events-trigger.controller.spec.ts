@@ -11,6 +11,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { TriggerMessageIngest } from '../../triggers/services/triggerMessageIngest.service.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
+import { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
@@ -106,6 +107,18 @@ describe('ZendeskEventsTriggerController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ZendeskEventsTriggerController],
       providers: [
+        {
+          // Which version has the selected types, and the rows, are tested on a real database in webhookSync.e2e-spec.ts.
+          provide: VendorWebhookDeliveries,
+          useValue: {
+            filterSettings: jest.fn((t: Trigger) => Promise.resolve(t.config)),
+            accepted: jest.fn().mockResolvedValue(undefined),
+            ignore: jest.fn().mockResolvedValue(undefined),
+            refusedUnverified: jest.fn().mockResolvedValue(undefined),
+            refused: jest.fn().mockResolvedValue(undefined),
+            failed: jest.fn().mockResolvedValue(undefined),
+          },
+        },
         {
           provide: getRepositoryToken(Trigger, 'read'),
           useValue: triggersRead,

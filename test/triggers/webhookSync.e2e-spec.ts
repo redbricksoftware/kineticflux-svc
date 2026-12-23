@@ -544,5 +544,91 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
 
       expect(await triggerOutput('github.github_webhook_trigger', triggerId, vertexId, ['issues.opened'])).toMatchObject({ eventType: 'issues.opened', action: 'opened', repository: 'acme/my-repo', sender: 'octocat', raw: payload });
     });
+
+    describe('which events start a run is what the author published, and what became of each is kept (svc-1001-03)', () => {
+      const SECRET = '0123456789abcdef0123456789abcdef';
+      const supplySecret = (triggerId: string) => request(httpServer(app)).put(`${flowUrl()}/triggers/${triggerId}/signing-secret`).set('Authorization', `Bearer ${publisher.accessToken}`).send({ signingSecret: SECRET }).expect(204);
+      const mac = (text: string) => createHmac('sha256', SECRET).update(text);
+      const post = (vendor: string, triggerId: string, headers: Record<string, string>, body: string) => request(httpServer(app)).post(`/triggers/${vendor}/events/${triggerId}`).set('Content-Type', 'application/json').set(headers).send(body);
+
+      const zendesk = (triggerId: string, eventId: string): request.Test => {
+        const body = JSON.stringify({ type: 'zen:event-type:ticket.created', id: eventId, zendesk_event_version: '2022-11-06', detail: { id: '1' } });
+        const timestamp = new Date().toISOString();
+        return post('zendesk', triggerId, { 'X-Zendesk-Webhook-Signature': mac(`${timestamp}${body}`).digest('base64'), 'X-Zendesk-Webhook-Signature-Timestamp': timestamp }, body);
+      };
+      const slack = (triggerId: string, eventId: string): request.Test => {
+        const body = JSON.stringify({ type: 'event_callback', event_id: eventId, event: { type: 'message', text: 'hi', user: 'U1', channel: 'C1', ts: '1.2' } });
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        return post('slack', triggerId, { 'X-Slack-Signature': `v0=${mac(`v0:${timestamp}:${body}`).digest('hex')}`, 'X-Slack-Request-Timestamp': timestamp }, body);
+      };
+      let githubSecret = '';
+      const github = (triggerId: string, eventId: string): request.Test => {
+        const body = JSON.stringify({ action: 'opened', issue: { number: 7 }, repository: { full_name: 'acme/r' } });
+        return post('github', triggerId, { 'X-GitHub-Event': 'issues', 'X-GitHub-Delivery': eventId, 'X-Hub-Signature-256': `sha256=${createHmac('sha256', githubSecret).update(body).digest('hex')}` }, body);
+      };
+      const secretOfGithub = async (triggerId: string): Promise<void> => {
+        const { signingSecretRefId } = await ds.getRepository(Trigger).findOneByOrFail({ triggerId });
+        const { vaultPath } = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: signingSecretRefId! });
+        githubSecret = secretByPath.get(vaultPath)!;
+      };
+
+      it.each([
+        { vendor: 'zendesk', componentId: 'zendesk.zendesk_events_trigger', send: zendesk, before: supplySecret, sent: 'ticket.created', other: 'ticket.merged' },
+        { vendor: 'slack', componentId: 'slack.slack_events_trigger', send: slack, before: supplySecret, sent: 'message', other: 'app_mention', throughApi: true },
+        { vendor: 'slack chat', componentId: 'slack.slack_chat_trigger', send: slack, before: supplySecret, sent: 'message', other: 'app_mention', throughApi: true },
+        { vendor: 'github', componentId: 'github.github_webhook_trigger', send: github, before: secretOfGithub, sent: 'issues.opened', other: 'push' },
+      ])('$vendor', async ({ componentId, send, before, sent, other, throughApi = false }) => {
+        const vertexId = `sel-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const eventId = `ev-${vertexId}`;
+        // The canvas offers no event types for Slack: they can only be set through the API.
+        const choose = async (eventTypes: string[]): Promise<void> => {
+          if (throughApi) await request(httpServer(app)).patch(`${flowUrl()}/triggers/${triggerId}`).set('Authorization', `Bearer ${publisher.accessToken}`).send({ config: { eventTypes } }).expect(200);
+          else await save(vertexId, { componentId, eventTypes });
+        };
+        const triggerId = await save(vertexId, { componentId });
+        await choose([other]);
+        await publish();
+        await before(triggerId);
+        const run = () => ds.getRepository(FlowRun).findOneBy({ organizationId: org.org.organizationId, triggerId });
+        const ok = (res: request.Response): void => expect({ sent: res.status < 300, status: res.status }).toEqual({ sent: true, status: res.status });
+
+        ok(await send(triggerId, eventId));
+        // Selected in the draft only.
+        if (!throughApi) await choose([sent]);
+        ok(await send(triggerId, eventId));
+        expect(await run()).toBeNull();
+
+        // The vendor sends the same event again once it is selected.
+        if (throughApi) await choose([sent]);
+        else await publish();
+        ok(await send(triggerId, eventId));
+        const started = await run();
+        expect(started).not.toBeNull();
+
+        const list = await request(httpServer(app)).get(`${flowUrl()}/triggers/${triggerId}/deliveries`).set('Authorization', `Bearer ${publisher.accessToken}`).expect(200);
+        expect(jsonBody<{ deliveries: Array<Record<string, unknown>> }>(list).deliveries.map((d) => [d['result'], d['eventType'], d['flowRunId']])).toEqual([
+          ['ACCEPTED', sent, started!.flowRunId],
+          ['EVENT_NOT_SELECTED', sent, null],
+          ['EVENT_NOT_SELECTED', sent, null],
+        ]);
+      });
+
+      it('a wrong signature is counted, and a trigger that is switched off says so', async () => {
+        const triggerId = await save(`off-${Date.now()}`, { componentId: 'zendesk.zendesk_events_trigger' });
+        await publish();
+        await zendesk(triggerId, 'e1').expect(401);
+        await supplySecret(triggerId);
+        await zendesk(triggerId, 'e1').set('X-Zendesk-Webhook-Signature', 'd3Jvbmc=').expect(401);
+        await ds.getRepository(Trigger).update({ triggerId }, { enabled: false });
+        await zendesk(triggerId, 'e1').expect(410);
+        const list = await request(httpServer(app)).get(`${flowUrl()}/triggers/${triggerId}/deliveries`).set('Authorization', `Bearer ${publisher.accessToken}`).expect(200);
+        const { deliveries, unverified } = jsonBody<{ deliveries: Array<Record<string, unknown>>; unverified: Array<Record<string, unknown>> }>(list);
+        expect(deliveries.map((d) => d['result'])).toEqual(['TRIGGER_DISABLED']);
+        expect(unverified.map((d) => [d['result'], d['count']])).toEqual([
+          ['SIGNATURE_INVALID', 1],
+          ['ERROR', 1],
+        ]);
+      });
+    });
   });
 });

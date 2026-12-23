@@ -2,7 +2,7 @@ import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, Inter
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Trigger, RunTriggerENUM, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
@@ -14,16 +14,8 @@ import { verifyGitHubWebhook } from './github-webhook-verifier.js';
 import { GITHUB_DELIVERY_DEDUP_KEY_PREFIX, GITHUB_DELIVERY_DEDUP_TTL_SECONDS } from './github-webhook.constants.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
+import { VendorWebhookDeliveries, vendorWebhookRequest } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
-
-interface GitHubTriggerConfig {
-  componentId?: string;
-  /** Primary filter. Absent or empty = accept-all. */
-  eventTypes?: string[];
-  /** Legacy single-value filter (interim web UI); honored only when `eventTypes` carries none. */
-  eventType?: string;
-  [key: string]: unknown;
-}
 
 /**
  * The componentId `TriggerSyncService` stamps onto every GitHub webhook trigger
@@ -94,7 +86,7 @@ function buildEventType(githubEvent: string, payload: unknown): string {
  * run.
  *
  * On valid signature + matching eventType: enqueues a FlowRun via
- * RunsEnqueueService and returns 204. A trigger with NO `config.eventType`
+ * RunsEnqueueService and returns 204. A trigger with NO selected event type
  * accepts every event type (see the accept-all note on the filter below).
  * On signature mismatch: 401.
  * On unknown triggerId, a row that is not a GitHub trigger, a row awaiting a
@@ -122,6 +114,7 @@ export class GitHubWebhookTriggerController {
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly deliveries: VendorWebhookDeliveries,
   ) {}
 
   @ApiOperation({
@@ -133,9 +126,9 @@ export class GitHubWebhookTriggerController {
       '',
       'The signing string is just the raw body — no timestamp.',
       '',
-      'If the trigger config sets `eventType` and the resolved event type does not match it, the delivery is accepted (204) but no run is enqueued.',
+      'If event types are selected in the published version and this is not one of them, the delivery is accepted (204) but no run is enqueued.',
       '',
-      'A trigger with no `eventType` filter accepts every event type.',
+      'A trigger without selected event types accepts every event.',
     ].join('\n'),
   })
   @ApiHeader({ name: 'X-Hub-Signature-256', required: true, description: 'HMAC-SHA256 signature as sha256=<hex>.' })
@@ -161,6 +154,7 @@ export class GitHubWebhookTriggerController {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
+    const request = vendorWebhookRequest(req);
     const rawBody = req.rawBody?.toString('utf8') ?? '';
 
     // Resolve the trigger row. Public path — we look up by triggerId only
@@ -177,8 +171,7 @@ export class GitHubWebhookTriggerController {
     // Route discriminator — see GITHUB_TRIGGER_COMPONENT_ID. Uniform 401 with
     // every other reject on this path so an unauthenticated caller cannot tell
     // "wrong trigger kind" from "bad signature".
-    const cfg = trigger.config as GitHubTriggerConfig;
-    if (cfg?.['componentId'] !== GITHUB_TRIGGER_COMPONENT_ID) {
+    if (trigger.config?.['componentId'] !== GITHUB_TRIGGER_COMPONENT_ID) {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -207,6 +200,7 @@ export class GitHubWebhookTriggerController {
         triggerId,
         org_id: trigger.organizationId,
       });
+      await this.deliveries.refusedUnverified(trigger, request, WebhookDeliveryResultENUM.ERROR, 'Trigger awaits a vendor-minted signing secret; no signature can be verified until it is supplied.');
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -247,6 +241,7 @@ export class GitHubWebhookTriggerController {
     // Verify HMAC-SHA256 signature.
     const ok = verifyGitHubWebhook({ rawBody, signature, secret: signingSecret });
     if (!ok) {
+      await this.deliveries.refusedUnverified(trigger, request, WebhookDeliveryResultENUM.SIGNATURE_INVALID, 'Signature did not verify.');
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -255,7 +250,36 @@ export class GitHubWebhookTriggerController {
     // trigger is disabled vs unknown (both should appear identical to them).
     // Legitimate GitHub deliveries (proven by valid HMAC) receive 410 Gone.
     if (!trigger.enabled) {
+      await this.deliveries.refused(trigger, request, WebhookDeliveryResultENUM.TRIGGER_DISABLED, HttpStatus.GONE, null, 'Trigger is disabled.');
       throw new GoneException({ error: 'trigger_disabled' });
+    }
+
+    // Parse payload (safe to do post-signature).
+    let payload: unknown;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      // GitHub always sends valid JSON; log and silently discard.
+      this.logger.warn(`GitHub trigger ${triggerId}: invalid JSON body after signature passed`);
+      return;
+    }
+
+    // Build combined event type from header + action field.
+    const payloadEventType = buildEventType(githubEvent, payload);
+
+    // ABSENT OR EMPTY FILTER MEANS ACCEPT-ALL (ruling 2026-08-06). The
+    // `eventTypes` array is the primary key — same shape as Slack/ADP — with
+    // the legacy single `eventType` honored when the array carries no filter.
+    // See `matchesEventTypeFilter` for why both keys exist and why precedence
+    // is array-first. The signature check above still gates every delivery;
+    // this decides only which VERIFIED deliveries are interesting.
+    //
+    // Before the dedup claim below: once the author has selected the type, the same
+    // delivery sent again must start a run (svc-1001-03).
+    if (!matchesEventTypeFilter(await this.deliveries.filterSettings(trigger), payloadEventType)) {
+      await this.deliveries.ignore(trigger, request, payloadEventType);
+      // 204 so GitHub does not retry.
+      return;
     }
 
     // W10 — replay/redelivery dedup. GitHub re-sends the SAME X-GitHub-Delivery
@@ -284,38 +308,14 @@ export class GitHubWebhookTriggerController {
       }
     }
 
-    // Parse payload (safe to do post-signature).
-    let payload: unknown;
-    try {
-      payload = JSON.parse(rawBody);
-    } catch {
-      // GitHub always sends valid JSON; log and silently discard.
-      this.logger.warn(`GitHub trigger ${triggerId}: invalid JSON body after signature passed`);
-      return;
-    }
-
-    // Build combined event type from header + action field.
-    const payloadEventType = buildEventType(githubEvent, payload);
-
-    // ABSENT OR EMPTY FILTER MEANS ACCEPT-ALL (ruling 2026-08-06). The
-    // `eventTypes` array is the primary key — same shape as Slack/ADP — with
-    // the legacy single `eventType` honored when the array carries no filter.
-    // See `matchesEventTypeFilter` for why both keys exist and why precedence
-    // is array-first. The signature check above still gates every delivery;
-    // this decides only which VERIFIED deliveries are interesting.
-    if (!matchesEventTypeFilter(cfg, payloadEventType)) {
-      // Valid delivery but this trigger is not subscribed to this event type.
-      // Return 204 so GitHub does not retry.
-      return;
-    }
-
     // The runner's GitHubWebhookTrigger normalizes. It gets GitHub's payload as
     // it came, plus the one thing the body lacks: the event type, which is in a
     // header. GitHub's payloads have no `eventType` of their own.
     const seed = { ...(payload as Record<string, unknown>), eventType: payloadEventType };
 
+    let flowRunId: string;
     try {
-      await this.runs.enqueue({
+      ({ flowRunId } = await this.runs.enqueue({
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
         triggeredBy: RunTriggerENUM.WEBHOOK,
@@ -324,18 +324,21 @@ export class GitHubWebhookTriggerController {
         inputs: {
           [trigger.vertexId]: { data: JSON.stringify(seed) },
         },
-      });
+      }));
     } catch (err) {
       if (!(err instanceof PostCommitEnqueueError)) {
         // No run was created: release the claim so a redelivery can create it.
         if (dedupKey) await this.redis.del(dedupKey).catch(() => undefined);
+        await this.deliveries.failed(trigger, request, payloadEventType, err);
         throw err;
       }
       // The run exists and the runs reconciler re-enqueues it. Answering 5xx or
       // releasing the claim would let a redelivery create a second one.
       this.logger.warn(`GitHub trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);
+      flowRunId = err.flowRunId;
     }
 
+    await this.deliveries.accepted(trigger, request, payloadEventType, flowRunId);
     await this.stampLastTriggeredAt(trigger);
   }
 
