@@ -544,6 +544,16 @@ describe('SecretRef CRUD (e2e)', () => {
         expect(withToken).toEqual([{ shop: 'ours' }]);
       });
 
+      it.each(['credsJson', 'credsJsonPatch'])('a connection whose secret is not active any more gets new credentials: %s (svc-994-01)', async (field) => {
+        const broken = await connect(`broken ${field}`);
+        await ds.query(`UPDATE "secret_refs" SET "isActive" = false WHERE "secretRefId" = $1`, [broken.secretRefId]);
+        const enter = (creds: Record<string, unknown>) => connections().update(orgId(), broken.connectorInstanceId, { [field]: creds }, by());
+        if (field === 'credsJson') await expect(enter({})).rejects.toMatchObject({ status: 400 });
+        const repaired = await enter({ apiKey: 'sk-ant-1111111111111111111111' });
+        expect(repaired.secretRefId).not.toBe(broken.secretRefId);
+        await expect(secrets().resolve(orgId(), repaired.secretRefId!, 'runner-credential-resolver')).resolves.toBe('value');
+      });
+
       it('Assist does not get them by name (svc-951-04)', async () => {
         await connect('owner 3');
         await expect(secrets().resolveByVariableName(orgId(), 'connector-instance:owner 3')).rejects.toMatchObject({ status: 403, response: { code: 'SECRET_RESERVED' } });
