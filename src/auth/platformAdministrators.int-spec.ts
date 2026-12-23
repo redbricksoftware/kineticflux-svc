@@ -6,6 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
+import type { AdminUserService } from './services/adminUser.service.js';
 import { migrateDatabase } from '../../test/helpers/migrateDatabase.js';
 
 /** The platform administrators of a new installation: a database of its own, because these tests count all of them. */
@@ -16,6 +17,7 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
   let adminDs: DataSource;
   let app: INestApplication;
   let ds: DataSource;
+  let users: AdminUserService;
 
   const activeSuperAdmins = (): Promise<Array<{ userId: string; email: string }>> =>
     ds.query(
@@ -34,6 +36,7 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
     app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
     await app.init();
     ds = app.get(DataSource);
+    users = app.get((await import('./services/adminUser.service.js')).AdminUserService);
   }, 180_000);
 
   afterAll(async () => {
@@ -48,5 +51,67 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
 
   it('there is one after the first start, not only after the second (svc-018-03, svc-019-03)', async () => {
     expect((await activeSuperAdmins()).map((a) => a.email)).toEqual([EMAIL]);
+  });
+
+  describe('closing the account of one (svc-018-02, svc-019-04)', () => {
+    const newAdmin = async (role: RoleENUM): Promise<string> => {
+      const { userId } = await users.create({ emailOrUserName: `${randomUUID()}@new-installation.invalid`, name: 'Staff' });
+      await users.grantPlatformRole(userId, role);
+      return userId;
+    };
+    const close = (userId: string, role: 'PLATFORM_ADMIN' | 'SUPER_ADMIN'): Promise<unknown> => users.update(userId, { isAccountActive: false }, { userId: randomUUID(), role });
+    const isOpen = async (userId: string): Promise<boolean> => (await ds.query<Array<{ isAccountActive: boolean }>>(`SELECT "isAccountActive" FROM users WHERE "userId" = $1`, [userId]))[0].isAccountActive;
+
+    it.each([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN])('takes a super admin when it is a %s', async (role) => {
+      const target = await newAdmin(role);
+      await expect(close(target, 'PLATFORM_ADMIN')).rejects.toMatchObject({ status: 403, response: { code: 'NEEDS_SUPER_ADMIN' } });
+      expect(await isOpen(target)).toBe(true);
+      await close(target, 'SUPER_ADMIN');
+      expect(await isOpen(target)).toBe(false);
+    });
+
+    it('is up to a platform admin once the role is gone', async () => {
+      const target = await newAdmin(RoleENUM.PLATFORM_ADMIN);
+      const [{ roleMembershipId }] = (await users.get(target)).memberships;
+      await users.revokePlatformRole(target, roleMembershipId);
+      await close(target, 'PLATFORM_ADMIN');
+      expect(await isOpen(target)).toBe(false);
+    });
+
+    it('is refused for the last super admin, also when two are closed at the same moment', async () => {
+      const [first] = await activeSuperAdmins();
+      await expect(close(first.userId, 'SUPER_ADMIN')).rejects.toMatchObject({ status: 409, response: { code: 'LAST_SUPER_ADMIN' } });
+      for (let i = 0; i < 5; i++) {
+        await newAdmin(RoleENUM.SUPER_ADMIN);
+        const both = await activeSuperAdmins();
+        const results = await Promise.allSettled(both.map((a) => close(a.userId, 'SUPER_ADMIN')));
+        expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+        expect(await activeSuperAdmins()).toHaveLength(1);
+      }
+    });
+
+    it('the last super admin cannot lose the role either, also when one closes the other who takes the role away', async () => {
+      const roleOf = async (userId: string): Promise<string> =>
+        (await ds.query<Array<{ id: string }>>(`SELECT m."roleMembershipId" AS id FROM role_memberships m JOIN roles r USING ("roleId") WHERE m."userId" = $1 AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [userId]))[0].id;
+      const revoke = async (userId: string): Promise<unknown> => users.revokePlatformRole(userId, await roleOf(userId));
+      const [last] = await activeSuperAdmins();
+      await expect(revoke(last.userId)).rejects.toMatchObject({ status: 409, response: { code: 'LAST_SUPER_ADMIN' } });
+      for (const how of [
+        [revoke, revoke],
+        [revoke, close],
+        [close, revoke],
+      ] as const) {
+        await newAdmin(RoleENUM.SUPER_ADMIN);
+        const both = await activeSuperAdmins();
+        const results = await Promise.allSettled(both.map((a, i) => how[i](a.userId, 'SUPER_ADMIN')));
+        expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+        expect(await activeSuperAdmins()).toHaveLength(1);
+      }
+      // The other platform role of the last super admin can go.
+      const [{ userId }] = await activeSuperAdmins();
+      const { roleMembershipId } = await users.grantPlatformRole(userId, RoleENUM.PLATFORM_ADMIN);
+      await users.revokePlatformRole(userId, roleMembershipId);
+      expect(await activeSuperAdmins()).toHaveLength(1);
+    });
   });
 });

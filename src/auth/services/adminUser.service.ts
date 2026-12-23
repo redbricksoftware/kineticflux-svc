@@ -9,6 +9,7 @@ import { MailService } from '../../mail/mail.service.js';
 import type { AccountDetailDTO, CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
 import { WEB_BASE_URL_INJECT } from './auth.service.js';
 import { StringUtil } from '../../utils/string.util.js';
+import { assertAnotherSuperAdmin, assertMayClosePlatformAccount } from '../helpers/closePlatformAccount.js';
 import { keepAnAdministrator } from '../helpers/keepAnAdministrator.js';
 import { auditActorFields, type AuditActor } from '../helpers/auditActor.js';
 
@@ -280,6 +281,7 @@ export class AdminUserService {
     if (dto.isAccountActive === false) {
       await this.dataSource.transaction((em) =>
         keepAnAdministrator(em, userId, null, async () => {
+          await assertMayClosePlatformAccount(em, userId, actor);
           await em.update(User, { userId }, patch);
           await em.increment(User, { userId }, 'tokenVersion', 1);
           // Or an old refresh cookie would work again once the account is reopened (svc-914-03).
@@ -355,13 +357,17 @@ export class AdminUserService {
     if (!m) {
       throw new NotFoundException(`Platform role membership not found: ${roleMembershipId}`);
     }
-    await this.membershipRepo.update({ roleMembershipId, userId, organizationId: IsNull() }, { isActive: false, deactivatedAt: new Date() });
-    // Revoking a platform role must take effect on the user's NEXT request, not
-    // when their current access token happens to expire. Bumping tokenVersion
-    // forces a refresh (which re-derives permissions without the revoked role).
-    // Refresh tokens carry a per-user tokenVersion check too, so the user is not
-    // logged out — they just lose the privileged claims (H1).
-    await this.userRepo.increment({ userId }, 'tokenVersion', 1);
+    await this.dataSource.transaction(async (em) => {
+      const superAdmin: unknown[] = await em.query(`SELECT 1 FROM "role_memberships" m JOIN "roles" r USING ("roleId") WHERE m."roleMembershipId" = $1 AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [roleMembershipId]);
+      if (superAdmin.length > 0) await assertAnotherSuperAdmin(em, userId);
+      await em.update(RoleMembership, { roleMembershipId, userId, organizationId: IsNull() }, { isActive: false, deactivatedAt: new Date() });
+      // Revoking a platform role must take effect on the user's NEXT request, not
+      // when their current access token happens to expire. Bumping tokenVersion
+      // forces a refresh (which re-derives permissions without the revoked role).
+      // Refresh tokens carry a per-user tokenVersion check too, so the user is not
+      // logged out — they just lose the privileged claims (H1).
+      await em.increment(User, { userId }, 'tokenVersion', 1);
+    });
     this.events.emit('user.platform_role.revoked', { userId, roleMembershipId, roleId: m.roleId, ...auditActorFields(actor) });
   }
 }
