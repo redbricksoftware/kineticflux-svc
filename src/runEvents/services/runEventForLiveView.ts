@@ -5,6 +5,8 @@ import { runEventForViewers } from './runEventForViewers.js';
 export const MAX_LIVE_EVENT_BYTES = 256 * 1024;
 /** Room for the mark `shortened`. */
 const MARK_BYTES = 100;
+/** An entry of an object that is no larger than this is small. */
+const SMALL_BYTES = MAX_LIVE_EVENT_BYTES / 16;
 /** `JSON.parse` takes any depth, a function that calls itself does not. */
 const MAX_DEPTH = 100;
 
@@ -67,7 +69,16 @@ function startOf(list: readonly unknown[], max: number, depth: number): unknown[
 }
 
 function entriesOf(row: Record<string, unknown>, max: number, depth: number): Record<string, unknown> {
-  const entries = Object.entries(row).map(([key, item]) => ({ key, item, size: sizeUpTo(key, max) + sizeUpTo(item, max, depth + 1) }));
+  const entries: Array<{ key: string; item: unknown; size: number }> = [];
+  // An object can have millions of names. Those after enough small ones to fill all the room are not read. (svc-1016-07)
+  let small = 0;
+  for (const key in row) {
+    const size = sizeUpTo(key, max) + sizeUpTo(row[key], max, depth + 1);
+    entries.push({ key, item: row[key], size });
+    if (size <= SMALL_BYTES) small += size;
+    if (small > max) break;
+  }
+  const inOrder = entries.map(({ key }) => key);
   entries.sort((a, b) => (a.size === b.size ? 0 : a.size - b.size));
   const kept = new Map<string, unknown>();
   let left = max - 2;
@@ -81,7 +92,7 @@ function entriesOf(row: Record<string, unknown>, max: number, depth: number): Re
   // The masking could not tell any more that it is a credential.
   if (NAMING.some((key) => key in row && kept.get(key) !== row[key])) kept.delete('value');
   // In their order.
-  return Object.fromEntries(Object.keys(row).flatMap((key) => (kept.has(key) ? [[key, kept.get(key)]] : [])));
+  return Object.fromEntries(inOrder.flatMap((key) => (kept.has(key) ? [[key, kept.get(key)]] : [])));
 }
 
 /**
@@ -95,9 +106,19 @@ function entriesOf(row: Record<string, unknown>, max: number, depth: number): Re
  */
 export function runEventForLiveView(rawPayload: string, event: object): string {
   const originalBytes = Buffer.byteLength(rawPayload);
-  if (originalBytes <= MAX_LIVE_EVENT_BYTES) return runEventForViewers(rawPayload);
-  const part = partOf(event, MAX_LIVE_EVENT_BYTES - MARK_BYTES) as Record<string, unknown>;
-  if (part === event) return runEventForViewers(rawPayload);
+  let max = MAX_LIVE_EVENT_BYTES - MARK_BYTES;
+  let shown = originalBytes <= MAX_LIVE_EVENT_BYTES ? runEventForViewers(rawPayload) : maskedPart(event, max, originalBytes);
+  // The mark for a hidden value can be longer than the value. (svc-1016-07)
+  for (let bytes = Buffer.byteLength(shown); bytes > MAX_LIVE_EVENT_BYTES; bytes = Buffer.byteLength(shown)) {
+    max = Math.floor((max * MAX_LIVE_EVENT_BYTES * 0.95) / bytes);
+    shown = maskedPart(event, max, originalBytes);
+  }
+  return shown;
+}
+
+function maskedPart(event: object, max: number, originalBytes: number): string {
+  const part = partOf(event, max) as Record<string, unknown>;
+  if (part === event) return runEventForViewers(JSON.stringify(event));
   const shortened = { originalBytes };
   const { block } = part;
   const marked = typeof block === 'object' && block !== null ? { ...part, block: { ...block, shortened } } : { ...part, shortened };

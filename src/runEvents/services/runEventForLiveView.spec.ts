@@ -23,8 +23,8 @@ const kb = (n: number, of = 'x '): string => of.repeat((n * 1024) / of.length);
 
 describe('runEventForLiveView (runner-255-01)', () => {
   it('leaves what fits as `runEventForViewers` gives it, to the byte', () => {
-    const event = eventOf({ type: 'tool-result', toolCallId: 'c', output: { password: 'hunter2', text: '' } });
-    event.block.output = { password: 'hunter2', text: 'y'.repeat(LIMIT - JSON.stringify(event).length) };
+    const event = eventOf({ type: 'tool-result', toolCallId: 'c', output: { password: 'hunter2 and more', text: '' } });
+    event.block.output = { password: 'hunter2 and more', text: 'y'.repeat(LIMIT - JSON.stringify(event).length) };
     const raw = JSON.stringify(event);
     expect(raw).toHaveLength(LIMIT);
     expect(show(event)).toBe(runEventForViewers(raw));
@@ -116,8 +116,43 @@ describe('runEventForLiveView (runner-255-01)', () => {
       expect(output).toEqual({ headers: [{ name: '[301 KB, too long for the live view]' }] });
       // Also when there is only room for the value.
       const room = kb(256).slice(0, LIMIT - 280);
-      for (let less = 0; less < 120; less += 5) expect(JSON.stringify(blockOf({ type: 'tool-result', output: { a: room.slice(less), z: { value: 'hunter2', header: 'X-Api-Key' }, more: kb(300) } })).includes('hunter2')).toBe(false);
+      for (const naming of ['key', 'name', 'header', 'fieldName']) {
+        for (let less = 0; less < 120; less += 5) expect(JSON.stringify(blockOf({ type: 'tool-result', output: { a: room.slice(less), z: { value: 'hunter2', [naming]: 'X-Api-Key' }, more: kb(300) } })).includes('hunter2')).toBe(false);
+      }
+      // That it is an input of a manifest changes how its name is read.
+      expect(blockOf({ type: 'tool-result', output: { name: 'x', displayName: kb(300), value: 'v' } }).output).not.toHaveProperty('value');
     });
+  });
+
+  it('a list ends where a row has no room, and what comes after an entry without room is left out whole', () => {
+    expect(blockOf({ type: 'tool-result', output: [kb(100), kb(100), kb(100), 'small'] }).output).toEqual([kb(100), kb(100)]);
+    const rows = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`row${i}`, { text: kb(1) }]));
+    const kept = Object.values(blockOf({ type: 'tool-result', output: rows }).output as object);
+    expect(kept.length).toBeGreaterThan(200);
+    expect(kept.filter((row) => JSON.stringify(row) === '{}').length).toBeLessThanOrEqual(1);
+  });
+
+  it('stays within the limit when the mark is longer than what it hides', () => {
+    // Below the limit as it is, and far above it.
+    for (const count of [12_000, 100_000]) {
+      const rows = Array.from({ length: count }, () => ({ password: 'aB3x' }));
+      const { output, shortened } = blockOf({ type: 'tool-result', output: rows });
+      expect(shortened).toBeDefined();
+      expect((output as unknown[]).length).toBeGreaterThan(5_000);
+      expect(JSON.stringify(output)).not.toContain('aB3x');
+    }
+  });
+
+  it.each([
+    ['names', () => Object.fromEntries(Array.from({ length: 1_000_000 }, (_, i) => [`n${i}`, i]))],
+    ['numbers in a list', () => Array.from({ length: 5_000_000 }, (_, i) => i)],
+  ])('does not read millions of %s to the end (svc-1016-07)', (_, make) => {
+    const event = eventOf({ type: 'tool-result', output: make() });
+    const raw = JSON.stringify(event);
+    const parsed = JSON.parse(raw) as object;
+    const started = performance.now();
+    runEventForLiveView(raw, parsed);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it('is quick for a block of 50 MB (svc-1016-07)', () => {
