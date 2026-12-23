@@ -35,7 +35,8 @@ function build() {
     list: jest.fn().mockResolvedValue([]),
     create: jest.fn(),
     softDelete: jest.fn(),
-    setValue: jest.fn().mockResolvedValue({ secretRefId: SECRET_REF_ID }),
+    setValue: jest.fn<Promise<unknown>, Parameters<SecretRefService['setValue']>>().mockResolvedValue({ secretRefId: SECRET_REF_ID }),
+    assertMayChange: jest.fn().mockResolvedValue(undefined),
   };
 
   const dependencyGraph = {
@@ -49,6 +50,13 @@ function build() {
 describe('SecretRefController', () => {
   // ─── delete ──────────────────────────────────────────────────────────────
   describe('DELETE /:secretRefId', () => {
+    it('deletes nothing that the caller may not change', async () => {
+      const { ctrl, service } = build();
+      service.assertMayChange.mockRejectedValue(new Error('no'));
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', makeUser(), MOCK_REQ)).rejects.toThrow('no');
+      expect(service.softDelete).not.toHaveBeenCalled();
+    });
+
     it('throws DEPENDENT_FLOWS_EXIST when inbound edges exist and no force', async () => {
       const { ctrl, dependencyGraph } = build();
       jest.spyOn(dependencyGraph, 'findInboundEdgesFresh').mockResolvedValue(INBOUND_EDGES);
@@ -152,14 +160,16 @@ describe('SecretRefController', () => {
   describe('PUT /:secretRefId/value', () => {
     const { SECRET_MANAGE, CONNECTOR_MANAGE } = PermissionENUM;
     it.each([
-      ['without the right to manage connectors', false, [{ organizationId: ORG_A, permissions: [SECRET_MANAGE] }]],
-      ['with that right in another organization', false, [{ organizationId: ORG_B, permissions: [CONNECTOR_MANAGE] }]],
-      ['with that right', true, [{ organizationId: ORG_A, permissions: [SECRET_MANAGE, CONNECTOR_MANAGE] }]],
-      ['with that right everywhere', true, [{ organizationId: null, permissions: [CONNECTOR_MANAGE] }]],
-    ])('tells the service who is asking: %s', async (_label, mayManageConnectors, userPermissions) => {
+      ['without the right', false, false, [{ organizationId: ORG_A, permissions: [SECRET_MANAGE] }]],
+      ['with that right in another organization', false, false, [{ organizationId: ORG_B, permissions: [CONNECTOR_MANAGE] }]],
+      ['with that right', true, false, [{ organizationId: ORG_A, permissions: [SECRET_MANAGE, CONNECTOR_MANAGE] }]],
+      ['with that right everywhere', true, true, [{ organizationId: null, permissions: [CONNECTOR_MANAGE] }]],
+    ])('tells the service who is asking: %s', async (_label, here, everywhere, userPermissions) => {
       const { ctrl, service } = build();
       await ctrl.setValue(ORG_A, SECRET_REF_ID, { value: 'new' }, makeUser({ userPermissions }), MOCK_REQ);
-      expect(service.setValue).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, 'new', { userId: 'user-1', mayManageConnectors, ipAddress: '127.0.0.1' });
+      expect(service.setValue).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, 'new', { userId: 'user-1', may: expect.any(Function) as unknown, ipAddress: '127.0.0.1' });
+      const { may } = service.setValue.mock.calls[0][3];
+      expect([may(CONNECTOR_MANAGE), may(CONNECTOR_MANAGE, true)]).toEqual([here, everywhere]);
     });
   });
 });

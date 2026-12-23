@@ -15,7 +15,7 @@ import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import type { Relation } from 'typeorm';
 import type { DeepPartial } from 'typeorm';
 import { DataSource, EntityManager, ObjectLiteral, QueryFailedError, Repository } from 'typeorm';
-import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, PermissionENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import type { Organization } from '@kineticflux/shared-dto/auth/organization.entity';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/secrets/secretRef.dto';
@@ -2369,21 +2369,38 @@ describe('SecretRefService', () => {
   });
 
   describe('setValue: who may give a secret a new value', () => {
-    const caller = { userId: USER_ID, mayManageConnectors: false, ipAddress: '10.0.0.1' };
+    const caller = { userId: USER_ID, may: () => false, ipAddress: '10.0.0.1' };
     const named = (name: string) => h.repos.secretRefWrite.findOne.mockImplementation(() => Promise.resolve(phase1Ref(name)));
+    /** What the database says about who uses the secret. The real one is asked in the e2e spec. */
+    const usedBy = (used: object) => h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('connector_instances') ? [used] : []));
+    beforeEach(() => usedBy({}));
 
-    it('the credentials of a connector instance need the right to manage connectors', async () => {
-      named('connector-instance:Slack');
-      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).rejects.toMatchObject({ status: 403 });
+    it.each([
+      ['by its name', 'connector-instance:Slack', {}, [PermissionENUM.CONNECTOR_MANAGE]],
+      ['of a connection', 'Slack OAuth - x', { connection: true }, [PermissionENUM.CONNECTOR_MANAGE]],
+      ['of a flow', 'x', { flow: true }, [PermissionENUM.FLOW_EDIT]],
+      ['of Assist', 'x', { assist: true }, [PermissionENUM.ASSIST_ORG_CONFIGURE]],
+      ['of all of them', 'x', { connection: true, flow: true, assist: true }, [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.FLOW_EDIT, PermissionENUM.ASSIST_ORG_CONFIGURE]],
+    ])('one %s needs the right to manage what uses it (svc-934-01)', async (_what, name, used, rights) => {
+      named(name);
+      usedBy(used);
+      for (const missing of rights) await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: (p) => rights.includes(p) && p !== missing })).rejects.toMatchObject({ status: 403 });
       expect(h.vault.write).not.toHaveBeenCalled();
-      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, mayManageConnectors: true })).resolves.toMatchObject({ secretRefId: 'ref-1' });
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: (p) => rights.includes(p) })).resolves.toMatchObject({ secretRefId: 'ref-1' });
+    });
+
+    it('one of billing can only be set by platform staff', async () => {
+      named('x');
+      usedBy({ billing: true });
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: (_p, everywhere) => !everywhere })).rejects.toMatchObject({ status: 403 });
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: () => true })).resolves.toMatchObject({ secretRefId: 'ref-1' });
     });
 
     it('the Assist key of a person can only be set by that person', async () => {
       named('__assist_user_key__1');
-      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, mayManageConnectors: true })).rejects.toMatchObject({ status: 403 });
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: () => true })).rejects.toMatchObject({ status: 403 });
       expect(h.vault.write).not.toHaveBeenCalled();
-      h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('assist_user_configs') ? [{}] : []));
+      usedBy({ ownAssist: true });
       await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).resolves.toMatchObject({ secretRefId: 'ref-1' });
       expect(h.dataSource.query).toHaveBeenCalledWith(expect.stringContaining('assist_user_configs'), ['ref-1', ORG_ID, USER_ID]);
     });

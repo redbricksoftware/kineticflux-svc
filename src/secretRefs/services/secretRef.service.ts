@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
@@ -25,6 +25,13 @@ export interface UpdateSecretRefPayload {
   value?: string;
   /** The value that `value` was made from: if the secret has another one by now, it stays ({@link SecretValueSupersededException}). */
   replaces?: string;
+}
+
+/** A person who changes a secret, and what they may do in its organization, or in every one. */
+export interface SecretCaller {
+  userId: string;
+  may: (permission: PermissionENUM, everywhere?: boolean) => boolean;
+  ipAddress?: string;
 }
 
 /** The secret has got a newer value while this one was on its way, and keeps it (svc-919-02). */
@@ -479,24 +486,41 @@ export class SecretRefService {
    * D53, svc-919-06), so nothing of the old value is needed. That can also be a
    * deleted one that a flow still uses; it stays deleted.
    *
-   * The right to manage secrets is not enough for the credentials of a connector
-   * instance, which `caller` must be allowed to manage too, nor for the Assist key
-   * of somebody else, who would then work with a key of the caller.
+   * The right to manage secrets is not always enough: {@link assertMayChange}.
    */
-  async setValue(organizationId: string, secretRefId: string, value: string, caller: { userId: string; mayManageConnectors: boolean; ipAddress?: string }): Promise<SecretRef> {
-    const ref = await this.repo.findOne({ where: { secretRefId, organizationId } });
-    if (!ref) throw new NotFoundException('SecretRef not found');
-    if (ref.name.startsWith(INSTANCE_SECRET_REF_PREFIX) && !caller.mayManageConnectors) {
-      throw new ForbiddenException('These are the credentials of a connector instance: changing them also requires CONNECTOR_MANAGE');
-    }
-    if (ref.name.startsWith(ASSIST_USER_KEY_PREFIX)) {
-      const own: unknown[] = await this.dataSource.query(`SELECT 1 FROM "assist_user_configs" WHERE "apiKeySecretRefId" = $1 AND "organizationId" = $2 AND "userId" = $3`, [secretRefId, organizationId, caller.userId]);
-      if (own.length === 0) throw new ForbiddenException('This is the Assist key of another person: only they can change it');
-    }
+  async setValue(organizationId: string, secretRefId: string, value: string, caller: SecretCaller): Promise<SecretRef> {
+    await this.assertMayChange(organizationId, secretRefId, caller);
     const saved = await this.replaceValue(organizationId, secretRefId, { value }, caller.userId, caller.ipAddress, true);
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
     await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
     return saved;
+  }
+
+  /**
+   * Whether a person with the right to manage secrets may replace or delete this
+   * one. Who can do that decides what the things that use it do, so for those
+   * they need the right to manage them too (svc-934-01). What the secret is
+   * called says nothing about it, except for the names that only svc gives.
+   */
+  async assertMayChange(organizationId: string, secretRefId: string, caller: SecretCaller): Promise<void> {
+    const ref = await this.repo.findOne({ where: { secretRefId, organizationId } });
+    if (!ref) throw new NotFoundException('SecretRef not found');
+    const [used]: Array<{ connection: boolean; flow: boolean; assist: boolean; billing: boolean; ownAssist: boolean }> = await this.dataSource.query(
+      `SELECT EXISTS (SELECT 1 FROM "connector_instances" WHERE "organizationId" = $2 AND "secretRefId" = $1) AS "connection",
+              EXISTS (SELECT 1 FROM "triggers" WHERE "organizationId" = $2 AND ("signingSecretRefId" = $1 OR "pollingSecretRefId" = $1))
+                OR EXISTS (SELECT 1 FROM "flows" WHERE "organizationId" = $2 AND "webhookSecretRefId" = $1) AS "flow",
+              EXISTS (SELECT 1 FROM "assist_org_configs" WHERE "organizationId" = $2 AND "apiKeySecretRefId" = $1) AS "assist",
+              EXISTS (SELECT 1 FROM "token_webhook_configs" WHERE "organizationId" = $2 AND ("alertWebhookSecretRefId" = $1 OR "billingWebhookSecretRefId" = $1)) AS "billing",
+              EXISTS (SELECT 1 FROM "assist_user_configs" WHERE "organizationId" = $2 AND "apiKeySecretRefId" = $1 AND "userId" = $3) AS "ownAssist"`,
+      [secretRefId, organizationId, caller.userId],
+    );
+    const { CONNECTOR_MANAGE, FLOW_EDIT, ASSIST_ORG_CONFIGURE, ASSIST_PLATFORM_CONFIGURE, SECRET_MANAGE } = PermissionENUM;
+    if ((used.connection || ref.name.startsWith(INSTANCE_SECRET_REF_PREFIX)) && !caller.may(CONNECTOR_MANAGE)) throw new ForbiddenException('These are the credentials of a connector instance: changing them also requires CONNECTOR_MANAGE');
+    if (used.flow && !caller.may(FLOW_EDIT)) throw new ForbiddenException('This is a webhook secret of a flow: changing it also requires FLOW_EDIT');
+    if (used.assist && !caller.may(ASSIST_ORG_CONFIGURE) && !caller.may(ASSIST_PLATFORM_CONFIGURE)) throw new ForbiddenException('This is the Assist key of the organization: changing it also requires ASSIST_ORG_CONFIGURE');
+    if (ref.name.startsWith(ASSIST_USER_KEY_PREFIX) && !used.ownAssist) throw new ForbiddenException('This is the Assist key of another person: only they can change it');
+    // Whoever knows it can report usage and payments to svc in the name of the billing service.
+    if (used.billing && !caller.may(SECRET_MANAGE, true)) throw new ForbiddenException('This secret belongs to billing: only platform staff can change it');
   }
 
   private async rename(organizationId: string, secretRefId: string, name: string | undefined): Promise<SecretRef> {
@@ -996,13 +1020,18 @@ export class SecretRefService {
     // has its value destroyed are one transaction. The sweep destroys the value
     // when the time to keep it is over: all versions of it, the original
     // plaintext included (F3). A removal that is rolled back keeps its value.
-    await this.dataSource.transaction(async (m) => {
+    const removal = this.dataSource.transaction(async (m) => {
       // Read under a lock: a write in progress may just have moved it.
       const row = await m.findOne(SecretRef, { where: { secretRefId, organizationId }, lock: { mode: 'pessimistic_write' } });
       if (!row) throw new NotFoundException('SecretRef not found');
       await m.save(SecretAccessLog, deleteAudit);
       await this.values.discard(m, organizationId, row.vaultPath, !isPhase2Ref(row));
       await m.remove(SecretRef, row);
+    });
+    await removal.catch((err: unknown) => {
+      // A foreign key: a connection, a trigger or a new binding has it. From Postgres 18 on, ON DELETE RESTRICT has a code of its own, 23001.
+      if (err instanceof QueryFailedError && ['23001', '23503'].includes((err as QueryFailedError & { code?: string }).code ?? '')) throw new ConflictException({ code: 'SECRET_IN_USE', message: 'A connection, trigger or flow uses this secret' });
+      throw err;
     });
     await this.events.sendMessage('secretref.deleted', {
       secretRefId,

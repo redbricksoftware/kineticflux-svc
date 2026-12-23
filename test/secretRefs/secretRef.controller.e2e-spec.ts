@@ -7,6 +7,7 @@ import request from 'supertest';
 import { Flow, FlowSecretBinding, FlowVersion, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client.js';
+import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
@@ -305,6 +306,68 @@ describe('SecretRef CRUD (e2e)', () => {
       where: { secretRefId: refUsed.secretRefId },
     });
     expect(stillThere.isActive).toBe(false);
+  });
+
+  describe('a secret that something in the organization uses needs the right to manage that too (svc-934-01)', () => {
+    const uses: Array<[string, PermissionENUM | null, (orgId: string, secretRefId: string) => Promise<unknown>]> = [
+      [
+        'an OAuth connection',
+        PermissionENUM.CONNECTOR_MANAGE,
+        (orgId, id) => ds.query(`INSERT INTO "connector_instances" ("organizationId", "connectorId", "name", "secretRefId") SELECT $1, "connectorId", 'i-' || $2::uuid, $2::uuid FROM "connectors" LIMIT 1 RETURNING 1`, [orgId, id]),
+      ],
+      [
+        'the signature of a trigger',
+        PermissionENUM.FLOW_EDIT,
+        (orgId, id) => ds.query(`INSERT INTO "triggers" ("organizationId", "flowId", "vertexId", "kind", "signingSecretRefId") VALUES ($1, $3, 'v-' || $2::uuid, 'WEBHOOK', $2::uuid) RETURNING 1`, [orgId, id, org.flow.flowId]),
+      ],
+      [
+        'the API key of a trigger',
+        PermissionENUM.FLOW_EDIT,
+        (orgId, id) => ds.query(`INSERT INTO "triggers" ("organizationId", "flowId", "vertexId", "kind", "pollingSecretRefId") VALUES ($1, $3, 'v-' || $2::uuid, 'WEBHOOK', $2::uuid) RETURNING 1`, [orgId, id, org.flow.flowId]),
+      ],
+      [
+        'the outbound webhooks of a flow',
+        PermissionENUM.FLOW_EDIT,
+        (orgId, id) => ds.query(`WITH u AS (UPDATE "flows" SET "webhookSecretRefId" = $2 WHERE "organizationId" = $1 AND "flowId" = $3 RETURNING 1) SELECT * FROM u`, [orgId, id, org.flow.flowId]),
+      ],
+      [
+        'the Assist of the organization',
+        PermissionENUM.ASSIST_ORG_CONFIGURE,
+        (orgId, id) => ds.query(`INSERT INTO "assist_org_configs" ("organizationId", "provider", "modelId", "apiKeySecretRefId") VALUES ($1, 'ANTHROPIC', 'm', $2) RETURNING 1`, [orgId, id]),
+      ],
+      [
+        'the billing of the organization',
+        null,
+        (orgId, id) => ds.query(`INSERT INTO "token_webhook_configs" ("organizationId", "billingWebhookSecretRefId") VALUES ($1, $2) ON CONFLICT ("organizationId") DO UPDATE SET "billingWebhookSecretRefId" = $2 RETURNING 1`, [orgId, id]),
+      ],
+    ];
+
+    it.each(uses)('%s', async (what, permission, use) => {
+      const orgId = org.org.organizationId;
+      const secret = await app.get(SecretRefService).create(orgId, { name: `Slack OAuth - ${what}`, kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId);
+      expect(await use(orgId, secret.secretRefId)).toHaveLength(1);
+      const others = [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.FLOW_EDIT, PermissionENUM.ASSIST_ORG_CONFIGURE].filter((p) => p !== permission);
+      const without = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.SECRET_MANAGE, ...others]);
+      const allowed = permission && (await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.SECRET_MANAGE, permission]));
+      try {
+        const path = `/organizations/${orgId}/secret-refs/${secret.secretRefId}`;
+        vaultWriteMock.mockClear();
+        await request(httpServer(app)).put(`${path}/value`).set('Authorization', `Bearer ${without.accessToken}`).send({ value: 'mine' }).expect(403);
+        await request(httpServer(app)).delete(path).set('Authorization', `Bearer ${without.accessToken}`).expect(403);
+        expect(vaultWriteMock).not.toHaveBeenCalled();
+        if (allowed) await request(httpServer(app)).put(`${path}/value`).set('Authorization', `Bearer ${allowed.accessToken}`).send({ value: 'theirs' }).expect(200);
+        // What the database keeps because it is in use is a conflict, not an error of svc.
+        if (what === 'an OAuth connection') await request(httpServer(app)).delete(path).set('Authorization', `Bearer ${allowed!.accessToken}`).expect(409);
+      } finally {
+        await new Promise((r) => setTimeout(r, 150)); // the mock writes its audit row late
+        await ds.query(`DELETE FROM "connector_instances" WHERE "secretRefId" = $1`, [secret.secretRefId]);
+        await ds.query(`DELETE FROM "triggers" WHERE "signingSecretRefId" = $1 OR "pollingSecretRefId" = $1`, [secret.secretRefId]);
+        await ds.query(`UPDATE "flows" SET "webhookSecretRefId" = NULL WHERE "webhookSecretRefId" = $1`, [secret.secretRefId]);
+        await ds.query(`DELETE FROM "assist_org_configs" WHERE "apiKeySecretRefId" = $1`, [secret.secretRefId]);
+        await ds.query(`DELETE FROM "token_webhook_configs" WHERE "billingWebhookSecretRefId" = $1`, [secret.secretRefId]);
+        for (const u of [without, allowed]) if (u) await deleteBootstrappedUser(ds, u);
+      }
+    });
   });
 
   it('cross-org isolation: org B token cannot list or delete a secret-ref that belongs to org A', async () => {

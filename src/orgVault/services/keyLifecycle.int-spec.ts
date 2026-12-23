@@ -438,7 +438,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     for (const name of ['s0', 's1', 's2']) expect(err.response.message).toContain(`"${name}"`);
 
     for (const id of [refusedByVault, wrongKey, deleted]) {
-      await b.secrets.setValue(o.orgId, id, `new-${id}`, { userId: o.userId, mayManageConnectors: false });
+      await b.secrets.setValue(o.orgId, id, `new-${id}`, { userId: o.userId, may: () => false });
       o.values.set(id, `new-${id}`);
     }
     await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
