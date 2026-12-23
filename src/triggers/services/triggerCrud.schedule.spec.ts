@@ -42,7 +42,7 @@ type RepoMock<T extends object> = {
   find: jest.Mock<Promise<T[]>, unknown[]>;
   save: jest.Mock<Promise<T>, unknown[]>;
 };
-type EmMock = { save: jest.Mock<Promise<Trigger>, unknown[]> };
+type EmMock = { findOne: jest.Mock; update: jest.Mock; save: jest.Mock<Promise<Trigger>, unknown[]> };
 type SecretRefsMock = {
   transactionWithNewSecrets: jest.Mock;
   create: jest.Mock<Promise<{ secretRefId: string }>, unknown[]>;
@@ -64,6 +64,8 @@ describe('TriggerCrudService — SCHEDULE create', () => {
 
   beforeEach(() => {
     em = {
+      findOne: jest.fn((_cls: unknown, options: unknown) => triggers.findOne(options)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       save: jest.fn<Promise<Trigger>, unknown[]>((_cls: unknown, data: unknown) => {
         const base = makeScheduleRow();
         return Promise.resolve({ ...base, ...(data as Partial<Trigger>) });

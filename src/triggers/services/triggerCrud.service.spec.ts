@@ -52,7 +52,7 @@ type RepoMock<T extends object> = {
   find: jest.Mock<Promise<T[]>, unknown[]>;
   save: jest.Mock<Promise<T>, unknown[]>;
 };
-type EmMock = { save: jest.Mock<Promise<Trigger>, unknown[]>; softDelete: jest.Mock<Promise<unknown>, unknown[]> };
+type EmMock = { findOne: jest.Mock; update: jest.Mock; save: jest.Mock<Promise<Trigger>, unknown[]>; softDelete: jest.Mock<Promise<unknown>, unknown[]> };
 type SecretRefsMock = {
   /** Stands in for the insert of a new secret. */
   create: jest.Mock<Promise<{ secretRefId: string }>, unknown[]>;
@@ -100,6 +100,8 @@ describe('TriggerCrudService', () => {
 
   beforeEach(() => {
     em = {
+      findOne: jest.fn((_cls: unknown, options: unknown) => triggers.findOne(options)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       save: jest.fn<Promise<Trigger>, unknown[]>((_cls: unknown, data: unknown) => Promise.resolve({ ...makeRow(), ...(data as Partial<Trigger>) })),
       softDelete: jest.fn<Promise<unknown>, unknown[]>().mockResolvedValue({ affected: 1 }),
     };
@@ -607,9 +609,23 @@ describe('TriggerCrudService', () => {
         // break that path.
         triggers.findOne.mockResolvedValue(makeRow());
 
-        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.NONE } }, ACTOR_ID);
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.API_KEY } }, ACTOR_ID);
 
-        expect(result.config['signatureStrategy']).toBe(SignatureStrategyENUM.NONE);
+        expect(result.config['signatureStrategy']).toBe(SignatureStrategyENUM.API_KEY);
+      });
+
+      it('refuses a webhook that takes requests of anybody, on create and on PATCH (D67, svc-938-01)', async () => {
+        const open = { signatureStrategy: SignatureStrategyENUM.NONE };
+        const refusal = { response: { code: 'WEBHOOK_SIGNATURE_REQUIRED' } };
+        triggers.findOne.mockResolvedValue(makeRow());
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: open }, ACTOR_ID)).rejects.toMatchObject(refusal);
+        // One that has it from before can still be renamed or switched off.
+        triggers.findOne.mockResolvedValue(makeRow({ config: open }));
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: false }, ACTOR_ID)).resolves.toMatchObject({ enabled: false });
+        triggers.findOne.mockResolvedValue(null);
+        em.save.mockClear();
+        await expect(service.create(ORG_ID, FLOW_ID, { vertexId: 'v1', kind: TriggerKindENUM.WEBHOOK, config: open }, ACTOR_ID)).rejects.toMatchObject(refusal);
+        expect(em.save).not.toHaveBeenCalled();
       });
 
       it('uses the LIVE override table as the authority, not a hardcoded copy (calendly keeps its 180s window)', async () => {
@@ -893,7 +909,7 @@ describe('TriggerCrudService', () => {
     it('also persists enabled=false, so a withDeleted() read still sees an inert row', async () => {
       await service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID);
 
-      expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ enabled: false }));
+      expect(em.update).toHaveBeenCalledWith(Trigger, { triggerId: TRIGGER_ID, organizationId: ORG_ID, flowId: FLOW_ID }, { enabled: false });
     });
 
     it('scopes the soft-delete by org AND flow, never a bare PK (org-filter-guard anti-pattern)', async () => {

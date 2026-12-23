@@ -855,7 +855,7 @@ export class FlowService {
       const pruneEvents = by(actorUserId, await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]));
 
       // Only now do the triggers of the version before give way: saving the draft left them alone.
-      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, draftVersion.data, actorUserId);
+      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, draftVersion.data, actorUserId, { isFirstPublish: flow.publishedVersionId === null });
 
       // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
       const version = await em.findOne(FlowVersion, {
@@ -901,8 +901,16 @@ export class FlowService {
    * Applies the graph that goes live, by publish or revert, to the triggers. A schedule that cannot run is
    * refused: its trigger would stay on the schedule before, unnoticed (svc-924-05).
    */
-  private async publishTriggers(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
-    const { secrets: triggerSecrets, events, invalidSchedules, switchedOff } = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flowId, graph, actorUserId);
+  private async publishTriggers(
+    em: EntityManager,
+    secrets: NewSecrets,
+    organizationId: string,
+    flowId: string,
+    graph: FlowGraph,
+    actorUserId: string,
+    options: { isFirstPublish?: boolean } = {},
+  ): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
+    const { secrets: triggerSecrets, events, invalidSchedules, switchedOff } = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flowId, graph, actorUserId, options);
     this.refuseInvalidSchedules(invalidSchedules);
     return { secrets: triggerSecrets, events, warnings: [...this.validator.findWarnings(graph), ...switchedOff.map((nodeId) => ({ code: 'TRIGGER_SWITCHED_OFF' as const, nodeId }))] };
   }
@@ -964,7 +972,7 @@ export class FlowService {
       // NOT version-scoped, so they reflect the version that was live until now.
       // Mirror publish()'s call so a trigger vertex the revert REMOVES gets disabled
       // and any vertex the revert reintroduces is switched on again or gets its row.
-      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId);
+      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId, { isFirstPublish: fromVersionId === null });
 
       // F2 (roulette): binding diffs + trigger reconcile events + the domain
       // event, all emitted after commit.
