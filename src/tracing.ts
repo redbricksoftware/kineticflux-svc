@@ -37,7 +37,7 @@ export function initTracing(serviceName: string): void {
     sdk.start();
   } catch (err) {
     // Loaded only now: with telemetry, the logger must not be there before the SDK has started.
-    void import('./shared/logBootError.js').then(({ logBootError }) => logBootError('warn', '[tracing] OTEL SDK start() failed — telemetry disabled', err));
+    void import('@kineticflux/logger').then(({ KFLogger }) => new KFLogger({ service: serviceName }).warn('[tracing] OTEL SDK start() failed — telemetry disabled', { err }));
     return;
   }
 

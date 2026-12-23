@@ -5,7 +5,6 @@
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { KFLogger } from '@kineticflux/logger';
-import { logBootError } from './shared/logBootError.js';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
@@ -76,9 +75,13 @@ function resolveCorsOrigins(): string[] {
   return ['http://localhost:5173'];
 }
 
+// Drops the values that an error of the database or of Redis carries (svc-1012-01).
+const logger = new KFLogger({ service: 'svc' });
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
-    bufferLogs: true,
+    // Nest prints what fails in here by itself, and ends the process.
+    logger,
     // X1: disable Nest's built-in body parser entirely. The ONLY body parsers
     // are the app's own split-limit ones of mountBodyParsers(), mounted below
     // (a wide 2mb webhook-ingress parser + a 1mb global parser), both of which
@@ -89,7 +92,6 @@ async function bootstrap() {
     // that fragile coexistence.
     bodyParser: false,
   });
-  app.useLogger(new KFLogger({ service: 'svc' }));
   // SECURITY (audit I1): when svc runs behind a reverse proxy / load balancer
   // in production, Express's default sees the LB's IP for every request. The
   // global ThrottlerGuard would then key its rate-limit on the LB IP and
@@ -285,6 +287,6 @@ installProcessGuards();
 // rejection and (depending on Node flags) leave a half-initialized process
 // limping. Fail loud and exit non-zero so the orchestrator restarts us.
 bootstrap().catch((err) => {
-  logBootError('fatal', 'FATAL boot error', err);
+  logger.error('FATAL boot error', { err });
   process.exit(1);
 });
