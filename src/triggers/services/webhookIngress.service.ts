@@ -18,7 +18,7 @@ import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClai
 import { WebhookHandshakeService } from './webhookHandshake.service.js';
 import { WebhookReplayGuardService, type WebhookReplayHandle } from './webhookReplayGuard.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { WEBHOOK_DEDUP_WINDOW_MS } from './webhookReplay.constants.js';
 
 /** Small awaitable delay for the in-flight-duplicate poll (SVC-BUG-251). */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -132,18 +132,6 @@ function parseJsonObjectQuietly(rawBody: Buffer): Record<string, unknown> | null
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   return parsed as Record<string, unknown>;
 }
-
-/**
- * How long to retain body-hash dedup state. Within this window a second
- * delivery with the same bodyHash from the same trigger is suppressed and
- * the prior run id is returned — preventing duplicate flow runs when the
- * sender retries on timeout. Defaults to 5 minutes; override via env.
- *
- * Number(env)-fail-open sweep: a malformed value used to silently resolve to
- * NaN, which would make every dedup-window comparison degrade unpredictably.
- * Refuse to boot on a bad operator-set value instead.
- */
-const DEDUP_WINDOW_MS = requirePosIntEnv('WEBHOOK_DEDUP_WINDOW_MS', process.env.WEBHOOK_DEDUP_WINDOW_MS, 5 * 60 * 1000);
 
 /**
  * How long a losing claimant waits for the winner to stamp its run id before
@@ -806,7 +794,7 @@ export class WebhookIngressService {
 
     // ── Replay guard (MED-3, 2026-08-03 trigger-workstream security review) ──
     // A second, longer-lived memory of this delivery identity in Redis. The
-    // database claim below is bounded by DEDUP_WINDOW_MS (5 min) and its own
+    // database claim below is bounded by WEBHOOK_DEDUP_WINDOW_MS (5 min) and its own
     // spec pins the consequence — outside that window a stale claim is
     // RECLAIMED and a captured (body, signature) pair enqueues a brand-new run,
     // forever, for the eight vendors that gate on no timestamp. This closes the
@@ -882,7 +870,7 @@ export class WebhookIngressService {
         userAgent: args.userAgent,
         sigHeader: this.redactSig(sigHeaderRaw),
         eventType,
-        dedupWindowMs: DEDUP_WINDOW_MS,
+        dedupWindowMs: WEBHOOK_DEDUP_WINDOW_MS,
       });
     } catch (err) {
       // The claim is the gate on execution, so unlike the audit-log writes it

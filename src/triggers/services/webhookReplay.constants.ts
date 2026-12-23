@@ -76,3 +76,15 @@ export const WEBHOOK_REPLAY_TTL_SECONDS = requirePosIntEnv('WEBHOOK_REPLAY_TTL_S
  * a NULL `flowRunId`.
  */
 export const WEBHOOK_REPLAY_PENDING = 'pending';
+
+/**
+ * How long to retain body-hash dedup state. Within this window a second
+ * delivery with the same bodyHash from the same trigger is suppressed and
+ * the prior run id is returned — preventing duplicate flow runs when the
+ * sender retries on timeout. Defaults to 5 minutes; override via env.
+ *
+ * Number(env)-fail-open sweep: a malformed value used to silently resolve to
+ * NaN, which would make every dedup-window comparison degrade unpredictably.
+ * Refuse to boot on a bad operator-set value instead.
+ */
+export const WEBHOOK_DEDUP_WINDOW_MS = requirePosIntEnv('WEBHOOK_DEDUP_WINDOW_MS', process.env.WEBHOOK_DEDUP_WINDOW_MS, 5 * 60 * 1000);
