@@ -19,6 +19,7 @@ import { computeAdvisoryLockKey } from '../utils/advisoryLock.util.js';
 import { encryptValue, sealUnderKey } from '../utils/envelope.util.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
 import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
+import { withNewToken } from '../../../test/helpers/vaultToken.js';
 
 const describeVault = isVaultE2EEnabled() ? describe : describe.skip;
 const OLD = 'key-lifecycle-old-token-0123456789-abcdefgh';
@@ -55,7 +56,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     const f = await seedOrgAndFlow(ds);
     fixtures.push(f);
     const orgId = f.org.organizationId;
-    const init = () => a.vault.initialize(orgId, { orgToken: OLD, recovery }, f.seedUserId);
+    const init = () => withNewToken(a.vault, OLD).initialize(orgId, { recovery }, f.seedUserId);
     let shares = plaintext ? undefined : (await init()).recoveryShares;
     const values = new Map<string, string>();
     for (let i = 0; i < n; i++) {
@@ -121,11 +122,11 @@ describeVault('the keys of an organization through rotate, resume, recover and m
 
     it.each(['rotate', 'recover', 'resume'])('%s', async (op) => {
       const o = await org(4, { totalShares: 3, threshold: 2 });
-      if (op === 'resume') await a.vault.rotatePreview(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      if (op === 'resume') await withNewToken(a.vault, NEW).rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
       interrupt(() => a.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId));
-      if (op === 'rotate') await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      if (op === 'rotate') await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       if (op === 'resume') await a.vault.resumeRotation(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
-      if (op === 'recover') await a.vault.recover(o.orgId, { shares: o.shares!.slice(0, 2), newToken: NEW }, o.userId);
+      if (op === 'recover') await withNewToken(a.vault, NEW).recover(o.orgId, { shares: o.shares!.slice(0, 2) }, o.userId);
       await expectAllReadable(o, NEW);
     });
   });
@@ -146,7 +147,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     fixtures.push(f);
     const orgId = f.org.organizationId;
     const ref = await a.secrets.create(orgId, { name: 'plain', kind: SecretKindENUM.API_KEY, value: 'plain-value' }, f.seedUserId);
-    await a.vault.initialize(orgId, { orgToken: OLD }, f.seedUserId);
+    await withNewToken(a.vault, OLD).initialize(orgId, {}, f.seedUserId);
     a.setHook(({ kind, what }, when) => {
       if (kind === 'sql' && when === 'before' && what.startsWith('INSERT INTO "secret_access_logs"')) throw new Error('disk full');
     });
@@ -261,7 +262,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
 
     it.each(['create', 'update'] as const)('%s: a whole rotation', async (op) => {
       const o = await org(2);
-      interrupt(() => a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId));
+      interrupt(() => withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId));
       await write[op](o);
       await expectAllReadable(o, NEW);
     });
@@ -295,7 +296,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       a.setHook(({ kind, what }) => {
         if (kind === 'sql' && what.startsWith('UPDATE "organization_vaults"') && what.includes('"rotatedAt"')) throw new Error('Postgres is down');
       });
-      await expect(a.vault.rotate(o.orgId, change, o.userId)).rejects.toThrow('Postgres is down');
+      await expect(withNewToken(a.vault, change.newToken).rotate(o.orgId, { currentToken: change.currentToken }, o.userId)).rejects.toThrow('Postgres is down');
       a.setHook(undefined);
       // Every secret is under the new key by now, and the vault still at the old one.
       b.forget();
@@ -414,7 +415,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     await expect(a.vault.recover(o.orgId, { shares: added.slice(0, 3) }, o.userId)).rejects.toMatchObject({ status: 422 });
     const second = await a.vault.recover(o.orgId, { shares: first.newShares!.slice(2) }, o.userId);
     await expectAllReadable(o, second.generatedToken!);
-    const rotated = await a.vault.rotate(o.orgId, { currentToken: second.generatedToken!, newToken: NEW }, o.userId);
+    const rotated = await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: second.generatedToken! }, o.userId);
     const third = await a.vault.recover(o.orgId, { shares: rotated.newShares!.slice(0, 3) }, o.userId);
     await expectAllReadable(o, third.generatedToken!);
   });
@@ -434,7 +435,9 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     // Deleted, but a flow still refers to it, so it is kept.
     await damage(`UPDATE "secret_refs" SET "isActive" = false, "wrappedDek" = 'vault:v1:bm90IGEga2V5' WHERE "secretRefId" = $1`, [deleted]);
 
-    const err = (await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId).catch((e: unknown) => e)) as { status: number; response: { code: string; message: string; secrets: Array<{ secretRefId: string }> } };
+    const err = (await withNewToken(a.vault, NEW)
+      .rotate(o.orgId, { currentToken: OLD }, o.userId)
+      .catch((e: unknown) => e)) as { status: number; response: { code: string; message: string; secrets: Array<{ secretRefId: string }> } };
     expect(err).toMatchObject({ status: 422, response: { code: 'SECRET_UNREADABLE' } });
     expect(err.response.secrets.map((x) => x.secretRefId).sort()).toEqual([refusedByVault, wrongKey, deleted].sort());
     for (const name of ['s0', 's1', 's2']) expect(err.response.message).toContain(`"${name}"`);
@@ -443,7 +446,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await b.secrets.setValue(o.orgId, id, `new-${id}`, { userId: o.userId, may: () => false });
       o.values.set(id, `new-${id}`);
     }
-    await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+    await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
     expect(await ds.query(`SELECT "isActive" FROM "secret_refs" WHERE "secretRefId" = $1`, [deleted])).toEqual([{ isActive: false }]);
     o.values.delete(deleted);
     await expectAllReadable(o, NEW);
@@ -453,11 +456,11 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     const o = await org(1);
     const { secretRefId } = await a.secrets.create(o.orgId, { name: `__assist_user_key__${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: 'v' }, o.userId);
     await damage(`UPDATE "secret_refs" SET "wrappedDek" = 'vault:v1:bm90IGEga2V5' WHERE "secretRefId" = $1`, [secretRefId]);
-    await expect(a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).rejects.toMatchObject({ status: 422 });
+    await expect(withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId)).rejects.toMatchObject({ status: 422 });
     const owner = { userId: randomUUID(), may: (p: PermissionENUM) => p === PermissionENUM.ASSIST_ORG_CONFIGURE };
     await expect(b.secrets.setValue(o.orgId, secretRefId, 'mine', owner)).rejects.toMatchObject({ status: 403 });
     await b.secrets.softDelete(o.orgId, secretRefId, owner.userId, undefined, owner);
-    await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+    await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
     await expectAllReadable(o, NEW);
   });
 
@@ -480,7 +483,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     a.setHook(({ kind, what }) => {
       if (kind === 'vault' && what === 'transitDecrypt') throw new VaultUnavailableException('Vault is down', 0);
     });
-    await expect(a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).rejects.toMatchObject({ status: 503 });
+    await expect(withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId)).rejects.toMatchObject({ status: 503 });
     a.setHook(undefined);
     await expectAllReadable(o, OLD);
   });
@@ -491,13 +494,13 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     await damage(`UPDATE "secret_refs" SET "wrappedDek" = (SELECT "wrappedDek" FROM "secret_refs" WHERE "secretRefId" = $1) WHERE "secretRefId" = $2`, [good[0], bad]);
     // Made unreadable for real: the key of the first is now that of another, encrypted with a key nobody has.
     await damage(`UPDATE "secret_refs" SET "wrappedDek" = $1 WHERE "secretRefId" = $2`, [await a.client.transitEncrypt(`org-kek-${o.orgId}`, Buffer.alloc(60, 7)), bad]);
-    await expect(a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_UNREADABLE', secrets: [expect.objectContaining({ secretRefId: bad })] } });
+    await expect(withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId)).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_UNREADABLE', secrets: [expect.objectContaining({ secretRefId: bad })] } });
     o.values.delete(bad);
     await expectAllReadable(o, OLD);
     // A new value repairs it, and the rotation goes on where it stopped.
     await a.secrets.update(o.orgId, bad, { value: 'repaired' }, o.userId);
     o.values.set(bad, 'repaired');
-    await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+    await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
     await expectAllReadable(o, NEW);
   });
 
@@ -555,14 +558,12 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       expect(await ds.query(`SELECT "sealedToken" FROM "organization_vault_handovers" WHERE "organizationId" = $1`, [old.orgId])).toEqual([{ sealedToken: null }]);
     });
 
-    it('with a token of their own, the caller gets only the shares again', async () => {
+    it('a token that they had chosen themselves in a version before: the status does not warn (D80)', async () => {
       const o = await fresh();
-      await a.vault.initialize(o.orgId, { orgToken: OLD, recovery }, o.userId, KEY);
-      const second = await again(o, o.userId, KEY, { orgToken: OLD, recovery });
-      expect(second.generatedToken).toBeUndefined();
-      expect(second.recoveryShares).toHaveLength(3);
-      // They know it, so the status does not warn.
+      await a.vault.initialize(o.orgId, { recovery }, o.userId, KEY);
+      await ds.query(`UPDATE "organization_vault_handovers" SET "returnTo" = replace("returnTo", 'init:', 'init-own:') WHERE "organizationId" = $1`, [o.orgId]);
       await expect(b.vault.getStatus(o.orgId)).resolves.toMatchObject({ newTokenUnconfirmedSince: null });
+      expect((await again(o, o.userId, KEY, { recovery })).recoveryShares).toHaveLength(3);
     });
 
     it('initialize can be repeated after it failed at the end', async () => {
@@ -594,7 +595,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       throw new Error('it did not end');
     };
     const commit = async (o: { orgId: string; userId: string }) => {
-      await a.vault.rotatePreview(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
       return (await a.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).operationId;
     };
 
@@ -618,7 +619,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
 
     it('failed: with the reason, and without the text of errors that svc does not know', async () => {
       const o = await org(2);
-      await a.vault.rotatePreview(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
       for (const [err, code] of [
         [new VaultUnavailableException('no route to 10.0.0.1', 0), 'VAULT_UNREACHABLE'],
         [new Error('password=hunter2'), 'INTERNAL_ERROR'],
@@ -661,7 +662,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
           return new Promise(() => undefined); // for ever
         }
       });
-      await a.vault.rotatePreview(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
       const { operationId } = await c.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
       await working;
       expect((await b.operations.get(o.orgId, operationId)).status).toBe('running');
@@ -772,25 +773,24 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         return o;
       };
 
-      it.each(['resume', 'rotate'])('it cannot finish it with %s, unless it is sent with the new token (svc-925-02)', async (op) => {
+      it.each(['resume', 'rotate'])('it cannot finish it with %s, without the new token (svc-925-02)', async (op) => {
         const o = await interrupted();
-        const finish = (newToken?: string) => (op === 'resume' ? b.vault.resumeRotation(o.orgId, { currentToken: OLD, newToken }, o.userId) : b.vault.rotate(o.orgId, { currentToken: OLD, newToken }, o.userId));
-        await expect(finish()).rejects.toMatchObject({ status: 409, response: { code: 'RECOVERY_IN_PROGRESS' } });
+        const finish = op === 'resume' ? b.vault.resumeRotation(o.orgId, { currentToken: OLD }, o.userId) : b.vault.rotate(o.orgId, { currentToken: OLD }, o.userId);
+        await expect(finish).rejects.toMatchObject({ status: 409, response: { code: 'RECOVERY_IN_PROGRESS' } });
         // Later than the time in which a lost answer is returned.
         await ds.query(`UPDATE "organization_vault_handovers" SET "createdAt" = "createdAt" - interval '1 day' WHERE "organizationId" = $1`, [o.orgId]);
         const { generatedToken } = await b.vault.recover(o.orgId, { shares: o.shares!.slice(0, 2) }, o.userId);
         await expectAllReadable(o, generatedToken!);
       });
 
-      it.each(['resume', 'rotate'])('it can finish it with %s when it is sent with the new token', async (op) => {
+      it('it can finish it with resume when it is sent with the new token', async () => {
         const o = await org(1, { totalShares: 3, threshold: 2 });
         a.setHook(({ kind, what }, when) => {
           if (kind === 'sql' && when === 'before' && what.startsWith('UPDATE "organization_vaults"') && what.includes('"rotatedAt"')) throw new Error('Postgres is down');
         });
-        await expect(a.vault.recover(o.orgId, { shares: o.shares!.slice(0, 2), newToken: NEW }, o.userId)).rejects.toThrow('Postgres is down');
+        await expect(withNewToken(a.vault, NEW).recover(o.orgId, { shares: o.shares!.slice(0, 2) }, o.userId)).rejects.toThrow('Postgres is down');
         a.setHook(undefined);
-        const both = { currentToken: OLD, newToken: NEW };
-        await (op === 'resume' ? b.vault.resumeRotation(o.orgId, both, o.userId) : b.vault.rotate(o.orgId, both, o.userId));
+        await b.vault.resumeRotation(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
         await expectAllReadable(o, NEW);
       });
 
@@ -813,8 +813,9 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await expect(since()).resolves.toBeInstanceOf(Date);
       await expectAllReadable(o, generatedToken!);
       await expect(since()).resolves.toBeNull();
-      // A token that the caller sent is known to them.
-      await a.vault.rotate(o.orgId, { currentToken: generatedToken!, newToken: NEW }, o.userId);
+      // A token that the caller of resume sent is known to them.
+      await withNewToken(a.vault, NEW).rotatePreview(o.orgId, { currentToken: generatedToken! }, o.userId);
+      await a.vault.resumeRotation(o.orgId, { newToken: NEW }, o.userId);
       await expect(since()).resolves.toBeNull();
     });
 
@@ -996,7 +997,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         await taskEnd(a, from);
       });
       await c.secrets.update(o.orgId, plain, { value: 'one' }, o.userId);
-      freeze(() => a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId));
+      freeze(() => withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId));
       await c.secrets.update(o.orgId, other, { value: 'two' }, o.userId);
       o.values.set(plain, 'one').set(other, 'two');
       await expectAllReadable(o, NEW);
@@ -1059,7 +1060,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       const o = await org(2);
       await expect(begin(o.orgId, 2)).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
       await expectAllReadable(o, OLD);
-      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       await expect(begin(o.orgId, 3)).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
       await expectAllReadable(o, NEW);
     });
@@ -1227,7 +1228,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         }
       });
       try {
-        await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+        await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
         expect(sharing).toBeDefined();
         await sharing;
       } finally {
@@ -1269,7 +1270,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         const o = await org(1);
         const [id] = [...o.values.keys()];
         await lost.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId);
-        const rotate = () => lost.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+        const rotate = () => withNewToken(lost.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
         const earlier = () => oldUpdate(o, id, 'of the earlier one');
         const results = order.startsWith('the present') ? await atOnce(o, id, rotate, earlier) : (await atOnce(o, id, earlier, rotate)).reverse();
         expect(results[0]).toBe('done');
@@ -1351,7 +1352,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     it.each(['update', 'create'])('its %s does not store a secret under a key that is gone', async (op) => {
       const o = await org(1);
       const [id] = [...o.values.keys()];
-      const rotate = () => a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      const rotate = () => withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       if (op === 'update') {
         const { version } = await b.client.kvReadVersion((await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: id, organizationId: o.orgId })).vaultPath);
         await expect(oldUpdate(o, id, 'late', rotate)).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
@@ -1414,7 +1415,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await migrate(o);
       await a.secrets.update(o.orgId, updated, { value: 'newer' }, o.userId);
       await a.secrets.softDelete(o.orgId, deleted, o.userId);
-      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       await later(o.orgId, '6 days 23 hours');
       await b.sweeper.sweep();
       await expect(b.vault.getStatus(o.orgId)).resolves.toMatchObject({ oldData: { values: 6, plaintextValues: 4, oldKeyUsable: true, destroyedBy: expect.any(Date) as unknown } });
@@ -1437,7 +1438,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       const before = await pathOf(updated);
       await a.secrets.update(o.orgId, updated, { value: 'newer' }, o.userId);
       o.values.set(updated, 'newer');
-      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       const { oldData } = await b.vault.getStatus(o.orgId);
       expect(oldData).toMatchObject({ values: 1, plaintextValues: 0, oldKeyUsable: true });
       expect((oldData.destroyedBy!.getTime() - Date.now()) / 86_400_000).toBeCloseTo(7, 1);
@@ -1454,7 +1455,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       const o = await org(3, undefined, true);
       const before = await Promise.all([...o.values.keys()].map(pathOf));
       await migrate(o);
-      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       const admin = randomUUID();
       await expect(b.vault.destroyOldData(o.orgId, admin)).resolves.toEqual({ values: 0, plaintextValues: 0, oldKeyUsable: false, destroyedBy: null });
       for (const path of before) expect(await exists(path)).toBe(false);
@@ -1469,7 +1470,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         await a.secrets.update(o.orgId, id, { value: `newer-${id}` }, o.userId);
         o.values.set(id, `newer-${id}`);
       }
-      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       b.setHook(({ kind }) => {
         if (kind === 'vault') throw new Error('Vault is down');
       });
@@ -1487,7 +1488,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       a.setHook(({ kind, what }, when) => {
         if (kind === 'sql' && when === 'before' && what.startsWith('UPDATE "organization_vaults"') && what.includes('"rotatedAt"')) throw new Error('Postgres is down');
       });
-      await expect(a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).rejects.toThrow('Postgres is down');
+      await expect(withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId)).rejects.toThrow('Postgres is down');
       a.setHook(undefined);
       await b.vault.destroyOldData(o.orgId, o.userId);
       expect(await minVersion(o.orgId)).toBe(1);
@@ -1531,7 +1532,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
 
     it('a server that freezes while it retires old keys cannot bring them back for long', async () => {
       const o = await org(1);
-      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       await later(o.orgId, '7 days');
       let thaw!: () => void;
       const frozen = new Promise<void>((resolve) => (thaw = resolve));
@@ -1565,7 +1566,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       const o = await org(2);
       const [[id, value]] = [...o.values];
       const [before] = await ds.query<Array<{ wrappedDek: string }>>(`SELECT "wrappedDek" FROM "secret_refs" WHERE "secretRefId" = $1`, [id]);
-      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       // As in a database that was put together from two states.
       await damage(`UPDATE "secret_refs" SET "wrappedDek" = $2, "kekVersion" = 1 WHERE "secretRefId" = $1`, [id, before.wrappedDek]);
       await later(o.orgId, '7 days');
@@ -1580,7 +1581,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
 
     it('a version that is retired already is never brought back', async () => {
       const o = await org(1);
-      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       const last = await a.vault.rotate(o.orgId, { currentToken: NEW }, o.userId);
       await a.client.transitConfigKey(`org-kek-${o.orgId}`, { minDecryptionVersion: 3 });
       await ds.query(`UPDATE "organization_vault_kek_retirements" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1 AND "kekVersion" = 2`, [o.orgId]);
@@ -1759,7 +1760,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
 
     it('also when the key is changed at the same time', async () => {
       const o = await inPlace(['PLAIN1'], 6);
-      await Promise.all([b.sweeper.sweep(), a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)]);
+      await Promise.all([b.sweeper.sweep(), withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId)]);
       await expectAllReadable(o, NEW);
       await b.sweeper.sweep();
       await a.vault.destroyOldData(o.orgId, o.userId);
@@ -1800,7 +1801,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     it('the move into a vault does not either, and works when it is repeated', async () => {
       const o = await plainOrg();
       let written = false;
-      await b.vault.initialize(o.orgId, { orgToken: OLD }, o.userId);
+      await withNewToken(b.vault, OLD).initialize(o.orgId, {}, o.userId);
       await a.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId);
       meanwhile(a, async () => {
         written = true;
