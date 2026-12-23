@@ -1,13 +1,8 @@
-import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { cleanAndCut, readLengthFor } from '../../shared/cleanAndCut.js';
 
-/** Of a longer text, the last word is left out: it is cut, and a cut credential is not recognized. */
-const READ_LENGTH = 8000;
 const SHOWN_LENGTH = 300;
 
-const text = (...names: string[]): string => {
-  const value = `coalesce(${names.map((name) => `"error"->>'${name}'`).join(', ')})`;
-  return `CASE WHEN length(${value}) > ${READ_LENGTH} THEN regexp_replace(left(${value}, ${READ_LENGTH}), '\\S+$', '') ELSE ${value} END`;
-};
+const text = (...names: string[]): string => `left(coalesce(${names.map((name) => `"error"->>'${name}'`).join(', ')}), ${readLengthFor(SHOWN_LENGTH)})`;
 
 /**
  * The errors of runs, for the list of runs (web-914-01), as far as `shortErrorOf` needs them. Whatever is
@@ -35,18 +30,11 @@ export interface ListedError {
   details?: object;
 }
 
-/**
- * Credentials are taken out before the text is cut, since a part of one has no longer the form of one (svc-953-01).
- * The word that the cut splits is left out as well, for the forms that only later rules know.
- */
+/** See `cleanAndCut` for the order and for what is left out. */
 export function shortErrorOf(error: ListedError): ListedError {
-  const short = (value: string) => {
-    const clean = redactSecretsFromText(value);
-    return clean.length > SHOWN_LENGTH ? clean.slice(0, SHOWN_LENGTH).replace(/\S+$/, '') : clean;
-  };
   return {
     ...error,
-    ...(error.message !== undefined && { message: short(error.message) }),
-    ...(error.userMessage !== undefined && { userMessage: short(error.userMessage) }),
+    ...(error.message !== undefined && { message: cleanAndCut(error.message, SHOWN_LENGTH) }),
+    ...(error.userMessage !== undefined && { userMessage: cleanAndCut(error.userMessage, SHOWN_LENGTH) }),
   };
 }

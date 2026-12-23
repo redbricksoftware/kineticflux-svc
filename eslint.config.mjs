@@ -12,6 +12,13 @@ const svcRestrictedSyntax = [
     selector: "Decorator[expression.callee.name='PrimaryGeneratedColumn'][expression.arguments.0.value='uuid']",
     message: 'Use @PrimaryUuidV7Column from @kineticflux/shared-dto instead. See meta/docs/superpowers/specs/2026-05-09-uuid-v7-identifiers-design.md.',
   },
+  // svc-954-01: a text of a vendor, a database or an agent can quote a credential, and a cut one is not
+  // recognized by anything that cleans the text later. By name, so what is cut under another name, or not at a
+  // fixed length, is not seen.
+  ...['callee.object.name', 'callee.object.property.name'].map((name) => ({
+    selector: `CallExpression[callee.property.name=/^(slice|substring|substr)$/][arguments.0.value=0]:matches([arguments.1.type='Literal'], [arguments.1.name=/^[A-Z_]+$/])[${name}=/^(message|stack|reason|text|rawBody|responseBody|errorText|errorMessage|errMsg)$/]`,
+    message: 'Take credentials out of the text before it is cut: cleanAndCut() of src/shared/cleanAndCut.ts. If the text is no message of an error or a vendor, disable this rule here and say what it is.',
+  })),
 ];
 
 // RES-SVC-10. Every connector OAuth callback and token-mint service calls a

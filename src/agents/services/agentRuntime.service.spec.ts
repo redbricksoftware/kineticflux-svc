@@ -1308,7 +1308,8 @@ describe('AgentRuntimeService', () => {
 
     it('truncates message strings exceeding the 1024-byte cap', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
-      const longMessage = 'x'.repeat(2000);
+      // A credential crosses the cut: those who watch the run get the text cleaned, but a part is not recognized (svc-954-01).
+      const longMessage = `${'word '.repeat(200)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} ${'word '.repeat(200)}`;
 
       await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: longMessage }]);
       await new Promise((r) => setImmediate(r));
@@ -1316,7 +1317,8 @@ describe('AgentRuntimeService', () => {
       expect(streamRedis.xadd).toHaveBeenCalledTimes(1);
       const call = streamRedis.xadd.mock.calls[0] as string[];
       const payload = JSON.parse(call[call.length - 1]) as { message: string };
-      expect(payload.message.length).toBeLessThan(2000);
+      expect(payload.message.length).toBeLessThanOrEqual(1024);
+      expect(payload.message).not.toContain('ghp_');
       expect(payload.message).toContain('[truncated]');
     });
 

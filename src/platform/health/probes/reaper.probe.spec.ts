@@ -41,7 +41,7 @@ describe('ReaperProbe', () => {
   });
 
   it('reports down when Redis is unreachable, with a truncated summary', async () => {
-    const redis = { scan: jest.fn().mockRejectedValue(new Error('x'.repeat(250))) } as unknown as Redis;
+    const redis = { scan: jest.fn().mockRejectedValue(new Error('word '.repeat(50))) } as unknown as Redis;
 
     const res = await new ReaperProbe(redis).probe();
 

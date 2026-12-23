@@ -3,6 +3,7 @@ import { Redis } from 'ioredis';
 import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider.js';
 import { WORKER_HEALTH_KEY_PREFIX, scanHealthKeyIds } from './runnerHealthKeys.js';
 import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 
 @Injectable()
 export class RunnerPoolProbe implements HealthProbe {
@@ -20,7 +21,7 @@ export class RunnerPoolProbe implements HealthProbe {
     try {
       workerIds = await scanHealthKeyIds(this.redis, WORKER_HEALTH_KEY_PREFIX);
     } catch (err) {
-      return { status: 'down', errorSummary: (err as Error).message.slice(0, 200) };
+      return { status: 'down', errorSummary: cleanAndCut((err as Error).message, 200) };
     }
     if (workerIds.length === 0) return { status: 'down', errorSummary: 'no live workers', detail: { workersAlive: 0, workerIds } };
     return { status: 'up', detail: { workersAlive: workerIds.length, workerIds } };

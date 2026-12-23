@@ -16,6 +16,7 @@ import { isHostFailureStatus } from '../services/webhookCircuitBreaker.js';
 import { BULL_WORKER_OPTIONS } from '../../shared/bullWorkerOptions.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
@@ -225,7 +226,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
           // no excerpt rather than an unbounded read.
           const responseBody = await resp
             .text()
-            .then((t) => t.slice(0, RESPONSE_BODY_CAP))
+            .then((t) => cleanAndCut(t, RESPONSE_BODY_CAP))
             .catch(() => '');
           return { ok: resp.ok, status: resp.status, responseBody };
         },
@@ -384,7 +385,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
         flowId,
         flowRunId,
         attempts: job.attemptsMade,
-        reason: err.message.slice(0, RESPONSE_BODY_CAP),
+        reason: cleanAndCut(err.message, RESPONSE_BODY_CAP),
       });
     })().catch((e: unknown) => {
       this.log.error(`failed to finalize permanently-failed webhook delivery: ${e instanceof Error ? e.message : String(e)}`);
@@ -423,7 +424,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
           userAgent: null,
           bodyHash: null,
           sigHeader: null,
-          errorMessage: message.slice(0, RESPONSE_BODY_CAP),
+          errorMessage: cleanAndCut(message, RESPONSE_BODY_CAP),
           direction: WebhookDirectionENUM.OUTBOUND,
         }),
       )
