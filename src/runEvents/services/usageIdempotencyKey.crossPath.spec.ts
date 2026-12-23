@@ -138,7 +138,7 @@ async function scheduleTraces(retryRows: unknown[], agedRows: unknown[]): Promis
     update: jest.fn().mockResolvedValue({ affected: 1 }),
   } as unknown as Repository<FlowRunVertexResult>;
   const tokenSvc = { recordUsageAdmin: jest.fn().mockRejectedValue(PERMANENT()) } as unknown as TokenSvcClientService;
-  const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+  const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
   const vertexResults = { parkEventSeq: jest.fn().mockResolvedValue(undefined) };
   const sched = new UsageEventRetrySchedule(repo, tokenSvc, droppedUsage as unknown as DroppedLlmUsageService, vertexResults as unknown as FlowRunVertexResultService);
   await sched.sweep();

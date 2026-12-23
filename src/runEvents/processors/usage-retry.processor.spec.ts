@@ -42,8 +42,9 @@ function makeShutdownCoordinator() {
   return { register: jest.fn() };
 }
 
-function makeJob(data: UsageRetryJobData) {
-  return { data } as unknown as Job<UsageRetryJobData>;
+/** `attemptsMade` is what BullMQ gives a running job: the attempts before this one. */
+function makeJob(data: UsageRetryJobData, attemptsMade = 0) {
+  return { data, attemptsMade, opts: { attempts: 5 } } as unknown as Job<UsageRetryJobData>;
 }
 
 describe('UsageRetryProcessor', () => {
@@ -450,6 +451,50 @@ describe('UsageRetryProcessor', () => {
    * the job only exists because the FIRST attempt failed transiently, and a
    * later attempt coming back 400 is exactly the case ingress cannot see.
    */
+  // Neither connector calls nor speech usage nor the records of an event whose sibling was
+  // billed are found by the sweep over the vertex rows. (svc-090-01, svc-092-03)
+  describe('the last attempt', () => {
+    const LAST = 4;
+    const outage = new InternalServerErrorException('token-svc 503');
+    const connector: UsageRetryJobData = { type: 'connector', orgId: 'org-1', flowRunId: 'run-1', vertexId: 'v1', body: { orgId: 'org-1', connectorSlug: 'github', idempotencyKey: 'run-1:v1:3' } };
+    const speech: UsageRetryJobData = { type: 'llm', orgId: 'org-1', flowRunId: 'run-1', vertexId: 'v1', eventSeq: '17:1', body: { orgId: 'org-1', model: 'whisper', durationSec: '600', idempotencyKey: 'run-1:v1:17:1' } };
+
+    function make() {
+      const tokenSvc = makeTokenSvc();
+      tokenSvc.recordUsageAdmin.mockRejectedValue(outage);
+      tokenSvc.recordConnectorUsageAdmin.mockRejectedValue(outage);
+      const droppedUsage = makeDroppedUsage();
+      const vertexResultSvc = makeVertexResultSvc();
+      const processor = new UsageRetryProcessor(
+        tokenSvc as unknown as TokenSvcClientService,
+        vertexResultSvc as unknown as FlowRunVertexResultService,
+        droppedUsage as unknown as DroppedLlmUsageService,
+        makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+      );
+      return { processor, droppedUsage, vertexResultSvc };
+    }
+
+    it.each([
+      ['connector', connector],
+      ['llm', speech],
+    ])('keeps what was to be sent, as a record that can be replayed, and still fails the job (%s)', async (_type, data) => {
+      const { processor, droppedUsage, vertexResultSvc } = make();
+      await expect(processor.process(makeJob(data, LAST - 1))).rejects.toBe(outage);
+      expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
+
+      await expect(processor.process(makeJob(data, LAST))).rejects.toBe(outage);
+      expect(droppedUsage.insertRejection).toHaveBeenCalledWith({ organizationId: 'org-1', flowRunId: 'run-1', vertexId: 'v1', idempotencyKey: data.body['idempotencyKey'], reason: 'retry_exhausted', submissionBody: data.body });
+      // token-svc did not refuse it, so the sweep may still bill it.
+      expect(vertexResultSvc.parkEventSeq).not.toHaveBeenCalled();
+    });
+
+    it('fails with the reason of token-svc when the record cannot be written either', async () => {
+      const { processor, droppedUsage } = make();
+      droppedUsage.insertRejection.mockRejectedValue(new Error('db down'));
+      await expect(processor.process(makeJob(connector, LAST))).rejects.toBe(outage);
+    });
+  });
+
   describe('connector arm — permanent rejection mid-retry', () => {
     const CONNECTOR_BODY = {
       orgId: 'org-1',

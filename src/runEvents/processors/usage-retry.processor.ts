@@ -100,6 +100,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
           }
           return;
         }
+        await this.keepIfLastAttempt(job, err, () => this.resolveRejectIdempotencyKey(body, flowRunId, vertexId, eventSeq));
         throw err; // transient → let BullMQ retry
       }
       if (resp.id && eventSeq !== undefined) {
@@ -156,11 +157,29 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
           });
           return;
         }
+        await this.keepIfLastAttempt(job, err, () => this.requireConnectorIdempotencyKey(body, flowRunId, vertexId));
         throw err; // transient → let BullMQ retry
       }
       this.logger.log(`usage-retry connector success`, { flowRunId, vertexId });
     } else {
       this.logger.warn(`usage-retry unknown type: ${String(type)}; dropping job`);
+    }
+  }
+
+  /**
+   * On the last attempt, keeps the body as a record that can be replayed: the sweep over the
+   * vertex rows finds no connector calls, no speech usage, and nothing of a row that a
+   * sibling record has already marked as billed. Here and not in `onFailed`, which nobody
+   * waits for. The event is not parked: token-svc has not refused it. (svc-090-01, svc-092-03)
+   */
+  private async keepIfLastAttempt(job: Job<UsageRetryJobData>, cause: unknown, idempotencyKey: () => string): Promise<void> {
+    if (job.attemptsMade + 1 < (job.opts.attempts ?? 1)) return;
+    const { type, body, orgId, flowRunId, vertexId } = job.data;
+    try {
+      await this.droppedUsage.insertRejection({ organizationId: orgId, flowRunId, vertexId, idempotencyKey: idempotencyKey(), reason: DROPPED_USAGE_REASON.RETRY_EXHAUSTED, submissionBody: body });
+    } catch (err) {
+      this.meteringFailuresCounter.add(1, { reason: 'reject_persist_failed', type, org_id: orgId });
+      this.logger.error(`usage-retry: the record of a given-up submission could not be written: ${(err as Error).message}`, { flowRunId, vertexId, cause: (cause as Error).message });
     }
   }
 

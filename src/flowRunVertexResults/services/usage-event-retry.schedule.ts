@@ -208,6 +208,7 @@ export class UsageEventRetrySchedule {
           try {
             const resp = await this.tokenSvc.recordUsageAdmin(body as never);
             lastEventId = resp.id;
+            await this.droppedUsage.resolveBilled(row.organizationId, idempotencyKey, resp.id).catch((e) => this.log.warn(`settling the record of ${idempotencyKey} failed: ${(e as Error).message}`));
           } catch (err) {
             if (isPermanentTokenSvcError(err)) {
               // Permanent: trace + PARK the seq so it drains and is never re-POSTed.

@@ -99,11 +99,19 @@ describe('UsageEventRetrySchedule', () => {
     const tokenSvc: TokenSvcMock = {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockResolvedValue({ id: 'event-id-abc', replayed: false, costCents: '100', costUsd: '0.01' }),
     };
-    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     return { sched, repo, tokenSvc, droppedUsage, vertexResults };
   }
+
+  it('settles the record that the retry queue left when it gave up, once the usage is billed (svc-090-01)', async () => {
+    const { sched, droppedUsage, repo } = makeSchedule([makeRow()]);
+    droppedUsage.resolveBilled.mockRejectedValue(new Error('db'));
+    await sched.sweep();
+    expect(droppedUsage.resolveBilled).toHaveBeenCalledWith('org-1', 'run-1:vertex-1:evt-seq-1', 'event-id-abc');
+    expect(repo.update).toHaveBeenCalled();
+  });
 
   it('on a permanent token-svc 4xx for a seq, persists a reject record and does not keep looping the row', async () => {
     const { sched, tokenSvc, droppedUsage, repo } = makeSchedule([makeRow()]);
@@ -213,7 +221,7 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
@@ -260,7 +268,7 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
@@ -285,7 +293,7 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();

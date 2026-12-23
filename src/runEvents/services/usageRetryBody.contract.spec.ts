@@ -78,7 +78,7 @@ async function cronBodies(rows: ReturnType<typeof cronRow>[]): Promise<Record<st
       return Promise.resolve({ id: 'event-1', replayed: false, costCents: '100', costUsd: '1.00' });
     }),
   };
-  const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
+  const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
   const vertexResults = { parkEventSeq: jest.fn<Promise<void>, unknown[]>().mockResolvedValue(undefined) };
 
   await new UsageEventRetrySchedule(
