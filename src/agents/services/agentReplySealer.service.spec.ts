@@ -66,6 +66,7 @@ describe('encrypted replies to agents (D95)', () => {
 
   it('never makes the same reply twice', async () => {
     const { replyKey } = await agentKey();
+    await sealer.assertUsable(replyKey);
     const [one, two] = [await sealer.seal(replyKey, CONTEXT, SECRET), await sealer.seal(replyKey, CONTEXT, SECRET)];
     expect(one.enc).not.toBe(two.enc);
     expect(one.ciphertext).not.toBe(two.ciphertext);
@@ -77,6 +78,7 @@ describe('encrypted replies to agents (D95)', () => {
     ['gives everybody the shared secret', Buffer.alloc(32).toString('base64url')],
     ['does so, too', Buffer.concat([Buffer.from([1]), Buffer.alloc(31)]).toString('base64url')],
   ])('refuses a key that %s, without the secret in the error', async (_name, replyKey) => {
+    await expect(sealer.assertUsable(replyKey)).rejects.toBeInstanceOf(BadRequestException);
     const e: unknown = await sealer.seal(replyKey, CONTEXT, SECRET).then(
       () => undefined,
       (error: unknown) => error,
