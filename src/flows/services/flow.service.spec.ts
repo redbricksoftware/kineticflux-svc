@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
-import { CreateFlowDTO, Flow, FlowIoTypeENUM, FlowSecretBinding, FlowVersion, type FlowGraph, SecretRef, Template } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowIoTypeENUM, FlowSecretBinding, FlowVersion, type FlowGraph, SecretRef, Template, RoleMembership } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, In, type Repository } from 'typeorm';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
@@ -686,6 +686,36 @@ describe('FlowService.update — expectedVersionId optimistic lock', () => {
     });
   });
 
+  it('names who saved, or who holds the lock, in the 409 (web-046-06, web-042-09)', async () => {
+    const people = [{ userId: OTHER_USER, user: { name: 'Ada Lovelace' } }];
+    const stale = buildFlow();
+    const { sut, em } = build(stale);
+    withVersionLookup(em, stale, buildVersion({ createdByUserId: OTHER_USER }));
+    em.find.mockImplementation((entity) => Promise.resolve(entity === RoleMembership ? people : []));
+    const conflict = await conflictFrom(sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR));
+    expect(conflict.getResponse()).toMatchObject({ updatedByUserId: OTHER_USER, updatedByName: 'Ada Lovelace' });
+
+    const locked = build(buildFlow({ isLocked: true, lockedByUserId: OTHER_USER, lockedAt: new Date() }));
+    locked.em.find.mockImplementation((entity) => Promise.resolve(entity === RoleMembership ? people : []));
+    const refusal = await conflictFrom(locked.sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR));
+    expect(refusal.getResponse()).toMatchObject({ lockedByUserId: OTHER_USER, lockedByName: 'Ada Lovelace' });
+  });
+
+  it('reads a flow for the editor with the names of its people; null for somebody who is gone', async () => {
+    const flow = buildFlow({ isLocked: true, lockedByUserId: OTHER_USER, draftVersion: buildVersion({ createdByUserId: ACTOR }), publishedVersion: buildVersion({ createdByUserId: 'gone' }) });
+    const { sut, flowReadRepo } = build(flow);
+    const find = jest.fn<Promise<unknown>, unknown[]>().mockResolvedValue([
+      { userId: OTHER_USER, user: { name: 'Ada Lovelace' } },
+      { userId: ACTOR, user: { name: 'Grace Hopper' } },
+    ]);
+    Object.assign(flowReadRepo, { manager: { find } });
+
+    const read = await sut.findForEditor(ORG, FLOW_ID);
+
+    expect(read).toMatchObject({ lockedByName: 'Ada Lovelace', draftVersion: { createdByName: 'Grace Hopper' }, publishedVersion: { createdByName: null } });
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
   it('uses FLOW_VERSION_STALE, never FLOW_VERSION_CONFLICT', async () => {
     // FLOW_VERSION_CONFLICT is already thrown by FlowVersionService.createNewVersion()
     // for a (flowId, versionNumber) unique-violation — an unrelated retryable
@@ -924,10 +954,10 @@ describe('FlowService.publish', () => {
 
   it.each(VERSIONS)('refuses to publish %s with a schedule that cannot run, and names the step (svc-924-05)', async (_name, publishedVersionId) => {
     const { sut, triggerSync, events } = buildFor(publishedVersionId);
-    triggerSync.rebuildForFlow.mockResolvedValue({ secrets: [], events: [], invalidSchedules: [{ vertexId: 'v1', message: 'Invalid cron/timezone: no zone' }], switchedOff: [] });
+    triggerSync.rebuildForFlow.mockResolvedValue({ secrets: [], events: [], invalidSchedules: [{ vertexId: 'v1', message: 'no zone', zone: 'Mars' }], switchedOff: [] });
     await expect(sut.publish(ORG, FLOW_ID, ACTOR)).rejects.toMatchObject({
       status: 422,
-      response: { message: 'Flow graph invalid', errors: [{ code: 'INVALID_SCHEDULE', nodeId: 'v1', message: 'Invalid cron/timezone: no zone' }] },
+      response: { message: 'Flow graph invalid', errors: [{ code: 'INVALID_SCHEDULE', nodeId: 'v1', message: 'no zone', zone: 'Mars' }] },
     });
     expect(events.sendMessage).not.toHaveBeenCalled();
   });

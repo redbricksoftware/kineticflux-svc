@@ -6,6 +6,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { ConnectorInstanceInternalService } from '../connectors/internal/connectorInstanceInternal.service.js';
 import { ComponentController } from './controllers/component.controller.js';
+import { ComponentCatalogueController } from './controllers/componentCatalogue.controller.js';
 import { ComponentService } from './services/component.service.js';
 import { LoadOptionsService } from './services/loadOptions.service.js';
 import { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './component.constants.js';
@@ -31,10 +32,7 @@ const ManifestsProvider = {
 // the served manifests, so coverage cannot silently drift.
 const ClassRegistryProvider = {
   provide: COMPONENT_CLASS_REGISTRY_TOKEN,
-  useFactory: () =>
-    new Map(
-      [...LOAD_OPTIONS_BY_COMPONENT_ID].map(([componentId, loadOptions]) => [componentId, { loadOptions }]),
-    ),
+  useFactory: () => new Map([...LOAD_OPTIONS_BY_COMPONENT_ID].map(([componentId, loadOptions]) => [componentId, { loadOptions }])),
 };
 
 const LoadOptionsServiceProvider = {
@@ -53,7 +51,7 @@ const LoadOptionsServiceProvider = {
 
 @Module({
   imports: [AuthModule, ConnectorsModule],
-  controllers: [ComponentController],
+  controllers: [ComponentController, ComponentCatalogueController],
   providers: [ComponentService, ManifestsProvider, ClassRegistryProvider, LoadOptionsServiceProvider],
   exports: [ComponentService, LoadOptionsService, ManifestsProvider, ClassRegistryProvider],
 })

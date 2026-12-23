@@ -177,6 +177,23 @@ describe('EMPTY_REQUIRED_CONFIG', () => {
     expect(report.issues).toContainEqual(expect.objectContaining({ code: 'EMPTY_REQUIRED_CONFIG', vertexId: 'tr', field: 'template' }));
   });
 
+  it('goes by the default of a choice that is not stored (svc-927-01)', () => {
+    const gated = {
+      componentId: 'x',
+      displayName: 'X',
+      inputs: [
+        { name: 'mode', type: InputTypeENUM.TAB, value: 'text' },
+        { name: 'text', type: InputTypeENUM.STRING, required: true, activeWhen: { mode: 'text' } },
+      ],
+    };
+    const report = buildReadinessReport({ nodes: [node('n', 'x', { text: ' ' })], edges: [] }, componentsWith([gated]), []);
+    expect(report.issues).toContainEqual(expect.objectContaining({ code: 'EMPTY_REQUIRED_CONFIG', vertexId: 'n', field: 'text' }));
+
+    // Not when the choice comes over an edge: the run takes that value, not the default (svc-940-01).
+    const wired = buildReadinessReport({ nodes: [node('src', 'x', { mode: 'other' }), node('n', 'x', { text: ' ' })], edges: [{ id: 'e', source: 'src', target: 'n', sourceHandle: 'out', targetHandle: 'mode' }] }, componentsWith([gated]), []);
+    expect(wired.issues.filter((i) => i.code === 'EMPTY_REQUIRED_CONFIG')).toEqual([]);
+  });
+
   it('leaves unset fields to MISSING_REQUIRED_INPUT and ignores optional/boolean/handle fields', () => {
     // template unset (undefined) → NOT ours; strictMode:false, source handle → never flagged
     const graph = { nodes: [node('tr', 'core.template-render', { strictMode: false })], edges: [] };
