@@ -1137,8 +1137,12 @@ export class FlowRunVertexResultService {
     );
   }
 
-  /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
   async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultResponseDTO[]> {
+    return (await this.listByRunId(orgId, flowRunId)).results;
+  }
+
+  /** Read-replica: list the per-vertex rows for a run, ordered for the snapshot viewer, and whether there are more. */
+  async listByRunId(orgId: string, flowRunId: string): Promise<{ results: FlowRunVertexResultResponseDTO[]; truncated: boolean }> {
     // Assert ownership — a miss collapses both "wrong org" and "no such run" into
     // 404 (svc-flows-runs-9: the "don't confirm existence" idiom, standardized
     // across every run-scoped route — SSE, vertex-results, and runs detail/list).
@@ -1163,9 +1167,10 @@ export class FlowRunVertexResultService {
       .orderBy('r.eventSeq', 'ASC')
       // SVC-PERF-015: bound the worst case (a large loop can produce one row
       // per iteration) instead of returning an unbounded row set.
-      .limit(VERTEX_RESULTS_LIST_CAP)
+      // One more tells whether the list is whole (web-064-04).
+      .limit(VERTEX_RESULTS_LIST_CAP + 1)
       .getMany();
-    return rows.map(toDTO);
+    return { results: rows.slice(0, VERTEX_RESULTS_LIST_CAP).map(toDTO), truncated: rows.length > VERTEX_RESULTS_LIST_CAP };
   }
 
   /**
