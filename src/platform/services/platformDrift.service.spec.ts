@@ -28,7 +28,7 @@ function encodeCursor(o: string, f: string, v: string): string {
 describe('PlatformDriftService', () => {
   let svc: PlatformDriftService;
   let flows: jest.Mocked<Pick<Repository<Flow>, 'createQueryBuilder'>>;
-  let drift: jest.Mocked<Pick<ComponentDriftService, 'computeDrift'>>;
+  let drift: jest.Mocked<Pick<ComponentDriftService, 'driftOf'>>;
 
   function makeQb(rows: unknown[]): DriftQbMock {
     return {
@@ -40,7 +40,7 @@ describe('PlatformDriftService', () => {
       orderBy: jest.fn().mockReturnThis(),
       addOrderBy: jest.fn().mockReturnThis(),
       limit: jest.fn().mockReturnThis(),
-      getRawMany: jest.fn().mockResolvedValue(rows),
+      getRawMany: jest.fn().mockResolvedValue(rows.map((r) => ({ ...(r as object), graph: (r as { flowId: string }).flowId }))),
     };
   }
 
@@ -52,7 +52,7 @@ describe('PlatformDriftService', () => {
 
   beforeEach(() => {
     flows = { createQueryBuilder: jest.fn() };
-    drift = { computeDrift: jest.fn() };
+    drift = { driftOf: jest.fn() };
     // P1: cast Pick mock to full Repository at the constructor seam
     svc = new PlatformDriftService(flows as unknown as Repository<Flow>, drift as unknown as ComponentDriftService);
   });
@@ -66,21 +66,18 @@ describe('PlatformDriftService', () => {
         ]),
       ),
     );
-    drift.computeDrift.mockImplementation((_org, flowId) => {
-      if (flowId === 'f1') return Promise.resolve({ flowVersionId: 'v', computedAt: '', drift: [{ vertexId: 'v1', componentId: 'comp.a', stampedVersion: 1, liveVersion: 3, hasBreaking: false, entries: [] }] });
-      return Promise.resolve({
-        flowVersionId: 'v',
-        computedAt: '',
-        drift: [
-          { vertexId: 'v2', componentId: 'comp.b', stampedVersion: 2, liveVersion: 2, hasBreaking: false, entries: [] }, // not drifted; should be filtered out
-          { vertexId: 'v3', componentId: 'comp.c', stampedVersion: 1, liveVersion: 5, hasBreaking: true, entries: [] },
-        ],
-      });
+    drift.driftOf.mockImplementation((graph) => {
+      const flowId = graph as unknown as string;
+      if (flowId === 'f1') return [{ vertexId: 'v1', componentId: 'comp.a', stampedVersion: 1, liveVersion: 3, hasBreaking: false, entries: [] }];
+      return [
+        { vertexId: 'v2', componentId: 'comp.b', stampedVersion: 2, liveVersion: 2, hasBreaking: false, entries: [] }, // not drifted; should be filtered out
+        { vertexId: 'v3', componentId: 'comp.c', stampedVersion: 1, liveVersion: 5, hasBreaking: true, entries: [] },
+      ];
     });
 
     const result = await svc.listDrift({ limit: 50, cursor: null, minVersionsBehind: 1 });
 
-    expect(drift.computeDrift).toHaveBeenCalledTimes(2);
+    expect(drift.driftOf).toHaveBeenCalledTimes(2);
     const driftedRows = result.items;
     expect(driftedRows).toHaveLength(2);
     const f1Row = driftedRows.find((r) => r.flowId === 'f1');
@@ -93,14 +90,10 @@ describe('PlatformDriftService', () => {
 
   it('applies minVersionsBehind filter', async () => {
     flows.createQueryBuilder.mockReturnValue(asQb(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }])));
-    drift.computeDrift.mockResolvedValue({
-      flowVersionId: 'v',
-      computedAt: '',
-      drift: [
-        { vertexId: 'a', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }, // 1 behind, filtered
-        { vertexId: 'b', componentId: 'c', stampedVersion: 1, liveVersion: 5, hasBreaking: false, entries: [] }, // 4 behind, kept
-      ],
-    });
+    drift.driftOf.mockReturnValue([
+      { vertexId: 'a', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }, // 1 behind, filtered
+      { vertexId: 'b', componentId: 'c', stampedVersion: 1, liveVersion: 5, hasBreaking: false, entries: [] }, // 4 behind, kept
+    ]);
     const result = await svc.listDrift({ limit: 50, cursor: null, minVersionsBehind: 3 });
     expect(result.items).toHaveLength(1);
     expect(result.items[0].vertexId).toBe('b');
@@ -108,14 +101,10 @@ describe('PlatformDriftService', () => {
 
   it('applies componentName filter (substring on componentId)', async () => {
     flows.createQueryBuilder.mockReturnValue(asQb(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }])));
-    drift.computeDrift.mockResolvedValue({
-      flowVersionId: 'v',
-      computedAt: '',
-      drift: [
-        { vertexId: 'a', componentId: 'slack.send', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
-        { vertexId: 'b', componentId: 'stripe.charge', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
-      ],
-    });
+    drift.driftOf.mockReturnValue([
+      { vertexId: 'a', componentId: 'slack.send', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
+      { vertexId: 'b', componentId: 'stripe.charge', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
+    ]);
     const result = await svc.listDrift({ limit: 50, cursor: null, componentName: 'slack' });
     expect(result.items).toHaveLength(1);
     expect(result.items[0].componentName).toBe('slack.send');
@@ -130,7 +119,7 @@ describe('PlatformDriftService', () => {
       externalOrgId: null,
     }));
     flows.createQueryBuilder.mockReturnValue(asQb(makeQb(flowRows)));
-    drift.computeDrift.mockImplementation((_org, _flow) => Promise.resolve({ flowVersionId: 'v', computedAt: '', drift: [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }] }));
+    drift.driftOf.mockImplementation(() => [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }]);
     const result = await svc.listDrift({ limit: 2, cursor: null, minVersionsBehind: 1 });
     expect(result.items).toHaveLength(2);
     expect(decodeCursor(result.nextCursor!)).toEqual({ o: 'o', f: 'f1', v: 'v' });
@@ -150,20 +139,14 @@ describe('PlatformDriftService', () => {
       })),
     );
     flows.createQueryBuilder.mockReturnValue(asQb(qb));
-    drift.computeDrift.mockImplementation((_org, _flow) =>
-      Promise.resolve({
-        flowVersionId: 'v',
-        computedAt: '',
-        drift: [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }],
-      }),
-    );
+    drift.driftOf.mockImplementation(() => [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }]);
 
     const result = await svc.listDrift({ limit: 3, cursor: null, minVersionsBehind: 1 });
 
     expect(qb.limit).toHaveBeenCalled();
     expect(result.items).toHaveLength(3);
     // Bounded: never drift more flows than needed to fill the page.
-    expect(drift.computeDrift.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(drift.driftOf.mock.calls.length).toBeLessThanOrEqual(3);
     expect(decodeCursor(result.nextCursor!)).toEqual({ o: 'o', f: 'f2', v: 'v' });
   });
 
@@ -184,14 +167,10 @@ describe('PlatformDriftService', () => {
     );
 
     // Graph node order: z-vertex first, then a-vertex (intentional non-lexical order)
-    drift.computeDrift.mockResolvedValue({
-      flowVersionId: 'v',
-      computedAt: '',
-      drift: [
-        { vertexId: 'z-vertex', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
-        { vertexId: 'a-vertex', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
-      ],
-    });
+    drift.driftOf.mockReturnValue([
+      { vertexId: 'z-vertex', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
+      { vertexId: 'a-vertex', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
+    ]);
 
     // Page 1 — limit=1 — should emit 'a-vertex' (lexically smallest)
     const page1 = await svc.listDrift({ limit: 1, cursor: null, minVersionsBehind: 1 });
@@ -214,11 +193,7 @@ describe('PlatformDriftService', () => {
   // sibling convention).
   it('SVC-BUG-215: ignores a malformed cursor gracefully instead of throwing', async () => {
     flows.createQueryBuilder.mockReturnValue(asQb(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }])));
-    drift.computeDrift.mockResolvedValue({
-      flowVersionId: 'v',
-      computedAt: '',
-      drift: [{ vertexId: 'v1', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }],
-    });
+    drift.driftOf.mockReturnValue([{ vertexId: 'v1', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }]);
 
     await expect(svc.listDrift({ limit: 50, cursor: 'not-valid-base64url-json', minVersionsBehind: 1 })).resolves.toMatchObject({ items: [{ vertexId: 'v1' }] });
     // A cursor with no pipe historically produced `afterFlow=undefined`; the
@@ -238,13 +213,50 @@ describe('PlatformDriftService', () => {
     // pipe-containing vertexId intact (old `.split('|')` would have produced
     // 4 parts and truncated skipVertexUpTo to just "loop").
     flows.createQueryBuilder.mockReturnValue(asQb(makeQb([{ flowId: 'f1', flowName: 'F1', organizationId: 'o1', organizationName: 'N', externalOrgId: null }])));
-    drift.computeDrift.mockResolvedValue({
-      flowVersionId: 'v',
-      computedAt: '',
-      drift: [{ vertexId: pipedVertexId, componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }],
-    });
+    drift.driftOf.mockReturnValue([{ vertexId: pipedVertexId, componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }]);
     const result = await svc.listDrift({ limit: 50, cursor, minVersionsBehind: 1 });
     // The cursor's own vertex is skipped (already emitted on the prior page).
     expect(result.items).toHaveLength(0);
+  });
+
+  describe('when hardly any flow matches (svc-086-06)', () => {
+    const all = Array.from({ length: 1200 }, (_, i) => `f${String(i).padStart(4, '0')}`);
+    const DRIFTED = 'f0700';
+    let read: number;
+
+    beforeEach(() => {
+      read = 0;
+      flows.createQueryBuilder.mockImplementation(() => {
+        const qb = makeQb([]);
+        let from = 0;
+        qb.andWhere.mockImplementation((sql: string, { af }: { af: string }) => {
+          from = all.findIndex((f) => (sql.includes('>= :af') ? f >= af : f > af));
+          return qb;
+        });
+        qb.getRawMany.mockImplementation(() => {
+          const batch = from < 0 ? [] : all.slice(from, from + 50);
+          read += batch.length;
+          return Promise.resolve(batch.map((flowId) => ({ flowId, flowName: flowId, organizationId: 'o', organizationName: 'N', externalOrgId: null, graph: flowId })));
+        });
+        return asQb(qb);
+      });
+      drift.driftOf.mockImplementation((graph) => ((graph as unknown as string) === DRIFTED ? [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }] : []));
+    });
+
+    it('one request reads a limited number of flows, and the cursor leads to all the others once', async () => {
+      const found: string[] = [];
+      let cursor: string | null = null;
+      let requests = 0;
+      do {
+        read = 0;
+        const page: Awaited<ReturnType<typeof svc.listDrift>> = await svc.listDrift({ limit: 50, cursor });
+        expect(read).toBeLessThanOrEqual(500);
+        found.push(...page.items.map((r) => r.flowId));
+        cursor = page.nextCursor;
+      } while (cursor !== null && ++requests < 10);
+      expect(requests).toBe(2);
+      expect(found).toEqual([DRIFTED]);
+      expect(drift.driftOf).toHaveBeenCalledTimes(all.length);
+    });
   });
 });

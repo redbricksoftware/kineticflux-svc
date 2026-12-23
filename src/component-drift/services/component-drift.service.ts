@@ -1,22 +1,26 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Repository } from 'typeorm';
-import { type ComponentManifestDTO, type FlowComponentDriftDTO, type FlowComponentDriftReportDTO } from '@kineticflux/shared-dto';
-import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
+import { type ComponentManifestDTO, type FlowComponentDriftDTO, type FlowComponentDriftReportDTO, type FlowComponentDriftRow } from '@kineticflux/shared-dto';
+import { Flow, type FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { walkDrift } from './walkDrift.js';
 
 @Injectable()
 export class ComponentDriftService {
+  private readonly manifestsById: Map<string, ComponentManifestDTO>;
+
   constructor(
     @InjectRepository(Flow, 'read')
     private readonly flowRepo: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read')
     private readonly flowVersionRepo: Repository<FlowVersion>,
     @Inject(COMPONENT_MANIFESTS_TOKEN)
-    private readonly allManifests: ReadonlyArray<ComponentManifestDTO>,
-  ) {}
+    allManifests: ReadonlyArray<ComponentManifestDTO>,
+  ) {
+    this.manifestsById = new Map(allManifests.map((m) => [m.componentId, m]));
+  }
 
   async computeDrift(organizationId: string, flowId: string): Promise<FlowComponentDriftDTO> {
     const flow = await this.loadFlow(organizationId, flowId);
@@ -48,9 +52,11 @@ export class ComponentDriftService {
     });
     if (!fv) throw new NotFoundException(`Flow version ${versionId} not found.`);
 
-    const manifestsById = new Map(this.allManifests.map((m) => [m.componentId, m]));
-    const drift = walkDrift(fv.data, manifestsById);
+    return { flowVersionId: fv.flowVersionId, computedAt, drift: this.driftOf(fv.data) };
+  }
 
-    return { flowVersionId: fv.flowVersionId, computedAt, drift };
+  /** For a caller that has the graph already. */
+  driftOf(graph: FlowGraph): FlowComponentDriftRow[] {
+    return walkDrift(graph, this.manifestsById);
   }
 }

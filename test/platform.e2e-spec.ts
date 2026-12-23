@@ -3,7 +3,9 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { COMPONENT_MANIFESTS_TOKEN } from '../src/components/component.constants.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 
@@ -151,6 +153,26 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
       expect(Array.isArray(body.items)).toBe(true);
       expect(body).toHaveProperty('nextCursor');
     });
+  });
+
+  it('GET /platform/drift compares the published version of a flow, else its draft, and leaves a deleted flow out (svc-086-06)', async () => {
+    const old = app.get<ReadonlyArray<ComponentManifestDTO>>(COMPONENT_MANIFESTS_TOKEN).find((m) => m.version > 1)!;
+    const { organizationId } = seeded.orgs[1];
+    const [published, draft] = seeded.flowsByOrg[organizationId];
+    const graph = (id: string) => JSON.stringify({ nodes: [{ id, type: 'component', position: { x: 0, y: 0 }, data: { componentId: old.componentId, componentVersion: 1 } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    await ds.query(`UPDATE flow_versions SET data = $2 WHERE "flowId" = $1`, [published, graph('in-published')]);
+    await ds.query(`UPDATE flow_versions SET data = $2 WHERE "flowId" = $1`, [draft, graph('in-draft')]);
+    await ds.query(`UPDATE flows SET "publishedVersionId" = NULL WHERE "flowId" = $1`, [draft]);
+    const vertices = async (): Promise<string[]> => {
+      const res = await request(httpServer(app)).get(`/platform/drift?organizationId=${organizationId}`).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+      return jsonBody<{ items: Array<{ vertexId: string }> }>(res)
+        .items.map((r) => r.vertexId)
+        .sort();
+    };
+    expect(await vertices()).toEqual(['in-draft', 'in-published']);
+    await ds.query(`UPDATE flows SET "deletedDate" = now() WHERE "flowId" = $1`, [draft]);
+    expect(await vertices()).toEqual(['in-published']);
+    await ds.query(`UPDATE flows SET "deletedDate" = NULL WHERE "flowId" = $1`, [draft]);
   });
 
   // ---------------------------------------------------------------------------
