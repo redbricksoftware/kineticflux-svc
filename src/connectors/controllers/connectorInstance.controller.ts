@@ -188,7 +188,7 @@ export class ConnectorInstanceController {
   @ApiConflictResponse({ description: 'An instance with the same name already exists in this organization.' })
   async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateConnectorInstanceDTO, @CurrentUser() user: RequestUser, @Req() request: ActingRequest) {
     const created = await this.instanceService.create(organizationId, body, user.sub, callerOf(request, organizationId));
-    const row = await this.instanceService.findById(organizationId, created.connectorInstanceId);
+    const row = await this.instanceService.findJustWritten(organizationId, created.connectorInstanceId);
     return toRowDTO(row);
   }
 
@@ -206,7 +206,7 @@ export class ConnectorInstanceController {
   @ApiConflictResponse({ description: 'Renaming would collide with an existing instance name in this organization.' })
   async update(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @Body() body: UpdateConnectorInstanceDTO, @CurrentUser() user: RequestUser, @Req() request: ActingRequest) {
     await this.instanceService.update(organizationId, connectorInstanceId, body, user.sub, callerOf(request, organizationId));
-    const row = await this.instanceService.findById(organizationId, connectorInstanceId);
+    const row = await this.instanceService.findJustWritten(organizationId, connectorInstanceId);
     return toRowDTO(row);
   }
 
@@ -236,7 +236,7 @@ export class ConnectorInstanceController {
     @Req() request: ActingRequest,
   ) {
     await this.instanceService.update(organizationId, instanceId, body, user.sub, callerOf(request, organizationId));
-    const row = await this.instanceService.findById(organizationId, instanceId);
+    const row = await this.instanceService.findJustWritten(organizationId, instanceId);
     return toRowDTO(row);
   }
 

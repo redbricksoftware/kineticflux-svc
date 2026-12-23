@@ -10,6 +10,7 @@ import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 type MockedInstanceService = {
   listForOrg: jest.Mock;
   findById: jest.Mock;
+  findJustWritten: jest.Mock;
   create: jest.Mock;
   update: jest.Mock;
   delete: jest.Mock;
@@ -68,7 +69,8 @@ function buildEdge(sourceId: string, sourceLocation: FlowDependencyEdge['sourceL
 function build() {
   const instanceService: MockedInstanceService = {
     listForOrg: jest.fn().mockResolvedValue([buildInstance()]),
-    findById: jest.fn().mockResolvedValue(buildInstance()),
+    findById: jest.fn().mockRejectedValue(new NotFoundException()), // the replica is behind
+    findJustWritten: jest.fn().mockResolvedValue(buildInstance()),
     create: jest.fn().mockResolvedValue(buildInstance()),
     update: jest.fn().mockResolvedValue(buildInstance()),
     delete: jest.fn().mockResolvedValue(undefined),
@@ -135,6 +137,7 @@ describe('ConnectorInstanceController', () => {
   describe('findOne', () => {
     it('delegates to instanceService.findById', async () => {
       const { ctrl, instanceService } = build();
+      instanceService.findById.mockResolvedValue(buildInstance());
       await ctrl.findOne(ORG_A, INSTANCE_ID);
       expect(instanceService.findById).toHaveBeenCalledWith(ORG_A, INSTANCE_ID);
     });
@@ -270,7 +273,7 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService, mockUser } = build();
       const updated = { ...buildInstance(), name: 'New' };
       instanceService.update.mockResolvedValue(updated);
-      instanceService.findById.mockResolvedValue(updated);
+      instanceService.findJustWritten.mockResolvedValue(updated);
       const result = await ctrl.patchByVendor(ORG_A, 'adp', INSTANCE_ID, { name: 'New' }, mockUser, requestOf(mockUser));
       expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { name: 'New' }, USER_ID, { managesSecrets: false });
       expect(result.name).toBe('New');
