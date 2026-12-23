@@ -15,7 +15,6 @@ import {
   UserAccessResponseDTO,
   UserSummaryDTO,
 } from '@kineticflux/shared-dto';
-import { ThrottlerStorage } from '@nestjs/throttler';
 import * as bcrypt from 'bcrypt';
 import { isUUID } from 'class-validator';
 import { createHash, randomUUID } from 'node:crypto';
@@ -23,7 +22,7 @@ import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy.js';
 import { REFRESH_TOKEN_SECRET_INJECT, type RefreshTokenPayload } from '../strategies/refreshToken.strategy.js';
-import { keyCountedLocallyWithoutRedis } from '../../shared/throttlerRedisStorage.js';
+import { keyCountedLocallyWithoutRedis, ThrottlerRedisStorage } from '../../shared/throttlerRedisStorage.js';
 import { MailService } from '../../mail/mail.service.js';
 import { UserService } from './user.service.js';
 import { newPasswordLinkCode, type PasswordLinkCode, passwordLinkUrl } from '../utils/passwordLink.util.js';
@@ -103,7 +102,7 @@ export class AuthService {
     private readonly membershipReadRepo: Repository<RoleMembership>,
     private readonly mailer: MailService,
     @Inject(WEB_BASE_URL_INJECT) private readonly webBaseUrl: string,
-    @Inject(ThrottlerStorage) private readonly counts: ThrottlerStorage,
+    private readonly counts: ThrottlerRedisStorage,
   ) {}
 
   /** `replacedToken`: the refresh token that the browser holds, if any. The new one takes its place. */
@@ -234,22 +233,29 @@ export class AuthService {
     // request path. Awaiting these would add the DB-write + SMTP latency only on
     // the known-user branch and reintroduce the timing oracle. Failures are
     // logged with identifiers only (PATTERN-NOLOG-SECRET — never the token).
-    void this.dispatchPasswordResetEmail(user.userId, user.emailOrUserName, code);
+    void this.dispatchPasswordResetEmail(user, code);
   }
 
-  private async dispatchPasswordResetEmail(userId: string, emailOrUserName: string, code: PasswordLinkCode): Promise<void> {
+  private async dispatchPasswordResetEmail({ userId, emailOrUserName, hashedPassword }: User, code: PasswordLinkCode): Promise<void> {
     try {
       // Whoever knows the address could fill the mailbox, from ever new addresses of their
       // own. Beyond the limit nothing is stored either: the last code we sent is good for
-      // an hour, so for at least as long as this lasts. (svc-018-06)
-      const { isBlocked } = await this.counts.increment(keyCountedLocallyWithoutRedis(`password-reset-${userId}`), PASSWORD_RESET_TTL_MS, PASSWORD_RESETS_PER_HOUR, 0, 'password-reset');
-      if (isBlocked) return;
-      await this.userRepo.update({ userId }, code.stored);
-      await this.mailer.send({
+      // an hour, so for at least as long as this lasts. (svc-018-06) With the password in the
+      // key, because a link that was used is good for nothing more. (svc-962-07)
+      const key = keyCountedLocallyWithoutRedis(`password-reset-${userId}-${hashedPassword ?? ''}`);
+      const { isBlocked } = await this.counts.increment(key, PASSWORD_RESET_TTL_MS, PASSWORD_RESETS_PER_HOUR, 0, 'password-reset');
+      if (isBlocked) return await this.counts.takeBack(key, 'password-reset');
+      const mail = {
         to: emailOrUserName,
         subject: 'Reset your Kinetic Flux password',
         body: `Click to reset your password: ${passwordLinkUrl(this.webBaseUrl, userId, code)}\n\n` + `This link expires in 1 hour. If you didn't request this, ignore this email.`,
+      };
+      // Only mails that went out count, and only their link takes the place of the last one.
+      await this.mailer.send(mail).catch(async (err: unknown) => {
+        await this.counts.takeBack(key, 'password-reset');
+        throw err;
       });
+      await this.userRepo.update({ userId }, code.stored);
     } catch (err) {
       // Identifiers only — never the reset token or hash.
       this.logger.warn(`password-reset dispatch failed for userId=${userId}: ${err instanceof Error ? err.message : 'unknown error'}`);
