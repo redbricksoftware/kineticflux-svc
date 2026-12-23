@@ -65,6 +65,9 @@ export class SsrfPolicyError extends Error {
   }
 }
 
+/** The name did not resolve. It can be there later, unlike an address that is not allowed. The text is the same for both. */
+export class UnresolvedHostError extends SsrfPolicyError {}
+
 /**
  * RES-SVC-9: overall wall-clock budget applied to EVERY `fetchPinned` call.
  *
@@ -324,7 +327,7 @@ export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'ur
     results = await resolveAllAddresses(normalized);
   } catch {
     // Fail closed in the same generic shape (don't leak DNS existence).
-    throw new SsrfPolicyError(`${field}: host not allowed`);
+    throw new UnresolvedHostError(`${field}: host not allowed`);
   }
   if (!allowPrivate) {
     for (const { address } of results) {
