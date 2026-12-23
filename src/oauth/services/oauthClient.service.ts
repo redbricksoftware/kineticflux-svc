@@ -13,13 +13,17 @@ import { OAUTH_EVENTS } from '../events/oauth.events.js';
 
 const OPAQUE_401 = () => new UnauthorizedException('invalid client credentials');
 
-/** The length of the columns for the name and the scope; PostgreSQL counts characters, and takes no NUL. */
+/** The length of the columns for the name and the scope; PostgreSQL counts characters. */
 const MAX_TEXT = 255;
 
-/** Anybody can register, so what the database would refuse is refused here, as RFC 7591 says it (svc-974-02). */
-function checkText(field: 'client_name' | 'scope', text: string): void {
+/** Anybody can register, so what the database would refuse is refused here, as RFC 7591 says it (svc-974-02, svc-979-03). */
+function checkText(field: 'client_name' | 'scope' | 'redirect_uris' | 'grant_types', text: string): void {
+  // PostgreSQL takes neither a NUL nor, in jsonb, half a surrogate pair.
+  if (text.includes('\0') || /\p{Surrogate}/u.test(text)) throw new InvalidClientMetadataError(`${field} contains a character that cannot be stored`);
+}
+
+function checkLength(field: 'client_name' | 'scope', text: string): void {
   if ([...text].length > MAX_TEXT) throw new InvalidClientMetadataError(`${field} must have at most ${MAX_TEXT} characters`);
-  if (text.includes('\0')) throw new InvalidClientMetadataError(`${field} must not contain a NUL character`);
 }
 
 function generateClientId(): string {
@@ -61,6 +65,10 @@ export class OAuthClientService {
     const clientName = meta.client_name ?? clientId;
     checkText('client_name', clientName);
     checkText('scope', scope);
+    checkLength('client_name', clientName);
+    checkLength('scope', scope);
+    for (const uri of meta.redirect_uris) checkText('redirect_uris', uri);
+    for (const type of grantTypes) checkText('grant_types', type);
     const createdAt = new Date();
 
     await this.clients.save({
