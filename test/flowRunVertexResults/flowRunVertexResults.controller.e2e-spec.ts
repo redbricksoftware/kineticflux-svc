@@ -122,8 +122,8 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
         // eventSeq is bigint serialized as string per pg-bigint convention
         expect(body[0].eventSeq).toBe('100');
 
-        // Cache-Control header per spec §11.5
-        expect(res.headers['cache-control']).toBe('private, max-age=15');
+        // The page asks again while the run goes on: a kept answer showed finished steps as running.
+        expect(res.headers['cache-control']).toBe('no-store');
       } finally {
         await ds.getRepository(FlowRunVertexResult).delete({ flowRunId: run.flowRunId });
         await deleteSeededOrg(ds, org.organizationId);
