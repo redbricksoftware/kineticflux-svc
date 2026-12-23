@@ -8,7 +8,7 @@ const PATTERNS: RegExp[] = [
   /^sk_(test|live)_[A-Za-z0-9]{16,}$/,
   /^pk_(test|live)_[A-Za-z0-9]{16,}$/, // publishable key (still secret-shaped)
   // --- Bearer / JWT ---
-  /^Bearer\s+\S{8,}$/i,
+  /^Bearer\s+\S{8}(?!\S*\s)/i, // the same as `\S{8,}$`, which throws for 8 million characters
   // --- Slack ---
   /^xox[baprs]-[A-Za-z0-9-]{10,}$/,
   // --- GitHub ---
@@ -216,8 +216,8 @@ export function isTooLongToRead(text: string): boolean {
 /** Which layer of `looksLikeSecret` matches: a known form is certain, high entropy is a guess. */
 export function secretKind(value: string): 'pattern' | 'entropy' | null {
   if (typeof value !== 'string') return null;
-  if (isTooLongToRead(value)) return 'entropy';
   const trimmed = value.replace(INVISIBLE, '').trim();
+  if (isTooLongToRead(trimmed)) return 'entropy';
   // O4 HIGH-1: a canonical UUID is an org-owned identifier, never a credential —
   // exempt it BEFORE the entropy check so a flowId/flowRunId is never redacted.
   if (CANONICAL_UUID.test(trimmed)) return null;

@@ -12,6 +12,8 @@ export type JsonPart = { start: number; end: number } & (
 
 const DEEPEST = 64;
 class NoJson extends Error {}
+/** One for all: a list can hold 100,000 texts that are none, and each new error would record where it was made (svc-968-07). */
+const NO_JSON = new NoJson();
 
 function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
   let at = 0;
@@ -21,7 +23,7 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
   const template = (): boolean => {
     if (!text.startsWith('{{', at)) return false;
     const end = text.indexOf('}}', at);
-    if (end < 0) throw new NoJson();
+    if (end < 0) throw NO_JSON;
     at = end + 2;
     return true;
   };
@@ -29,7 +31,7 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
   const quoted = (): { value: string; write: (value: string) => string } => {
     const start = at++;
     while (text[at] !== '"') {
-      if (at >= text.length) throw new NoJson();
+      if (at >= text.length) throw NO_JSON;
       if (wholeTemplates && template()) continue;
       at += text[at] === '\\' ? 2 : 1;
     }
@@ -45,11 +47,11 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
     let holdsTemplate = false;
     while (at < text.length && !/[\s,}\]]/.test(text.charAt(at))) {
       if (template()) holdsTemplate = true;
-      else if (/[{["':]/.test(text.charAt(at))) throw new NoJson();
+      else if (/[{["':]/.test(text.charAt(at))) throw NO_JSON;
       else at++;
     }
     const value = text.slice(start, at);
-    if (value === '') throw new NoJson();
+    if (value === '') throw NO_JSON;
     if (/^(?:true|false|null)$/.test(value) || (holdsTemplate && !value.replace(/\{\{[^{}]*\}\}/g, ''))) return { start, end: at, kind: 'other' };
     return Number.isNaN(Number(value)) ? { start, end: at, kind: 'text', value, write: JSON.stringify } : { start, end: at, kind: 'number', value: Number(value) };
   };
@@ -61,7 +63,7 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
       read();
       space();
       if (text[at] === ',') at++;
-      else if (text[at] !== end) throw new NoJson();
+      else if (text[at] !== end) throw NO_JSON;
     }
     at++;
   };
@@ -77,10 +79,10 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
     if (text[at] === '{' && text[at + 1] !== '{') {
       const entries: Array<readonly [string, JsonPart]> = [];
       members('}', depth, () => {
-        if (text[at] !== '"') throw new NoJson();
+        if (text[at] !== '"') throw NO_JSON;
         const name = quoted().value;
         space();
-        if (text[at++] !== ':') throw new NoJson();
+        if (text[at++] !== ':') throw NO_JSON;
         entries.push([name, part(depth + 1)]);
       });
       return { start, end: at, kind: 'row', entries };
@@ -90,7 +92,7 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
   const roots: JsonPart[] = [];
   for (space(); at < text.length; space()) {
     // Only an object or a list: a part is always shorter than the text that it is in.
-    if (!/^(?:\[|\{(?!\{))/.test(text.slice(at, at + 2))) throw new NoJson();
+    if (!/^(?:\[|\{(?!\{))/.test(text.slice(at, at + 2))) throw NO_JSON;
     roots.push(part(0));
   }
   return roots;
@@ -101,7 +103,8 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
  * stand where JSON has a value. Null for any other text. Throws a RangeError for JSON that is nested too deep.
  */
 export function jsonPartsOf(text: string): JsonPart[] | null {
-  if (!/^[\s\uFEFF]*[{[]/.test(text)) return null;
+  // An expression at the start is neither an object nor a list.
+  if (!/^[\s\uFEFF]*(?:\[|\{(?!\{))/.test(text)) return null;
   // Braces in a string are ordinary text, unless only an expression with quotes in it explains the text.
   for (const wholeTemplates of [false, true]) {
     try {
@@ -151,7 +154,7 @@ export function credentialPlacesIn(raw: string, isCredential: (name: string) => 
   // An expression is no value, and what stands in it is no name. `${ }` is one in a program or a command.
   const text = raw.replace(/\{\{[^{}]*\}\}|\$\{[^{}]*\}/g, (t) => '\0'.repeat(t.length)).replace(/%5([BD])/gi, (_, c: string) => (c.toUpperCase() === 'B' ? '\0\0[' : '\0\0]'));
   const isHeaders = text.split('\n').every((l) => HEADER_LINE.test(l) || l.trim() === '');
-  const isForm = !/\s/.test(text.trim()) && text.split('&').every((p) => /^\s*[^=:"'{}()]+(?:=|\s*$)/.test(p));
+  const isForm = !/\s/.test(text.trim()) && text.split('&').every((p) => /^[^=:"'{}()]+(?:=|$)/.test(p));
   const read = (form: RegExp, at: number): string => {
     form.lastIndex = at;
     return form.exec(text)?.[0] ?? '';
