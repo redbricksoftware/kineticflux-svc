@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { jest as jestEsm } from '@jest/globals';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -42,6 +42,8 @@ jestEsm.unstable_mockModule('../../shared/config/isDeployedEnv.js', () => ({
 }));
 
 const { CredentialSsrfGuardService } = await import('./credentialSsrfGuard.service.js');
+const { GenericHttpTokenService } = await import('./genericHttpToken.service.js');
+const { TransientMintError } = await import('../internal/mintErrorClassifier.js');
 const { assertPublicUrlAsync } = await import('@kineticflux/shared-dto/network');
 
 const HOST_NOT_ALLOWED_MESSAGE = 'host not allowed (resolves to private/loopback/metadata address)';
@@ -361,9 +363,10 @@ describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () 
       expect(responseBody(err).message).toBe(NOT_A_VALID_URL_MESSAGE);
     });
 
-    // THE anti-oracle control. Every DNS-level outcome — blocked address, host
-    // that does not exist, resolver timeout — must stay one indistinguishable
-    // answer, or the guard becomes an internal-DNS enumeration oracle.
+    // THE anti-oracle control. A blocked address and a host that does not exist must
+    // stay one indistinguishable answer, or the guard becomes an internal-DNS
+    // enumeration oracle. A resolver that does not answer says nothing about the host
+    // and has an answer of its own, below.
     it.each([
       ['a private address', 'https://private.example.com/', () => lookupMock.mockResolvedValue([{ address: '10.0.0.5', family: 4 }])],
       ['a host that does not exist', 'https://nosuch.example.com/', () => lookupMock.mockImplementation((h: string) => Promise.reject(enotfound(h)))],
@@ -376,6 +379,75 @@ describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () 
       const body = responseBody(err);
       expect(body.message).toBe(HOST_NOT_ALLOWED_MESSAGE);
       expect(body.code).toBe('CONNECTOR_HOST_NOT_ALLOWED');
+    });
+  });
+
+  describe('DNS that does not answer for a moment is temporary (svc-1007-03)', () => {
+    const failsWith = (code: string) => () => Promise.reject(Object.assign(new Error(`dns ${code}`), { code }));
+    const caught = (p: Promise<unknown>) =>
+      p.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+    const tokenUrl = 'https://auth.internal.example.com/token';
+    const guard = () => caught(service.enforceSchemaRegisteredUrlSsrfGuard('generic_http', { tokenUrl }));
+    const mint = () => caught(new GenericHttpTokenService().mintClientCredentials({ clientId: 'a', clientSecret: 'b', tokenUrl }));
+
+    beforeEach(() => jest.spyOn(Logger.prototype, 'warn').mockImplementation());
+    afterEach(() => {
+      jest.restoreAllMocks();
+      jest.useRealTimers();
+    });
+
+    const expectTemporary = (err: unknown) => {
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect((err as ServiceUnavailableException).getResponse()).toMatchObject({ code: 'CONNECTOR_DNS_UNAVAILABLE' });
+      expect(JSON.stringify((err as ServiceUnavailableException).getResponse())).not.toContain('example.com');
+    };
+
+    it.each([
+      ['a token URL', () => guard()],
+      ['a host', () => caught(service.enforceSchemaRegisteredUrlSsrfGuard('postgres', { host: 'db.example.com' }))],
+      ['a broker', () => caught(service.enforceKafkaBrokersSsrfGuard('b1.example.com:9092'))],
+      ['a MongoDB host', () => caught(service.enforceMongoConnectionStringSsrfGuard('mongodb://db.example.com/app'))],
+    ])('%s', async (_name, run) => {
+      lookupMock.mockImplementation(failsWith('EAI_AGAIN'));
+      expectTemporary(await run());
+    });
+
+    it.each(['ETIMEOUT', 'ESERVFAIL', 'ECONNREFUSED'])('the SRV record of MongoDB: %s', async (code) => {
+      resolveSrvMock.mockImplementation(failsWith(code));
+      expectTemporary(await caught(service.enforceMongoConnectionStringSsrfGuard('mongodb+srv://cluster0.example.com/app')));
+    });
+
+    it('a lookup that never ends', async () => {
+      jest.useFakeTimers();
+      lookupMock.mockImplementation(() => new Promise(() => undefined));
+      const result = guard();
+      await jest.advanceTimersByTimeAsync(10_000);
+      expectTemporary(await result);
+    });
+
+    it('DNS that answers again at the second look: a public address is temporary, a private one is refused', async () => {
+      lookupMock.mockImplementationOnce(failsWith('EAI_AGAIN')).mockResolvedValue([{ address: '93.184.216.1', family: 4 }]);
+      expectTemporary(await guard());
+      lookupMock.mockReset();
+      lookupMock.mockImplementationOnce(failsWith('EAI_AGAIN')).mockResolvedValue([{ address: '10.0.0.7', family: 4 }]);
+      expect(responseBody(await guard()).message).toBe(HOST_NOT_ALLOWED_MESSAGE);
+    });
+
+    it('the token service decides the same, and does not tell a private address from a name that does not exist', async () => {
+      lookupMock.mockImplementation(failsWith('EAI_AGAIN'));
+      expect(await mint()).toBeInstanceOf(TransientMintError);
+
+      const answers: unknown[] = [];
+      for (const lookup of [failsWith('ENOTFOUND'), () => Promise.resolve([{ address: '10.0.0.7', family: 4 }])]) {
+        lookupMock.mockImplementation(lookup);
+        const [guarded, minted] = [await guard(), await mint()];
+        expect(minted).toBeInstanceOf(BadRequestException);
+        answers.push([responseBody(guarded), responseBody(minted)]);
+      }
+      expect(answers[0]).toEqual(answers[1]);
     });
   });
 

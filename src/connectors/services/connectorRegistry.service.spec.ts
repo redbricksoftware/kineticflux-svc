@@ -32,6 +32,9 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
 }));
 
+// The guard asks DNS for the reason of a refusal. No test here is about that.
+jestEsm.unstable_mockModule('../../shared/network/classifyPublicUrl.js', () => ({ classifyPublicUrl: () => Promise.resolve('blocked') }));
+
 // Credential probes are mocked at the F4 entries the registry now imports:
 // the driver-free `/credentials` entry for the light ones, and the per-vendor
 // `/credentials/probes/<vendor>` subpath for the SDK-backed ones (which the

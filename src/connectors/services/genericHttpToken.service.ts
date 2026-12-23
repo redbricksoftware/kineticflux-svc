@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { fetchPinned, SsrfPolicyError, UnresolvedHostError } from '../../shared/network/fetchPinned.js';
+import { DnsUnavailableError, fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 import { MAX_TOKEN_ANSWER_BYTES, readTokenText } from '../internal/tokenAnswer.js';
 
@@ -85,7 +85,7 @@ export class GenericHttpTokenService {
         { field: 'tokenUrl', maxResponseBytes: MAX_TOKEN_ANSWER_BYTES },
       );
     } catch (err) {
-      if (err instanceof UnresolvedHostError) throw new TransientMintError('Unable to reach the OAuth2 token endpoint: the name in the token URL does not resolve.');
+      if (err instanceof DnsUnavailableError) throw new TransientMintError('Unable to reach the OAuth2 token endpoint: its name could not be looked up just now.');
       if (err instanceof SsrfPolicyError) {
         throw new BadRequestException(`OAuth2 token endpoint URL is not allowed: ${err.message}`);
       }

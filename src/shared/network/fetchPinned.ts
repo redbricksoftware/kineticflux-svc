@@ -3,6 +3,7 @@ import { Agent, fetch as undiciFetchImpl } from 'undici';
 import ipaddr from 'ipaddr.js';
 import { isBlockedIp, normalizeNumericHost } from '@kineticflux/shared-dto/network';
 import { isDeployedEnv } from '../config/isDeployedEnv.js';
+import { isDnsUnavailable } from './dnsUnavailable.js';
 
 /**
  * The version-matched `fetch` that MUST be used with a {@link buildPinnedAgent}
@@ -65,8 +66,8 @@ export class SsrfPolicyError extends Error {
   }
 }
 
-/** The name did not resolve. It can be there later, unlike an address that is not allowed. The text is the same for both. */
-export class UnresolvedHostError extends SsrfPolicyError {}
+/** DNS gave no answer. It can do so in a moment, unlike an address that is not allowed or a name that does not exist. */
+export class DnsUnavailableError extends SsrfPolicyError {}
 
 /**
  * RES-SVC-9: overall wall-clock budget applied to EVERY `fetchPinned` call.
@@ -270,8 +271,8 @@ export async function resolveAllAddresses(hostname: string): Promise<Array<{ add
   let results: Array<{ address: string; family: number }>;
   try {
     results = await dnsLookup(hostname, { all: true });
-  } catch {
-    throw new Error(`DNS resolution failed for ${hostname}`);
+  } catch (err) {
+    throw new Error(`DNS resolution failed for ${hostname}`, { cause: err });
   }
   if (results.length === 0) throw new Error(`DNS resolution returned no records for ${hostname}`);
   return results;
@@ -325,9 +326,9 @@ export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'ur
   let results: Array<{ address: string; family: number }>;
   try {
     results = await resolveAllAddresses(normalized);
-  } catch {
+  } catch (err) {
     // Fail closed in the same generic shape (don't leak DNS existence).
-    throw new UnresolvedHostError(`${field}: host not allowed`);
+    throw isDnsUnavailable(err) ? new DnsUnavailableError(`${field}: host not allowed`) : new SsrfPolicyError(`${field}: host not allowed`);
   }
   if (!allowPrivate) {
     for (const { address } of results) {

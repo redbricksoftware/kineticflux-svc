@@ -431,7 +431,7 @@ export class RunArtifactService {
       if (target === 'blocked') {
         throw new BadRequestException({ code: CONNECTOR_HOST_NOT_ALLOWED, message: 'destinationRef.endpoint must be a public http(s) URL' });
       }
-      if (target === 'unresolvable') this.logger.warn('createBatch: an S3 endpoint could not be resolved; stored, to be checked before each use');
+      if (target !== 'public') this.logger.warn('createBatch: an S3 endpoint could not be resolved; stored, to be checked before each use');
     }
   }
 

@@ -111,6 +111,8 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   verifyWebhookSignature: jest.fn().mockReturnValue(true),
   parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
 }));
+// The guard asks DNS for the reason of a refusal. No test here is about that.
+jestEsm.unstable_mockModule('../../shared/network/classifyPublicUrl.js', () => ({ classifyPublicUrl: () => Promise.resolve('blocked') }));
 
 // Mock node:dns/promises so enforceMongoConnectionStringSsrfGuard's SRV resolution
 // path (mongodb+srv://) can be exercised in unit tests without real DNS queries.

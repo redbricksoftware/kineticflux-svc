@@ -75,13 +75,6 @@ describe('GenericHttpTokenService (svc-1005-01, svc-1005-02)', () => {
     endpoint = http.createServer().listen(0, '127.0.0.1');
   });
 
-  it('a name that does not resolve is temporary', async () => {
-    allowPrivateTargets = false;
-    const e = await failure('https://token.kf-test.invalid/token');
-    expect(e).toBeInstanceOf(TransientMintError);
-    expect(e.message).toMatch(/reach the OAuth2 token endpoint/);
-  });
-
   it('an answer that breaks off is temporary', async () => {
     answer = { status: 200, breakOff: true };
     expect(await failure()).toBeInstanceOf(TransientMintError);
