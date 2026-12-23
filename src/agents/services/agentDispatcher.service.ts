@@ -1,4 +1,5 @@
 // svc/src/agents/services/agentDispatcher.service.ts
+import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -93,6 +94,9 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
 
   /** One SSE Response per connected agent */
   private readonly connections = new Map<string, Response>();
+
+  /** Names each connection as the owner of its cluster-wide slot. */
+  private readonly connIds = new Map<string, string>();
 
   /** orgId for each connected agentId (for per-org cap accounting) */
   private readonly agentOrg = new Map<string, string>();
@@ -221,10 +225,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       else this.agentOrg.delete(agentId);
     };
     this.agentOrg.set(agentId, organizationId);
+    const connId = randomUUID();
 
     let admission: { admitted: boolean };
     try {
-      admission = await this.sseSlots.admit(agentSseSlotsKey(organizationId), agentId, limit);
+      admission = await this.sseSlots.admit(agentSseSlotsKey(organizationId), agentId, limit, connId);
     } catch (err) {
       rollbackOrgClaim();
       throw err;
@@ -250,7 +255,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     if (res.writableEnded || res.destroyed) {
       this.logger.warn(`Agent ${agentId} SSE socket closed during registration; not registering`);
       rollbackOrgClaim();
-      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId);
+      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId, connId);
       return false;
     }
 
@@ -268,6 +273,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       }
     }
     this.connections.set(agentId, res);
+    this.connIds.set(agentId, connId);
     this.agentOrg.set(agentId, organizationId);
     // Carry the in-flight set across an in-place reconnect (H45 path): a new SSE
     // socket does not stop the runs the agent is already executing, and zeroing
@@ -310,7 +316,9 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const organizationId = this.agentOrg.get(agentId);
+    const connId = this.connIds.get(agentId);
     this.connections.delete(agentId);
+    this.connIds.delete(agentId);
     this.agentOrg.delete(agentId);
     this.slots.delete(agentId);
     // ADR B3: drop the cluster-wide slot. Fired and forgotten because every
@@ -321,7 +329,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     // (stale close for an already-replaced entry returns before this line) can
     // never release the live reconnection's slot.
     if (organizationId) {
-      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId);
+      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId, connId);
       // The offline timeout starts here. (svc-002-03)
       void this.sseSlots.recordSeen(agentLastSeenKey(organizationId), agentId);
     }
@@ -337,7 +345,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   touchConnection(agentId: string): void {
     const organizationId = this.agentOrg.get(agentId);
     if (!organizationId) return;
-    void this.sseSlots.touch(agentSseSlotsKey(organizationId), agentId);
+    void this.sseSlots.touch(agentSseSlotsKey(organizationId), agentId, this.connIds.get(agentId));
     void this.sseSlots.recordSeen(agentLastSeenKey(organizationId), agentId);
   }
 
