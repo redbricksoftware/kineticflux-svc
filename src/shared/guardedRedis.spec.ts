@@ -211,6 +211,35 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
   });
 
   // BullMQ duplicates the connection for its blocking reads.
+  describe('that leads to a server which has become a replica (svc-918-01)', () => {
+    it('is left with the first refused write, which is sent again if it may be repeated', async () => {
+      server.isReplica = (connection) => connection === 1;
+      const [set, incr] = await Promise.allSettled([client.set('k', '1'), client.incr('n')]);
+      expect(set).toEqual({ status: 'fulfilled', value: 'OK' });
+      expect(incr).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('READONLY') as string } });
+      expect(server.connections).toBe(2);
+      expect(await client.incr('n')).toBe(1);
+      expect(server.connections).toBe(2);
+    });
+
+    it('is left once a second at most, and the caller hears of the refusal', async () => {
+      server.isReplica = () => true;
+      const until = Date.now() + 1_500;
+      while (Date.now() < until) await expect(client.set('k', '1')).rejects.toThrow('READONLY');
+      expect(server.connections).toBeGreaterThan(1);
+      expect(server.connections).toBeLessThanOrEqual(3);
+    });
+
+    it('a duplicate counts for itself', async () => {
+      const second = ended(client.duplicate());
+      await new Promise((resolve) => second.once('ready', resolve));
+      expect(server.connections).toBe(2);
+      server.isReplica = (connection) => connection <= 2;
+      expect(await Promise.all([client.set('k', '1'), second.set('k', '1')])).toEqual(['OK', 'OK']);
+      expect(server.connections).toBe(4);
+    });
+  });
+
   it('a duplicate has the same rules', async () => {
     const copy = ended(client.duplicate());
     copy.on('error', () => undefined);

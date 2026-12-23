@@ -6,7 +6,7 @@ export class SwitchedRedis {
   private readonly sockets = new Set<Socket>();
   private readonly server: Server;
 
-  constructor(private readonly target: URL) {
+  constructor(public target: URL) {
     this.server = createServer((client) => {
       this.track(client);
       if (this.mode === 'refusing') return void client.destroy();

@@ -147,9 +147,15 @@ const REPEATABLE_SCRIPTS: ReadonlySet<string> = new Set([
   'paginate',
 ]);
 
+type CommandText = Pick<Command, 'name' | 'args'>;
+
 function mayRepeat(command: Command, scripts: ReadonlyMap<string, string>): boolean {
   // Half of a transaction or pipeline is not what was asked for.
   if (command.inTransaction || command.pipelineIndex !== undefined) return false;
+  return isRepeatable(command, scripts);
+}
+
+function isRepeatable(command: CommandText, scripts: ReadonlyMap<string, string>): boolean {
   const name = command.name.toLowerCase();
   const args = command.args.map((a) => (Buffer.isBuffer(a) ? '' : String(a)));
   switch (name) {
@@ -177,6 +183,9 @@ const CHANNEL_COMMANDS: ReadonlySet<string> = new Set(['subscribe', 'unsubscribe
 
 const sha1 = (text: string): string => createHash('sha1').update(text).digest('hex');
 
+/** Until the address leads to the new primary, a client looks for it at most this often. */
+export const LEAVE_REPLICA_EVERY_MS = 1_000;
+
 /**
  * An ioredis client that notices a dead connection, and repeats after it only what may
  * be repeated. The runner has the same class (`src/worker/guardedRedis.ts`): keep them alike.
@@ -188,6 +197,10 @@ const sha1 = (text: string): string => createHash('sha1').update(text).digest('h
  *
  * `socketTimeout` here means: so long without a byte while an answer is due, counting
  * only time in which we could listen. It has to be longer than the longest blocking read.
+ *
+ * It also leaves a server that has become a replica (svc-918-01): after a failover the old
+ * primary may stay reachable, and every write to it would fail for as long as the
+ * connection lives. The address is looked up anew for the next one.
  */
 export class GuardedRedis extends Redis {
   readonly silenceLimitMs: number | undefined;
@@ -204,10 +217,13 @@ export class GuardedRedis extends Redis {
     // SETINFO is settled, on whatever connection that was sent. With a `commandTimeout`
     // that also happens while it waits for the next connection, and as it is "ready", it
     // then makes none any more (svc-913-01).
-    const options: RedisOptions = { ...given, enableReadyCheck: true };
+    // `this` is not there before super().
+    const refused: { answer?: (err: Error) => boolean | 1 | 2 } = {};
+    const options: RedisOptions = { ...given, enableReadyCheck: true, reconnectOnError: (err) => refused.answer?.(err) ?? false };
     if (url === undefined) super(options);
     else super(url, options);
     this.silenceLimitMs = socketTimeout;
+    refused.answer = this.leaveReplica();
     this.keepEarlyCommands();
     if (socketTimeout !== undefined) this.watchSilence(socketTimeout);
   }
@@ -263,6 +279,22 @@ export class GuardedRedis extends Redis {
     const { offlineQueue } = this as unknown as { offlineQueue: Redis['commandQueue'] };
     offlineQueue.push({ command, stream, select: this.condition?.select ?? 0 } as Parameters<typeof offlineQueue.push>[0]);
     return command.promise;
+  }
+
+  /** 1: connect anew, and tell the caller of the refusal. 2: connect anew, and send the command again. */
+  private leaveReplica(): (err: Error) => boolean | 1 | 2 {
+    let leaving = false;
+    let leftAt = 0;
+    this.on('ready', () => (leaving = false));
+    return (err) => {
+      // Inside a script it is `-READONLY …` after other words, before Redis 7.
+      if (!/(^|\s-)READONLY\b/.test(err.message)) return false;
+      if (!leaving && Date.now() - leftAt < LEAVE_REPLICA_EVERY_MS) return false;
+      if (!leaving) leftAt = Date.now();
+      leaving = true;
+      const { command } = err as Error & { command?: CommandText };
+      return command && isRepeatable(command, this.scriptNames) ? 2 : 1;
+    };
   }
 
   private noteRejection(command: Command): void {
