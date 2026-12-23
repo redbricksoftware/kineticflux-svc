@@ -89,6 +89,12 @@ export class DependencyGraphSyncService {
     await this.graph.purgeByTarget({ organizationId: payload.organizationId, targetId: payload.flowId });
   }
 
+  @OnEvent('flow.restored')
+  async onFlowRestored(payload: { flowId: string; organizationId: string }): Promise<void> {
+    if (!payload?.flowId || !payload?.organizationId) return;
+    await this.extractEdgesCoalesced(payload.flowId, payload.organizationId);
+  }
+
   @OnEvent('connector_instance.deleted')
   async onConnectorInstanceDeleted(payload: { connectorInstanceId: string; organizationId: string }): Promise<void> {
     if (!payload?.connectorInstanceId || !payload?.organizationId) return;
