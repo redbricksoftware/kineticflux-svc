@@ -64,6 +64,15 @@ describe('SugarcrmTokenService', () => {
       expect(bodyParsed.client_id).toBe(MOCK_CLIENT_ID);
     });
 
+    it.each([
+      [400, { error: 'invalid_grant', error_message: 'An invalid platform was specified' }],
+      [401, { error: 'invalid_platform' }],
+    ])('names the setting when Sugar refuses the platform with %s (runner-131-02)', async (status, body) => {
+      fetchSpy.mockResolvedValueOnce(fetchJson(status, body));
+      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, '', 'kineticflux')).rejects.toThrow('does not accept the Platform "kineticflux" of this connection');
+      expect(JSON.parse(fetchSpy.mock.calls[0][1].body as string)).toMatchObject({ platform: 'kineticflux' });
+    });
+
     it('says that the address is not allowed when the SSRF guard refuses it', async () => {
       fetchSpy.mockRejectedValueOnce(new real.SsrfPolicyError('host 169.254.169.254 is not allowed'));
       await expect(service.mintToken('http://169.254.169.254/', MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('host 169.254.169.254 is not allowed');
