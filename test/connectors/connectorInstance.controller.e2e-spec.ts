@@ -7,6 +7,7 @@ import request from 'supertest';
 import { Connector, ConnectorInstance, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
+import { AddDocusignOauth2AuthType1781430000000 } from '../../src/migrations/1781430000000-AddDocusignOauth2AuthType.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { jsonBody, httpServer } from '../helpers/http.js';
@@ -225,6 +226,23 @@ describe('ConnectorInstance CRUD (e2e)', () => {
           expect([403, 404]).toContain(res.status);
         });
     });
+  });
+
+  it('gives the connections of a connector that got a second auth type the one they had (runner-060-03)', async () => {
+    const instances = ds.getRepository(ConnectorInstance);
+    const made = async (vendor: string) => {
+      const { connectorId } = await ds.getRepository(Connector).findOneByOrFail({ vendor });
+      return (await instances.save({ organizationId: orgAId, connectorId, name: `old ${vendor}`, enabled: true })).connectorInstanceId;
+    };
+    const [docusign, monday, system] = [await made('docusign'), await made('monday'), await made('system')];
+    const queryRunner = ds.createQueryRunner();
+    try {
+      await new AddDocusignOauth2AuthType1781430000000().up(queryRunner);
+    } finally {
+      await queryRunner.release();
+    }
+    const typeOf = async (connectorInstanceId: string) => (await instances.findOneByOrFail({ connectorInstanceId, organizationId: orgAId })).authType;
+    expect([await typeOf(docusign), await typeOf(monday), await typeOf(system)]).toEqual(['API_KEY', 'API_KEY', null]);
   });
 
   // ─── 4. Unauthenticated requests ─────────────────────────────────────────
