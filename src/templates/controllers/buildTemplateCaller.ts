@@ -1,5 +1,6 @@
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
+import { type ActingRequest, actingUserOf } from '../../auth/services/permission-evaluator.js';
 import { mayEditFlowsOf } from '../../flows/services/flowSecretsForReaders.js';
 import type { TemplateCaller } from '../services/template.service.js';
 
@@ -55,7 +56,8 @@ export type AuthedRequest = Request & {
  */
 export function buildTemplateCaller(req: AuthedRequest): TemplateCaller {
   const userId = req.user.sub;
-  const userPermissions = req.user.userPermissions ?? [];
+  // During impersonation the rights of the target, as for the guard (svc-1003-02).
+  const userPermissions = actingUserOf(req as ActingRequest)?.userPermissions ?? [];
 
   // Index: orgId → Set<PermissionENUM> for O(1) look-up
   const permsByOrg = new Map<string | null, Set<PermissionENUM>>();

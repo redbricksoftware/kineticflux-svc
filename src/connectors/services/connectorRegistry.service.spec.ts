@@ -70,6 +70,7 @@ const shopwareTestCredentials = jest.fn();
 const sugarcrmTestCredentials = jest.fn();
 const redisStreamsTestCredentials = jest.fn();
 const rabbitmqTestCredentials = jest.fn();
+const kafkaTestCredentials = jest.fn();
 
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials', () => {
   const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/credentials')>('@kineticflux/runner/credentials');
@@ -107,6 +108,7 @@ jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/azure-blob',
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/salesforce', () => ({ salesforceTestCredentials }));
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/slack', () => ({ slackTestCredentials }));
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/redis-streams', () => ({ redisStreamsTestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/kafka', () => ({ kafkaTestCredentials }));
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/rabbitmq', () => ({ rabbitmqTestCredentials }));
 
 // CONNREG-1-3: the adapter-level gates are now gated on isDeployedEnv() like
@@ -383,6 +385,27 @@ describe('ConnectorRegistryService', () => {
       const result = await svc.validateAndRun('adp', VALID_ADP);
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toBe('invalid_client');
+    });
+
+    it('tests Kafka with the TLS setting that a run will use (svc-035-02)', async () => {
+      kafkaTestCredentials.mockResolvedValue({ ok: true });
+      const fields = { brokers: 'broker.example.com:9092', saslMechanism: 'PLAIN', username: 'user', password: 'secret' };
+      await svc.validateAndRun('kafka', { ...fields, ssl: 'false' });
+      await svc.validateAndRun('kafka', { ...fields, ssl: 'true' });
+      await svc.validateAndRun('kafka', fields);
+      expect(kafkaTestCredentials.mock.calls.map(([given]: [{ ssl: unknown }]) => given.ssl)).toEqual([false, true, true]);
+    });
+
+    it('gives up on a server that never answers (svc-035-03)', async () => {
+      jest.useFakeTimers();
+      try {
+        adpTestCredentials.mockReturnValue(new Promise(() => undefined));
+        const result = svc.validateAndRun('adp', VALID_ADP);
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(await Promise.race([result, Promise.resolve('still waiting')])).toMatchObject({ status: CredentialTestStatusENUM.FAILED, reason: expect.stringMatching(/did not answer/) as string });
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('throws NotFound for an unregistered vendor (shape gate raises before the adapter)', async () => {
@@ -742,9 +765,7 @@ describe('ConnectorRegistryService', () => {
   // silently dropped.
   describe('validateAndRun — select membership (C-F3)', () => {
     it('rejects a select value outside its declared options (400) and never dials the adapter', async () => {
-      await expect(
-        svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'bogus' }),
-      ).rejects.toThrow(/invalid credential shape/i);
+      await expect(svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'bogus' })).rejects.toThrow(/invalid credential shape/i);
       expect(sftpTestCredentials).not.toHaveBeenCalled();
     });
 
@@ -768,9 +789,7 @@ describe('ConnectorRegistryService', () => {
 
     it('accepts a valid select option value (shape gate passes, adapter invoked)', async () => {
       sftpTestCredentials.mockResolvedValue({ ok: true });
-      await expect(
-        svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'pw' }),
-      ).resolves.toMatchObject({ status: CredentialTestStatusENUM.VERIFIED });
+      await expect(svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'pw' })).resolves.toMatchObject({ status: CredentialTestStatusENUM.VERIFIED });
       expect(sftpTestCredentials).toHaveBeenCalled();
     });
 
@@ -780,9 +799,7 @@ describe('ConnectorRegistryService', () => {
       // and this under-specified payload sailed through the shape gate into the
       // runner adapter. Now the unknown discriminator is a clean 400.
       sftpTestCredentials.mockResolvedValue({ ok: true });
-      await expect(
-        svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'bogus' }),
-      ).rejects.toThrow(/invalid credential shape/i);
+      await expect(svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'bogus' })).rejects.toThrow(/invalid credential shape/i);
       expect(sftpTestCredentials).not.toHaveBeenCalled();
     });
   });
@@ -884,7 +901,7 @@ describe('ConnectorRegistryService', () => {
     function adapterFor(vendor: string): TestAdapter {
       const inner = INNER_PROBE_MOCK[vendor];
       if (!inner) throw new Error(`no probe mock registered for ${vendor}`);
-      return withSsrfGate(vendor, inner as unknown as TestAdapter);
+      return withSsrfGate(vendor, inner);
     }
 
     /** A public-looking value of the right shape for the field's kind. */
@@ -1011,13 +1028,13 @@ describe('ConnectorRegistryService', () => {
       assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: not a valid URL'));
       // C-F2: `entries()` no longer exposes the raw adapter; exercise the same
       // adapter-level gate via the exported factory over the mocked inner probe.
-      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials as unknown as TestAdapter)({ baseUrl: 'htp://typo' });
+      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials)({ baseUrl: 'htp://typo' });
       expect(result).toEqual({ ok: false, reason: 'baseUrl is not a valid URL' });
     });
 
     it('reports a blocked host as unreachable', async () => {
       assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: host not allowed'));
-      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials as unknown as TestAdapter)({ baseUrl: 'https://10.0.0.1:9200' });
+      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials)({ baseUrl: 'https://10.0.0.1:9200' });
       expect(result).toEqual({ ok: false, reason: 'baseUrl is not reachable from this host' });
     });
 
@@ -1028,7 +1045,7 @@ describe('ConnectorRegistryService', () => {
     // message. This test pins the corrected kind.
     it('wraps a bare-host gate field before validating (connectwise siteUrl)', async () => {
       connectwiseTestCredentials.mockResolvedValue({ ok: true });
-      const result = await withSsrfGate('connectwise', connectwiseTestCredentials as unknown as TestAdapter)({ siteUrl: 'api-na.myconnectwise.net' });
+      const result = await withSsrfGate('connectwise', connectwiseTestCredentials)({ siteUrl: 'api-na.myconnectwise.net' });
       expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://api-na.myconnectwise.net', 'siteUrl');
       expect(result).toEqual({ ok: true });
     });

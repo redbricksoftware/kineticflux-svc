@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /** Fixed Square hosts, keyed by environment. Closed map — no user string ever reaches a hostname. */
 const SQUARE_API_BASE: Readonly<Record<'production' | 'sandbox', string>> = {
@@ -170,10 +171,7 @@ export class SquareTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // "Unable to reach …" is the phrase `isTransientMintError` classifies as
-      // transient, which is what turns a momentary IdP blip into a retryable
-      // 503 rather than a permanent 400 on the resolve path.
-      throw new BadRequestException(`Unable to reach the Square token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the Square token endpoint: ${msg}`);
     }
 
     let body: unknown;
@@ -193,7 +191,7 @@ export class SquareTokenService {
       if (resp.status === 400 || resp.status === 401) {
         throw new BadRequestException('Square token grant failed — the connection must be re-authorized.');
       }
-      throw new BadRequestException(`Square token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Square token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as SquareTokenResponse;

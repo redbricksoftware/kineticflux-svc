@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiseContext } from '../context.js';
+import type { RenewingMaterialiseContext } from '../context.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../envelope.js';
 import { apiKeyEntries } from './api-key.credentials.js';
 
@@ -17,7 +17,7 @@ const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const entry = apiKeyEntries[0];
 
 /** The generic arm is synchronous; narrow away the `| Promise<…>` union member. */
-function materialise(ctx: MaterialiseContext): ResolvedConnectorCredentialsEnvelope {
+function materialise(ctx: RenewingMaterialiseContext): ResolvedConnectorCredentialsEnvelope {
   return entry.materialise(ctx) as ResolvedConnectorCredentialsEnvelope;
 }
 
@@ -25,19 +25,19 @@ function schemaOf(vendor: string, fields: CredentialSchemaDTO['fields']): Creden
   return { vendor, testable: true, fields };
 }
 
-/** Build a MaterialiseContext whose registry returns `schema` for `tryGetSchema`. */
-function ctxOf(opts: { vendor: string | undefined; schema: CredentialSchemaDTO | null; metadata: Record<string, unknown> | null; parsed: Record<string, unknown> }): MaterialiseContext {
+/** Build a RenewingMaterialiseContext whose registry returns `schema` for `tryGetSchema`. */
+function ctxOf(opts: { vendor: string | undefined; schema: CredentialSchemaDTO | null; metadata: Record<string, unknown> | null; parsed: Record<string, unknown> }): RenewingMaterialiseContext {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: 'org-1',
     instance: { metadata: opts.metadata } as ConnectorInstance,
     parsed: opts.parsed,
-    secretRef: {} as MaterialiseContext['secretRef'],
+    secretRef: {} as RenewingMaterialiseContext['secretRef'],
     vendor: opts.vendor,
     authType: ConnectorAuthTypeENUM.API_KEY,
     deps: {
       connectorRegistry: { tryGetSchema: () => opts.schema },
-    } as unknown as MaterialiseContext['deps'],
+    } as unknown as RenewingMaterialiseContext['deps'],
   };
 }
 

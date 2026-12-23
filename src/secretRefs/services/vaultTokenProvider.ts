@@ -56,6 +56,8 @@ const RENEW_RETRY_MAX_MS = 60_000;
 
 export class AppRoleTokenProvider implements VaultTokenProvider {
   private currentToken: string | null = null;
+  /** When Vault stops accepting `currentToken`. */
+  private currentTokenEndsAt = 0;
   private renewTimer: NodeJS.Timeout | null = null;
   private stopped = false;
   /**
@@ -81,7 +83,7 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
 
   async getToken(): Promise<string> {
     if (this.stopped) throw new Error('AppRoleTokenProvider: stopped');
-    if (this.currentToken) return this.currentToken;
+    if (this.currentToken && Date.now() < this.currentTokenEndsAt) return this.currentToken;
     return this.loginOnce();
   }
 
@@ -178,6 +180,8 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
     }
     const json = (await res.json()) as { auth: { client_token: string; lease_duration: number } };
     this.currentToken = json.auth.client_token;
+    // A lease of 0 is one that does not end.
+    this.currentTokenEndsAt = json.auth.lease_duration > 0 ? Date.now() + json.auth.lease_duration * 1000 : Infinity;
     this.scheduleRenew(json.auth.lease_duration);
     return this.currentToken;
   }
@@ -210,10 +214,9 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
       // Route through loginOnce so a renew firing alongside a request burst
       // still produces exactly one login.
       void this.loginOnce().catch(() => {
-        // Clear the cached token so the next getToken() retries immediately,
-        // AND keep a background attempt armed so recovery does not depend on
-        // request traffic arriving.
-        this.currentToken = null;
+        // The token that is there stays valid until its lease ends, so requests go on
+        // with it (svc-102-03). A background attempt stays armed so recovery does not
+        // depend on request traffic arriving.
         this.scheduleRenewRetry();
       });
     }, ms);

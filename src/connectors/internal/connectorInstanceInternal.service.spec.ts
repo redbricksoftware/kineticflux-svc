@@ -1524,7 +1524,7 @@ describe('ConnectorInstanceInternalService', () => {
         refreshToken: 'rt-byo',
         clientSecret: 'g-secret',
         accessToken: 'cached-stale-google',
-        accessTokenExpiresAt: Date.now() + 60 * 1000, // 1 min out — inside the 10-min margin
+        accessTokenExpiresAt: Date.now() + 60 * 1000, // 1 min out — inside the margin
       });
       const { svc, googleRefreshFn } = build({ instance, vaultValue });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
@@ -2664,6 +2664,9 @@ describe('ConnectorInstanceInternalService', () => {
       const changed = { ...metadata, [key]: key === 'baseUrl' ? 'https://rest.eu.zuora.com' : 'id-2' };
       const second = build({ instance: instance(changed), vaultValue: stored });
       expect(await second.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'fresh-token' } });
+      // Stored, or every run would ask for one.
+      const [, , { value }] = (second.secretRefUpdateFn.mock.calls as unknown as [string, string, { value: string }][])[0];
+      expect(JSON.parse(value)).toMatchObject({ accessToken: 'fresh-token' });
     });
 
     it('the run goes on when the token could not be stored', async () => {
@@ -3274,6 +3277,59 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
     expect(spentTwice).toEqual(['single-use-rt-1', 'single-use-rt-1']);
   });
 
+  it.each([
+    ['credentials that svc does not renew', {}],
+    ['a token that is still good', { instance: buildGustoInstance(), vaultValue: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + 60 * 60_000 }) }],
+  ])('%s: no run waits for another (svc-029-01, svc-030-05)', async (_name, opts) => {
+    const { svc, runExclusiveFn } = build(opts);
+    await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+    expect(runExclusiveFn).not.toHaveBeenCalled();
+  });
+
+  it('Square renews a day ahead, with the lease as well', async () => {
+    const saved = { id: process.env.SQUARE_CLIENT_ID, secret: process.env.SQUARE_CLIENT_SECRET };
+    Object.assign(process.env, { SQUARE_CLIENT_ID: 'id', SQUARE_CLIENT_SECRET: 'secret' });
+    try {
+      const instance = buildGustoInstance({ metadata: { merchantId: 'M1' }, connector: connectorStub('square', ConnectorAuthTypeENUM.SQUARE_OAUTH2) });
+      const { svc, runExclusiveFn, secretRefUpdateFn } = build({ instance, vaultValue: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + 2 * 60 * 60_000 }) });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(runExclusiveFn).toHaveBeenCalledTimes(1);
+      expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
+    } finally {
+      const restore = { SQUARE_CLIENT_ID: saved.id, SQUARE_CLIENT_SECRET: saved.secret };
+      for (const [key, value] of Object.entries(restore)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it.each([
+    ['google', ConnectorAuthTypeENUM.GOOGLE_OAUTH2, { clientId: 'c', grantedScopes: ['s'] }],
+    ['m365', ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, { clientId: 'c', tenantId: 't' }],
+  ])('%s: a token that ends while a run may still hold it is renewed (svc-030-06, svc-031-02)', async (vendor, authType, metadata) => {
+    const vault = { clientSecret: 'cs', accessToken: 'old', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + 14 * 60_000 };
+    const { svc } = build({ instance: buildGustoInstance({ metadata, connector: connectorStub(vendor, authType) }), vaultValue: JSON.stringify(vault) });
+    const { creds } = (await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)) as { creds: { accessToken: string } };
+    expect(creds.accessToken).toMatch(/^fresh-/);
+  });
+
+  it('renewStoredToken renews as a run does, also for a connection that is switched off', async () => {
+    const vaultStore = { value: expiredGustoPayload() };
+    const instance = buildGustoInstance({ enabled: false });
+    const { svc, gustoRefreshFn, runExclusiveFn } = build({ instance, vaultStore });
+    await svc.renewStoredToken(instance);
+    expect(runExclusiveFn).toHaveBeenCalledTimes(1);
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
+    expect((JSON.parse(vaultStore.value) as { refreshToken: string }).refreshToken).toBe('rotated-gusto-rt');
+  });
+
+  it('renewStoredToken does not even read credentials that svc does not renew', async () => {
+    const { svc, secretRefResolveFn } = build();
+    await svc.renewStoredToken(buildS3Instance());
+    expect(secretRefResolveFn).not.toHaveBeenCalled();
+  });
+
   it('the resolver takes the lease keyed on the connector instance id', async () => {
     const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultStore: { value: expiredGustoPayload() } });
 
@@ -3300,9 +3356,9 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
 
     await Promise.all([svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID), svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)]);
 
-    // Two resolves → two SecretRef reads, and the second happened after the
-    // first's write-back (which is why only one refresh was needed).
-    expect(secretRefResolveFn).toHaveBeenCalledTimes(2);
+    // Each resolve reads once to see that the token needs renewing, and again with the
+    // lease; the last read is after the write-back, so only one refresh was needed.
+    expect(secretRefResolveFn).toHaveBeenCalledTimes(4);
     expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
   });
 });

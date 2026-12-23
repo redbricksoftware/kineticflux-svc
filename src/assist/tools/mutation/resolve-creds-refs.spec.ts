@@ -45,6 +45,11 @@ describe('resolveCredsRefs', () => {
     await expect(resolveCredsRefs(ctx, { a: { variableName: 'KF_VAR_missing' } }, resolver)).rejects.toThrow('not found');
   });
 
+  it('refuses a value that somebody else stored while it was read (svc-1003-01)', async () => {
+    const maySendSecret = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(resolveCredsRefs({ organizationId: 'org-1', maySendSecret }, { a: { variableName: 'KF_VAR_mine' } }, resolver)).rejects.toMatchObject({ status: 403 });
+  });
+
   it.each([
     ['may not', { organizationId: 'org-1', maySendSecret: () => Promise.resolve(false) }],
     ['is not known to be allowed to', { organizationId: 'org-1' }],

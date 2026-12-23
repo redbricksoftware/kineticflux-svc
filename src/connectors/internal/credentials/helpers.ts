@@ -90,6 +90,12 @@ export function throwClassifiedMintError(vendor: string, connectorInstanceId: st
   throw new BadRequestException(`${vendor} token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
 }
 
+/**
+ * How long before its expiry a stored token is renewed. Longer than the runner keeps a
+ * resolved credential (15 minutes), so a token cannot expire while a run holds it.
+ */
+export const TOKEN_EXPIRY_SAFETY_MS = 20 * 60 * 1000;
+
 /** Coerce a stored `accessTokenExpiresAt` (epoch ms number, or ISO/number string) to epoch ms. */
 export function parseEpochMs(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;

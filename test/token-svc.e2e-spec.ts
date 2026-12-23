@@ -116,6 +116,70 @@ describe('Token-svc proxy (e2e)', () => {
     });
   });
 
+  describe.each([
+    ['tier-routing', { slaProfile: { targetLatencyP50Ms: 1, targetLatencyP95Ms: 2 } }, 'tier_registry.draft_updated', 'tier_registry.draft_deleted'],
+    ['credit/tier-rates', { inPerCredit: 7 }, 'token_svc.tier_rate.draft_updated', 'token_svc.tier_rate.draft_deleted'],
+  ])('drafts of %s (token-svc-017-03, web-032-02)', (path, change, updated, deleted) => {
+    const id = '33333333-3333-3333-3333-333333333333';
+    const draft = { id, tierKey: 'FOCUS', version: '1.0' };
+    const staffToken = () =>
+      jwt.sign(
+        {
+          sub: platformAdmin.user.userId,
+          username: platformAdmin.user.emailOrUserName,
+          tokenVersion: platformAdmin.user.tokenVersion,
+          userPermissions: [{ organizationId: null, permissions: [PermissionENUM.TIER_VIEW, PermissionENUM.TIER_CONFIGURE, PermissionENUM.FLUX_PRICING_VIEW, PermissionENUM.FLUX_PRICING_CONFIGURE] }],
+        },
+        { secret: process.env.JWT_ACCESS_SECRET, expiresIn: '15m' },
+      );
+    const as = (method: 'get' | 'patch' | 'delete' | 'post', at: string, accessToken = staffToken()) => request(httpServer(app))[method](`/admin/token-svc/${path}${at}`).set('Authorization', `Bearer ${accessToken}`);
+    const audited = async (action: string) => {
+      for (let i = 0; i < 50; i++) {
+        const rows = await ds.query<Array<{ actor: string; metadata: unknown }>>(`SELECT "actorUserId" AS actor, metadata FROM platform_audit_logs WHERE action = $1 AND "targetResourceId" = $2`, [action, id]);
+        if (rows.length > 0) return rows;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return [];
+    };
+
+    it('are listed, edited and deleted by staff, who are named in the audit log', async () => {
+      const page = { items: [{ id, status: 'DRAFT' }], nextCursor: null };
+      tokenSvcAdminNock().get(`/v1/admin/${path}/drafts`).reply(200, page);
+      expect(jsonBody(await as('get', '/drafts').expect(200))).toEqual(page);
+
+      tokenSvcAdminNock()
+        .patch(`/v1/admin/${path}/${id}`, change)
+        .reply(200, { ...draft, ...change });
+      expect(jsonBody(await as('patch', `/${id}`).send(change).expect(200))).toEqual({ ...draft, ...change });
+      expect(await audited(updated)).toEqual([{ actor: platformAdmin.user.userId, metadata: { tierKey: 'FOCUS', version: '1.0', fields: Object.keys(change) } }]);
+
+      tokenSvcAdminNock().delete(`/v1/admin/${path}/${id}`).reply(200, draft);
+      await as('delete', `/${id}`).expect(204);
+      expect(await audited(deleted)).toEqual([{ actor: platformAdmin.user.userId, metadata: { tierKey: 'FOCUS', version: '1.0' } }]);
+    });
+
+    it('refuse a change without a body before token-svc is asked', async () => {
+      await as('patch', `/${id}`).expect(400);
+    });
+
+    it('say why token-svc refused', async () => {
+      const refusal = (code: string) => ({ statusCode: 409, code, message: code });
+      tokenSvcAdminNock().post(`/v1/admin/${path}`).reply(409, refusal('TIER_VERSION_EXISTS'));
+      expect(jsonBody<{ code: string }>(await as('post', '').send(change).expect(409)).code).toBe('TIER_VERSION_EXISTS');
+      tokenSvcAdminNock().patch(`/v1/admin/${path}/${id}`).reply(409, refusal('TIER_NOT_A_DRAFT'));
+      expect(jsonBody<{ code: string }>(await as('patch', `/${id}`).send(change).expect(409)).code).toBe('TIER_NOT_A_DRAFT');
+      tokenSvcAdminNock().post(`/v1/admin/${path}/${id}/publish`).reply(409, refusal('TIER_DRAFT_CHANGED'));
+      expect(jsonBody<{ code: string }>(await as('post', `/${id}/publish`).send({}).expect(409)).code).toBe('TIER_DRAFT_CHANGED');
+    });
+
+    it('are not for others, and an id has to be one', async () => {
+      await as('get', '/drafts', memberA.accessToken).expect(403);
+      await as('patch', `/${id}`, memberA.accessToken).send(change).expect(403);
+      await as('delete', `/${id}`, memberA.accessToken).expect(403);
+      await as('delete', '/published').expect(400);
+    });
+  });
+
   // ─── T11: admin api keys ─────────────────────────────────────────────
   describe('admin api keys', () => {
     const orgId = '11111111-2222-3333-4444-555555555555';

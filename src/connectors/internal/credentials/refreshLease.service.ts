@@ -1,9 +1,16 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { IB_REDIS_CLIENT } from '../../../runEvents/services/runEvents.service.js';
 import { KFMetrics } from '../../../shared/metrics/kfMetrics.js';
-import { CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS, CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS, CONNECTOR_REFRESH_LEASE_TTL_MS, CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS, connectorRefreshLeaseKey } from './refreshLease.constants.js';
+import {
+  CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS,
+  CONNECTOR_REFRESH_LEASE_HOLD_LIMIT_MS,
+  CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS,
+  CONNECTOR_REFRESH_LEASE_TTL_MS,
+  CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS,
+  connectorRefreshLeaseKey,
+} from './refreshLease.constants.js';
 
 /**
  * Release the lease ONLY if we still hold it, as one atomic step.
@@ -45,34 +52,22 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * instance); xero, quickbooks, zoom, jira and square carry the same shape with
  * 30–100-day tokens, so they hit it rarely rather than never.
  *
- * WHY IT WRAPS THE WHOLE MATERIALISE, NOT THE REFRESH CALL
- * -------------------------------------------------------
- * The lease is taken in `ConnectorInstanceInternalService` around the entire
- * "read SecretRef → decrypt → parse → dispatch materialiser" block, so it is
- * VENDOR-AGNOSTIC: no materialiser knows it exists, no per-vendor arm can be
- * forgotten, and a vendor added tomorrow is covered by construction. That
- * placement is also what makes the loser's re-read correct — after waiting, the
- * loser re-executes the whole block, so it reads the SecretRef the winner just
- * wrote:
+ * WHICH RESOLVES TAKE IT, AND WHAT IT WRAPS
+ * ----------------------------------------
+ * Only a resolve that is about to renew a stored token: a materialiser that stores
+ * nothing has nothing to race for, and a hundred runs of one flow must not queue for a
+ * token that is still good (svc-029-01). It wraps the whole "read SecretRef → decrypt →
+ * parse → dispatch materialiser" block, so a run that has waited reads the SecretRef that
+ * the winner just wrote, finds a fresh `accessTokenExpiresAt` and renews nothing.
  *
- *   - a materialiser with an expiry gate (gusto, microsoft, zoom, …) now sees a
- *     freshly-valid `accessTokenExpiresAt` and returns without minting at all;
- *   - a materialiser that refreshes unconditionally mints against the CURRENT
- *     refresh token rather than the one the winner already spent, which is a
- *     legal sequential rotation instead of a double-spend.
- *
- * Both outcomes are correct, which is why the lease needs no knowledge of which
- * vendors refresh.
- *
- * DEGRADED MODE — FAIL-OPEN, DELIBERATE
- * -------------------------------------
- * Any Redis error (and an exhausted wait budget) proceeds WITHOUT the lease
- * rather than failing the resolve. Credential resolution sits on the run
- * critical path: failing it closed would convert a Redis blip into every
- * connector-using flow run failing, to prevent a race whose worst case today is
- * one run failing with a re-authorize message. The exposure while degraded is
- * exactly the pre-lease behaviour. `kf.connector_refresh_lease.degraded_total`
- * makes a sustained outage alertable rather than silent.
+ * DEGRADED MODE
+ * -------------
+ * Any Redis error proceeds WITHOUT the lease rather than failing the resolve. Credential
+ * resolution sits on the run critical path: failing it closed would convert a Redis blip
+ * into every connector-using flow run failing, to prevent a race whose worst case is one
+ * run failing with a re-authorize message. A holder that takes too long is different: it
+ * is there, so the waiter gets a 503 and tries again.
+ * `kf.connector_refresh_lease.degraded_total` counts both.
  */
 @Injectable()
 export class ConnectorRefreshLeaseService {
@@ -84,10 +79,9 @@ export class ConnectorRefreshLeaseService {
    * Run `work` with at most one concurrent execution per SecretRef
    * across the whole cluster.
    *
-   * `work` is ALWAYS executed — the lease decides whether it runs alone, not
-   * whether it runs. Callers therefore need no fallback path, and a caller that
-   * re-reads its inputs inside `work` (as the credential resolver does) gets the
-   * winner's freshly-written state for free.
+   * A caller that re-reads its inputs inside `work` (as the credential resolver does)
+   * gets the winner's freshly-written state. Throws a 503 when another one holds the
+   * lease for longer than the wait budget.
    *
    * A server that stands still longer than the lease lives can wake up beside its
    * successor. `work` must therefore ask `stillLeased` just before it writes.
@@ -113,7 +107,7 @@ export class ConnectorRefreshLeaseService {
    * crash of this server blocks the next run only briefly. Work that hangs loses it.
    */
   private keepRenewing(key: string, token: string): () => void {
-    const until = Date.now() + CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS;
+    const until = Date.now() + CONNECTOR_REFRESH_LEASE_HOLD_LIMIT_MS;
     const timer = setInterval(() => {
       if (Date.now() >= until) return clearInterval(timer);
       // A failed renewal is tried again at the next tick; two fit before the lease expires.
@@ -125,8 +119,7 @@ export class ConnectorRefreshLeaseService {
 
   /**
    * Acquire the lease, waiting out a current holder within a bounded budget.
-   * Returns false when we are proceeding WITHOUT the lease — either Redis is
-   * unavailable or the holder outlasted the budget.
+   * Returns false when we are proceeding WITHOUT the lease, because Redis is unavailable.
    */
   private async acquire(key: string, token: string, secretRefId: string): Promise<boolean> {
     const deadline = Date.now() + CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS;
@@ -143,17 +136,16 @@ export class ConnectorRefreshLeaseService {
       } catch (err) {
         KFMetrics.connectorRefreshLeaseDegraded.add(1);
         this.logger.warn(`Connector refresh lease Redis error — resolving credentials WITHOUT the single-flight lease (pre-lease behaviour): ${(err as Error).message}`, { secretRefId });
+        // The SET can have been carried out all the same, or be carried out later: then nobody would release it (svc-030-04).
+        void this.release(key, token);
         return false;
       }
 
       contended = true;
       if (Date.now() >= deadline) {
-        // The holder outlasted the budget. Waiting longer would trade a rare
-        // double-refresh for a certain run-start stall, so proceed lock-free
-        // and make the event visible.
         KFMetrics.connectorRefreshLeaseDegraded.add(1);
-        this.logger.warn('Connector refresh lease not acquired within its wait budget — resolving credentials WITHOUT it; a concurrent token refresh is possible', { secretRefId });
-        return false;
+        this.logger.warn('Connector refresh lease not acquired within its wait budget — another run is still renewing this token', { secretRefId });
+        throw new ServiceUnavailableException({ code: 'CREDENTIALS_BEING_RENEWED', message: 'Another run is renewing the access token of this connection. Try again in a moment.', retryAfterSeconds: 5 });
       }
 
       // Re-acquire rather than merely waiting for the key to disappear: two

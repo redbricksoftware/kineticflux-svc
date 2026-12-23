@@ -8,26 +8,14 @@ import { KFLogger } from '@kineticflux/logger';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
-import express from 'express';
+import type express from 'express';
 import basicAuth from 'express-basic-auth';
 import helmet from 'helmet';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
 import { adpNotReachedMiddleware } from './connectors/internal/adpReached.js';
-import {
-  buildGlobalHelmetOptions,
-  CORS_ALLOWED_HEADERS,
-  CORS_EXPOSED_HEADERS,
-  GLOBAL_JSON_BODY_LIMIT,
-  isSwaggerEnabled,
-  oauthCallbackCspMiddleware,
-  swaggerRequiresAuth,
-  WEBHOOK_INGRESS_PREFIXES,
-  WEBHOOK_JSON_BODY_LIMIT,
-  resolveTrustProxy,
-} from './httpHardening.js';
+import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, CORS_EXPOSED_HEADERS, isSwaggerEnabled, mountBodyParsers, oauthCallbackCspMiddleware, swaggerRequiresAuth, resolveTrustProxy } from './httpHardening.js';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
@@ -91,9 +79,9 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     bufferLogs: true,
     // X1: disable Nest's built-in body parser entirely. The ONLY body parsers
-    // are the app's own split-limit express.json() middlewares mounted below
+    // are the app's own split-limit ones of mountBodyParsers(), mounted below
     // (a wide 2mb webhook-ingress parser + a 1mb global parser), both of which
-    // install the `captureRawBody` verify hook. Nest's default 100kb parser
+    // install the verify hook that keeps `req.rawBody`. Nest's default 100kb parser
     // would otherwise run first and consume the stream WITHOUT the verify hook,
     // leaving `req.rawBody` undefined for any payload it handled — silently
     // breaking webhook HMAC verification. Making ours the only parsers removes
@@ -166,28 +154,7 @@ async function bootstrap() {
   // policy just set.
   app.use(oauthCallbackCspMiddleware());
   app.use(cookieParser());
-  // SECURITY (audit M1): body-size limits are split by route class.
-  //  - The global JSON parser caps at 1mb. This matches the documented
-  //    per-trigger default and bounds memory for the bulk of the API (CRUD
-  //    routes that never need a megabyte of JSON).
-  //  - Webhook/HMAC ingress routes get a wider 2mb parser mounted *before*
-  //    the global one (Express runs path-scoped middleware first), so the
-  //    larger limit wins for them. These are the only routes that legitimately
-  //    receive vendor payloads up to the documented 2mb hard cap; the ingress
-  //    service re-checks the per-trigger limit inside the handler.
-  // The `verify` hook retains the original request bytes on `req.rawBody` so
-  // HMAC signatures (which sign the raw body, not the re-serialized JSON) can
-  // be recomputed. Both parsers install it.
-  const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
-    req.rawBody = Buffer.from(buf);
-  };
-  // Routes whose auth IS the HMAC signature over the raw body need both the raw
-  // bytes and the wider cap. Mounted ahead of the global parser so the larger
-  // limit wins for them.
-  for (const prefix of WEBHOOK_INGRESS_PREFIXES) {
-    app.use(prefix, express.json({ limit: WEBHOOK_JSON_BODY_LIMIT, verify: captureRawBody }));
-  }
-  app.use(express.json({ limit: GLOBAL_JSON_BODY_LIMIT, verify: captureRawBody }));
+  mountBodyParsers(app);
   // SECURITY (XC-jwt-cors-cookies-F1): allowedHeaders must include every custom
   // request header the web client sends on CORS preflight. Missing headers cause
   // the browser to block the request before it reaches svc — silently breaking

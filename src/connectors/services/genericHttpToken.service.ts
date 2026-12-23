@@ -1,12 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { fetchPinned, SsrfPolicyError, UnresolvedHostError } from '../../shared/network/fetchPinned.js';
-import { TransientMintError } from '../internal/mintErrorClassifier.js';
-
-interface ClientCredentialsResponse {
-  access_token?: string;
-  error?: string;
-  error_description?: string;
-}
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
+import { MAX_TOKEN_ANSWER_BYTES, readTokenText } from '../internal/tokenAnswer.js';
 
 /**
  * generic_http (BYO) OAuth2 client-credentials token service.
@@ -49,10 +44,10 @@ export class GenericHttpTokenService {
     // redirect:'manual' ensures a 3xx never forwards the client_secret to an
     // attacker-controlled redirect target. OAuth2 token endpoints never legitimately
     // redirect; fail closed on any 3xx.
-    let body: unknown;
+    let answer: unknown;
     let status: number;
     try {
-      [body, status] = await fetchPinned(
+      [answer, status] = await fetchPinned(
         tokenUrl,
         {
           method: 'POST',
@@ -78,7 +73,7 @@ export class GenericHttpTokenService {
             throw new BadRequestException(`The token URL answers with a redirect (${resp.status.toString()}), which a token endpoint does not do. Check the token URL.`);
           }
           // Outside of the try: an answer that breaks off is no wrong answer.
-          const text = await resp.text();
+          const text = await readTokenText(resp);
           let parsed: unknown;
           try {
             parsed = JSON.parse(text);
@@ -87,7 +82,7 @@ export class GenericHttpTokenService {
           }
           return [parsed, resp.status] as [unknown, number];
         },
-        { field: 'tokenUrl' },
+        { field: 'tokenUrl', maxResponseBytes: MAX_TOKEN_ANSWER_BYTES },
       );
     } catch (err) {
       if (err instanceof UnresolvedHostError) throw new TransientMintError('Unable to reach the OAuth2 token endpoint: the name in the token URL does not resolve.');
@@ -99,27 +94,25 @@ export class GenericHttpTokenService {
       throw new TransientMintError(`Unable to reach the OAuth2 token endpoint: ${msg}`);
     }
 
-    if (status !== undefined && status >= 400) {
+    const body = (answer ?? {}) as Record<string, unknown>;
+    if (status >= 400) {
       // XC-secrets-F2: log vendor error_description server-side; never forward to user.
-      const bodyObj = body != null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
-      const errorDesc = typeof bodyObj.error_description === 'string' ? bodyObj.error_description : undefined;
-      const errorCode = typeof bodyObj.error === 'string' ? bodyObj.error : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorCode = typeof body.error === 'string' ? body.error : undefined;
       this.logger.warn(`GenericHttpTokenService: HTTP ${status.toString()}${errorCode ? ` (${errorCode})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
 
       if (status === 401 || status === 400) {
         throw new BadRequestException(`OAuth2 client_credentials grant was rejected — verify the client ID, client secret, and scopes.`);
       }
-      if (status === 408 || status === 429 || status >= 500) throw new TransientMintError(`OAuth2 token endpoint returned HTTP ${status.toString()}.`);
       if (status === 404) throw new BadRequestException('Nothing was found at the token URL (404). Check the token URL.');
-      throw new BadRequestException(`OAuth2 token endpoint returned an error (${status.toString()}) — check your token URL and credentials.`);
+      throw mintErrorForStatus(status, `OAuth2 token endpoint returned an error (${status.toString()}) — check your token URL and credentials.`);
     }
 
-    if (body === undefined) throw new BadRequestException('The token URL did not answer with JSON, as a token endpoint does. Check the token URL.');
-    const tokenBody = body as ClientCredentialsResponse;
-    if (typeof tokenBody?.access_token !== 'string' || !tokenBody.access_token) {
+    if (answer === undefined) throw new BadRequestException('The token URL did not answer with JSON, as a token endpoint does. Check the token URL.');
+    if (typeof body.access_token !== 'string' || !body.access_token) {
       throw new BadRequestException('OAuth2 token response did not include an access_token');
     }
 
-    return tokenBody.access_token;
+    return body.access_token;
   }
 }

@@ -32,7 +32,7 @@ describe('AssistOrgConfigController', () => {
         { organizationId: 'org-2', permissions: [PermissionENUM.ASSIST_ORG_CONFIGURE] }, // wrong org, must be excluded
       ],
     };
-    await ctrl.patch('org-1', user as unknown as RequestUser, { mode: AssistModeENUM.DISABLED });
+    await ctrl.patch('org-1', user as unknown as RequestUser, { mode: AssistModeENUM.DISABLED }, user);
     expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'user-1', [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED });
   });
 
@@ -43,8 +43,14 @@ describe('AssistOrgConfigController', () => {
       sub: 'platform-admin',
       userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] }],
     };
-    await ctrl.patch('org-1', user as unknown as RequestUser, { mode: AssistModeENUM.PLATFORM_KEY });
+    await ctrl.patch('org-1', user as unknown as RequestUser, { mode: AssistModeENUM.PLATFORM_KEY }, user);
     expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'platform-admin', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { mode: AssistModeENUM.PLATFORM_KEY });
+  });
+
+  it('PATCH during impersonation has the rights of the target, and names the administrator (svc-1003-02)', async () => {
+    const staff = { sub: 'staff', userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }] } as RequestUser;
+    await ctrl.patch('org-1', staff, { mode: AssistModeENUM.PLATFORM_KEY }, { sub: 'target', userPermissions: [{ organizationId: 'org-1', permissions: [PermissionENUM.ASSIST_ORG_CONFIGURE] }] });
+    expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'staff', [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.PLATFORM_KEY });
   });
 
   // ASMISC-11: with no baseUrl query param the default is '' (matching the

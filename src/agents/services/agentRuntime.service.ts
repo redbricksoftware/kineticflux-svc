@@ -27,6 +27,7 @@ import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artif
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
+import { MAX_RUN_ATTEMPTS } from '../../runs/dto/enqueueRun.dto.js';
 import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
 import { inPlaceOf, isRunCancelRequested, whoCancelledRun } from '../../shared/runCancelRequest.js';
@@ -383,7 +384,7 @@ export class AgentRuntimeService {
     flowRunDto.inputs = flowRun.inputs;
     flowRunDto.timeoutSeconds = flowRun.timeoutSeconds ?? 0;
     flowRunDto.attempt = flowRun.attempt;
-    flowRunDto.maxRetries = flowRun.maxRetries;
+    flowRunDto.maxRetries = Math.min(flowRun.maxRetries, MAX_RUN_ATTEMPTS);
     if (flowRun.seedOutputs) {
       flowRunDto.seedOutputs = flowRun.seedOutputs;
       if (flowRun.parentFlowRunId) flowRunDto.parentFlowRunId = flowRun.parentFlowRunId;
@@ -644,7 +645,7 @@ export class AgentRuntimeService {
     // The attempt that is reporting. svc's own read is only a guess at it.
     const attempt = dto.attempt ?? flowRun.attempt;
     const expectedWorkerId = `agent:${agentCtx.agentId}`;
-    const shouldRetry = mayRepeat && attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
+    const shouldRetry = mayRepeat && attempt < Math.min(flowRun.maxRetries, MAX_RUN_ATTEMPTS) && !(await this.wasCancelRequested(flowRunId));
 
     if (shouldRetry) {
       // Exponential backoff with jitter: min(baseDelaySec * 2^(attempt-1), ceiling) * (1 ± jitter)

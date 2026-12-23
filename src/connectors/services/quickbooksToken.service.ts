@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const QUICKBOOKS_TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer';
 
@@ -76,7 +77,7 @@ export class QuickbooksTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach the Intuit token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the Intuit token endpoint: ${msg}`);
     }
 
     let body: unknown;
@@ -99,7 +100,7 @@ export class QuickbooksTokenService {
       if (resp.status === 400 || resp.status === 401) {
         throw new BadRequestException(`QuickBooks token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Intuit token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Intuit token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as QuickbooksTokenResponse;

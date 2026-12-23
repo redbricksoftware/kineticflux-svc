@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /**
  * monday's auth host. A FIXED constant, not interpolated from any input —
@@ -95,10 +96,7 @@ export class MondayTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // "Unable to reach …" is the phrase `isTransientMintError` classifies as
-      // transient, turning a momentary IdP blip into a retryable 503 rather
-      // than a permanent 400.
-      throw new BadRequestException(`Unable to reach the monday.com token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the monday.com token endpoint: ${msg}`);
     }
 
     let body: unknown;
@@ -113,7 +111,7 @@ export class MondayTokenService {
       if (resp.status === 400 || resp.status === 401) {
         throw new BadRequestException('monday.com token grant failed — the connection must be re-authorized.');
       }
-      throw new BadRequestException(`monday.com token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `monday.com token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as MondayTokenResponse | null;

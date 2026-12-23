@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const ZOOM_TOKEN_URL = 'https://zoom.us/oauth/token';
 
@@ -74,7 +75,7 @@ export class ZoomTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach the Zoom token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the Zoom token endpoint: ${msg}`);
     }
 
     let body: unknown;
@@ -97,7 +98,7 @@ export class ZoomTokenService {
       if (resp.status === 400 || resp.status === 401) {
         throw new BadRequestException(`Zoom token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Zoom token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Zoom token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as ZoomTokenResponse;

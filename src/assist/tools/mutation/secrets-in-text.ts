@@ -167,7 +167,7 @@ type Place = readonly [start: number, end: number];
 interface Rules {
   isCredential: (name: string) => boolean;
   /** Whether a value is written out, not a reference to one. */
-  isWritten: (value: string) => boolean;
+  isWritten: (value: string, name?: string) => boolean;
 }
 
 function readerOf(text: string) {
@@ -223,7 +223,7 @@ function placesAfterNames(text: string, { isCredential, isWritten }: Rules): Pla
     if (value === '') return;
     // Also when it is a reference: there is nothing to find in it, and it is not read again for the next name.
     done = start + value.length;
-    if (isWritten(withoutNamesOfCookie(name, value))) places.push([start, done]);
+    if (isWritten(withoutNamesOfCookie(name, value), name)) places.push([start, done]);
   };
   // Remembered, so that a text in one line is not searched again for each name.
   const startAfter = (from: number): number => {
@@ -248,7 +248,8 @@ function placesAfterNames(text: string, { isCredential, isWritten }: Rules): Pla
 /** `<password>…</password>`, `<property name="password">…</property>`, and `<name>password</name><value>…</value>`. */
 function placesInElements(text: string, { isCredential, isWritten }: Rules): Place[] {
   const places: Place[] = [];
-  let rowIsCredential = false;
+  /** The name of the row, if it is one of a credential. */
+  let nameOfRow: string | undefined;
   ELEMENT.lastIndex = 0;
   for (let m = ELEMENT.exec(text); m; m = ELEMENT.exec(text)) {
     const [, tag, name, attributes = ''] = m;
@@ -263,13 +264,14 @@ function placesInElements(text: string, { isCredential, isWritten }: Rules): Pla
     // Without its end it may be the type of a program: `Array<Token>`.
     if (!isSection && !(next < 0 ? /^[^\s(){}[\],;=]+$/.test(value) : text.startsWith(`</${tag}`, end))) continue;
     const isName = /^(?:key|name|header|fieldName)$/i.test(name);
-    if (isName) rowIsCredential = value.length <= 200 && isCredential(value);
-    const isValueOfRow = rowIsCredential && /^(?:value|string)$/i.test(name);
-    if (isValueOfRow) rowIsCredential = false;
+    if (isName) nameOfRow = value.length <= 200 && isCredential(value) ? value : undefined;
+    const ofRow = /^(?:value|string)$/i.test(name) ? nameOfRow : undefined;
+    if (ofRow) nameOfRow = undefined;
     const named = NAME_IN_ELEMENT.exec(attributes)?.[1];
-    if (!isValueOfRow && !isCredential(name) && !(named !== undefined && isCredential(named))) continue;
+    const credential = ofRow ?? [name, named].find((n) => n !== undefined && isCredential(n));
+    if (credential === undefined) continue;
     const from = start + content.indexOf(value);
-    if (isWritten(withoutNamesOfCookie(name, value))) places.push([from, from + value.length]);
+    if (isWritten(withoutNamesOfCookie(name, value), credential)) places.push([from, from + value.length]);
   }
   return places;
 }
@@ -303,7 +305,7 @@ function placesInRows(text: string, { isCredential, isWritten }: Rules): Place[]
       const { value } = row;
       const word = value.quote ? '' : read(START_OF_WORD, value.start);
       const written = value.quote ? text.slice(value.start, value.end) : /^\d+$/.test(word) ? word : MEMBER.test(word) ? '' : wordAt(value.start);
-      if (written && isWritten(withoutNamesOfCookie(row.name, written))) places.push([value.start, value.start + written.length]);
+      if (written && isWritten(withoutNamesOfCookie(row.name, written), row.name)) places.push([value.start, value.start + written.length]);
     }
   }
   return places;
@@ -346,14 +348,14 @@ function withoutInvisible(raw: string): { text: string; placeIn: (at: number) =>
  * The places of the credentials that a name beside them gives away, in a text that is not JSON.
  * Where the text can also be prose or the code of a program, only a value that is neither counts.
  */
-export function credentialPlacesIn(raw: string, isCredential: (name: string) => boolean, isLiteral: (value: string) => boolean): Place[] {
+export function credentialPlacesIn(raw: string, isCredential: (name: string) => boolean, isLiteral: (value: string, name?: string) => boolean): Place[] {
   const { text: seen, placeIn } = withoutInvisible(raw);
   // The signs of a Japanese or Chinese keyboard, each as long as the other one.
   const visible = seen.replaceAll('＝', '=').replaceAll('：', ':');
   // An expression is no value, and what stands in it is no name. `${ }` is one in a program or a command.
   const text = visible.replace(/\{\{[^{}]*\}\}|\$\{[^{}]*\}/g, (t) => '\0'.repeat(t.length)).replace(/%5([BD])/gi, (_, c: string) => (c.toUpperCase() === 'B' ? '\0\0[' : '\0\0]'));
   // `$API_KEY` in a command is a reference too.
-  const rules: Rules = { isCredential, isWritten: (value) => isLiteral(value.replaceAll('\0', '').replace(/(?:^|\s)\$[A-Z_][A-Z0-9_]*$/, '')) };
+  const rules: Rules = { isCredential, isWritten: (value, name) => isLiteral(value.replaceAll('\0', '').replace(/(?:^|\s)\$[A-Z_][A-Z0-9_]*$/, ''), name) };
   const places = [placesAfterNames, placesInElements, placesInRows, placesInCommands].flatMap((find) => find(text, rules));
   return joined(places).map(([start, end]) => [placeIn(start), placeIn(end - 1) + 1]);
 }

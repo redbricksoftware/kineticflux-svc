@@ -3,6 +3,7 @@ import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry, MaterialiserDeps } from '../context.js';
 import { requireFieldFromMerged } from '../helpers.js';
+import { kafkaUsesTls } from '../../../utils/kafkaTls.js';
 
 /**
  * Kafka SASL credentials. brokers, saslMechanism, username, and ssl are
@@ -39,10 +40,6 @@ function materialiseKafkaSasl(connectorInstanceId: string, instance: ConnectorIn
     throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: saslMechanism '${saslMechanism}' is not a valid value`);
   }
 
-  // ssl is stored as a string 'true'/'false' from the select field; coerce to boolean.
-  const sslRaw = merged.ssl;
-  const ssl = sslRaw === 'true' || sslRaw === true;
-
   // caCert is optional — only present for self-signed / private CA clusters.
   const caCertRaw = merged.caCert;
   const caCert = typeof caCertRaw === 'string' && caCertRaw.trim() ? caCertRaw : undefined;
@@ -52,7 +49,7 @@ function materialiseKafkaSasl(connectorInstanceId: string, instance: ConnectorIn
     saslMechanism: saslMechanism as 'PLAIN' | 'SCRAM-SHA-256' | 'SCRAM-SHA-512',
     username,
     password,
-    ssl,
+    ssl: kafkaUsesTls(merged.ssl),
     ...(caCert !== undefined ? { caCert } : {}),
   };
 }

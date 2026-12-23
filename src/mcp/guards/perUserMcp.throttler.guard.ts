@@ -35,7 +35,7 @@ const MCP_CALLS_PER_MINUTE = 60;
  * The limit is set here and not with @Throttle(): the global guard, which counts per address, reads
  * that decorator too, and people behind one address would share the limit of one (svc-065-05).
  *
- * Every tool call counts, also the many that one request may carry as a JSON-RPC batch.
+ * Every message counts, also the many that one request may carry as a JSON-RPC batch.
  *
  * getTracker signature: (req: Record<string, unknown>) => Promise<string>
  * — single argument, no context param (as of @nestjs/throttler v6).
@@ -49,8 +49,8 @@ export class PerUserMcpThrottlerGuard extends ThrottlerGuard {
 
   protected override async handleRequest(request: ThrottlerRequest): Promise<boolean> {
     const { body } = request.context.switchToHttp().getRequest<{ body?: unknown }>();
-    const calls = Array.isArray(body) ? body.filter((m) => (m as { method?: unknown } | null)?.method === 'tools/call').length : 1;
-    for (let i = 1; i < calls; i++) await super.handleRequest(request);
+    const messages = Array.isArray(body) ? body.length : 1;
+    for (let i = 1; i < messages; i++) await super.handleRequest(request);
     return super.handleRequest(request);
   }
 

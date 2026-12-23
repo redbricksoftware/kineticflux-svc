@@ -81,9 +81,9 @@ import { MssqlCredentialsDTO } from '@kineticflux/shared-dto/connectors/credenti
 import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paypal-oauth2-credentials.dto';
 import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/redis-connection-credentials.dto';
 import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/rabbitmq-userpass-credentials.dto';
+import { CredentialValidationService, FORMAT_DTO_BY_AUTH_TYPE, GENERIC_HTTP_DTO_BY_AUTH_TYPE, VALIDATION_TABLE, buildCredentialValidationRegistry } from './credentialValidation.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
-import { CredentialValidationService, FORMAT_DTO_BY_AUTH_TYPE, GENERIC_HTTP_DTO_BY_AUTH_TYPE, VALIDATION_TABLE, buildCredentialValidationRegistry } from './credentialValidation.service.js';
 import type { FormatOnlyEntry, ValidationEntry } from '../internal/credentials/validation.types.js';
 
 type Ctor = new () => object;
@@ -267,7 +267,7 @@ describe('credential validation registry (SVC-QUAL-005 parity)', () => {
     const service = new CredentialValidationService({} as never, {} as never);
 
     it.each(Object.values(ConnectorAuthTypeENUM))('non-generic vendor: %s resolves via FORMAT_DTO_BY_AUTH_TYPE', (authType) => {
-      const connector = { vendor: authType === AT.BOT_TOKEN ? 'slack' : 'some_vendor' } as Connector;
+      const connector = { vendor: 'some_vendor' } as Connector;
       expect(service.getCredsDTOClass(connector, authType)).toBe(FORMAT_DTO_BY_AUTH_TYPE.get(authType) ?? null);
     });
 

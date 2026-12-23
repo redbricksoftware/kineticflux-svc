@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ZohoTokenService } from './zohoToken.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
@@ -79,11 +79,35 @@ describe('ZohoTokenService', () => {
 
       // Verify Redis was written with the token.
       expect(mockRedis.set).toHaveBeenCalledWith(
-        `zoho:token:${MOCK_CONNECTOR_INSTANCE_ID}`,
+        expect.stringMatching(new RegExp(`^zoho:token:${MOCK_CONNECTOR_INSTANCE_ID}:[0-9a-f]{64}$`)),
         expect.stringContaining(MOCK_ACCESS_TOKEN),
         'EX',
-        3540, // expires_in - 60
+        2400, // expires_in - 20 min: a run keeps the token for up to 15 (svc-041-02)
       );
+    });
+
+    it('uses no token of other credentials (svc-032-05, svc-041-01)', async () => {
+      const cache = new Map<string, string>();
+      mockRedis.get.mockImplementation((key: string) => Promise.resolve(cache.get(key) ?? null));
+      mockRedis.set.mockImplementation((key: string, value: string) => Promise.resolve(cache.set(key, value) && 'OK'));
+      let n = 0;
+      fetchSpy.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ access_token: `token-${++n}`, expires_in: 3600 }))));
+      const first = ['id', 'secret', 'refresh', 'com'] as const;
+      const tokenOf = async ([id, secret, refresh, dc]: readonly [string, string, string, string]) => (await service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, id, secret, refresh, dc)).accessToken;
+
+      expect([await tokenOf(first), await tokenOf(first)]).toEqual(['token-1', 'token-1']);
+      expect(await tokenOf(['id2', 'secret', 'refresh', 'com'])).toBe('token-2');
+      expect(await tokenOf(['id', 'secret2', 'refresh', 'com'])).toBe('token-3');
+      expect(await tokenOf(['id', 'secret', 'refresh2', 'com'])).toBe('token-4');
+      expect(await tokenOf(['id', 'secret', 'refresh', 'eu'])).toBe('token-5');
+      expect(await tokenOf(first)).toBe('token-1');
+      expect([...cache.keys()].join()).not.toMatch(/secret|refresh/);
+    });
+
+    it('does not keep a token that lives too short for a run', async () => {
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify({ access_token: MOCK_ACCESS_TOKEN, expires_in: 1200 })));
+      await service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com');
+      expect(mockRedis.set).not.toHaveBeenCalled();
     });
 
     it('returns the cached token without calling fetch', async () => {
@@ -152,7 +176,7 @@ describe('ZohoTokenService', () => {
       await expect(service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com')).rejects.toThrow(BadRequestException);
     });
 
-    it('throws BadRequestException on network failure without leaking secrets', async () => {
+    it('throws ServiceUnavailableException on network failure without leaking secrets', async () => {
       fetchSpy.mockRejectedValueOnce(new Error('getaddrinfo ENOTFOUND accounts.zoho.com'));
 
       let caughtErr: Error | undefined;
@@ -162,8 +186,8 @@ describe('ZohoTokenService', () => {
         caughtErr = err as Error;
       }
 
-      expect(caughtErr).toBeInstanceOf(BadRequestException);
-      const msg = (caughtErr as BadRequestException).message;
+      expect(caughtErr).toBeInstanceOf(ServiceUnavailableException);
+      const msg = (caughtErr as ServiceUnavailableException).message;
       expect(msg).not.toContain(MOCK_CLIENT_SECRET);
       expect(msg).not.toContain(MOCK_REFRESH_TOKEN);
     });

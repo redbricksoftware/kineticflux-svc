@@ -1,6 +1,15 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { ConnectorRefreshLeaseService } from './refreshLease.service.js';
-import { CONNECTOR_REFRESH_LEASE_KEY_PREFIX, CONNECTOR_REFRESH_LEASE_TTL_MS, CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS, CONNECTOR_TOKEN_MINT_TIMEOUT_MS, assertLeaseOrderingInvariant, connectorRefreshLeaseKey } from './refreshLease.constants.js';
+import {
+  CONNECTOR_REFRESH_LEASE_KEY_PREFIX,
+  CONNECTOR_REFRESH_LEASE_TTL_MS,
+  CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS,
+  CONNECTOR_TOKEN_MINT_TIMEOUT_MS,
+  SMALLEST_CLIENT_TIMEOUT_MS,
+  assertLeaseOrderingInvariant,
+  connectorRefreshLeaseKey,
+} from './refreshLease.constants.js';
 
 const SECRET_REF_ID = '11111111-2222-3333-4444-555555555555';
 
@@ -163,9 +172,9 @@ describe('ConnectorRefreshLeaseService', () => {
         await new Promise((r) => setTimeout(r, CONNECTOR_TOKEN_MINT_TIMEOUT_MS));
         order.push('first done');
       });
-      await jest.advanceTimersByTimeAsync(1);
+      await jest.advanceTimersByTimeAsync(CONNECTOR_TOKEN_MINT_TIMEOUT_MS - 1_000);
       const second = svc.runExclusive(SECRET_REF_ID, () => Promise.resolve(void order.push('second starts')));
-      await jest.advanceTimersByTimeAsync(CONNECTOR_TOKEN_MINT_TIMEOUT_MS + 1_000);
+      await jest.advanceTimersByTimeAsync(2_000);
       await Promise.all([first, second]);
       expect(order).toEqual(['first done', 'second starts']);
       expect(keys.size).toBe(0);
@@ -204,17 +213,28 @@ describe('ConnectorRefreshLeaseService', () => {
     // Credential resolution is on the run critical path. Failing closed would
     // turn a Redis blip into every connector-using run failing, to prevent a
     // race whose worst case is one run reporting "re-authorize".
-    const evalFn = jest.fn();
+    const evalFn = jest.fn().mockResolvedValue(0);
     const redis = { set: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')), eval: evalFn } as unknown as Redis;
     const ran = jest.fn().mockResolvedValue('creds');
 
     await expect(new ConnectorRefreshLeaseService(redis).runExclusive(SECRET_REF_ID, ran)).resolves.toBe('creds');
     expect(ran).toHaveBeenCalledTimes(1);
-    // Nothing to release — we never held it.
-    expect(evalFn).not.toHaveBeenCalled();
   });
 
-  it('proceeds lock-free when a holder outlasts the wait budget, rather than stalling the run', async () => {
+  it('a lease whose SET was carried out although its answer got lost is given back (svc-030-04)', async () => {
+    const { redis, keys } = makeRedis();
+    const set = redis.set as unknown as jest.Mock;
+    const really = set.getMockImplementation()!;
+    set.mockImplementationOnce(async (...args: unknown[]) => {
+      await (really as (...a: unknown[]) => Promise<unknown>)(...args);
+      throw new Error('Command timed out');
+    });
+    const svc = new ConnectorRefreshLeaseService(redis);
+    await expect(svc.runExclusive(SECRET_REF_ID, () => Promise.resolve('creds'))).resolves.toBe('creds');
+    expect(keys.size).toBe(0);
+  });
+
+  it('a run that waits for a slow holder is told to try again before it hangs up, and never renews beside it (svc-030-01)', async () => {
     jest.useFakeTimers();
     try {
       const { redis, keys } = makeRedis();
@@ -222,11 +242,11 @@ describe('ConnectorRefreshLeaseService', () => {
       keys.set(connectorRefreshLeaseKey(SECRET_REF_ID), { value: 'other', expiresAt: Date.now() + 10 * 60_000 });
       const ran = jest.fn().mockResolvedValue('creds');
 
-      const pending = new ConnectorRefreshLeaseService(redis).runExclusive(SECRET_REF_ID, ran);
-      await jest.advanceTimersByTimeAsync(CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS + 5_000);
+      const pending = new ConnectorRefreshLeaseService(redis).runExclusive(SECRET_REF_ID, ran).catch((err: unknown) => err);
+      await jest.advanceTimersByTimeAsync(SMALLEST_CLIENT_TIMEOUT_MS - 1_000);
 
-      await expect(pending).resolves.toBe('creds');
-      expect(ran).toHaveBeenCalledTimes(1);
+      expect(await Promise.race([pending, Promise.resolve('still waiting')])).toBeInstanceOf(ServiceUnavailableException);
+      expect(ran).not.toHaveBeenCalled();
       // The other holder's lease is untouched.
       expect(keys.get(connectorRefreshLeaseKey(SECRET_REF_ID))?.value).toBe('other');
     } finally {
@@ -235,10 +255,10 @@ describe('ConnectorRefreshLeaseService', () => {
   });
 });
 
-/** `WAIT_BUDGET > TOKEN_MINT_TIMEOUT` and `WAIT_BUDGET > LEASE_TTL`; each can be overridden on its own. */
+/** `LEASE_TTL < WAIT_BUDGET < SMALLEST_CLIENT_TIMEOUT`; the first two can be overridden on their own. */
 describe('refresh-lease ordering invariant', () => {
   it('holds for the values that actually ship', () => {
-    expect(CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS).toBeGreaterThan(CONNECTOR_TOKEN_MINT_TIMEOUT_MS);
+    expect(CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS).toBeLessThan(SMALLEST_CLIENT_TIMEOUT_MS);
     expect(CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS).toBeGreaterThan(CONNECTOR_REFRESH_LEASE_TTL_MS);
   });
 
@@ -249,18 +269,17 @@ describe('refresh-lease ordering invariant', () => {
     expect(CONNECTOR_TOKEN_MINT_TIMEOUT_MS).toBe(30_000);
   });
 
-  it('REJECTS a wait budget that gives up during a token mint', () => {
-    expect(() => assertLeaseOrderingInvariant(30_000, 9_000, 20_000)).toThrow(/must be GREATER than CONNECTOR_TOKEN_MINT_TIMEOUT_MS/);
-    expect(() => assertLeaseOrderingInvariant(30_000, 9_000, 30_000)).toThrow(/must be GREATER than CONNECTOR_TOKEN_MINT_TIMEOUT_MS/);
+  it.each([15_000, 40_000])('REJECTS a wait budget of %d ms, for which no agent waits', (budget) => {
+    expect(() => assertLeaseOrderingInvariant(9_000, budget)).toThrow(/must be LESS than 15000/);
   });
 
   it('REJECTS a wait budget that gives up before a crashed holder’s lease expires', () => {
-    expect(() => assertLeaseOrderingInvariant(30_000, 50_000, 40_000)).toThrow(/must be GREATER than CONNECTOR_REFRESH_LEASE_TTL_MS/);
-    expect(() => assertLeaseOrderingInvariant(30_000, 35_000, 35_000)).toThrow(/must be GREATER than CONNECTOR_REFRESH_LEASE_TTL_MS/);
+    expect(() => assertLeaseOrderingInvariant(13_000, 12_000)).toThrow(/must be GREATER than CONNECTOR_REFRESH_LEASE_TTL_MS/);
+    expect(() => assertLeaseOrderingInvariant(12_000, 12_000)).toThrow(/must be GREATER than CONNECTOR_REFRESH_LEASE_TTL_MS/);
   });
 
-  it('accepts a correctly ordered triple', () => {
-    expect(() => assertLeaseOrderingInvariant(30_000, 9_000, 40_000)).not.toThrow();
+  it('accepts a correctly ordered pair', () => {
+    expect(() => assertLeaseOrderingInvariant(9_000, 12_000)).not.toThrow();
   });
 
   it('leaves a waiter still waiting when a crashed holder’s lease expires', () => {

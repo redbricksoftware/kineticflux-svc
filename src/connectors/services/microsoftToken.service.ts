@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { pathSegment } from '../../shared/http/pathSegment.js';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const TOKEN_ENDPOINT_BASE = 'https://login.microsoftonline.com';
 
@@ -78,7 +79,7 @@ export class MicrosoftTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach the Microsoft token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the Microsoft token endpoint: ${msg}`);
     }
 
     let body: unknown;
@@ -106,7 +107,7 @@ export class MicrosoftTokenService {
       if (resp.status === 400 || resp.status === 401) {
         throw new BadRequestException(`Microsoft token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Microsoft token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Microsoft token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as MicrosoftTokenResponse;

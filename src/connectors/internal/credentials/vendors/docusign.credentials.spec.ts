@@ -1,5 +1,5 @@
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { MaterialiseContext } from '../context.js';
+import type { RenewingMaterialiseContext } from '../context.js';
 import { ReconnectException } from '../helpers.js';
 import { TransientMintError } from '../../mintErrorClassifier.js';
 import { docusignEntries } from './docusign.credentials.js';
@@ -20,7 +20,7 @@ describe('docusign credentials (runner-060-03)', () => {
       secretRef: { secretRefId: 'ref-1' },
       parsed: { accessToken: 'old-access', refreshToken: 'old-refresh', accessTokenExpiresAt },
       deps: { logger: { warn: jest.fn(), error: jest.fn() }, secretRefService: { update }, oauthRefreshToken: { refresh } },
-    } as unknown as MaterialiseContext;
+    } as unknown as RenewingMaterialiseContext;
     return { refresh, update, ctx, result: () => Promise.resolve(docusignEntries[0].materialise(ctx)) };
   }
   const metadata = { accountId: 'account-1', baseUrl: 'https://na3.docusign.net/restapi' };
