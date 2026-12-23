@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 interface ClientCredentialsResponse {
   access_token?: string;
@@ -92,7 +93,7 @@ export class GenericHttpTokenService {
       }
       if (err instanceof BadRequestException) throw err;
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach the OAuth2 token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the OAuth2 token endpoint: ${msg}`);
     }
 
     if (status !== undefined && status >= 400) {
@@ -105,7 +106,7 @@ export class GenericHttpTokenService {
       if (status === 401 || status === 400) {
         throw new BadRequestException(`OAuth2 client_credentials grant was rejected — verify the client ID, client secret, and scopes.`);
       }
-      throw new BadRequestException(`OAuth2 token endpoint returned an error (${status.toString()}) — check your token URL and credentials.`);
+      throw mintErrorForStatus(status, `OAuth2 token endpoint returned an error (${status.toString()}) — check your token URL and credentials.`);
     }
 
     const tokenBody = body as ClientCredentialsResponse;

@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ZoomTokenService } from './zoomToken.service.js';
 
@@ -75,8 +75,8 @@ describe('ZoomTokenService', () => {
 
       const err = await service.refresh({ clientId: MOCK_CLIENT_ID, clientSecret: MOCK_CLIENT_SECRET, refreshToken: MOCK_REFRESH_TOKEN }).catch((e: unknown) => e);
 
-      expect(err).toBeInstanceOf(BadRequestException);
-      const message = (err as BadRequestException).message;
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      const message = (err as ServiceUnavailableException).message;
       expect(message).not.toContain(MOCK_CLIENT_SECRET);
     });
 

@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const JIRA_TOKEN_URL = 'https://auth.atlassian.com/oauth/token';
 
@@ -79,7 +80,7 @@ export class JiraTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach the Atlassian token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the Atlassian token endpoint: ${msg}`);
     }
 
     let body: unknown;
@@ -103,7 +104,7 @@ export class JiraTokenService {
       if (resp.status === 400 || resp.status === 401) {
         throw new BadRequestException(`Jira token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Atlassian token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Atlassian token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as JiraTokenResponse;

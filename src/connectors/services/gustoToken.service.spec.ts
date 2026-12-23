@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { GustoTokenService, gustoApiBase } from './gustoToken.service.js';
 
 /**
@@ -174,7 +174,7 @@ describe('GustoTokenService', () => {
     it('handles a non-JSON error body without throwing a parse error', async () => {
       stubFetch({ ok: false, status: 502, json: () => Promise.reject(new Error('not json')) });
       await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(
-        BadRequestException,
+        ServiceUnavailableException,
       );
     });
   });

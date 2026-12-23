@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /**
  * PayPal client-credentials token service.
@@ -53,7 +54,7 @@ export class PaypalTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach PayPal token endpoint (${environment}): ${msg}`);
+      throw new TransientMintError(`Unable to reach PayPal token endpoint (${environment}): ${msg}`);
     }
 
     let body: unknown;
@@ -74,7 +75,7 @@ export class PaypalTokenService {
       if (resp.status === 401) {
         throw new BadRequestException(`PayPal credentials are invalid — verify that the client ID and client secret match the "${environment}" environment.`);
       }
-      throw new BadRequestException(`PayPal token endpoint returned an error (${resp.status}) — check your credentials and try again.`);
+      throw mintErrorForStatus(resp.status, `PayPal token endpoint returned an error (${resp.status}) — check your credentials and try again.`);
     }
 
     const tokenBody = body as Record<string, unknown>;
