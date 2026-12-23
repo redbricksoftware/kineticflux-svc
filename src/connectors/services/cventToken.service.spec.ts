@@ -56,6 +56,14 @@ describe('CventTokenService', () => {
       expect(calledUrl as string).not.toContain(MOCK_CLIENT_SECRET);
     });
 
+    it('asks the server of the region, and no other (runner-190-02)', async () => {
+      fetchSpy.mockImplementation(() => Promise.resolve(Response.json({ access_token: MOCK_ACCESS_TOKEN })));
+      await service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, 'na');
+      await service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, 'eu');
+      await expect(service.mintToken(MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, 'evil.example')).rejects.toThrow('must be "na" or "eu"');
+      expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(['https://api-platform.cvent.com/ea/oauth2/token', 'https://api-platform-eur.cvent.com/ea/oauth2/token']);
+    });
+
     it('throws a user-friendly error on 401 auth failure', async () => {
       fetchSpy.mockResolvedValueOnce({
         ok: false,

@@ -4,19 +4,20 @@ import type { ConnectorInstance } from '@kineticflux/shared-dto';
 import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/coupa-oauth2-credentials.dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
 import type { ValidationEntry } from '../validation.types.js';
-import { throwClassifiedMintError } from '../helpers.js';
+import { readMetadataString, throwClassifiedMintError } from '../helpers.js';
 
 /**
- * Coupa spend-management platform OAuth2 (client_credentials grant). Four-field envelope:
+ * Coupa spend-management platform OAuth2 (client_credentials grant). Envelope:
  *   - instanceName — per-tenant subdomain (e.g. `acme`) — non-secret → instance.metadata
  *   - clientId — non-secret → instance.metadata
  *   - clientSecret — type=password → Vault (SecretRef)
+ *   - scopes — optional, non-secret → instance.metadata; stays in svc
  *   - accessToken — minted JIT during resolution — NOT persisted
  *
  * Per-customer token endpoint:
  *   POST https://{instanceName}.coupahost.com/oauth2/token
  *   Authorization: Basic base64(clientId:clientSecret)
- *   Body: grant_type=client_credentials&scope=<COUPA_DEFAULT_SCOPES>
+ *   Body: grant_type=client_credentials&scope=<scopes, or COUPA_DEFAULT_SCOPES>
  * Per-customer API base: https://{instanceName}.coupahost.com/api/
  *
  * SSRF guard: instanceName is validated against /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/i
@@ -50,7 +51,7 @@ async function materialiseCoupaOAuth2(connectorInstanceId: string, instance: Con
   // before constructing any URL.
   let accessToken: string;
   try {
-    accessToken = await deps.coupaToken.mintToken(merged.instanceName, merged.clientId, merged.clientSecret);
+    accessToken = await deps.coupaToken.mintToken(merged.instanceName, merged.clientId, merged.clientSecret, readMetadataString(merged, 'scopes'));
   } catch (err) {
     throwClassifiedMintError('Coupa', connectorInstanceId, err);
   }

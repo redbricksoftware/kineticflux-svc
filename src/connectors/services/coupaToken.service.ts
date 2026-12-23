@@ -12,6 +12,8 @@ import { TransientMintError } from '../internal/mintErrorClassifier.js';
  *                     Non-secret, stored on instance.metadata
  *   - clientId      — OAuth2 client ID (non-secret, stored on instance.metadata)
  *   - clientSecret  — OAuth2 client secret (sensitive, stored in Vault)
+ *   - scopes        — what the token may do, for other endpoints and for writing. The four
+ *                     below if empty (non-secret, optional) (runner-056-07)
  *
  * Token endpoint (HTTP Basic auth, clientId:clientSecret):
  *   POST https://{instanceName}.coupahost.com/oauth2/token
@@ -50,15 +52,21 @@ export class CoupaTokenService {
    * @param instanceName  Coupa instance subdomain (e.g. `acme`)
    * @param clientId      Coupa API client ID
    * @param clientSecret  Coupa API client secret (never logged)
+   * @param scopes        Scopes separated by blanks, commas or lines; the default ones if empty
    * @returns The minted access token string
    * @throws Error on SSRF-guard failure, auth failure, network error, or unexpected response shape
    */
-  async mintToken(instanceName: string, clientId: string, clientSecret: string): Promise<string> {
+  async mintToken(instanceName: string, clientId: string, clientSecret: string, scopes = ''): Promise<string> {
     if (!COUPA_INSTANCE_RE.test(instanceName)) {
       throw new Error(`Invalid Coupa instance name "${instanceName.slice(0, 32)}" — must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).`);
     }
 
     const url = this.tokenUrl(instanceName);
+    const scope =
+      scopes
+        .split(/[\s,]+/)
+        .filter(Boolean)
+        .join(' ') || COUPA_DEFAULT_SCOPES;
     this.logger.debug(`Minting Coupa token for instance=${instanceName}`);
 
     let resp: Response;
@@ -70,7 +78,7 @@ export class CoupaTokenService {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
         },
-        body: `grant_type=client_credentials&scope=${encodeURIComponent(COUPA_DEFAULT_SCOPES)}`,
+        body: `grant_type=client_credentials&scope=${encodeURIComponent(scope)}`,
         signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
