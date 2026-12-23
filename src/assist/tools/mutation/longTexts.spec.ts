@@ -1,7 +1,7 @@
 import { cpuSeconds } from '../../../../test/helpers/cpuSeconds.js';
 import { hideInError } from '../../../flows/services/flowSecretsForReaders.js';
 import { hideSecretsInField, hideSecretsInValue } from './config-secrets.js';
-import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
+import { redactSecretsFromText, SECRET_REDACTION_SENTINEL, secretKind } from './secret-pattern-detector.js';
 
 /** What a webhook or a vendor sends is cleaned for people who only read, in the process that serves everybody. */
 describe('long texts of strangers (svc-968-01, svc-968-02)', () => {
@@ -57,6 +57,17 @@ describe('long texts of strangers (svc-968-01, svc-968-02)', () => {
   it('so is one that is the name of a member', () => {
     expect(JSON.stringify(hideSecretsInValue({ [run]: 1, list: [`{"${run}":1}`] })).length).toBeLessThan(10_000_000);
     expect(hideSecretsInValue(`{"${run}":1}`)).toBe(SECRET_REDACTION_SENTINEL);
+  });
+
+  it('hides a run from 4 million characters on, long before an expression throws', () => {
+    expect(secretKind('.'.repeat(4_000_001))).toBe('entropy');
+    expect(secretKind('.'.repeat(3_999_999))).toBeNull();
+    expect(secretKind(`${'. '.repeat(2_500_000)}`)).toBeNull();
+  });
+
+  it('a sentence that begins with Bearer is no token', () => {
+    expect(secretKind('Bearer authentication required')).toBeNull();
+    expect(secretKind('Bearer authentication')).toBe('pattern');
   });
 
   it('keeps JSON of 5 MB that has no space, as data and as a text', () => {
