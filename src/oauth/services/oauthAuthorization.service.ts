@@ -1,3 +1,4 @@
+import { isInImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, IsNull, Repository } from 'typeorm';
@@ -176,7 +177,7 @@ export class OAuthAuthorizationService {
     }
 
     const eligible = await this.isEligible(user, ticket.organizationId);
-    const autoApprovable = await this.hasCoveringGrant(user.sub, ticket.clientId, ticket.mcpServerId, ticket.scopes);
+    const autoApprovable = eligible && (await this.hasCoveringGrant(user.sub, ticket.clientId, ticket.mcpServerId, ticket.scopes));
 
     return {
       clientName: ticket.client.clientName,
@@ -207,7 +208,7 @@ export class OAuthAuthorizationService {
     }
 
     if (!(await this.isEligible(user, ticket.organizationId))) {
-      throw new ForbiddenException('User is not eligible to authorize this MCP server');
+      throw new ForbiddenException(isInImpersonationContext() ? 'An app cannot be connected while you act as another person: its access would outlive the session' : 'User is not eligible to authorize this MCP server');
     }
 
     // Atomic single-consume, additionally org-scoped: the loser of a concurrent
@@ -329,8 +330,12 @@ export class OAuthAuthorizationService {
     return row;
   }
 
-  /** Active org membership AND the consent permission in that org. */
+  /**
+   * Active org membership AND the consent permission in that org. Nobody while staff act as somebody: the
+   * access that an app gets outlives the session, whoever's it would be (svc-1008-03).
+   */
   private async isEligible(user: RequestUser, organizationId: string): Promise<boolean> {
+    if (isInImpersonationContext()) return false;
     const member = await this.membership.isMember(user.sub, organizationId);
     if (!member) return false;
     return evaluateUserPermissions(user, organizationId, { requireAll: [CONSENT_PERMISSION] });

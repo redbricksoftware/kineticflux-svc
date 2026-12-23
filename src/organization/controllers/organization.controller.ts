@@ -15,8 +15,8 @@ import {
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
 import { ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
-import { CurrentUser } from '../../auth/decorators/user.decorator.js';
-import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { ActingUser, CurrentUser } from '../../auth/decorators/user.decorator.js';
+import type { ActingPerson, RequestUser } from '../../auth/decorators/user.decorator.js';
 import { NoPermissionCheck, RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -57,8 +57,8 @@ export class OrganizationController {
   @ApiOkResponse({ type: ListOrgsResponseDTO, description: 'Page of organizations matching the filters.' })
   @ApiBadRequestResponse({ description: 'Validation failure on a query parameter.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
-  list(@CurrentUser() user: RequestUser, @Query() query: ListOrgsQueryDTO): Promise<ListOrgsResponseDTO> {
-    return this.service.list(user, query);
+  list(@ActingUser() acting: ActingPerson, @Query() query: ListOrgsQueryDTO): Promise<ListOrgsResponseDTO> {
+    return this.service.list(acting, query);
   }
 
   @Post()
