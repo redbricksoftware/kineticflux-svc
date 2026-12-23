@@ -3,8 +3,10 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, IsNull, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
+import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
 import { OAuthPendingAuthorization } from '@kineticflux/shared-dto/oauth/oauthPendingAuthorization.entity';
 import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAuthorizationCode.entity';
 import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGrant.entity';
@@ -44,6 +46,13 @@ function buildRedirect(redirectUri: string, params: Record<string, string>, stat
   return url.toString();
 }
 
+/** `new URL().host` leaves out a user name, so `https://known.example@evil.example` shows as evil.example. */
+function redirectHost(uri: string): string {
+  const { protocol, host } = new URL(uri);
+  if (protocol === 'https:' || protocol === 'http:') return host;
+  return host ? `${protocol}//${host}` : protocol;
+}
+
 /** True when every requested scope is present in the granted set (grant ⊇ requested). */
 function scopesCover(granted: string[], requested: string[]): boolean {
   const grantedSet = new Set(granted);
@@ -52,7 +61,12 @@ function scopesCover(granted: string[], requested: string[]): boolean {
 
 /** The consent-page projection consumed by the web consent UI (Task 14) — field names are load-bearing. */
 export interface ConsentRequestView {
+  /** What the client calls itself. */
   clientName: string;
+  /** Where the code goes after Approve: the host, with the scheme in front when it is an app and not a web page. */
+  redirectHost: string;
+  /** False for a client that registered itself, so nobody has checked its name. */
+  clientVerified: boolean;
   organizationName: string;
   serverName: string;
   serverSlug: string;
@@ -95,7 +109,6 @@ interface MembershipServiceLike {
 export class OAuthAuthorizationService {
   constructor(
     @InjectRepository(OAuthPendingAuthorization) private readonly pending: Repository<OAuthPendingAuthorization>,
-    @InjectRepository(OAuthPendingAuthorization, 'read') private readonly pendingRead: Repository<OAuthPendingAuthorization>,
     @InjectRepository(OAuthAuthorizationCode) private readonly codes: Repository<OAuthAuthorizationCode>,
     @InjectRepository(OAuthConsentGrant) private readonly grants: Repository<OAuthConsentGrant>,
     private readonly serverLookup: McpServerLookupService,
@@ -108,7 +121,8 @@ export class OAuthAuthorizationService {
    * RFC 8707 `resource` to its virtual MCP server (unknown/disabled → 400
    * `invalid_target`), then enforces that `redirectUri` is an EXACT match of
    * one of the client's registered redirect URIs (a substring/prefix match
-   * would be an open-redirect) before persisting the 10-min ticket. Returns
+   * would be an open-redirect; only the port of a loopback address may differ,
+   * RFC 8252 section 7.3) before persisting the 10-min ticket. Returns
    * the raw ticket; only its sha256 is stored.
    */
   async createPendingAuthorization(client: OAuthClient, p: { codeChallenge: string; redirectUri: string; scopes: string[]; resource: string; state?: string }): Promise<string> {
@@ -117,7 +131,7 @@ export class OAuthAuthorizationService {
       throw new InvalidTargetError(`Unknown or disabled resource: ${p.resource}`);
     }
 
-    if (!client.redirectUris.includes(p.redirectUri)) {
+    if (!client.redirectUris.some((registered) => redirectUriMatches(p.redirectUri, registered))) {
       throw new InvalidRequestError('redirect_uri is not registered for this client');
     }
 
@@ -148,9 +162,11 @@ export class OAuthAuthorizationService {
    *  - `autoApprovable`— an existing unrevoked consent grant for (user, client,
    *                      server) already covers the requested scopes, so the
    *                      consent screen may be skipped.
+   *
+   * From the primary, as in `approve`: the browser is here moments after the ticket was written.
    */
   async getConsentRequest(rawTicket: string, user: RequestUser): Promise<ConsentRequestView> {
-    const ticket = await this.pendingRead.findOne({
+    const ticket = await this.pending.findOne({
       where: { ticketSha256: sha256Hex(rawTicket) },
       relations: { client: true, mcpServer: { organization: true } },
     });
@@ -163,6 +179,8 @@ export class OAuthAuthorizationService {
 
     return {
       clientName: ticket.client.clientName,
+      redirectHost: redirectHost(ticket.redirectUri),
+      clientVerified: ticket.client.kind === OAuthClientKindENUM.CONFIDENTIAL,
       organizationName: ticket.mcpServer.organization.name,
       serverName: ticket.mcpServer.name,
       serverSlug: ticket.mcpServer.slug,
@@ -182,7 +200,7 @@ export class OAuthAuthorizationService {
   async approve(rawTicket: string, user: RequestUser): Promise<{ redirectTo: string }> {
     const ticketSha256 = sha256Hex(rawTicket);
 
-    const ticket = await this.pendingRead.findOne({ where: { ticketSha256 } });
+    const ticket = await this.pending.findOne({ where: { ticketSha256 } });
     if (!ticket || ticket.expiresAt.getTime() <= Date.now()) {
       throw new NotFoundException('Authorization request not found or expired');
     }

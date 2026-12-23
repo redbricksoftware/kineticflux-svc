@@ -64,6 +64,8 @@ export class SecretAccessLogService {
   }
 
   async pruneOlderThan(days: number): Promise<number> {
+    // 0 or less would delete the whole log.
+    if (!Number.isFinite(days) || days <= 0) throw new Error(`The retention must be a positive number of days, got ${days}.`);
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     // Cross-org by design: TTL prune sweeps every org's secret access logs.
     // The `@cross-org:` marker opts this DELETE out of the MissingOrgFilter guard.

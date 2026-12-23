@@ -4,7 +4,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { Response } from 'express';
-import { RunEventsService, SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service.js';
+import { RunEventsService, SHARED_RUN_EVENTS_STREAM_KEY, ssePerOrgLimit } from './runEvents.service.js';
 import { isLaterStreamId, RunEventsTailService } from './runEventsTail.service.js';
 import { RUN_EVENTS_TAIL_REDIS_CLIENT } from '../runEvents.constants.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
@@ -802,5 +802,26 @@ describe('RunEventsService', () => {
 
       jest.useRealTimers();
     });
+  });
+});
+
+// Blank is 0, which refused every live view; a text is NaN, which no count reaches.
+describe('SSE_PER_ORG_LIMIT (svc-952-03)', () => {
+  const before = process.env.SSE_PER_ORG_LIMIT;
+  afterEach(() => {
+    if (before === undefined) delete process.env.SSE_PER_ORG_LIMIT;
+    else process.env.SSE_PER_ORG_LIMIT = before;
+  });
+
+  it.each(['', '0', '-1', 'fifty'])('refuses to start with %j', (value) => {
+    process.env.SSE_PER_ORG_LIMIT = value;
+    expect(() => ssePerOrgLimit()).toThrow('SSE_PER_ORG_LIMIT');
+  });
+
+  it('is 50 when it is not set', () => {
+    delete process.env.SSE_PER_ORG_LIMIT;
+    expect(ssePerOrgLimit()).toBe(50);
+    process.env.SSE_PER_ORG_LIMIT = '7';
+    expect(ssePerOrgLimit()).toBe(7);
   });
 });

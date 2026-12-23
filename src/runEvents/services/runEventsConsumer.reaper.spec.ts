@@ -520,9 +520,10 @@ describe('reaper scheduling — no overlapping sweeps (F5)', () => {
 
 // Its row can never be written, but the provider charged for it all the same.
 describe('reaperSweep — a dead-lettered event is billed and counted (svc-950-02)', () => {
+  const RUN = '01900000-0000-7000-8000-000000000001';
   const event = {
     type: 'vertex-built',
-    runId: 'r1',
+    runId: RUN,
     vertexId: 'v1',
     ts: '2026-12-22T00:00:00Z',
     usage: [{ inputTokens: 1, outputTokens: 2, provider: 'anthropic', model: 'm' }],
@@ -540,7 +541,7 @@ describe('reaperSweep — a dead-lettered event is billed and counted (svc-950-0
     const addBulk = jest.fn().mockResolvedValue([]);
     await billed(redis, down(), addBulk).reaperSweep();
 
-    expect(keys(addBulk)).toEqual(['r1:v1:500007', 'r1:v1:0', 'r1:v1:1']);
+    expect(keys(addBulk)).toEqual([`${RUN}:v1:500007`, `${RUN}:v1:0`, `${RUN}:v1:1`]);
     expect(addBulk.mock.invocationCallOrder[0]).toBeLessThan(redis.xadd.mock.invocationCallOrder[0]);
     expect(dlq).toHaveLength(1);
     expect(counted).toHaveBeenCalledWith(1, { reason: 'dead_lettered', type: 'vertex-built', org_id: '' });
@@ -550,7 +551,7 @@ describe('reaperSweep — a dead-lettered event is billed and counted (svc-950-0
     const { redis } = makeFakePel(new Map());
     const addBulk = jest.fn().mockResolvedValue([]);
     await makeService(redis, jest.fn().mockResolvedValue(true), addBulk).processEntry('900-0', ['event', JSON.stringify(event), 'origStreamId', '5-7']);
-    expect(keys(addBulk)[0]).toBe('r1:v1:500007');
+    expect(keys(addBulk)[0]).toBe(`${RUN}:v1:500007`);
   });
 
   it.each([
@@ -568,12 +569,18 @@ describe('reaperSweep — a dead-lettered event is billed and counted (svc-950-0
 
   it.each([
     ['usage that nobody can read', JSON.stringify({ ...event, usage: [null], connectorApiCalls: undefined })],
+    // Postgres refuses such an id each time, and the entry was tried for ever. (svc-950-06)
+    ['usage of a run that has no usable id', JSON.stringify({ ...event, runId: 'r1' })],
+    ['usage of a run that has no id', JSON.stringify({ ...event, runId: undefined })],
+    ['null instead of an event', 'null'],
+    ['a text instead of an event', '"vertex-built"'],
     ['no usage', EVENT_JSON],
     ['no JSON', '{'],
   ])('goes to the DLQ with %s', async (_name, payload) => {
     const { redis, dlq } = makeFakePel(overBudget(['event', payload]));
     const addBulk = jest.fn();
-    await billed(redis, down(), addBulk).reaperSweep();
+    const org = jest.fn((runId: unknown) => (runId === RUN ? Promise.resolve('org-1') : Promise.reject(new Error('invalid input syntax for type uuid'))));
+    await billed(redis, down(), addBulk, org).reaperSweep();
     expect(dlq).toHaveLength(1);
     expect(addBulk).not.toHaveBeenCalled();
     expect(counted).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'dead_lettered' }));

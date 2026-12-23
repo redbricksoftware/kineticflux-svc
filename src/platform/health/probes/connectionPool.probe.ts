@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import type { Pool } from 'pg';
 import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 
 interface PoolStats {
   active: number;
@@ -65,7 +66,7 @@ export class ConnectionPoolProbe implements HealthProbe {
         ...(degraded ? { errorSummary: `Connection pool exhausted: writer waiting=${writer.waiting} read waiting=${read.waiting}` } : {}),
       });
     } catch (err) {
-      return Promise.resolve({ status: 'unknown', errorSummary: (err as Error).message.slice(0, 200) });
+      return Promise.resolve({ status: 'unknown', errorSummary: cleanAndCut((err as Error).message, 200) });
     }
   }
 

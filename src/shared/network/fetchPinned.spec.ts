@@ -168,6 +168,7 @@ describe('fetchPinned', () => {
     pinnedLookup('victim.test', { all: true }, (_e, addrs) => {
       captured.push(...(addrs as Array<{ address: string; family: number }>));
     });
+    await new Promise(setImmediate);
     expect(captured).toEqual([{ address: '93.184.216.34', family: 4 }]);
   });
 

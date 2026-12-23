@@ -14,6 +14,7 @@ import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { xrange } from './redisStreamHelpers.js';
 import { isLaterStreamId, RunEventsTailService, toRunEventFrame, type RunEventFrame, type RunEventsViewer } from './runEventsTail.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { runEventsSseSlotsKey, SSE_SLOT_HEARTBEAT_MS } from '../../shared/sse/sseSlots.constants.js';
 
@@ -41,7 +42,8 @@ const CATCH_UP_COUNT = 200;
 // Redis outage degrades to the previous per-pod behaviour instead of removing
 // the cap. Before B3 only the local map existed, making the effective cluster
 // cap N × this value.
-const PER_ORG_CONCURRENT_LIMIT = Number(process.env.SSE_PER_ORG_LIMIT ?? 50);
+export const ssePerOrgLimit = (): number => requirePosIntEnv('SSE_PER_ORG_LIMIT', process.env.SSE_PER_ORG_LIMIT, 50);
+const PER_ORG_CONCURRENT_LIMIT = ssePerOrgLimit();
 
 // roulette 5-5 follow-up: bound writeSse's backpressure wait. Without a bound,
 // a socket wedged under backpressure that never emits 'drain' or 'close' parks

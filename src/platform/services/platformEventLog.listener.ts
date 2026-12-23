@@ -59,7 +59,7 @@ export class PlatformEventLogListener implements OnApplicationBootstrap, OnAppli
       await this.svc.record({
         eventName,
         organizationId: extractOrgId(payload),
-        actorUserId: extractActorUserId(payload),
+        actorUserId: extractActorUserId(payload, eventName),
         payload: typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : { _wrapped: payload },
         occurredAt: new Date(),
       });

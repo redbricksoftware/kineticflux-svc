@@ -31,7 +31,8 @@ import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { pointAppAtChaosPostgres, reserveFreePort, startChaosPostgres, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
-import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
+import { setRedisUrl } from '../helpers/testRedis.js';
+import { closeChaosApp, createChaosApp, redisPortsOf } from './helpers/chaosApp.js';
 import { assertInstrumented, instrumentLifecycleHooks } from './helpers/bootHangDiagnostic.js';
 
 /**
@@ -55,7 +56,7 @@ describe('chaos: svc boots with Redis unreachable', () => {
     // A port we reserve and then deliberately do NOT listen on: connects are
     // refused instantly, which is the "Redis is gone" signal ioredis reacts to.
     deadRedisPort = await reserveFreePort();
-    process.env.REDIS_URL = `redis://127.0.0.1:${deadRedisPort}`;
+    setRedisUrl(process.env, `redis://127.0.0.1:${deadRedisPort}`);
 
     // app.module.ts reads DB_*/REDIS_URL at MODULE-EVALUATION time (inside the
     // TypeOrmModule.forRoot argument objects), so it must not be imported until
@@ -75,6 +76,10 @@ describe('chaos: svc boots with Redis unreachable', () => {
     } finally {
       await pg?.stop();
     }
+  });
+
+  it('has no client that goes to another Redis than the dead one', () => {
+    expect(redisPortsOf(app)).toEqual([deadRedisPort]);
   });
 
   it('binds an HTTP port even though Redis is unreachable', () => {

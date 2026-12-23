@@ -115,3 +115,6 @@ export function parseCanonicalServerUrl(url: string): { organizationId: string; 
 
   return { organizationId, slug };
 }
+
+/** The one scope there is: it opens the MCP server that the token names. */
+export const MCP_SCOPE = 'mcp';

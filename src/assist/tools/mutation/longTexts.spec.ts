@@ -1,4 +1,4 @@
-import { hideInError } from '../../../flows/services/flowSecretsForReaders.js';
+import { hideInError } from '../../../shared/hideInError.js';
 import { hideSecretsInField, hideSecretsInValue } from './config-secrets.js';
 import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
 

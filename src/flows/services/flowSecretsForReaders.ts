@@ -4,9 +4,9 @@ import { type BlankedFieldDTO, type ComponentManifestDTO, type FlowNode, Permiss
 import { map, type Observable } from 'rxjs';
 import { isDeepStrictEqual } from 'node:util';
 import { componentInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
-import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { type ActingRequest, actingUserOf, evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { hideInError, isRow } from '../../shared/hideInError.js';
 
 const SERVES_TEMPLATES = 'servesTemplates';
 /**
@@ -18,7 +18,6 @@ export const ServesTemplates = () => SetMetadata(SERVES_TEMPLATES, true);
 type Row = Record<string, unknown>;
 type Manifests = ReadonlyArray<ComponentManifestDTO>;
 
-const isRow = (value: unknown): value is Row => typeof value === 'object' && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value) as null);
 /** A step of a graph, wherever it stands: in a flow, a version, the snapshot of a run. */
 const isStep = (value: Row): value is Row & { data: Row } => isRow(value.data) && (typeof value.data.componentId === 'string' || value.type === 'component');
 
@@ -40,21 +39,6 @@ export function fieldsHiddenFromReaders(nodes: readonly FlowNode[], manifests: M
       .map((fieldName) => ({ nodeId: node.id, fieldName }));
   });
 }
-
-/** The words that no name gives away are looked at one by one, so that the others stay. */
-function hideInMessage(text: string): unknown {
-  const hide = (part: string): unknown => hideSecretsInValue(part, undefined, true);
-  const known = redactSecretsFromText(text);
-  const hidden = hide(known);
-  return hidden === SECRET_REDACTION_SENTINEL ? hide(known.replace(/\S+/g, (word) => (hide(word) === SECRET_REDACTION_SENTINEL ? SECRET_REDACTION_SENTINEL : word))) : hidden;
-}
-
-/** The message of an error, or of a log, stays readable, without the credential in it. */
-export const hideInError = (value: unknown): unknown => {
-  if (typeof value === 'string') return hideInMessage(value);
-  if (Array.isArray(value)) return value.map(hideInError);
-  return isRow(value) ? hideSecretsInValue(Object.fromEntries(Object.entries(value).map(([k, v]) => [k, hideInError(v)])), undefined, true) : value;
-};
 
 /** What a run was given and gave, by the name under which an answer carries it. */
 const RUN_DATA = new Map<string, (value: unknown) => unknown>([

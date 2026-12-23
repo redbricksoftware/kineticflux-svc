@@ -116,7 +116,7 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
       {
         impersonation: null,
         user: { sub: 'admin' },
-        params: { flowId: 'f1', orgId: 'o3' },
+        params: { flowId: 'f1', orgId: '33333333-3333-4333-8333-333333333333' },
         query: {},
         method: 'GET',
         path: '/platform/flows/o3/f1',
@@ -132,7 +132,7 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
         action: 'flow.viewed',
         targetResourceType: 'flow',
         targetResourceId: 'f1',
-        targetOrgId: 'o3',
+        targetOrgId: '33333333-3333-4333-8333-333333333333',
         impersonationSessionId: null,
       }),
     );

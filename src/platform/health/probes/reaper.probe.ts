@@ -3,6 +3,7 @@ import { Redis } from 'ioredis';
 import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider.js';
 import { REAPER_HEALTH_KEY_PREFIX, scanHealthKeyIds } from './runnerHealthKeys.js';
 import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 
 /**
  * Liveness of the runner's REAPER process (RES-RUN-11r, svc side).
@@ -34,7 +35,7 @@ export class ReaperProbe implements HealthProbe {
     } catch (err) {
       // A Redis failure is 'down', matching every sibling probe: we cannot see
       // the reaper, and "cannot see" is not evidence it is alive.
-      return { status: 'down', errorSummary: (err as Error).message.slice(0, 200) };
+      return { status: 'down', errorSummary: cleanAndCut((err as Error).message, 200) };
     }
 
     if (reaperIds.length === 0) {

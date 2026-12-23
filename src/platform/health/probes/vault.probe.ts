@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 
 @Injectable()
 export class VaultProbe implements HealthProbe {
@@ -16,7 +17,7 @@ export class VaultProbe implements HealthProbe {
       if (res.status === 200 || res.status === 429) return { status: 'up', detail: { httpStatus: res.status } };
       return { status: 'down', errorSummary: `vault http ${res.status}`, detail: { httpStatus: res.status } };
     } catch (err) {
-      return { status: 'down', errorSummary: (err as Error).message.slice(0, 200) };
+      return { status: 'down', errorSummary: cleanAndCut((err as Error).message, 200) };
     }
   }
 }

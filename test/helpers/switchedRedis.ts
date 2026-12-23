@@ -6,7 +6,7 @@ export class SwitchedRedis {
   private readonly sockets = new Set<Socket>();
   private readonly server: Server;
 
-  constructor(target: URL) {
+  constructor(private readonly target: URL) {
     this.server = createServer((client) => {
       this.track(client);
       if (this.mode === 'refusing') return void client.destroy();
@@ -20,7 +20,7 @@ export class SwitchedRedis {
 
   async listen(): Promise<string> {
     await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
-    return `redis://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+    return `redis://127.0.0.1:${(this.server.address() as AddressInfo).port}${this.target.pathname}`;
   }
 
   set(mode: 'up' | 'refusing' | 'silent'): void {
