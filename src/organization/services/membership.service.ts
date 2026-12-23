@@ -309,6 +309,7 @@ export class MembershipService {
       organizationId,
       roleId: refreshed.roleId,
       isActive: refreshed.isActive,
+      actorUserId,
     });
     return refreshed;
   }
@@ -469,6 +470,7 @@ export class MembershipService {
       userId: m.userId,
       organizationId,
       roleId: m.roleId,
+      actorUserId,
     });
   }
 

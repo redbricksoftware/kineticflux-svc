@@ -71,7 +71,7 @@ export class FirstOwnerService {
 
   async announce({ membership, wasMember }: FirstOwner, actor: AuditActor): Promise<void> {
     const { roleMembershipId, userId, organizationId, roleId, isActive } = membership;
-    if (wasMember) await this.events.sendMessage('membership.updated', { roleMembershipId, userId, organizationId, roleId, isActive });
+    if (wasMember) await this.events.sendMessage('membership.updated', { roleMembershipId, userId, organizationId, roleId, isActive, actorUserId: actor.userId });
     else await this.events.sendMessage('membership.created', { roleMembershipId, userId, organizationId, roleId, actorUserId: actor.userId });
   }
 

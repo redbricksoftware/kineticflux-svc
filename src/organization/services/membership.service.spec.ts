@@ -188,7 +188,7 @@ describe('MembershipService', () => {
     // RBAC revocation: deactivating an active membership bumps the target user's tokenVersion.
     expect(userRepo.increment).toHaveBeenCalledWith({ userId: 'u1' }, 'tokenVersion', 1);
     // PATTERN-EVENT (payload mirrors the persisted/read-back row).
-    expect(events.sendMessage).toHaveBeenCalledWith('membership.updated', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A' }));
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.updated', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', actorUserId: 'actor-1' }));
   });
 
   it('update does NOT bump tokenVersion when nothing access-relevant changes', async () => {
@@ -232,7 +232,7 @@ describe('MembershipService', () => {
     const deactivateMatcher: unknown = expect.objectContaining({ isActive: false, deactivatedAt: expect.any(Date) as unknown });
     expect(membershipRepo.update).toHaveBeenCalledWith({ roleMembershipId: 'm1', organizationId: 'org-A' }, deactivateMatcher);
     expect(userRepo.increment).toHaveBeenCalledWith({ userId: 'u1' }, 'tokenVersion', 1);
-    expect(events.sendMessage).toHaveBeenCalledWith('membership.deleted', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A' }));
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.deleted', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', actorUserId: 'actor-1' }));
   });
 
   it('delete 404s when membership not in this org', async () => {
