@@ -79,8 +79,7 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
     return (await repo.save(repo.create({ emailOrUserName: email, name: 'Test User', hashedPassword: 'x', userVerified: true, isAccountActive: true, tokenVersion: 0 }))).userId;
   };
   // Not through the entity: it has columns that the older database does not have yet.
-  const createOrg = async (ds: DataSource): Promise<string> =>
-    (await ds.query<{ organizationId: string }[]>(`INSERT INTO organizations (name, slug, "isActive") VALUES ('Test Org', $1, true) RETURNING "organizationId"`, [randomUUID()]))[0].organizationId;
+  const createOrg = async (ds: DataSource): Promise<string> => (await ds.query<{ organizationId: string }[]>(`INSERT INTO organizations (name, slug, "isActive") VALUES ('Test Org', $1, true) RETURNING "organizationId"`, [randomUUID()]))[0].organizationId;
   const roleId = async (ds: DataSource, roleENUM: RoleENUM): Promise<string> => (await ds.getRepository(Role).findOneByOrFail({ roleENUM })).roleId;
   const insertRow = (ds: DataSource, userId: string, role: string, organizationId: string | null, isActive: boolean): Promise<unknown> =>
     ds.query(`INSERT INTO role_memberships ("userId", "roleId", "organizationId", "isActive", "deactivatedAt") VALUES ($1, $2, $3, $4, CASE WHEN $4 THEN NULL ELSE now() END)`, [userId, role, organizationId, isActive]);
