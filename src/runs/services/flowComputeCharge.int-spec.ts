@@ -442,6 +442,35 @@ describe('the allowance for what is lost (D117)', () => {
     expect(await charged(again)).toBe(30);
   });
 
+  it('does not matter to an attempt that our worker stopped before it had written: that is always free, and one that had written is charged', async () => {
+    const flow = randomUUID();
+    const before = await claimed(flow);
+    await before.lost(30);
+    const stopped = await claimed(flow);
+    await stopped.isStopped();
+    await stopped.lost();
+    expect(await stopped.attempts()).toMatchObject([{ lost: true, free: true, stopped: true }]);
+    expect(await charged(stopped)).toBe(0);
+
+    for (const write of ['writes', 'writesHarmless'] as const) {
+      const wrote = await claimed();
+      await wrote[write]();
+      await wrote.isStopped();
+      await wrote.lost();
+      expect(await wrote.attempts()).toEqual([expect.objectContaining({ wrote: true, stopped: true })]);
+      expect(await charged(wrote)).toBe(1);
+    }
+
+    // What an earlier attempt of the run wrote is not what the stop has lost.
+    const later = await claimed();
+    await later.writes();
+    await later.repeated(60);
+    await later.claimed();
+    await later.isStopped();
+    await later.lost(0, 600);
+    expect(await charged(later)).toBe(1);
+  });
+
   it('says nothing of a stop in an attempt that came to its end', async () => {
     const run = await claimed();
     await run.isStopped();

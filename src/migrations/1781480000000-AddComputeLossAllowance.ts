@@ -16,11 +16,13 @@ const DEFINITION = `("organizationId", "enqueuedAt") WHERE "computeAttempts" @> 
  * The entry of the attempt says so, and goes into the usage record with the charge:
  *   `overAllowance`  in place of `free`: so many ms of `ms` are charged,
  *   `stopped`        our worker was told to stop, and could not finish the attempt in time.
- * An attempt that was `stopped` uses up nothing of the allowance and is not measured by it. The worker says
+ * An attempt that was `stopped` uses up nothing of the allowance and is not measured by it. If it had
+ * written nothing it is always free, also when its flow was lost before. If it had, it is charged as
+ * any other: a flow that blocks its worker might bring about the stop once it has delivered. The worker says
  * it when the signal comes, by setting `stoppedNonce` to the nonce of the attempt. A worker that is
  * stopped by an error does not say it.
  *
- * WHY A TRIGGER OF ITS OWN. It only takes back what the other one has given, and it can go away
+ * WHY A TRIGGER OF ITS OWN. It only corrects what the other one says of a loss, and it can go away
  * alone. Postgres fires them in the order of their names, and the condition of this one sees the
  * row as the other one left it.
  *
@@ -46,7 +48,7 @@ export class AddComputeLossAllowance1781480000000 implements MigrationInterface,
         over bigint;
       BEGIN
         IF OLD."stoppedNonce" = OLD."enqueueNonce" THEN
-          entry := entry || '{"stopped": true}';
+          entry := entry || CASE WHEN entry @> '{"wrote": true}' THEN '{"stopped": true}'::jsonb ELSE '{"stopped": true, "free": true}' END;
         ELSIF entry @> '{"free": true}' THEN
           PERFORM pg_advisory_xact_lock(hashtextextended('compute_loss_allowance:' || OLD."organizationId", 0));
           SELECT "value" INTO setting FROM "platform_settings" WHERE "key" = 'compute_loss_allowance_minutes';
