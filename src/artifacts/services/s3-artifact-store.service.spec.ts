@@ -72,7 +72,7 @@ describe('S3ArtifactStore', () => {
       expect(s3ClientCtorMock).toHaveBeenCalledWith(
         expect.objectContaining({
           region: 'us-west-2',
-          requestHandler: { connectionTimeout: 3000, requestTimeout: 15000 },
+          requestHandler: { connectionTimeout: 3000, requestTimeout: 15000, throwOnRequestTimeout: true },
         }),
       );
     });

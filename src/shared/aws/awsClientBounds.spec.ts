@@ -23,7 +23,7 @@ describe('AWS_CLIENT_BOUNDS', () => {
     expect(AWS_REQUEST_TIMEOUT_MS).toBeGreaterThan(0);
     expect(AWS_MAX_ATTEMPTS).toBeGreaterThanOrEqual(1);
     expect(AWS_CLIENT_BOUNDS).toEqual({
-      requestHandler: { connectionTimeout: AWS_CONNECTION_TIMEOUT_MS, requestTimeout: AWS_REQUEST_TIMEOUT_MS },
+      requestHandler: { connectionTimeout: AWS_CONNECTION_TIMEOUT_MS, requestTimeout: AWS_REQUEST_TIMEOUT_MS, throwOnRequestTimeout: true },
       maxAttempts: AWS_MAX_ATTEMPTS,
     });
   });

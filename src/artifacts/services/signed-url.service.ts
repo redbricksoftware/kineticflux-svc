@@ -34,9 +34,7 @@ import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 const MAX_SIGNED_URL_TTL_SECONDS = 15 * 60; // 15 minutes
 
 /**
- * Whole budget of one DeleteObject, retries included. Smithy's `requestTimeout`
- * (AWS_CLIENT_BOUNDS) only logs a warning when it passes, so a server that accepts
- * and never answers needs a limit that aborts.
+ * Whole budget of one DeleteObject, retries included: AWS_CLIENT_BOUNDS limits each attempt.
  */
 const S3_DELETE_TIMEOUT_MS = 20_000;
 

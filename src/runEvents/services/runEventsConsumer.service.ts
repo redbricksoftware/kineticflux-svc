@@ -21,7 +21,7 @@ import { connectorUsageIdempotencyKey, eventSeqToken, usageIdempotencyKey } from
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
-import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 import { forceDisconnectClient, isRedisReady } from '../../shared/redisShutdownGuard.js';
 import { withStorableText } from '../../shared/storableText.js';
 import { withTimeout } from '../../shared/withTimeout.js';
@@ -39,20 +39,6 @@ const READ_BATCH_SIZE = 100;
 
 /** How often a reaper sweep is SCHEDULED. Overlapping ticks are dropped (see `startReaperSweep`). */
 const REAPER_INTERVAL_MS = requirePosIntEnv('RUN_EVENTS_REAPER_INTERVAL_MS', process.env.RUN_EVENTS_REAPER_INTERVAL_MS, 60_000);
-
-/**
- * How long an entry must sit un-ACKed before the reaper treats its consumer as
- * dead and claims it.
- *
- * This is now also the RETRY INTERVAL, which it was not before: XCLAIM resets an
- * entry's idle clock, so a claimed-and-failed entry is not sweepable again for
- * another full threshold. Previously nothing claimed, the idle clock never
- * reset, and the entry was re-attempted on every 60s tick — which burned all
- * three retries inside three minutes and dead-lettered the whole in-flight
- * backlog during a Postgres blip barely longer than that. Spacing retries by
- * the idle threshold instead gives a transient outage ~15 minutes to clear.
- */
-const PENDING_IDLE_THRESHOLD_MS = requirePosIntEnv('RUN_EVENTS_REAPER_IDLE_THRESHOLD_MS', process.env.RUN_EVENTS_REAPER_IDLE_THRESHOLD_MS, 5 * 60 * 1_000);
 
 /** Entries examined per sweep. */
 const REAPER_BATCH_SIZE = requirePosIntEnv('RUN_EVENTS_REAPER_BATCH_SIZE', process.env.RUN_EVENTS_REAPER_BATCH_SIZE, 100);
@@ -384,7 +370,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   /**
    * Parse a single stream entry, attempt the upsert, ACK on success.
    * Failed entries are intentionally NOT ACKed — the reaper will retry them
-   * after PENDING_IDLE_THRESHOLD_MS.
+   * after REAPER_IDLE_THRESHOLD_MS.
    *
    * BUG-QA-5: the whole body is timed and the duration recorded in a `finally`,
    * so an entry that throws is measured too — a slow FAILURE is exactly as
@@ -589,7 +575,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   }
 
   /**
-   * Reaper sweep: re-attempt any entry pending > PENDING_IDLE_THRESHOLD_MS, and
+   * Reaper sweep: re-attempt any entry pending > REAPER_IDLE_THRESHOLD_MS, and
    * dead-letter one that has exhausted its retry budget.
    *
    * EVERY entry is CLAIMED before it is touched. `XCLAIM`'s `min-idle-time` is
@@ -620,13 +606,13 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    * TTL and expire on their own; nothing reads them.
    */
   async reaperSweep(): Promise<void> {
-    const pending = await xpendingIdle(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, PENDING_IDLE_THRESHOLD_MS, '-', '+', REAPER_BATCH_SIZE);
+    const pending = await xpendingIdle(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, REAPER_IDLE_THRESHOLD_MS, '-', '+', REAPER_BATCH_SIZE);
     if (!pending || pending.length === 0) return;
 
     for (const [id, , , deliveryCount] of pending) {
       if (this.shuttingDown) return;
 
-      const claimed = await xclaim(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, PENDING_IDLE_THRESHOLD_MS, id);
+      const claimed = await xclaim(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, REAPER_IDLE_THRESHOLD_MS, id);
       if (claimed.length === 0) {
         // Either another pod claimed it between our XPENDING and our XCLAIM, or
         // (Redis >= 7) the stream entry behind it was trimmed away and Redis
