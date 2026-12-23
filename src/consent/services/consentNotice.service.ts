@@ -1,3 +1,4 @@
+import type { TwoPartEventName } from '../../shared/events/eventNames.js';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConsentAckModeENUM, ConsentAcknowledgement, ConsentFrequencyENUM, ConsentGateTypeENUM, ConsentNotice, ConsentNoticeStatusENUM, CreateConsentNoticeDTO, UpdateConsentNoticeDTO } from '@kineticflux/shared-dto';
@@ -143,7 +144,7 @@ export class ConsentNoticeService {
     }
   }
 
-  private async emitMutation(eventName: string, notice: ConsentNotice, actorUserId: string): Promise<void> {
+  private async emitMutation(eventName: TwoPartEventName, notice: ConsentNotice, actorUserId: string): Promise<void> {
     const payload: ConsentNoticeMutationPayload = {
       noticeId: notice.noticeId,
       key: notice.key,

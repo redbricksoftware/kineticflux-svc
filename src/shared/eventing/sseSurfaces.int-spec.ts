@@ -112,7 +112,7 @@ describe('queue health SSE (P3) over real Redis', () => {
     const seen: QueueHealthEventDTO[] = [];
     follower.subject$.subscribe((e) => seen.push(e));
 
-    const snapshot: QueueHealthSnapshotDTO = { queues: [], workers: [], wedgedCount: 0, recentFailures: [], generatedAt: '2026-08-02T00:00:00.000Z' };
+    const snapshot: QueueHealthSnapshotDTO = { queues: [], workers: [], wedgedCount: 0, recentFailures: [], unavailable: { queues: false, workers: false, recentFailures: false }, generatedAt: '2026-08-02T00:00:00.000Z' };
     await leader.publish(QUEUE_HEALTH_FANOUT_CHANNEL, { type: 'snapshot', at: snapshot.generatedAt, snapshot } satisfies QueueHealthEventDTO);
 
     await eventually(() => expect(seen.map((e) => e.type)).toEqual(['snapshot']));
@@ -129,6 +129,7 @@ describe('queue health SSE (P3) over real Redis', () => {
       workers: [{ workerId: 'w1', queue: 'runs-default', version: '0.42.1', startedAt: 'iso', state: 'idle', currentJob: null }],
       wedgedCount: 0,
       recentFailures: [],
+      unavailable: { queues: false, workers: false, recentFailures: false },
       generatedAt: '2026-08-02T00:00:00.000Z',
     };
     await leaderState.setLatest(snapshot);

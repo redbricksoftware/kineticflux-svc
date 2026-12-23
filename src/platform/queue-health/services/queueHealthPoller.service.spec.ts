@@ -2,7 +2,7 @@
 import { QueueHealthPollerService } from './queueHealthPoller.service.js';
 import { QueueHealthStateService } from './queueHealthState.service.js';
 import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
-import type { QueueHealthSnapshotService, QueueHealthBuildResult } from './queueHealthSnapshot.service.js';
+import type { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
 import type { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
 import type { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import type { QueueHealthSnapshotDTO, WorkerRowDTO, QueueHealthEventDTO, PlatformWorkerTransitionPayload } from '@kineticflux/shared-dto/health/queueHealth.dto';
@@ -10,11 +10,8 @@ import { FakeFanoutHub } from '../../../../test-support/fakeFanoutBus.js';
 import { FakeRedisKvStore } from '../../../../test-support/fakeRedisKv.js';
 
 const w = (id: string): WorkerRowDTO => ({ workerId: id, queue: 'runs-default', version: '0.42.1', startedAt: 'iso', state: 'idle', currentJob: null });
-const snap = (workers: WorkerRowDTO[]): QueueHealthSnapshotDTO => ({ queues: [], workers, wedgedCount: 0, recentFailures: [], generatedAt: '2026-05-23T00:00:00.000Z' });
-const buildResult = (workers: WorkerRowDTO[], degradedWorkers = false): QueueHealthBuildResult => ({
-  snapshot: snap(workers),
-  degraded: { queues: false, workers: degradedWorkers, recentFailures: false },
-});
+const snap = (workers: WorkerRowDTO[]): QueueHealthSnapshotDTO => ({ queues: [], workers, wedgedCount: 0, recentFailures: [], unavailable: { queues: false, workers: false, recentFailures: false }, generatedAt: '2026-05-23T00:00:00.000Z' });
+const buildResult = (workers: WorkerRowDTO[], workersUnavailable = false): QueueHealthSnapshotDTO => ({ ...snap(workers), unavailable: { queues: false, workers: workersUnavailable, recentFailures: false } });
 
 // Mock leader lock whose `acquireOrRenew` returns the next queued boolean per
 // tick (the poller uses the sticky hold-and-renew primitive, not one-shot acquire).
@@ -63,8 +60,8 @@ describe('QueueHealthPollerService', () => {
     afterEach(() => jest.useRealTimers());
 
     const slowBuilds = () => {
-      const finish: Array<(r: QueueHealthBuildResult) => void> = [];
-      const build = jest.fn(() => new Promise<QueueHealthBuildResult>((resolve) => finish.push(resolve)));
+      const finish: Array<(r: QueueHealthSnapshotDTO) => void> = [];
+      const build = jest.fn(() => new Promise<QueueHealthSnapshotDTO>((resolve) => finish.push(resolve)));
       return { build, finish };
     };
     const settle = () => jest.advanceTimersByTimeAsync(0);
@@ -130,7 +127,7 @@ describe('QueueHealthPollerService', () => {
 
     it('goes on after a snapshot that failed', async () => {
       const build = jest
-        .fn<Promise<QueueHealthBuildResult>, []>()
+        .fn<Promise<QueueHealthSnapshotDTO>, []>()
         .mockRejectedValueOnce(new Error('boom'))
         .mockResolvedValue(buildResult([w('w1')]));
       const { poller } = makeRig({ build }, makeLeaderLock([true, true]));

@@ -11,6 +11,12 @@ import { BudgetGateUnavailableException } from '../exceptions/budgetGateUnavaila
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
 
 /**
+ * How long a credit verdict is used for more than one check. token-svc allows an organization 10 calls a
+ * second, and runs can start faster than that: a bulk rerun of 50, a burst of webhooks (svc-974-01).
+ */
+const CREDIT_VERDICT_MS = 1_000;
+
+/**
  * SVC-SEC-054 ruling #18 (bryced, 2026-08-03) — what this caller wants done when
  * the gate cannot reach a token-svc verdict at all.
  *
@@ -108,6 +114,9 @@ export type CreditSettlement = CreditHoldStatus | 'unknown';
 export class BudgetGate {
   private readonly log = new Logger(BudgetGate.name);
 
+  /** By organization: the verdict that is on its way, or came less than CREDIT_VERDICT_MS ago. */
+  private readonly verdicts = new Map<string, Promise<CreditVerdictDTO>>();
+
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
 
   /**
@@ -163,13 +172,24 @@ export class BudgetGate {
    * refusal — DAY/WEEK velocity cap vs the billing PERIOD allotment.
    */
   async creditVerdict(orgId: string, onDegraded: DegradedPosture): Promise<CreditVerdictDTO | null> {
-    const ac = new AbortController();
     try {
-      return await this.race(this.tokenSvc.creditCheck(orgId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/check', ac);
+      return await this.recentVerdict(orgId);
     } catch (err) {
       this.recordDegraded('credit_check', orgId, err, onDegraded);
       return null;
     }
+  }
+
+  /** A failure is shared only by those that waited for it: the next check asks again. */
+  private recentVerdict(orgId: string): Promise<CreditVerdictDTO> {
+    const known = this.verdicts.get(orgId);
+    if (known) return known;
+    const ac = new AbortController();
+    const verdict = this.race(this.tokenSvc.creditCheck(orgId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/check', ac);
+    this.verdicts.set(orgId, verdict);
+    const forget = () => void this.verdicts.delete(orgId);
+    verdict.then(() => setTimeout(forget, CREDIT_VERDICT_MS).unref(), forget);
+    return verdict;
   }
 
   /**

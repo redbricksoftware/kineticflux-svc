@@ -20,6 +20,7 @@ import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
+import { catalogProviderOf } from '../catalogProvider.js';
 import { pathSegment } from '../../shared/http/pathSegment.js';
 import { gatewayDetail, parseRetryAfterSeconds, TOO_MANY_REQUESTS } from '../../shared/http/upstreamRetry.js';
 import type { CreditPegCurrentDTO, PostAdminUsageWithHoldsDTO } from '../dto/index.js';
@@ -322,7 +323,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * {@link creditHoldStatusOf}.
    */
   async recordUsageAdmin(body: PostAdminUsageWithHoldsDTO): Promise<RecordUsageAdminResponse> {
-    const raw = await this.adminPost<Omit<RecordUsageAdminResponse, 'creditHoldStatus'> & { creditHoldStatus?: unknown }>('/v1/admin/usage', body);
+    const raw = await this.adminPost<Omit<RecordUsageAdminResponse, 'creditHoldStatus'> & { creditHoldStatus?: unknown }>('/v1/admin/usage', { ...body, llm: catalogProviderOf(body.llm) });
     return { ...raw, creditHoldStatus: creditHoldStatusOf(raw) };
   }
 

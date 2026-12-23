@@ -100,6 +100,9 @@ export class AgentStreamController {
     const registered = await this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.organizationId, agentCtx.runsMaxConcurrent, res);
     if (!registered) return; // res already ended by dispatcher
 
+    // The token was checked when the stream began. It is checked again at each ping, or the stream of
+    // an agent whose organization was deleted, or which another server revoked, would stay. (svc-973-05)
+    //
     // 30s keepalive ping — see KEEPALIVE_FRAME for why it carries a NAMED event
     // and not just an SSE comment.
     const pingTimer = setInterval(() => {
@@ -111,7 +114,17 @@ export class AgentStreamController {
         this.dispatcher.touchConnection(agentCtx.agentId);
       } catch {
         clearInterval(pingTimer);
+        return;
       }
+      void this.auth.verifyBearer(token, sourceIp).catch((err: unknown) => {
+        if (!(err instanceof UnauthorizedException)) return; // such as a database fault: asked again at the next tick
+        clearInterval(pingTimer);
+        this.logger.log(`Agent ${agentCtx.agentId} is no longer let in, so its stream ends: ${err.message}`);
+        if (res.writableEnded) return; // ended while the token was looked up; a write now would be an error that nobody handles (svc-980-03)
+        res.write(`event: revoked\ndata: ${JSON.stringify({ reason: err.message })}\n\n`);
+        res.end();
+        this.dispatcher.unregisterConnection(agentCtx.agentId, res);
+      });
     }, KEEPALIVE_INTERVAL_MS);
 
     // Cleanup on disconnect. The 'close' handler must return void, so the

@@ -1,4 +1,5 @@
 // svc/src/runs/runStatusEvent.util.spec.ts
+import type { EventName } from '../shared/events/eventNames.js';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { mapStatusToEventName } from './runStatusEvent.util.js';
@@ -35,6 +36,6 @@ describe('mapStatusToEventName — KFEventEmitterV2 compatibility', () => {
   });
 
   it('run.timedOut (camelCase) is REJECTED by KFEventEmitterV2 — ensures we never revert', () => {
-    expect(() => emitter.emit('run.timedOut', {})).toThrow(/event name must match/);
+    expect(() => emitter.emit('run.timedOut' as EventName, {})).toThrow(/event name must match/);
   });
 });

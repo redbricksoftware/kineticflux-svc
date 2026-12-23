@@ -9,13 +9,19 @@ export interface LoadedOption {
   label?: string;
 }
 
+/** The route counts as a read during impersonation (`@IsRead()`), so a resolver must not be able to write. */
+interface ReadRequest {
+  method?: 'GET';
+  headers?: Record<string, string>;
+}
+
 export interface ComponentClassWithLoadOptions {
   loadOptions(
     inputName: string,
     inputs: Record<string, unknown>,
     ctx: {
       organizationId: string;
-      fetch: (url: string, init?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string | URLSearchParams }) => Promise<Response>;
+      fetch: (url: string, init?: ReadRequest) => Promise<Response>;
       fetchFromConnectorInstance?: (instanceId: string, path: string) => Promise<Response | null>;
     },
   ): Promise<LoadedOption[]>;
@@ -94,7 +100,8 @@ export class LoadOptionsService {
    * Hard auth / injection errors are logged as warnings.
    *
    * Currently only supports OLLAMA_CONNECTION instances (the only authType
-   * whose baseUrl is needed for loadOptions). Other authTypes return null.
+   * whose baseUrl is needed for loadOptions). Other authTypes return null, and
+   * nothing of them is read or refreshed: the id comes from the caller.
    */
   private buildFetchFromConnectorInstance(organizationId: string): ((instanceId: string, path: string) => Promise<Response | null>) | undefined {
     if (!this.connectorInstanceInternalService) return undefined;
@@ -106,11 +113,7 @@ export class LoadOptionsService {
       try {
         // G2: scope resolution to the requesting org so loadOptions can't reach
         // another tenant's connector instance.
-        const envelope = await svc.resolveCredentialsEnvelope(instanceId, organizationId);
-        if (envelope.authType !== ConnectorAuthTypeENUM.OLLAMA_CONNECTION) {
-          logger.warn(`LoadOptionsService.fetchFromConnectorInstance: unsupported authType '${envelope.authType}' for instance ${instanceId}`);
-          return null;
-        }
+        const envelope = await svc.resolveCredentialsEnvelope(instanceId, organizationId, ConnectorAuthTypeENUM.OLLAMA_CONNECTION);
         const baseUrl = (envelope.creds as { baseUrl: string }).baseUrl;
         if (!baseUrl) {
           logger.warn(`LoadOptionsService.fetchFromConnectorInstance: Ollama instance ${instanceId} has no baseUrl`);
@@ -167,7 +170,11 @@ export class LoadOptionsService {
     const klass = this.componentClassRegistry.get(manifest.componentId);
     if (!klass) throw new Error(`Component class not registered: ${manifest.componentId}`);
 
-    const fetchFn = (url: string, init?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string | URLSearchParams }) => ssrfFetch(url, { allowedHosts: decl.allowedHosts, ...init });
+    const fetchFn = async (url: string, init: ReadRequest = {}) => {
+      // The resolvers come from the runner, whose types may allow more.
+      if ((init.method ?? 'GET') !== 'GET' || 'body' in init) throw new Error('A loadOptions resolver may send only GET requests without a body');
+      return ssrfFetch(url, { allowedHosts: decl.allowedHosts, method: 'GET', headers: init.headers });
+    };
     const fetchFromConnectorInstance = this.buildFetchFromConnectorInstance(organizationId);
 
     // Build the set of manifest-declared secret input names for improved

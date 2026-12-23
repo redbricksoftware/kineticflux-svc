@@ -1337,6 +1337,7 @@ describe('RunsEnqueueService', () => {
 
     // The schedule poller and the template tests come here without enqueue()'s early check.
     it.each([
+      ['ORG_NOT_FOUND', { missing: true, suspended: false, needsLockedVault: false }],
       ['ORG_SUSPENDED', { suspended: true, needsLockedVault: false }],
       ['VAULT_LOCKED', { suspended: false, needsLockedVault: true }],
     ])('refuses with %s before anything is written, and asks the primary inside the transaction', async (code, state) => {

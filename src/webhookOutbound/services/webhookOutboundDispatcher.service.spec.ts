@@ -1,9 +1,10 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { Test } from '@nestjs/testing';
 import { WebhookOutboundDispatcherService } from './webhookOutboundDispatcher.service.js';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowRun, WebhookDelivery } from '@kineticflux/shared-dto';
 import { getQueueToken } from '@nestjs/bullmq';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_PER_MIN } from './webhookOutboundRateLimit.js';
 
@@ -13,12 +14,13 @@ describe('WebhookOutboundDispatcherService', () => {
   const mockFlowRunRepo = { findOne: jest.fn() };
   const mockDeliveryRepo = { save: jest.fn(), create: jest.fn((v: unknown) => v) };
   const mockQueue = { add: jest.fn() as jest.Mock<unknown, [string, { body?: Record<string, unknown> } & Record<string, unknown>, Record<string, unknown>?]> };
-  const mockEvents = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+  // The real one refuses a name that it does not like. (svc-083-03, svc-103-02)
+  const mockEvents = new KFEventEmitterV2(new EventEmitter2());
+  jest.spyOn(mockEvents, 'emit');
   const mockRedis = { eval: jest.fn() };
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    mockEvents.sendMessage.mockResolvedValue(undefined);
     // Default: well under the cap.
     mockRedis.eval.mockResolvedValue(1);
     const module = await Test.createTestingModule({
@@ -57,11 +59,11 @@ describe('WebhookOutboundDispatcherService', () => {
       expect(mockQueue.add).not.toHaveBeenCalled();
     });
 
-    it('emits webhook.outbound.rateLimited (not .dispatched) when a delivery is skipped for rate limiting', async () => {
+    it('emits webhook.outbound.rate_limited (not .dispatched) when a delivery is skipped for rate limiting', async () => {
       mockRedis.eval.mockResolvedValueOnce(WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_PER_MIN + 1);
       await service.dispatchIfConfigured('run.failed', { flowId: 'f1', organizationId: 'org1', flowRunId: 'r1' });
-      expect(mockEvents.sendMessage).toHaveBeenCalledWith('webhook.outbound.rateLimited', expect.objectContaining({ flowId: 'f1', flowRunId: 'r1', organizationId: 'org1' }));
-      expect(mockEvents.sendMessage).not.toHaveBeenCalledWith('webhook.outbound.dispatched', expect.anything());
+      expect(mockEvents.emit).toHaveBeenCalledWith('webhook.outbound.rate_limited', expect.objectContaining({ flowId: 'f1', flowRunId: 'r1', organizationId: 'org1' }));
+      expect(mockEvents.emit).not.toHaveBeenCalledWith('webhook.outbound.dispatched', expect.anything());
     });
 
     it('fails OPEN (still delivers) on a Redis error — unlike the run-enqueue guard, there is no caller to retry a dropped webhook delivery', async () => {
@@ -149,7 +151,7 @@ describe('WebhookOutboundDispatcherService', () => {
     // (origin+pathname only) — never the raw webhookUrl which may contain
     // userinfo or query-string credentials.
     const deliveryId = (jobData as { deliveryId: string }).deliveryId;
-    expect(mockEvents.sendMessage).toHaveBeenCalledWith(
+    expect(mockEvents.emit).toHaveBeenCalledWith(
       'webhook.outbound.dispatched',
       expect.objectContaining({
         deliveryId,
@@ -179,7 +181,7 @@ describe('WebhookOutboundDispatcherService', () => {
     expect((jobData as { webhookUrl: string }).webhookUrl).toBe('https://user:pass@example.com/hook?token=secret');
 
     // The event payload must NOT include userinfo or query params.
-    expect(mockEvents.sendMessage).toHaveBeenCalledWith(
+    expect(mockEvents.emit).toHaveBeenCalledWith(
       'webhook.outbound.dispatched',
       expect.objectContaining({
         webhookUrl: 'https://example.com/hook', // sanitized: no user:pass, no ?token=

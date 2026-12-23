@@ -228,6 +228,26 @@ describe('LoadOptionsService', () => {
     }
   });
 
+  it('lets a resolver only read: a request other than a GET, or with a body, is not sent (svc-979-01)', async () => {
+    const send = (init?: object) => {
+      const loadOptions = async (_n: string, _i: unknown, ctx: { fetch: (url: string, init?: object) => Promise<Response> }) => {
+        await ctx.fetch('http://localhost:11434/x', init);
+        return [];
+      };
+      const service = new LoadOptionsService({ ...opts, componentClassRegistry: new Map([['kineticflux.llm', { loadOptions }]]) });
+      return service.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama' });
+    };
+
+    for (const init of [{ method: 'POST' }, { method: 'DELETE' }, { body: 'x' }]) await expect(send(init)).rejects.toThrow(/only GET/);
+    expect(undiciFetchMock).not.toHaveBeenCalled();
+
+    undiciFetchMock.mockImplementation(() => Promise.resolve(new Response('{}')));
+    await send();
+    await send({ method: 'GET', headers: { accept: 'application/json' } });
+    expect(undiciFetchMock).toHaveBeenCalledTimes(2);
+    expect(undiciFetchMock).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ method: 'GET', headers: { accept: 'application/json' } }));
+  });
+
   // ─── fetchFromConnectorInstance path ──────────────────────────────────────
 
   describe('fetchFromConnectorInstance (Ollama connector-instance-aware loadOptions)', () => {
@@ -257,6 +277,8 @@ describe('LoadOptionsService', () => {
       expect(OllamaAwareLlmClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama' }, expect.objectContaining({ fetchFromConnectorInstance: expect.any(Function) as () => unknown }));
       // The component got models from the mock Ollama response
       expect(out.options.map((o) => o.value)).toEqual(['llama3.2:latest', 'qwen2.5-coder:7b']);
+      // Of the organization, and only if it is an Ollama one: another kind would refresh its token (svc-979-01).
+      expect(mockSvc.resolveCredentialsEnvelope).toHaveBeenCalledWith('conn-abc', 'org-1', 'OLLAMA_CONNECTION');
     });
 
     it('returns undefined fetchFromConnectorInstance when no connectorInstanceInternalService is injected', async () => {
@@ -275,33 +297,6 @@ describe('LoadOptionsService', () => {
       const svc = new LoadOptionsService(localOpts);
       await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama' });
       expect(capturedCtx.fetchFromConnectorInstance).toBeUndefined();
-    });
-
-    it('buildFetchFromConnectorInstance returns null when the resolved instance is not OLLAMA_CONNECTION', async () => {
-      const mockSvc = {
-        resolveCredentialsEnvelope: jest.fn().mockResolvedValue({
-          authType: 'API_KEY',
-          creds: { apiKey: 'sk-somekey' },
-        }),
-      };
-
-      const capturedCtx: { fetchFromConnectorInstance?: (id: string, path: string) => Promise<Response | null> } = {};
-      class CtxCapturingClass {
-        static loadOptions = jest.fn(async (_n: string, _i: Record<string, unknown>, ctx: typeof capturedCtx) => {
-          Object.assign(capturedCtx, ctx);
-          const result = await ctx.fetchFromConnectorInstance?.('conn-abc', '/api/tags');
-          return result ? [{ value: 'ok' }] : [{ value: 'null-returned' }];
-        });
-      }
-      const localOpts: LoadOptionsServiceOptions = {
-        manifestsById: new Map<string, ComponentManifestDTO>([['kineticflux.llm', llmManifest]]),
-        componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass]]),
-        connectorInstanceInternalService: mockSvc as unknown as ConnectorInstanceInternalService,
-      };
-      const svc = new LoadOptionsService(localOpts);
-      const out = await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama' });
-      // fetchFromConnectorInstance returned null because authType was API_KEY
-      expect(out.options[0].value).toBe('null-returned');
     });
 
     it('buildFetchFromConnectorInstance returns null when resolveCredentialsEnvelope throws', async () => {
