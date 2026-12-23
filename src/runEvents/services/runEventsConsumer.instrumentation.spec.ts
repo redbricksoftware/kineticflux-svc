@@ -42,7 +42,7 @@ function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromE
     recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'uuid', replayed: false, costCents: '0', costUsd: '$0' }),
     recordConnectorUsageAdmin: jest.fn().mockResolvedValue({ id: 'connector-uuid' }),
   };
-  const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue('flow-1') };
+  const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue('flow-1') };
   const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
   return new RunEventsConsumerService(

@@ -49,7 +49,7 @@ function makeConsumer(connectorErr?: Error) {
     } as unknown as FlowRunVertexResultService,
     { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
     tokenSvc as unknown as TokenSvcClientService,
-    { flushIfPresent: jest.fn(), resolveFlowId: jest.fn() } as unknown as StepTraceFlushService,
+    { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn(), resolveFlowId: jest.fn() } as unknown as StepTraceFlushService,
     droppedUsage as unknown as DroppedLlmUsageService,
     usageRetryQueue as unknown as Queue,
   );

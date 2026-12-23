@@ -65,7 +65,7 @@ function makeHarness(orgId: string | null) {
     results as unknown as FlowRunVertexResultService,
     { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3, outputPerMtok: 15 }) } as unknown as PricingCacheService,
     tokenSvc as unknown as TokenSvcClientService,
-    { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
+    { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
     droppedUsage as unknown as DroppedLlmUsageService,
     { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue,
   );

@@ -51,13 +51,14 @@ function makeConsumer() {
   const results = {
     getSnapshotCache: jest.fn().mockReturnValue({
       getComponentId: jest.fn().mockResolvedValue('anthropic.agent'),
-      getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue(ORG_ID),
+      getFlowId: jest.fn().mockResolvedValue('flow-1'),
+      getOrganizationId: jest.fn().mockResolvedValue(ORG_ID),
     }),
     upsertFromEvent: jest.fn().mockResolvedValue(true),
   };
   const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
   const tokenSvc = { recordUsageAdmin: jest.fn<Promise<RecordUsageAdminResponse>, [Record<string, unknown>]>().mockRejectedValue(PERMANENT()) };
-  const stepTraceFlush = { resolveFlowId: jest.fn().mockResolvedValue(null), flushIfPresent: jest.fn().mockResolvedValue(undefined) };
+  const stepTraceFlush = { resolveFlowId: jest.fn().mockResolvedValue(null), noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
   const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
   const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvc, stepTraceFlush, droppedUsage, usageRetryQueue);

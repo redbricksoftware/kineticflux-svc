@@ -411,8 +411,15 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
       // Content-category events (vertex-content-block) fan out to SSE clients
       // automatically via the shared Redis stream XREAD. No per-event DB write.
-      // ACK immediately so they don't build up on the pending list.
       if (event.category === 'content') {
+        try {
+          if (event.runId) await this.stepTraceFlush.noteContent(event.runId, id);
+        } catch (err) {
+          // Not acknowledged, so the reaper brings it again and the step trace is complete.
+          outcome = 'failed';
+          this.logger.warn(`content entry ${id} could not be noted: ${(err as Error).message}`);
+          return;
+        }
         await this.ack(id);
         return;
       }
@@ -522,7 +529,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
             const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
             if (orgId) {
               const flowId = await this.stepTraceFlush.resolveFlowId(orgId, event.runId);
-              await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '');
+              await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '', id);
             }
           } catch (err) {
             this.logger.warn(`step-trace flush failed for run ${event.runId}: ${(err as Error).message}`);

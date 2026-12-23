@@ -145,7 +145,7 @@ function makeService(redis: { xack: jest.Mock }, upsert: jest.Mock) {
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) } as unknown as FlowRunVertexResultService,
     { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
     { recordUsageAdmin: jest.fn(), recordConnectorUsageAdmin: jest.fn() } as unknown as TokenSvcClientService,
-    { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
+    { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) } as unknown as DroppedLlmUsageService,
     { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue,
   );

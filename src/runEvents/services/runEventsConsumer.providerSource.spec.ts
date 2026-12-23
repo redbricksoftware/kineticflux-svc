@@ -58,7 +58,7 @@ function makeConsumer() {
   const tokenSvc = {
     recordUsageAdmin: jest.fn<Promise<RecordUsageAdminResponse>, [Record<string, unknown>]>().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null }),
   };
-  const stepTraceFlush = { resolveFlowId: jest.fn().mockResolvedValue(null), flushIfPresent: jest.fn().mockResolvedValue(undefined) };
+  const stepTraceFlush = { resolveFlowId: jest.fn().mockResolvedValue(null), noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
   const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
 

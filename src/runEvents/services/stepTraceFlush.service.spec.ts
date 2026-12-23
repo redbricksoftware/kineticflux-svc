@@ -4,7 +4,7 @@ import type { FlowRun } from '@kineticflux/shared-dto';
 import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
-import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service.js';
+import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import type { S3ArtifactStore, S3UploadInput, S3UploadResult } from '../../artifacts/services/s3-artifact-store.service.js';
 import type { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 
@@ -20,9 +20,23 @@ function makeContentEvent(runId: string, vertexId: string, ts: string, block: Re
 }
 
 describe('StepTraceFlushService', () => {
+  type Entry = [string, string[]];
+  let stream: Entry[];
+  // Every entry is in the index of the run unless a test says otherwise: what is not of the
+  // run must be left out whatever the index holds.
+  const setStream = (entries: Entry[]) => {
+    stream = entries;
+    redis.smembers.mockResolvedValue(entries.map(([id]) => id));
+  };
   const redis = {
-    xrange: jest.fn(),
+    smembers: jest.fn(),
+    xpending: jest.fn(),
+    del: jest.fn().mockResolvedValue(1),
     xdel: jest.fn().mockResolvedValue(1),
+    pipeline: () => {
+      const asked: string[] = [];
+      return { xrange: (_key: string, id: string) => asked.push(id), exec: () => Promise.resolve(asked.map((id) => [null, stream.filter(([i]) => i === id)])) };
+    },
   };
   const artifactStore = {
     upload: jest.fn() as jest.Mock<Promise<S3UploadResult>, [S3UploadInput]>,
@@ -39,7 +53,8 @@ describe('StepTraceFlushService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     // Reset implementations to defaults after each test
-    redis.xrange.mockResolvedValue([]);
+    setStream([]);
+    redis.xpending.mockResolvedValue([]);
     redis.xdel.mockResolvedValue(1);
     artifactStore.upload.mockResolvedValue({
       bucket: 'kf-artifacts',
@@ -64,14 +79,14 @@ describe('StepTraceFlushService', () => {
   });
 
   it('no-ops on zero content events for the given runId', async () => {
-    redis.xrange.mockResolvedValue([
+    setStream([
       // A terminal event for the same run — should be ignored
       ['1-0', ['event', JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'run1', ts: 't', status: 'SUCCEEDED' })]],
       // A content event for a DIFFERENT run — should be ignored
       ['2-0', ['event', makeContentEvent('other-run', 'v1', 't2', { type: 'text-delta', text: 'x' })]],
     ]);
 
-    await service.flushIfPresent('run1', 'org1', 'flow1');
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
 
     expect(artifactStore.upload).not.toHaveBeenCalled();
     expect(runArtifactService.createInternal).not.toHaveBeenCalled();
@@ -80,12 +95,12 @@ describe('StepTraceFlushService', () => {
   });
 
   it('flushes content events to S3 and inserts run_artifacts row with vertexId=run sentinel', async () => {
-    redis.xrange.mockResolvedValue([
+    setStream([
       ['1-0', ['event', makeContentEvent('run1', 'agent-1', '2026-05-23T21:14:32.001Z', { type: 'text-delta', text: 'hi' })]],
       ['2-0', ['event', makeContentEvent('run1', 'agent-1', '2026-05-23T21:14:32.050Z', { type: 'tool-use', toolCallId: 'c1', toolName: 't', toolInput: {} })]],
     ]);
 
-    await service.flushIfPresent('run1', 'org1', 'flow1');
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
 
     expect(artifactStore.upload).toHaveBeenCalledTimes(1);
     const uploadCall = artifactStore.upload.mock.calls[0][0];
@@ -124,9 +139,9 @@ describe('StepTraceFlushService', () => {
   // It holds what the vertices said, as the payloads do, so it goes when they go (svc-006-06).
   it('gives the row the time that vertex payloads are kept', async () => {
     getInt.mockResolvedValue(12);
-    redis.xrange.mockResolvedValue([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'hi' })]]]);
+    setStream([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'hi' })]]]);
     const before = Date.now();
-    await service.flushIfPresent('run1', 'org1', 'flow1');
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
     expect(getInt).toHaveBeenCalledWith('vertex_payload_retention_days', 30);
     const { expiresAt } = (runArtifactService.createInternal.mock.calls[0] as [{ expiresAt: Date }])[0];
     expect(Math.round((expiresAt.getTime() - before) / 86_400_000)).toBe(12);
@@ -134,23 +149,23 @@ describe('StepTraceFlushService', () => {
 
   it('is idempotent — skips when a step-trace artifact already exists for the run', async () => {
     runArtifactService.existsStepTrace.mockResolvedValue(true);
-    redis.xrange.mockResolvedValue([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'x' })]]]);
+    setStream([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'x' })]]]);
 
-    await service.flushIfPresent('run1', 'org1', 'flow1');
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
 
     // existsStepTrace guard runs FIRST — no upload, no insert
-    expect(redis.xrange).not.toHaveBeenCalled();
+    expect(redis.smembers).not.toHaveBeenCalled();
     expect(artifactStore.upload).not.toHaveBeenCalled();
     expect(runArtifactService.createInternal).not.toHaveBeenCalled();
   });
 
   it('handles malformed stream entries gracefully (skips entries without event field)', async () => {
-    redis.xrange.mockResolvedValue([
+    setStream([
       ['1-0', ['someOtherField', 'value']], // malformed — no 'event' key
       ['2-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'ok' })]],
     ]);
 
-    await service.flushIfPresent('run1', 'org1', 'flow1');
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
 
     // Should flush the one valid content event
     expect(artifactStore.upload).toHaveBeenCalledTimes(1);
@@ -162,79 +177,51 @@ describe('StepTraceFlushService', () => {
     expect(redis.xdel).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '2-0');
   });
 
-  it('treats stream-trimmed case as no-op flush (zero content entries after XRANGE)', async () => {
-    // Stream was trimmed — XRANGE returns empty
-    redis.xrange.mockResolvedValue([]);
+  it('treats stream-trimmed case as no-op flush (the entries are gone)', async () => {
+    setStream([]);
+    redis.smembers.mockResolvedValue(['1-0']);
 
-    await service.flushIfPresent('run1', 'org1', 'flow1');
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
 
     expect(artifactStore.upload).not.toHaveBeenCalled();
     expect(runArtifactService.createInternal).not.toHaveBeenCalled();
   });
 
   it('XDEL uses per-id deletion, not MINID (preserves terminal events)', async () => {
-    redis.xrange.mockResolvedValue([
+    setStream([
       // content event id is BETWEEN two terminal event ids (interleaved)
       ['1-0', ['event', JSON.stringify({ type: 'vertex-started', category: 'terminal', runId: 'run1', vertexId: 'v1', ts: 't' })]],
       ['2-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'delta' })]],
       ['3-0', ['event', JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'run1', ts: 't', status: 'SUCCEEDED' })]],
     ]);
 
-    await service.flushIfPresent('run1', 'org1', 'flow1');
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
 
     // Only the content event id (2-0) should be XDEL'd — NOT 1-0 or 3-0
     expect(redis.xdel).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '2-0');
   });
 
-  // ---------------------------------------------------------------------------
-  // SVC-PERF-015 — bounded, paged XRANGE instead of one unbounded '+' scan
-  // ---------------------------------------------------------------------------
+  // svc-092-05. The stream holds the entries of all runs, so it is never scanned.
+  it('takes the entries another replica is still at work on, and orders all by stream id', async () => {
+    setStream([
+      ['10-0', ['event', makeContentEvent('run1', 'v1', 'c', { type: 'text-delta', text: 'c' })]],
+      ['9-10', ['event', makeContentEvent('run1', 'v1', 'b', { type: 'text-delta', text: 'b' })]],
+      ['9-2', ['event', makeContentEvent('run1', 'v1', 'a', { type: 'text-delta', text: 'a' })]],
+      ['8-0', ['event', makeContentEvent('other-run', 'v1', 'x', { type: 'text-delta', text: 'x' })]],
+    ]);
+    redis.smembers.mockResolvedValue(['10-0', '9-2']);
+    redis.xpending.mockResolvedValue([
+      ['8-0', 'replica-b', 5, 1],
+      ['9-10', 'replica-b', 5, 1],
+    ]);
 
-  describe('paged XRANGE (SVC-PERF-015)', () => {
-    const PAGE_SIZE = 1000;
+    await service.flushIfPresent('run1', 'org1', 'flow1', '11-0');
 
-    it('passes a bounded COUNT on every XRANGE call — never an unbounded scan', async () => {
-      redis.xrange.mockResolvedValue([]);
-
-      await service.flushIfPresent('run1', 'org1', 'flow1');
-
-      expect(redis.xrange).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, expect.any(String), '+', 'COUNT', PAGE_SIZE);
-    });
-
-    it('pages through multiple full pages using an exclusive cursor, and stops once a page is short of PAGE_SIZE', async () => {
-      const fullPage = Array.from({ length: PAGE_SIZE }, (_, i) => [`${i + 1}-0`, ['event', JSON.stringify({ type: 'noise', category: 'terminal', runId: 'run1', ts: 't' })]] as [string, string[]]);
-      const lastPage = [[`${PAGE_SIZE + 1}-0`, ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'final' })]] as [string, string[]]];
-
-      redis.xrange.mockResolvedValueOnce(fullPage).mockResolvedValueOnce(lastPage);
-
-      await service.flushIfPresent('run1', 'org1', 'flow1');
-
-      expect(redis.xrange).toHaveBeenCalledTimes(2);
-      // Second call's cursor must be the EXCLUSIVE-range form of the first
-      // page's last id, so the same entry is never re-scanned.
-      const secondCallArgs = redis.xrange.mock.calls[1] as unknown[];
-      expect(secondCallArgs[1]).toBe(`(${PAGE_SIZE}-0`);
-
-      // The single content event from page 2 was still found and flushed.
-      expect(artifactStore.upload).toHaveBeenCalledTimes(1);
-    });
-
-    it('stops after one page when the first page already comes back short of PAGE_SIZE (no wasted second call)', async () => {
-      redis.xrange.mockResolvedValue([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'x' })]]]);
-
-      await service.flushIfPresent('run1', 'org1', 'flow1');
-
-      expect(redis.xrange).toHaveBeenCalledTimes(1);
-    });
-
-    it('stops immediately when a page comes back empty (stream trimmed mid-page)', async () => {
-      const fullPage = Array.from({ length: PAGE_SIZE }, (_, i) => [`${i + 1}-0`, ['event', JSON.stringify({ type: 'noise', category: 'terminal', runId: 'run1', ts: 't' })]] as [string, string[]]);
-      redis.xrange.mockResolvedValueOnce(fullPage).mockResolvedValueOnce([]);
-
-      await service.flushIfPresent('run1', 'org1', 'flow1');
-
-      expect(redis.xrange).toHaveBeenCalledTimes(2);
-      expect(artifactStore.upload).not.toHaveBeenCalled();
-    });
+    expect(redis.xpending).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '-', '11-0', 1000);
+    expect(redis.xpending.mock.invocationCallOrder[0]).toBeLessThan(redis.smembers.mock.invocationCallOrder[0]);
+    const lines = artifactStore.upload.mock.calls[0][0].body.toString('utf8').split('\n');
+    expect(lines.map((l) => (JSON.parse(l) as { ts: string }).ts)).toEqual(['a', 'b', 'c']);
+    expect(redis.xdel).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '9-2', '9-10', '10-0');
+    expect(redis.del).toHaveBeenCalledWith(`${RUN_EVENTS_STREAM_KEY}:content:run1`);
   });
 });
