@@ -31,10 +31,9 @@ export class PlatformQueueHealthController {
     // Cold path (no leader has built one yet, or the cached key has lapsed):
     // build synchronously — bounded to ≤3s per probe and returning a degraded
     // (empty-section) DTO instead of hanging the admin request during a Redis
-    // blip (SVC-BUG-228). We drop the degraded flag; the existing DTO with empty
-    // sections renders fine in the admin UI.
+    // blip (SVC-BUG-228). `unavailable` in it says which sections those are.
     const cached = await this.state.getLatest();
     if (cached) return cached;
-    return (await this.snapshotSvc.build()).snapshot;
+    return this.snapshotSvc.build();
   }
 }

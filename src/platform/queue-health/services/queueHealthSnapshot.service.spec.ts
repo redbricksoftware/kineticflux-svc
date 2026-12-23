@@ -1,4 +1,5 @@
 // svc/src/platform/queue-health/services/queueHealthSnapshot.service.spec.ts
+import { Logger } from '@nestjs/common';
 import { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
 import { WedgedWorkersProbe } from '../probes/wedgedWorkers.probe.js';
 import type { QueueDepthProbe } from '../probes/queueDepth.probe.js';
@@ -30,13 +31,13 @@ describe('QueueHealthSnapshotService', () => {
       'runs-low': fakeQueue,
     });
 
-    const { snapshot: snap, degraded } = await svc.build();
+    const snap = await svc.build();
     expect(snap.queues.map((q) => q.name).sort()).toEqual(['runs-default', 'runs-high', 'runs-low']);
     expect(snap.workers).toHaveLength(1);
     expect(snap.wedgedCount).toBe(1);
     expect(snap.recentFailures).toHaveLength(1);
     expect(typeof snap.generatedAt).toBe('string');
-    expect(degraded).toEqual({ queues: false, workers: false, recentFailures: false });
+    expect(snap.unavailable).toEqual({ queues: false, workers: false, recentFailures: false });
   });
 
   // svc-27-F6: assert that build() feeds the exact liveWorkers array into
@@ -67,7 +68,7 @@ describe('QueueHealthSnapshotService', () => {
       'runs-low': fakeQueue,
     });
 
-    const { snapshot: snap } = await svc.build();
+    const snap = await svc.build();
 
     // The real derive logic: only w1 is wedged → wedgedCount === 1.
     // If build() passed the wrong workers array (or skipped derive), this fails.
@@ -95,7 +96,7 @@ describe('QueueHealthSnapshotService', () => {
       'runs-low': fakeQueue,
     });
 
-    const { snapshot: snap } = await svc.build();
+    const snap = await svc.build();
     expect(snap.workers).toHaveLength(0);
     expect(snap.wedgedCount).toBe(0);
     expect(snap.recentFailures).toHaveLength(0);
@@ -126,20 +127,48 @@ describe('QueueHealthSnapshotService', () => {
 
       const p = svc.build();
       await jest.advanceTimersByTimeAsync(3_000);
-      const { snapshot: snap, degraded } = await p;
+      const snap = await p;
 
       // workers section empty + flagged degraded...
       expect(snap.workers).toEqual([]);
       expect(snap.wedgedCount).toBe(0);
-      expect(degraded.workers).toBe(true);
+      expect(snap.unavailable.workers).toBe(true);
       // ...but queues + recentFailures still populated from their resolving probes.
-      expect(degraded.queues).toBe(false);
-      expect(degraded.recentFailures).toBe(false);
+      expect(snap.unavailable.queues).toBe(false);
+      expect(snap.unavailable.recentFailures).toBe(false);
       expect(snap.queues).toHaveLength(3);
       expect(snap.queues[0].wait).toBe(2);
       expect(snap.recentFailures).toHaveLength(1);
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  // Zeros alone look like an idle system. (svc-086-11)
+  it('says which parts could not be read, and logs why once per outage', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const probe = jest.fn().mockRejectedValue(new Error('ECONNREFUSED'));
+    const svc = new QueueHealthSnapshotService(
+      { probe } as unknown as QueueDepthProbe,
+      { probe: jest.fn().mockResolvedValue([]) } as unknown as LiveWorkersProbe,
+      new WedgedWorkersProbe(),
+      { probe: jest.fn().mockResolvedValue([]) } as unknown as RecentFailuresProbe,
+      { 'runs-default': fakeQueue, 'runs-high': fakeQueue, 'runs-low': fakeQueue },
+    );
+    try {
+      for (let i = 0; i < 2; i++) expect((await svc.build()).unavailable).toEqual({ queues: true, workers: false, recentFailures: false });
+      expect(warn.mock.calls).toEqual([[expect.stringMatching(/queues.*ECONNREFUSED/)]]);
+
+      probe.mockResolvedValue({ name: 'runs-default', wait: 0 });
+      expect((await svc.build()).unavailable.queues).toBe(false);
+      expect(log.mock.calls).toEqual([[expect.stringContaining('queues')]]);
+      probe.mockRejectedValue(new Error('again'));
+      await svc.build();
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+      log.mockRestore();
     }
   });
 });
