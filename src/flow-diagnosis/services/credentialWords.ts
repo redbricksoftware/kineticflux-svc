@@ -94,7 +94,7 @@ export function hideInText(text: string): string {
     .replace(SAID, (whole, name: string, between: string, value: string) => (isCredential(kindOf(name), value, false) ? `${name}${between}${HIDDEN}` : whole))
     .replace(ASSIGNED, (whole, name: string, between: string, scheme: string | undefined, value: string) => {
       // `token: expired` and `auth: connection refused` are sentences; `token=abc` and `"token":"abc"` are not.
-      const isAssigned = between.includes('=') || /["']/.test(between + value) || scheme !== undefined;
+      const isAssigned = between.includes('=') || /["'`]/.test(between + value) || scheme !== undefined;
       // Containers and expressions are looked at by hideInStructure, and in JSON a number without quotes is one.
       if (/^\\?["']?\s*(?:\{\{|[{[])/.test(value) || (/["']/.test(between) && /^\d+$/.test(value) && kindOf(name) === 'other')) return whole;
       if (!isCredential(kindOf(name), value.replace(/^\\/, ''), isAssigned)) return whole;

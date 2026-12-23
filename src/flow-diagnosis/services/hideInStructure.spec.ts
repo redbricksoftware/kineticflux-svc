@@ -32,6 +32,7 @@ describe('credentials that only the structure of a text gives away', () => {
     ['behind a comment', (t) => `// it's a "note"\n${t}`],
     ['with comments in it', (t) => t.replace(/^(.)/, '$1 // the "first\n').replace(':', ': /* x */ ')],
     ['with a comment that is an address', (t) => `{"url": //cdn.example.com/x, "x":${t}}`],
+    ['behind an address without quotes', (t) => `{u:https://a.example.com/x,"x":${t}}`],
     ['with single quotes', (t) => t.replaceAll('"', "'")],
     ['as Python writes bytes', (t) => t.replace(/"([^"]*)"/g, "b'$1'")],
     ['with backticks', (t) => t.replaceAll('"', '`')],
@@ -50,9 +51,52 @@ describe('credentials that only the structure of a text gives away', () => {
     ['twice', (t) => `${t}\n${t}`],
     ['without its last bracket', (t) => t.slice(0, -1)],
     ['behind an interval', (t) => `it is in [0, 5) and ${t}`],
+    ['with a comment right behind the colon', (t) => t.replace(':', ':/* "a", */')],
+    ['with comments as in YAML', (t) => t.replace(/([:,])/, "$1 # note, it's\n").replace(/^(.)/, '$1\n# the first "\n')],
+    [
+      'with the marks of another keyboard',
+      (t) =>
+        t
+          .replaceAll(':', '：')
+          .replaceAll(',', '，')
+          .replace(/"([^"]*)"/g, '“$1”'),
+    ],
     ['encoded for an address', (t) => `payload=${encodeURIComponent(t)}`],
   ])('are hidden in JSON %s', (_what, form) => {
     for (const [what, value] of Object.entries(holders)) expect([what, hidden(form(JSON.stringify(value)))]).toEqual([what, expect.not.stringContaining(SECRET)]);
+  });
+
+  it('are hidden when one mark is missing or one too many', () => {
+    for (const value of Object.values({ ...holders, 'a value before its name': [{ value: SECRET, key: 'X-Api-Key' }] })) {
+      const text = JSON.stringify(value);
+      for (const { index: at } of text.matchAll(/[^\w-]/g)) {
+        const forms = ['', ...'"\'{}[],:=\\ \n'].map((mark) => text.slice(0, at) + (mark && mark + text[at]) + text.slice(at + 1));
+        for (const form of forms) expect([form, hidden(form)]).toEqual([form, expect.not.stringContaining(SECRET)]);
+      }
+    }
+  });
+
+  it('are hidden where the text has no beginning, or a name stands before its container', () => {
+    for (const text of [`"header":"X-Api-Key","val":"${SECRET}"}]`, `"crm":1},"apiKeys":["x","${SECRET}"]`, `"X-Api-Key","${SECRET}"]]`, `","--password","${SECRET}`, `secrets = { crm: "${SECRET}" }`, `"secrets" => ["${SECRET}"]`])
+      expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
+  });
+
+  it('are hidden on both sides of an address without quotes, which is no comment', () => {
+    for (const text of [`{"val":"${SECRET}","u":https://a.example.com/x,"key":"X-Api-Key"}`, `{"key":"X-Api-Key","u":https://a.example.com/x,"val":"${SECRET}"}`]) expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
+  });
+
+  it('are hidden when they are too deep to be looked at', () => {
+    const deep = (n: number): string => inText(JSON.stringify(holders['a header in a row']), n);
+    for (const text of [deep(11), deep(14), `${'['.repeat(98)}{"val":"${SECRET}","key":"X-Api-Key"}`, `${'['.repeat(150)}{"val":"${SECRET}","key":"X-Api-Key"}`]) expect(hideInStructure(text, text.length, { left: 0 })).not.toContain(SECRET);
+    const harmless = `${'['.repeat(99)}{"val":"abc"}`;
+    expect(hideInStructure(harmless, harmless.length, { left: 0 })).toBe(harmless);
+    expect(hideInStructure(`[${harmless}`, harmless.length + 1, { left: 0 })).not.toContain('abc');
+  });
+
+  it('are hidden to the end when that is behind the cut', () => {
+    const names = Array.from({ length: 1000 }, (_, i) => `plainword${i}secret`);
+    for (const value of [{ secrets: Object.fromEntries(names.map((name, i) => [`crm${i}`, name])) }, { apiKeys: names }, [{ value: names, key: 'X-Api-Key' }], { note: 'some words '.repeat(1050), apiKeys: names }])
+      expect(hidden(JSON.stringify(value))).not.toMatch(/plainword\d/);
   });
 
   it('are hidden in a text of an expression, but not its index', () => {
