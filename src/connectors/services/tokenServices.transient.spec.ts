@@ -8,6 +8,7 @@ import { PaypalTokenService } from './paypalToken.service.js';
 import { QuickbooksTokenService } from './quickbooksToken.service.js';
 import { SquareTokenService } from './squareToken.service.js';
 import { XeroTokenService } from './xeroToken.service.js';
+import { ZohoTokenService } from './zohoToken.service.js';
 import { ZoomTokenService } from './zoomToken.service.js';
 
 const app = { clientId: 'id', clientSecret: 'secret', refreshToken: 'refresh' };
@@ -23,6 +24,7 @@ const CALLS: Record<string, () => Promise<unknown>> = {
   quickbooks: () => new QuickbooksTokenService().refresh(app),
   square: () => new SquareTokenService().refresh({ ...app, environment: 'sandbox' }),
   xero: () => new XeroTokenService().refresh(app),
+  zoho: () => new ZohoTokenService({ get: () => Promise.resolve(null) } as never).mintAndCache('ci', 'id', 'secret', 'refresh', 'com'),
   zoom: () => new ZoomTokenService().refresh(app),
 };
 
