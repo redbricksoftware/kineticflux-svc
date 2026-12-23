@@ -250,7 +250,7 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
       try {
         const userId = await createUser(ds, process.env.SUPER_ADMIN_EMAIL);
         await insertRow(ds, userId, await roleId(ds, RoleENUM.SUPER_ADMIN), null, false);
-        await superAdminSeed(ds).onApplicationBootstrap();
+        await superAdminSeed(ds).seed();
         expect((await rowsOf(ds, userId)).map((r) => r.isActive)).toEqual([false, true]);
       } finally {
         for (const [key, value] of [
