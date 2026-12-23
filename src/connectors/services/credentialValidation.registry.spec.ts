@@ -248,6 +248,19 @@ describe('credential validation registry (SVC-QUAL-005 parity)', () => {
     });
   });
 
+  describe('a Telegram bot token is not a Slack one (seen in the check of svc-994)', () => {
+    const service = new CredentialValidationService(new ConnectorRegistryService(new CredentialSsrfGuardService()), {} as never);
+    const connector = (vendor: string) => ({ vendor }) as Connector;
+
+    it('is accepted for Telegram, and what looks like one is refused for Slack', async () => {
+      const creds = { botToken: '123456789:AAF-abcdefghijklmnopqrstuvwxyz012345' };
+      await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, creds)).resolves.toBeUndefined();
+      await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, {})).rejects.toThrow("Invalid credentials for 'telegram'");
+      await expect(service.validateCredsShape(connector('slack'), AT.BOT_TOKEN, creds)).rejects.toThrow("Invalid credentials for 'slack'");
+      await expect(service.validateCredsShape(connector('telegram'), AT.BOT_TOKEN, { botToken: 'xoxb-1-2-abc' })).rejects.toThrow("Invalid credentials for 'telegram'");
+    });
+  });
+
   describe('getCredsDTOClass consumes the same registry (no third structure to drift)', () => {
     const service = new CredentialValidationService({} as never, {} as never);
 

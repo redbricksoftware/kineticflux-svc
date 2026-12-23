@@ -1,6 +1,9 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsIn, IsInt, IsObject, IsOptional, Min } from 'class-validator';
+import { IsEnum, IsIn, IsInt, IsObject, IsOptional, Max, Min } from 'class-validator';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
+
+/** A run that takes its worker down is started again as often as this, and each time takes the runs beside it down as well (svc-995-03). */
+export const MAX_RUN_ATTEMPTS = 10;
 
 export class EnqueueRunRequestDTO {
   @ApiPropertyOptional({
@@ -37,9 +40,11 @@ export class EnqueueRunRequestDTO {
     description: 'Maximum retry attempts including the first. Without it, a test run is not retried automatically: a failure is reported at once.',
     example: 3,
     type: Number,
+    maximum: MAX_RUN_ATTEMPTS,
   })
   @IsInt()
   @Min(1)
+  @Max(MAX_RUN_ATTEMPTS)
   @IsOptional()
   maxRetries?: number;
 

@@ -17,7 +17,7 @@ const Output = z.object({
 export const proposeConfigUpdateTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.PROPOSE_CONFIG_UPDATE,
   description:
-    "Propose a partial update to the target vertex's data.config. Return ONE JSON patch (object of fieldName -> new value) plus a short rationale. Do NOT include secret values — use { variableName } references when proposing secret-bearing fields. Only patch fields that exist on this component's manifest.",
+    "Propose a partial update to the settings of the target vertex. Return ONE JSON patch (object of fieldName -> new value) plus a short rationale. Do NOT include secret values — use { variableName } references when proposing secret-bearing fields. Only patch fields that exist on this component's manifest.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

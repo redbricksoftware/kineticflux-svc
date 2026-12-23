@@ -1,6 +1,17 @@
 // svc/src/mcp-servers/guards/perActorMcp.throttler.guard.spec.ts
+import type { Server } from 'node:http';
+import type { ExecutionContext, INestApplication } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { McpOAuthGuard } from '../../oauth/guards/mcpOAuth.guard.js';
+import { McpServerLookupService } from '../../oauth/services/mcpServerLookup.service.js';
+import { RateLimitGuard } from '../../shared/guards/rateLimit.guard.js';
+import { McpServerRuntimeController } from '../controllers/mcpServerRuntime.controller.js';
+import { McpServerDispatchService } from '../services/mcpServerDispatch.service.js';
+import { McpServerToolsetService } from '../services/mcpServerToolset.service.js';
 import { Reflector } from '@nestjs/core';
-import type { ThrottlerModuleOptions, ThrottlerStorage } from '@nestjs/throttler';
+import { ThrottlerModule, type ThrottlerModuleOptions, type ThrottlerStorage } from '@nestjs/throttler';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { PerActorMcpThrottlerGuard } from './perActorMcp.throttler.guard.js';
 
@@ -71,5 +82,58 @@ describe('PerActorMcpThrottlerGuard', () => {
     const req = {};
     const tracker = await trackerOf(guard, req);
     expect(tracker).toBe('mcp-server:ip:unknown');
+  });
+});
+
+describe('the limit of the virtual MCP servers (svc-987-01)', () => {
+  let app: INestApplication;
+
+  beforeEach(async () => {
+    const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }])],
+      controllers: [McpServerRuntimeController],
+      providers: [{ provide: APP_GUARD, useClass: RateLimitGuard }, ...[McpServerLookupService, McpServerToolsetService, McpServerDispatchService].map((provide) => ({ provide, useValue: { findByIdInOrg: () => Promise.resolve({ slug: 's' }) } }))],
+    })
+      .overrideGuard(McpOAuthGuard)
+      .useValue({
+        canActivate: (ctx: ExecutionContext) => {
+          const req = ctx.switchToHttp().getRequest<{ headers: Record<string, string>; mcpActor?: unknown }>();
+          req.mcpActor = { kind: 'user', userId: req.headers['x-user'] };
+          return true;
+        },
+      })
+      .compile();
+    app = module.createNestApplication();
+    await app.init();
+  });
+  afterEach(() => app.close());
+
+  const url = '/organizations/o/mcp/s';
+  const get = async (user: string) =>
+    (
+      await request(app.getHttpServer() as Server)
+        .get(url)
+        .set('x-user', user)
+    ).status;
+
+  it('is 60 a minute for each person, also for several behind one address', async () => {
+    for (const user of ['ann', 'ben']) {
+      const answers: number[] = [];
+      for (let i = 0; i < 61; i++) answers.push(await get(user));
+      expect(answers).toEqual([...Array<number>(60).fill(405), 429]);
+    }
+  });
+
+  it('counts each call of a batch', async () => {
+    const call = { jsonrpc: '2.0', method: 'tools/call', params: { name: 'x', arguments: {} } };
+    const batch = Array.from({ length: 61 }, (_, id) => ({ ...call, id }));
+    expect(
+      (
+        await request(app.getHttpServer() as Server)
+          .post(url)
+          .set('x-user', 'ann')
+          .send(batch)
+      ).status,
+    ).toBe(429);
   });
 });

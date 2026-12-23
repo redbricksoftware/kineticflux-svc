@@ -1259,6 +1259,15 @@ describe('RunsEnqueueService', () => {
       expect(saved.priorityTier).toBe(RunPriorityTierENUM.HIGH);
     });
 
+    it.each([
+      [1_000_000, 10],
+      [10, 10],
+      [undefined, 3],
+    ])('of %s attempts that are asked for, %s are stored (svc-995-03)', async (maxRetries, stored) => {
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, maxRetries });
+      expect(savedFlowRun().maxRetries).toBe(stored);
+    });
+
     it('creates no second rerun of a run when it is to be rerun once, and any number otherwise (web-916-01)', async () => {
       const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, parentFlowRunId: 'run-0', inputs: {} };
       (mockTransactionEm.query as jest.Mock).mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'run-0', rerunFlowRunId: 'run-1' }] : [{}]));

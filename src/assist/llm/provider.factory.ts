@@ -129,6 +129,14 @@ async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_ke
 }
 
 /**
+ * The SDK sends the key as a bearer token. A proxy in front of someone's own server may
+ * still read `X-Api-Key`, as earlier versions of the SDK sent it, so there both go out.
+ */
+function anthropicClient(opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch; maxRetries: number }): Anthropic {
+  return new Anthropic({ ...opts, ...(opts.baseURL ? { defaultHeaders: { 'X-Api-Key': opts.apiKey } } : {}) });
+}
+
+/**
  * Maps a resolved Assist config (provider + credential) to the concrete
  * {@link LlmProvider} that executes the turn. A plain function so every Assist LLM
  * call site (AssistService, ComponentAssistService, pro-service-quote) can select
@@ -141,7 +149,7 @@ export async function buildLlmProvider(cfg: ResolvedProviderConfig, options?: Bu
   switch (cfg.provider) {
     case AssistProviderENUM.ANTHROPIC:
     case AssistProviderENUM.OLLAMA:
-      return new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => new Anthropic(o)), cfg.provider === AssistProviderENUM.OLLAMA ? 'ollama' : 'anthropic');
+      return new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, anthropicClient), cfg.provider === AssistProviderENUM.OLLAMA ? 'ollama' : 'anthropic');
     case AssistProviderENUM.OPENAI:
       return new OpenAiProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => new OpenAI(o)));
     default:

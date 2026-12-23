@@ -1,7 +1,7 @@
 import { Body, Controller, Param, ParseUUIDPipe, Post, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsObject, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -33,6 +33,16 @@ export class StreamComponentAssistDTO {
   @IsString()
   @MaxLength(4000)
   userPrompt!: string;
+
+  @ApiProperty({
+    description: 'The settings of the vertex as the canvas has them, saved or not: input name -> value. Without it the stored ones are used. Secrets in it are hidden before the model reads it.',
+    example: { url: 'https://api.example.com/orders' },
+    type: Object,
+    required: false,
+  })
+  @IsOptional()
+  @IsObject()
+  settings?: Record<string, unknown>;
 }
 
 /**
@@ -91,7 +101,7 @@ export class ComponentAssistController {
     // On the response: the request emits its 'close' as soon as its body is read.
     res.on('close', () => sink.close());
     try {
-      await this.svc.stream$(orgId, flowId, body.vertexId, body.userPrompt, sink);
+      await this.svc.stream$(orgId, flowId, body.vertexId, body.userPrompt, sink, body.settings);
     } catch (e) {
       if (res.destroyed) return; // the client is gone, and its leaving is what broke the stream
       if (!res.headersSent) {

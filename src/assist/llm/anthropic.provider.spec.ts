@@ -211,6 +211,22 @@ function toolMessage(stopReason: string): unknown[] {
   ];
 }
 
+it('makes a cache point after the part that stays and one after the part that changes (svc-011-12)', async () => {
+  const stream = jest.fn(() => (async function* () {})());
+  const p = new AnthropicProvider({ messages: { stream } } as never);
+  await collect(p.streamTurn({ ...TURN, system: { text: 'stays', changing: 'changes', cacheable: true } }, new AbortController().signal)).catch(() => undefined);
+  const cache_control = { type: 'ephemeral' };
+  expect(stream).toHaveBeenCalledWith(
+    expect.objectContaining({
+      system: [
+        { type: 'text', text: 'stays', cache_control },
+        { type: 'text', text: 'changes', cache_control },
+      ],
+    }),
+    expect.anything(),
+  );
+});
+
 describe('AnthropicProvider — how a response ended', () => {
   it.each([
     ['refusal', 'refusal'],

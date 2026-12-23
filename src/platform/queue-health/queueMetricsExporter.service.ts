@@ -1,7 +1,7 @@
 // svc/src/platform/queue-health/queueMetricsExporter.service.ts
 import { Inject, Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import type { ObservableResult } from '@opentelemetry/api';
-import { Gauge, Registry } from 'prom-client';
+import { Gauge, Registry } from '@prometheus-io/client';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import type { Redis } from 'ioredis';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -15,10 +15,10 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   readonly registry = new Registry();
   private interval: NodeJS.Timeout | null = null;
 
-  private readonly waitingGauge: Gauge;
-  private readonly activeGauge: Gauge;
-  private readonly delayedGauge: Gauge;
-  private readonly failedGauge: Gauge;
+  private readonly waitingGauge: Gauge<'queue'>;
+  private readonly activeGauge: Gauge<'queue'>;
+  private readonly delayedGauge: Gauge<'queue'>;
+  private readonly failedGauge: Gauge<'queue'>;
 
   /** 1 or 0 as the health poller last saw it; NaN while nobody knows, so that no alert reads an outage of Redis as a dead reaper. */
   private readonly reaperGauge: Gauge;

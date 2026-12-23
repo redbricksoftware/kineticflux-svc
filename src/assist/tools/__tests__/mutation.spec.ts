@@ -61,7 +61,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
       flows: {},
       // templates.applyTo still returns { vertices, edges } — adapt at the boundary.
       templates: { applyTo: jest.fn().mockResolvedValue({ vertices: [{ id: 'v-new', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }) },
-      secretRefs: {},
+      secretRefs: { idsForFlowsByName: () => Promise.resolve(new Map()) },
       componentAiMetadata: {},
       connectorInstances: {},
       connectorRegistry: {},
@@ -363,13 +363,16 @@ describe('mutation tools', () => {
       expect(data.config).toBeUndefined();
     });
 
-    it('writes a variable-name reference for secret fields', async () => {
+    it('writes the id of the secret that a variable name stands for (svc-015-08)', async () => {
       const ctx = buildCtx();
+      const idsForFlowsByName = jest.fn(() => Promise.resolve(new Map([['KF_VAR_apiKey_abc', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b']])));
+      ctx.services.secretRefs = { idsForFlowsByName };
       pushNode(ctx, 'v-1', 'http.request');
       const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_apiKey_abc' } }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
       const n = ctx.workingFlowData!.nodes[0];
-      expect((n.data as Record<string, unknown>).apiKey).toEqual({ variableName: 'KF_VAR_apiKey_abc' });
+      expect((n.data as Record<string, unknown>).apiKey).toBe('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b');
+      expect(idsForFlowsByName).toHaveBeenCalledWith(ctx.organizationId, ['KF_VAR_apiKey_abc']);
     });
 
     it('rejects values that look like raw secrets', async () => {
