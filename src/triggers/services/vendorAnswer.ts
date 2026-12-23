@@ -21,3 +21,10 @@ export function vendorAnswerOf(componentId: unknown): object | null {
 export function isUnreadableEvent(componentId: unknown, body: object, eventType: string | null): boolean {
   return componentId === 'adp.adp_trigger' && eventType === null && ['meta', 'message', 'events'].some((name) => name in body);
 }
+
+/** How many events an ADP message holds. The filter and the trigger look at the first only, as ADP's document shows no other case. */
+export function adpEventCount(componentId: unknown, body: object): number {
+  if (componentId !== 'adp.adp_trigger') return 0;
+  const { events, message } = body as { events?: unknown; message?: { events?: unknown } | null };
+  return Math.max(...[events, message?.events].map((list) => (Array.isArray(list) ? list.length : 0)));
+}

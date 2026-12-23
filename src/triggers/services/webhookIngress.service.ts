@@ -12,7 +12,7 @@ import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.ex
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
-import { isUnreadableEvent, vendorAnswerOf } from './vendorAnswer.js';
+import { adpEventCount, isUnreadableEvent, vendorAnswerOf } from './vendorAnswer.js';
 import { bodyHashWithoutAttempt, vendorEventIdOf } from './vendorEventId.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
@@ -770,6 +770,8 @@ export class WebhookIngressService {
     const componentId = publishedVertexData['componentId'];
     const eventType = eventTypeOf(componentId, body, args.headers);
     // How a repeat is known: by the event for as long as the row of the first is there, by the body for some minutes.
+    const adpEvents = verified ? adpEventCount(componentId, body) : 0;
+    if (adpEvents > 1) this.logger.warn(`An ADP message for trigger ${trigger.triggerId} holds ${adpEvents} events, and only the first is looked at`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
     const vendorEventId = verified ? vendorEventIdOf(componentId, body, args.headers) : null;
     const identity = { bodyHash: (verified && vendorEventId === null ? bodyHashWithoutAttempt(componentId, body) : null) ?? bodyHash, vendorEventId };
 
