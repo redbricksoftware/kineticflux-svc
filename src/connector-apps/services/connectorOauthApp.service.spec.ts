@@ -291,6 +291,38 @@ describe('ConnectorOauthAppService', () => {
       expect(events.emit).not.toHaveBeenCalled();
     });
 
+    describe('the row of a live vendor cannot be saved (svc-025-01)', () => {
+      const PATH = 'connector-apps/zendesk';
+      beforeEach(() => {
+        repo.findOne.mockResolvedValue(buildRow('zendesk', { credentialsVaultPath: PATH }));
+        vault.read.mockResolvedValue(JSON.stringify({ clientId: 'id', clientSecret: 'old' }));
+        txRepo.save.mockRejectedValue(new Error('connection lost'));
+      });
+
+      it('puts the old secrets back', async () => {
+        await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
+
+        expect(vault.write).toHaveBeenCalledTimes(2);
+        expect(vault.write.mock.calls[1][0]).toBe(PATH);
+        expect(JSON.parse(vault.write.mock.calls[1][1])).toEqual({ clientId: 'id', clientSecret: 'old' });
+        expect(events.emit).not.toHaveBeenCalled();
+      });
+
+      it('reports the change when the old secrets cannot be put back', async () => {
+        vault.write.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('sealed'));
+
+        await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
+
+        expect(emitted('connector_app.updated')).toEqual({ vendor: 'zendesk', changedFields: ['clientSecret'], actorUserId: ACTOR });
+      });
+    });
+
+    it('refuses enabled: null before it writes anything (svc-025-01)', async () => {
+      await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new', enabled: null as unknown as boolean })).rejects.toBeInstanceOf(BadRequestException);
+      expect(vault.write).not.toHaveBeenCalled();
+      expect(txRepo.save).not.toHaveBeenCalled();
+    });
+
     it('rejects a malformed vendor slug before touching the DB, Vault, or the event bus', async () => {
       await expect(svc.upsert('Bad Vendor!', ACTOR, { clientSecret: 's3cr3t' })).rejects.toBeInstanceOf(BadRequestException);
 
