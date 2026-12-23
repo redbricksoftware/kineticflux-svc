@@ -498,7 +498,7 @@ describe('AdpProxyService', () => {
       const deps = buildDeps();
       const svc = buildService(deps);
 
-      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec({ method: 'HEAD' }))).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec({ method: 'HEAD' }))).rejects.toMatchObject({ status: 400, refusal: 'request' });
     });
   });
 
@@ -515,7 +515,7 @@ describe('AdpProxyService', () => {
       ['/hr//v2/workers', 'consecutive slashes'],
       ['//evil.com/x', 'leading double slash'],
     ])('rejects path "%s" (%s)', (path) => {
-      expect(() => assertSafePath(path)).toThrow(BadRequestException);
+      expect(() => assertSafePath(path)).toThrow(expect.objectContaining({ status: 400, refusal: 'request' }) as Error);
     });
 
     it.each([['/hr/v2/workers'], ['/hr/v2/workers/12345'], ['/api-mp/v1/plb/workers/WFN~123456']])('allows safe path "%s"', (path) => {
@@ -607,7 +607,7 @@ describe('AdpProxyService', () => {
       });
       const svc = buildService(deps);
 
-      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toMatchObject({ status: 400, refusal: 'disabled' });
     });
   });
 
@@ -747,6 +747,7 @@ describe('AdpProxyService', () => {
       }
 
       expect(caught).toBeInstanceOf(BadRequestException);
+      expect(caught).toMatchObject({ refusal: 'credentials' }); // runner-031-02
       // The IdP's error_description is logged to ops only — never echoed to the runner.
       expect(caught!.message).not.toContain('client id 999');
     });
