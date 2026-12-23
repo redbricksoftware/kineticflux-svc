@@ -94,6 +94,21 @@ describe('PlatformSettingsService', () => {
     });
   });
 
+  // A blank, 0 or negative number of days deleted the payloads of all organizations.
+  describe('a number setting that is not a usable number (svc-080-02)', () => {
+    const DAYS = 'vertex_payload_retention_days';
+    it.each(['', '  ', '0', '0.5', '-1', '-Infinity', 'banana'])('%j is read as the fallback', async (value) => {
+      (readRepo.findOne as jest.Mock).mockResolvedValue({ key: DAYS, value });
+      expect(await svc.getInt(DAYS, 30)).toBe(30);
+    });
+
+    it.each(['', '  ', '0', '0.5', '-1', 'banana', null, undefined, []])('%j is not saved', async (value) => {
+      await expect(svc.set(DAYS, value as string, null)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(DAYS) as unknown });
+      await expect(svc.set('schema_validate_timeout_ms', value as string, null)).rejects.toMatchObject({ status: 400 });
+      expect(writeRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+  });
+
   describe('set()', () => {
     it('calls createQueryBuilder with upsert chain', async () => {
       const qb = buildQueryBuilderChain({ raw: [] });
