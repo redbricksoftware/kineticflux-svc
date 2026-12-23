@@ -40,6 +40,7 @@ describe('StepTraceFlushService', () => {
   };
   const artifactStore = {
     upload: jest.fn() as jest.Mock<Promise<S3UploadResult>, [S3UploadInput]>,
+    isConfigured: jest.fn(),
   };
   const runArtifactService = {
     createInternal: jest.fn().mockResolvedValue({ runArtifactId: 'art-1' }),
@@ -56,6 +57,7 @@ describe('StepTraceFlushService', () => {
     setStream([]);
     redis.xpending.mockResolvedValue([]);
     redis.xdel.mockResolvedValue(1);
+    artifactStore.isConfigured.mockReturnValue(true);
     artifactStore.upload.mockResolvedValue({
       bucket: 'kf-artifacts',
       key: 'step-traces/org1/run1/steps.jsonl',
@@ -92,6 +94,30 @@ describe('StepTraceFlushService', () => {
     expect(runArtifactService.createInternal).not.toHaveBeenCalled();
     expect(redis.xdel).not.toHaveBeenCalled();
     expect(kfEvents.emit).not.toHaveBeenCalled();
+  });
+
+  it('stores nothing that the live view hides (svc-1011-01)', async () => {
+    setStream([
+      ['1-0', ['event', makeContentEvent('run1', 'v1', 't1', { type: 'tool_use', toolInput: { url: 'https://x', password: 'by-name' } })]],
+      ['2-0', ['event', makeContentEvent('run1', 'v1', 't2', { type: 'tool_result', output: { apiKey: 'plain-key' } })]],
+      ['3-0', ['event', makeContentEvent('run1', 'v1', 't3', { type: 'text', text: `key sk-ant-api03-${'A'.repeat(92)}` })]],
+    ]);
+    await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');
+    const body = artifactStore.upload.mock.calls[0][0].body.toString('utf8');
+    expect(body).not.toMatch(/by-name|plain-key|sk-ant/);
+    expect(body.split('\n').map((line) => JSON.parse(line) as unknown)).toEqual([
+      { vertexId: 'v1', ts: 't1', block: { type: 'tool_use', toolInput: { url: 'https://x', password: '[REDACTED]' } } },
+      { vertexId: 'v1', ts: 't2', block: { type: 'tool_result', output: { apiKey: '[REDACTED]' } } },
+      { vertexId: 'v1', ts: 't3', block: { type: 'text', text: 'key [REDACTED]' } },
+    ]);
+    expect(runArtifactService.createInternal).toHaveBeenCalledWith(expect.objectContaining({ sizeBytes: Buffer.byteLength(body) }));
+  });
+
+  it('is no failure, which would be tried again, when there is no bucket', async () => {
+    artifactStore.isConfigured.mockReturnValue(false);
+    setStream([['1-0', ['event', makeContentEvent('run1', 'v1', 't1', { type: 'text', text: 'x' })]]]);
+    await expect(service.flushIfPresent('run1', 'org1', 'flow1', '9-0')).resolves.toBeUndefined();
+    expect(artifactStore.upload).not.toHaveBeenCalled();
   });
 
   it('flushes content events to S3 and inserts run_artifacts row with vertexId=run sentinel', async () => {

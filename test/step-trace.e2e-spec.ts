@@ -3,7 +3,7 @@
  * 127.0.0.1. The browser may not fetch from the bucket itself. (web-928-06)
  */
 import { createServer, get as httpGet, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -12,6 +12,7 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
+import { StepTraceService } from '../src/artifacts/services/stepTrace.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from './helpers/seedFixtures.js';
@@ -130,7 +131,7 @@ describe('Step trace of a finished run (e2e)', () => {
     await trace(inAnHour());
     const res = await read().expect(200);
     expect(res.body).toBe(LINES);
-    expect(res.headers).toMatchObject({ 'content-type': 'application/x-ndjson; charset=utf-8', 'content-length': String(LINES.length), 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
+    expect(res.headers).toMatchObject({ 'content-type': 'application/x-ndjson; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
     expect(asked).toEqual([`GET /${BUCKET}/step-traces/${fixtures[0].org.organizationId}/${flowRunId}/steps.jsonl`]);
   });
 
@@ -178,6 +179,78 @@ describe('Step trace of a finished run (e2e)', () => {
       setTimeout(() => res.destroy(), 100);
     };
     await expect(read()).rejects.toThrow(/aborted|hang up/);
+  });
+
+  it('hides the credentials in a file that was stored with them, and nothing else hands the file out (svc-1011-01)', async () => {
+    await trace(inAnHour());
+    const line = (password: string, text: string) => JSON.stringify({ vertexId: 'a', ts: 1, block: { type: 'tool_use', toolInput: { url: 'https://x', password }, text } });
+    answer = (res) => res.writeHead(200).end(`${line('by-name', `sk-ant-api03-${'A'.repeat(92)}`)}\n${line('', 'x')}`);
+    expect((await read().expect(200)).body).toBe(`${line('[REDACTED]', '[REDACTED]')}\n${line('', 'x')}`);
+
+    const list = await request(httpServer(app)).get(path().replace('step-trace', 'artifacts')).set('Authorization', `Bearer ${reader.accessToken}`).expect(200);
+    expect(list.body).toEqual([expect.objectContaining({ filename: 'steps.jsonl', signedUrl: null })]);
+  });
+
+  it('is found by ids in capitals, and an empty file is an empty answer', async () => {
+    await trace(inAnHour());
+    answer = (res) => res.writeHead(200, { 'content-length': 0 }).end();
+    expect((await read(reader, path(0, flowRunId.toUpperCase())).expect(200)).body).toBe('');
+    expect(asked).toEqual([`GET /${BUCKET}/step-traces/${fixtures[0].org.organizationId}/${flowRunId}/steps.jsonl`]);
+  });
+
+  describe('with short limits', () => {
+    const limits = { firstByteMs: 300, idleMs: 300 };
+    let service: StepTraceService;
+    let usual: object;
+    beforeEach(() => {
+      service = app.get(StepTraceService);
+      const { firstByteMs, idleMs } = service as unknown as typeof limits;
+      usual = { firstByteMs, idleMs };
+      Object.assign(service, limits);
+    });
+    afterEach(() => Object.assign(service, usual));
+
+    it.each([
+      ['answer', false],
+      ['send a byte', true],
+    ])('is a 502 when the store does not %s in time', async (_what, answers) => {
+      await trace(inAnHour());
+      answer = (res) => (answers ? res.writeHead(200).flushHeaders() : undefined);
+      await read().expect(502);
+    });
+
+    it('breaks off for a reader that takes nothing, who then has room again; the sixth at once is a 429', async () => {
+      await trace(inAnHour());
+      const piece = `${JSON.stringify({ vertexId: 'a', block: { type: 'text', text: 'x'.repeat(100_000) } })}\n`;
+      let open = 0;
+      answer = (res) => {
+        open++;
+        res.on('close', () => open--);
+        res.writeHead(200);
+        const more = (): void => {
+          while (!res.destroyed && res.write(piece));
+          res.once('drain', () => setTimeout(more, 1));
+        };
+        more();
+      };
+      const { port } = httpServer(app).address() as AddressInfo;
+      const sockets = Array.from({ length: 5 }, () => {
+        const socket = connect(port, '127.0.0.1');
+        socket.on('error', () => undefined);
+        socket.write(`GET ${path()} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${reader.accessToken}\r\n\r\n`);
+        // Nobody reads it, so the kernel takes some and then no more.
+        return socket.pause();
+      });
+      await until(() => open === 5);
+      const busy = await request(httpServer(app)).get(path()).set('Authorization', `Bearer ${reader.accessToken}`).expect(429);
+      // The exception filter makes the header of it.
+      expect(busy.body).toMatchObject({ code: 'STEP_TRACE_BUSY', retryAfterSeconds: 30 });
+
+      await until(() => open === 0);
+      answer = (res) => res.writeHead(200).end(LINES);
+      await read().expect(200);
+      sockets.forEach((socket) => socket.destroy());
+    });
   });
 
   it('is passed on while the store still sends, and no longer read when the reader has left', async () => {

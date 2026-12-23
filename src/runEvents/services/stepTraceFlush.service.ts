@@ -13,6 +13,7 @@ import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.serv
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { type StreamEntry, xdel, xpending } from './redisStreamHelpers.js';
+import { runEventForViewers } from './runEventForViewers.js';
 
 /** How many entries are asked for in one round trip. */
 const FETCH_CHUNK = 1000;
@@ -39,7 +40,7 @@ function byStreamId(a: string, b: string): number {
  *   1. Idempotency check — if a step-trace row already exists, return early.
  *   2. Read the content entries of the run, by the ids that `noteContent` kept.
  *   3. If zero content entries, return early (common path for non-AI flows).
- *   4. Serialize as JSONL (insertion order = ts order).
+ *   4. Serialize as JSONL (insertion order = ts order), without the credentials in it.
  *   5. S3 PutObject via S3ArtifactStore.
  *   6. INSERT run_artifacts row (vertexId='run' sentinel, metadataJson.kind='step-trace').
  *   7. XDEL the content event ids from the stream (per-id, NOT MINID — terminal
@@ -93,16 +94,25 @@ export class StepTraceFlushService {
     // Step 3: No-op if no content events (common path for non-AI flows).
     if (contentEntries.length === 0) return;
 
+    // Trying again does not help, so this is no failure.
+    if (!this.artifactStore.isConfigured()) {
+      this.logger.warn(`step trace of run ${runId} is not kept: KF_S3_BUCKET is not set`);
+      return;
+    }
+
     // Step 4: Serialize as JSONL, in the order of the stream = ts order.
     const jsonl = contentEntries
       .map(({ ev }) =>
-        JSON.stringify({
-          vertexId: ev.vertexId,
-          ts: ev.ts,
-          block: ev.block,
-          ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
-          ...(ev.agentDepth !== undefined ? { agentDepth: ev.agentDepth } : {}),
-        }),
+        // What the live view hides is not stored either. (svc-1011-01)
+        runEventForViewers(
+          JSON.stringify({
+            vertexId: ev.vertexId,
+            ts: ev.ts,
+            block: ev.block,
+            ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
+            ...(ev.agentDepth !== undefined ? { agentDepth: ev.agentDepth } : {}),
+          }),
+        ),
       )
       .join('\n');
     const body = Buffer.from(jsonl, 'utf8');

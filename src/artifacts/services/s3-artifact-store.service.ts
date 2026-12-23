@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { PutObjectCommand, S3Client, type S3ClientConfig } from '@aws-sdk/client-s3';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
 /**
@@ -48,6 +48,8 @@ export interface S3UploadResult {
 export class S3ArtifactStore implements OnModuleDestroy {
   private readonly logger = new Logger(S3ArtifactStore.name);
   private readonly client: S3Client | null;
+  /** With connections of its own: people who read slowly must not keep the uploads waiting. */
+  private readonly readers: S3Client | null;
   private readonly bucket: string | null;
   private readonly region: string;
   private readonly endpoint: string | undefined;
@@ -68,10 +70,11 @@ export class S3ArtifactStore implements OnModuleDestroy {
         this.logger.warn('KF_S3_BUCKET is not set — artifact uploads will fail at runtime');
       }
       this.client = null;
+      this.readers = null;
       return;
     }
 
-    this.client = new S3Client({
+    const settings: S3ClientConfig = {
       region,
       // SVC-PERF-003: smithy's default Node HTTP handler imposes no request
       // timeout, so a stalled S3 socket would otherwise hang the awaiting
@@ -83,11 +86,14 @@ export class S3ArtifactStore implements OnModuleDestroy {
       ...AWS_CLIENT_BOUNDS,
       ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
       ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
-    });
+    };
+    this.client = new S3Client(settings);
+    this.readers = new S3Client(settings);
   }
 
   onModuleDestroy(): void {
     this.client?.destroy();
+    this.readers?.destroy();
   }
 
   /** Returns true if this store is configured and ready. Used by e2e guards. */
@@ -95,7 +101,12 @@ export class S3ArtifactStore implements OnModuleDestroy {
     return this.client !== null && this.bucket !== null;
   }
 
-  /** For SignedUrlService, to read and delete what `upload` stored. Null if not configured. */
+  /** For what people read through svc. Null if not configured. */
+  bucketForReaders(): { s3: S3Client; bucket: string } | null {
+    return this.readers && this.bucket ? { s3: this.readers, bucket: this.bucket } : null;
+  }
+
+  /** For SignedUrlService, to delete what `upload` stored. Null if not configured. */
   platformBucket(): { s3: S3Client; bucket: string } | null {
     return this.client && this.bucket ? { s3: this.client, bucket: this.bucket } : null;
   }
