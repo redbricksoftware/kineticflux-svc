@@ -11,12 +11,13 @@ const ACTOR = '11111111-1111-1111-1111-111111111111';
 // Fully typed mocks: a bare jest.fn() is `any`, which trips the repo's
 // type-aware lint rules at every call site.
 type MockWrites = {
+  findOne: jest.Mock<Promise<ConnectorOauthApp | null>, [unknown]>;
+  softDelete: jest.Mock<Promise<{ affected: number }>, [unknown]>;
+  existsBy: jest.Mock<Promise<boolean>, [unknown]>;
   save: jest.Mock<Promise<ConnectorOauthApp>, [ConnectorOauthApp]>;
   restore: jest.Mock<Promise<{ affected: number }>, [unknown]>;
 };
-type MockRepo = MockWrites & {
-  findOne: jest.Mock<Promise<ConnectorOauthApp | null>, [unknown]>;
-  softDelete: jest.Mock<Promise<{ affected: number }>, [unknown]>;
+type MockRepo = Omit<MockWrites, 'existsBy'> & {
   manager: { transaction: jest.Mock<Promise<unknown>, [(m: EntityManager) => Promise<unknown>]> };
 };
 type MockReadRepo = { find: jest.Mock<Promise<ConnectorOauthApp[]>, [unknown]> };
@@ -58,12 +59,14 @@ describe('ConnectorOauthAppService', () => {
   let events: MockEvents;
 
   beforeEach(() => {
-    txRepo = { save: jest.fn() as MockWrites['save'], restore: jest.fn() as MockWrites['restore'] };
+    const findOne = jest.fn() as MockRepo['findOne'];
+    const softDelete = jest.fn() as MockRepo['softDelete'];
+    txRepo = { findOne, softDelete, existsBy: jest.fn((_where: unknown) => Promise.resolve(false)), save: jest.fn() as MockWrites['save'], restore: jest.fn() as MockWrites['restore'] };
     txCommitted = false;
     repo = {
-      findOne: jest.fn() as MockRepo['findOne'],
+      findOne,
       save: jest.fn() as MockRepo['save'],
-      softDelete: jest.fn() as MockRepo['softDelete'],
+      softDelete,
       restore: jest.fn() as MockRepo['restore'],
       manager: { transaction: jest.fn() as MockRepo['manager']['transaction'] },
     };
@@ -72,7 +75,7 @@ describe('ConnectorOauthAppService', () => {
     // commits nothing, so `txCommitted` stays false and every write it made is
     // rolled back.
     repo.manager.transaction.mockImplementation(async (cb) => {
-      const manager = { getRepository: () => txRepo } as unknown as EntityManager;
+      const manager = { getRepository: () => txRepo, query: () => Promise.resolve([{ mine: true }]) } as unknown as EntityManager;
       const result = await cb(manager);
       txCommitted = true;
       return result;
@@ -287,7 +290,7 @@ describe('ConnectorOauthAppService', () => {
       // pre-delete config and pointing at the fresh blob written above — with no
       // connector_app.updated event and no audit row to explain it.
       expect(txRepo.restore).toHaveBeenCalledWith({ vendor: 'monday' });
-      expect(txCommitted).toBe(false);
+      await expect(repo.manager.transaction.mock.results[0].value).rejects.toThrow('constraint violation');
       expect(events.emit).not.toHaveBeenCalled();
     });
 
@@ -353,6 +356,19 @@ describe('ConnectorOauthAppService', () => {
       expect(txRepo.save).toHaveBeenCalledTimes(1);
     });
 
+    it('one process makes one change at a time, so that changes that wait for Vault never fill the pool (svc-1008-06)', async () => {
+      let answer!: (stored: { value: null; version: number }) => void;
+      vault.readWithVersion.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      const first = svc.upsert('zendesk', ACTOR, { clientSecret: 'one' });
+      const others = ['monday', 'asana', 'jira'].map((vendor) => svc.upsert(vendor, ACTOR, { clientSecret: 'two' }));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(repo.manager.transaction).toHaveBeenCalledTimes(1);
+
+      answer({ value: null, version: 0 });
+      await Promise.all([first, ...others]);
+      expect(txRepo.save.mock.calls.map(([row]) => row.vendor).sort()).toEqual(['asana', 'jira', 'monday', 'zendesk']);
+    });
+
     it('refuses enabled: null before it writes anything (svc-025-01)', async () => {
       await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new', enabled: null as unknown as boolean })).rejects.toBeInstanceOf(BadRequestException);
       expect(vault.writeAtVersion).not.toHaveBeenCalled();
@@ -399,7 +415,7 @@ describe('ConnectorOauthAppService', () => {
       // A body-only write here would have destroyed the clientId/signingSecret
       // that the failed read did not return.
       expect(vault.writeAtVersion).not.toHaveBeenCalled();
-      expect(repo.manager.transaction).not.toHaveBeenCalled();
+      expect(txCommitted).toBe(false);
       expect(txRepo.save).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });

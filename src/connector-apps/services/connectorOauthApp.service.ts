@@ -1,7 +1,8 @@
-import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7, type ConnectorOauthAppViewDTO, type UpsertConnectorOauthAppDTO } from '@kineticflux/shared-dto';
-import { Repository, type DeepPartial } from 'typeorm';
+import { Repository, type DeepPartial, type EntityManager } from 'typeorm';
 import type { AccessContext } from '../../secretRefs/services/vault.client.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -27,6 +28,19 @@ const SECRET_FIELDS = ['clientId', 'clientSecret', 'signingSecret'] as const;
 const CHANGEABLE_FIELDS = ['clientId', 'clientSecret', 'signingSecret', 'redirectUri', 'config', 'enabled'] as const;
 
 const MAX_ATTEMPTS = 5;
+
+/** How long a change waits for another one. Longer than what a Vault that does not answer costs. */
+const TURN_WAIT_MS = 12_000;
+const TURN_RETRY_MS = 50;
+
+/** What a change of the secrets did in Vault, as long as its row is not saved. */
+interface UnsavedSecrets {
+  blob: CredentialBlob;
+  version: number;
+  /** What was there before, or null for a registration that is new. */
+  previous: CredentialBlob | null;
+  changedFields: string[];
+}
 
 type SecretField = (typeof SECRET_FIELDS)[number];
 
@@ -55,6 +69,9 @@ export function connectorAppVaultPath(vendor: string): string {
 export class ConnectorOauthAppService {
   private readonly logger = new Logger(ConnectorOauthAppService.name);
 
+  /** Whether a change is under way in this process. */
+  private busy = false;
+
   constructor(
     @InjectRepository(ConnectorOauthApp) private readonly repo: Repository<ConnectorOauthApp>,
     @InjectRepository(ConnectorOauthApp, 'read') private readonly repoRead: Repository<ConnectorOauthApp>,
@@ -82,28 +99,79 @@ export class ConnectorOauthAppService {
    * would leave the row pointing at a path holding stale or absent credentials,
    * which is the worse failure.
    *
-   * Both writes to Vault name the version they follow, so that two administrators at
-   * once do not write over the secrets of each other (svc-1008-06).
+   * Administrators take turns per vendor (`inTurn`), so none works with a row or secrets that
+   * another one is changing. Both writes to Vault name the version they follow as well, should
+   * the lock be lost with its connection (svc-1008-06).
    */
   async upsert(vendor: string, actorUserId: string, body: UpsertConnectorOauthAppDTO): Promise<ConnectorOauthAppViewDTO> {
     const slug = this.normalizeVendor(vendor);
     // IsOptional lets null through, and the column takes none: the save would fail after Vault has the new secret.
     if (body.enabled === null) throw new BadRequestException('enabled must be a boolean value');
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const view = await this.upsertFromStored(slug, actorUserId, body);
-      if (view) return view;
+      let unsaved: UnsavedSecrets | undefined;
+      const saved = await this.inTurn(slug, (em) => this.upsertFromStored(em, slug, actorUserId, body, (secrets) => (unsaved = secrets))).catch(async (err: unknown) => {
+        if (unsaved) await this.undoVaultWrite(slug, unsaved, actorUserId);
+        throw err;
+      });
+      if (!saved) continue;
+
+      // Field NAMES only. This payload is durably audited and fans out to every
+      // in-process listener, so a secret VALUE here would be a permanent leak.
+      //
+      // Emitted even when `changedFields` is empty. The write happened — the row
+      // was saved and any submitted blob was written — so the snapshot listener
+      // must still reload, and an admin's no-op attempt is itself worth auditing.
+      // An empty list is the honest report of that attempt, not a reason to go
+      // silent about it.
+      this.events.emit('connector_app.updated', { vendor: slug, changedFields: [...saved.changedFields], actorUserId });
+
+      // When this call wrote Vault, the merged blob is authoritative and the
+      // snapshot is not (its reload is triggered by the event above but is not
+      // awaited) — reporting from the snapshot would show the admin
+      // `hasClientSecret: false` for the secret they just saved.
+      return this.toView(saved.row, saved.blob ?? getConnectorAppRecord(slug));
     }
     throw new ConflictException({ code: 'CONNECTOR_APP_CHANGED', message: `The registration of ${slug} is being changed by somebody else. Nothing was saved. Try again.` });
   }
 
+  /**
+   * Runs `work` in a transaction while nobody else, here or in another process, changes the
+   * registration of this vendor. Who waits holds no connection of the pool, and one process makes
+   * one change at a time: `work` waits for Vault, which writes its access log over a second
+   * connection. A Vault that does not answer ends `work` with its own 503.
+   */
+  private async inTurn<T>(vendor: string, work: (em: EntityManager) => Promise<T>): Promise<T> {
+    for (const giveUpAt = Date.now() + TURN_WAIT_MS; Date.now() < giveUpAt; await sleep(TURN_RETRY_MS)) {
+      if (this.busy) continue;
+      this.busy = true;
+      try {
+        const done = await this.repo.manager.transaction(async (em) => {
+          const [{ mine }] = await em.query<[{ mine: boolean }]>('SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0::bigint)) AS mine', [`connector-app:${vendor}`]);
+          return mine ? { result: await work(em) } : null;
+        });
+        if (done) return done.result;
+      } finally {
+        this.busy = false;
+      }
+    }
+    throw new ServiceUnavailableException({ code: 'CONNECTOR_APP_BUSY', message: `Another change of a connector app has not ended yet. Nothing was changed for ${vendor}. Try again.` });
+  }
+
   /** Null when somebody else stored secrets after this had read them. */
-  private async upsertFromStored(slug: string, actorUserId: string, body: UpsertConnectorOauthAppDTO): Promise<ConnectorOauthAppViewDTO | null> {
+  private async upsertFromStored(
+    em: EntityManager,
+    slug: string,
+    actorUserId: string,
+    body: UpsertConnectorOauthAppDTO,
+    onSecretsWritten: (secrets: UnsavedSecrets) => void,
+  ): Promise<{ row: ConnectorOauthApp; blob: CredentialBlob | undefined; changedFields: string[] } | null> {
+    const apps = em.getRepository(ConnectorOauthApp);
     const submitted = SECRET_FIELDS.filter((field) => body[field] !== undefined);
 
     // `withDeleted` is load-bearing: the unique index on `vendor` is NOT
     // partial, so a soft-deleted row still owns the slot. Without it a
     // re-create after a delete would INSERT a second row and hit a 23505.
-    const row = await this.repo.findOne({ where: { vendor: slug }, withDeleted: true });
+    const row = await apps.findOne({ where: { vendor: slug }, withDeleted: true });
     const wasDeleted = Boolean(row?.standardFields?.deletedDate);
     // A re-create reuses the row's identity but NOT its content: `remove()`
     // purged the Vault blob, and the deleted row's config is not what the admin
@@ -115,7 +183,6 @@ export class ConnectorOauthAppService {
     let blob: CredentialBlob | undefined;
     // What the secrets were BEFORE this call, for the changed-field diff below.
     let priorBlob: CredentialBlob = {};
-    let version = 0;
     if (submitted.length > 0) {
       const path = connectorAppVaultPath(slug);
       // Read-modify-write: the three secrets share ONE blob, so rotating just
@@ -134,7 +201,12 @@ export class ConnectorOauthAppService {
       // could never be repaired by re-submitting the correct values.
       const written = await this.vault.writeAtVersion(path, JSON.stringify(blob), stored.version, this.userCtx(actorUserId));
       if (written === null) return null;
-      version = written;
+      onSecretsWritten({
+        blob,
+        version: written,
+        previous: prior?.credentialsVaultPath ? priorBlob : null,
+        changedFields: this.diffChangedFields(body, prior, priorBlob).filter((field) => submitted.some((secret) => secret === field)),
+      });
     }
 
     const changedFields = this.diffChangedFields(body, prior, priorBlob);
@@ -178,40 +250,8 @@ export class ConnectorOauthAppService {
     // start serving those partial credentials through the envOr chokepoint.
     // The restore must come FIRST: TypeORM decides insert-vs-update from the
     // row it can see, and a soft-deleted row is invisible to that check.
-    let saved: ConnectorOauthApp;
-    try {
-      saved = await this.repo.manager.transaction(async (manager): Promise<ConnectorOauthApp> => {
-        const tx = manager.getRepository(ConnectorOauthApp);
-        if (wasDeleted) await tx.restore({ vendor: slug });
-        return tx.save(next);
-      });
-    } catch (err) {
-      if (blob)
-        await this.undoVaultWrite(
-          slug,
-          { blob, version },
-          prior?.credentialsVaultPath ? priorBlob : null,
-          submitted.filter((field) => changedFields.includes(field)),
-          actorUserId,
-        );
-      throw err;
-    }
-
-    // Field NAMES only. This payload is durably audited and fans out to every
-    // in-process listener, so a secret VALUE here would be a permanent leak.
-    //
-    // Emitted even when `changedFields` is empty. The write happened — the row
-    // was saved and any submitted blob was written — so the snapshot listener
-    // must still reload, and an admin's no-op attempt is itself worth auditing.
-    // An empty list is the honest report of that attempt, not a reason to go
-    // silent about it.
-    this.events.emit('connector_app.updated', { vendor: slug, changedFields: [...changedFields], actorUserId });
-
-    // When this call wrote Vault, the merged blob is authoritative and the
-    // snapshot is not (its reload is triggered by the event above but is not
-    // awaited) — reporting from the snapshot would show the admin
-    // `hasClientSecret: false` for the secret they just saved.
-    return this.toView(saved, blob ?? getConnectorAppRecord(slug));
+    if (wasDeleted) await apps.restore({ vendor: slug });
+    return { row: await apps.save(next), blob, changedFields };
   }
 
   /**
@@ -221,15 +261,17 @@ export class ConnectorOauthAppService {
    * reported. When somebody else has stored secrets since, theirs stay (svc-1008-06),
    * and what they took over from this change is reported.
    */
-  private async undoVaultWrite(vendor: string, own: { blob: CredentialBlob; version: number }, previous: CredentialBlob | null, changedFields: string[], actorUserId: string): Promise<void> {
+  private async undoVaultWrite(vendor: string, own: UnsavedSecrets, actorUserId: string): Promise<void> {
     const path = connectorAppVaultPath(vendor);
     const ctx = this.userCtx(actorUserId);
+    const { previous, changedFields } = own;
     try {
       if (previous && (await this.vault.writeAtVersion(path, JSON.stringify(previous), own.version, ctx)) !== null) return;
-      const now = await this.vault.readWithVersion(path, ctx);
-      // A path cannot be removed at a version. Whoever registers the vendor right now would have to enter it again.
-      if (!previous && now.version === own.version) return await this.vault.kvDeleteMetadata(path, ctx);
-      const current = now.value === null ? {} : this.parseBlob(now.value);
+      // A path cannot be removed at a version, so nobody may register the vendor meanwhile.
+      const removed = !previous && (await this.inTurn(vendor, async () => (await this.vault.readWithVersion(path, ctx)).version === own.version && (await this.vault.kvDeleteMetadata(path, ctx), true)));
+      if (removed) return;
+      const { value } = await this.vault.readWithVersion(path, ctx);
+      const current = value === null ? {} : this.parseBlob(value);
       const kept = SECRET_FIELDS.filter((field) => changedFields.includes(field) && current[field] === own.blob[field]);
       this.logger.warn(`The registration of ${vendor} was not saved, and somebody else has stored its secrets since: theirs stay`);
       if (kept.length > 0) this.events.emit('connector_app.updated', { vendor, changedFields: kept, actorUserId });
@@ -289,12 +331,16 @@ export class ConnectorOauthAppService {
   async remove(vendor: string, actorUserId: string): Promise<void> {
     const slug = this.normalizeVendor(vendor);
 
-    await this.repo.softDelete({ vendor: slug });
+    await this.inTurn(slug, (em) => em.getRepository(ConnectorOauthApp).softDelete({ vendor: slug }));
 
-    // Best-effort, and AFTER the row: a purge failure must leave un-GC'd Vault
-    // material rather than a live row pointing at destroyed credentials.
-    // `kvDeleteMetadata` is idempotent (404 → ok) and destroys every version.
-    await this.vault.kvDeleteMetadata(connectorAppVaultPath(slug), this.systemCtx(actorUserId)).catch((err: unknown) => {
+    // Best-effort, and AFTER the row is committed: a purge failure must leave un-GC'd
+    // Vault material rather than a live row pointing at destroyed credentials.
+    // `kvDeleteMetadata` is idempotent (404 → ok) and destroys every version. Who has
+    // registered the vendor again since keeps the new secrets (svc-1008-06).
+    await this.inTurn(slug, async (em) => {
+      if (await em.getRepository(ConnectorOauthApp).existsBy({ vendor: slug })) return;
+      await this.vault.kvDeleteMetadata(connectorAppVaultPath(slug), this.systemCtx(actorUserId));
+    }).catch((err: unknown) => {
       this.logger.error(`remove: best-effort purge of the ${slug} connector-app credentials failed — Vault material may be orphaned: ${err instanceof Error ? err.message : String(err)}`);
     });
 

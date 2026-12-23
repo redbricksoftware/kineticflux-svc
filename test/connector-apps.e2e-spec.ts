@@ -8,6 +8,7 @@ import { ConnectorOauthApp, Permission, PermissionENUM, PlatformAuditLog, Role, 
 import type { ConnectorOauthAppViewDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { ConnectorOauthAppService } from '../src/connector-apps/services/connectorOauthApp.service.js';
+import { KFEventEmitterV2 } from '../src/shared/events/kfEventEmitterV2.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
@@ -367,32 +368,118 @@ describeVault('Connector OAuth apps — /admin/connector-apps (e2e)', () => {
       expectNoSecretLeak(listRes, CLIENT_SECRET_CANARY, SIGNING_SECRET_CANARY);
     });
 
-    it('two administrators at once keep the secrets of each other, also when one save fails (svc-1008-06)', async () => {
+    describe('several administrators at once (svc-1008-06)', () => {
       const vendor = 'two-admins';
-      const service = app.get(ConnectorOauthAppService, { strict: false });
-      const vault = app.get(VaultClient, { strict: false });
-      const stored = async () => JSON.parse(await vault.read(`connector-apps/${vendor}`, { organizationId: null, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: 'e2e', source: SecretAccessSourceENUM.SVC })) as object;
-      const actor = platformAdmin.user.userId;
-      const { manager } = (service as unknown as { repo: { manager: { transaction: (...args: unknown[]) => Promise<unknown> } } }).repo;
-      try {
-        await service.upsert(vendor, actor, { clientId: 'id-1', clientSecret: 'cs-1' });
-        await Promise.all([service.upsert(vendor, actor, { clientSecret: 'cs-2' }), service.upsert(vendor, actor, { signingSecret: 'sign-2' })]);
-        expect(await stored()).toEqual({ clientId: 'id-1', clientSecret: 'cs-2', signingSecret: 'sign-2' });
+      const path = `connector-apps/${vendor}`;
+      let actor: string;
+      let vault: VaultClient;
+      /** Each is what another process of svc would have: they share the database and Vault only. */
+      let pods: ConnectorOauthAppService[];
+      const apps = () => ds.getRepository(ConnectorOauthApp);
+      const stored = async () => {
+        const { value } = await vault.readWithVersion(path, { organizationId: null, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: 'e2e', source: SecretAccessSourceENUM.SVC });
+        return value === null ? null : (JSON.parse(value) as Record<string, string>);
+      };
+      const forget = async () => {
+        await pods[0].remove(vendor, actor);
+        await apps().delete({ vendor });
+      };
 
-        const spy = jest.spyOn(manager, 'transaction').mockImplementationOnce(async () => {
-          await service.upsert(vendor, actor, { signingSecret: 'sign-3' });
-          throw new Error('connection lost');
+      beforeAll(() => {
+        actor = platformAdmin.user.userId;
+        vault = app.get(VaultClient, { strict: false });
+        const events = app.get(KFEventEmitterV2, { strict: false });
+        pods = [1, 2, 3].map(() => new ConnectorOauthAppService(apps(), apps(), vault, events));
+      });
+      afterEach(forget);
+
+      it('all register the vendor for the first time: nothing is lost', async () => {
+        for (let round = 0; round < 8; round++) {
+          // In the last rounds they are in one process.
+          const [a, b, c] = round < 5 ? pods : [pods[0], pods[0], pods[0]];
+          await Promise.all([a.upsert(vendor, actor, { clientId: 'id' }), b.upsert(vendor, actor, { clientSecret: 'cs' }), c.upsert(vendor, actor, { signingSecret: 'sign' })]);
+          expect(await stored()).toEqual({ clientId: 'id', clientSecret: 'cs', signingSecret: 'sign' });
+          await forget();
+        }
+      }, 60_000);
+
+      it('one deletes the registration while another one enters it: the row and the secrets fit', async () => {
+        const seen = new Set<boolean>();
+        for (let round = 0; round < 24; round++) {
+          await pods[0].upsert(vendor, actor, { clientId: 'old', clientSecret: 'old' });
+          const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+          await Promise.all([later(round % 4 === 0 ? 5 : 0).then(() => pods[0].remove(vendor, actor)), later((round % 8) * 5).then(() => pods[1].upsert(vendor, actor, { clientSecret: 'new' }))]);
+          const isLive = await apps().existsBy({ vendor });
+          seen.add(isLive);
+          const secrets = await stored();
+          if (isLive) expect(secrets).toEqual({ clientSecret: 'new' });
+          else expect(secrets).toBeNull();
+        }
+        expect(seen).toContain(true);
+      }, 60_000);
+
+      it('the purge after a delete spares the secrets of who registered the vendor since', async () => {
+        await pods[0].upsert(vendor, actor, { clientSecret: 'old' });
+        const inside = pods[0] as unknown as { inTurn: (...args: unknown[]) => Promise<unknown> };
+        const inTurn = inside.inTurn.bind(pods[0]);
+        jest.spyOn(inside, 'inTurn').mockImplementationOnce(async (...args) => {
+          const done = await inTurn(...args);
+          await pods[1].upsert(vendor, actor, { clientSecret: 'new' });
+          return done;
         });
-        await expect(service.upsert(vendor, actor, { clientId: 'id-4' })).rejects.toThrow('connection lost');
-        expect(await stored()).toMatchObject({ signingSecret: 'sign-3' });
-        spy.mockImplementationOnce(() => Promise.reject(new Error('connection lost')));
-        const before = await stored();
-        await expect(service.upsert(vendor, actor, { clientId: 'id-5' })).rejects.toThrow('connection lost');
-        expect(await stored()).toEqual(before);
-      } finally {
-        await service.remove(vendor, actor);
-        await ds.getRepository(ConnectorOauthApp).delete({ vendor });
-      }
+        await pods[0].remove(vendor, actor);
+        expect([await apps().existsBy({ vendor }), await stored()]).toEqual([true, { clientSecret: 'new' }]);
+      });
+
+      it('one changes the secret and another one the address: both stay', async () => {
+        for (let round = 0; round < 8; round++) {
+          await pods[0].upsert(vendor, actor, { clientId: 'id', clientSecret: 'old', redirectUri: 'https://old.invalid/', enabled: true });
+          await Promise.all([pods[0].upsert(vendor, actor, { clientSecret: 'new' }), pods[1].upsert(vendor, actor, { redirectUri: 'https://new.invalid/', enabled: false })]);
+          expect(await apps().findOneBy({ vendor })).toMatchObject({ redirectUri: 'https://new.invalid/', enabled: false });
+          expect(await stored()).toEqual({ clientId: 'id', clientSecret: 'new' });
+        }
+      }, 60_000);
+
+      it.each([
+        ['the save', ''],
+        ['the commit', 'DEFERRABLE INITIALLY DEFERRED'],
+      ])('%s fails: the secrets are those of before, and none for a vendor that is new', async (_name, deferred) => {
+        await ds.query(`CREATE FUNCTION refuse_app() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`);
+        const refuse = () => ds.query(`CREATE CONSTRAINT TRIGGER refuse_app AFTER INSERT OR UPDATE ON connector_oauth_apps ${deferred} FOR EACH ROW EXECUTE FUNCTION refuse_app()`);
+        const allow = () => ds.query('DROP TRIGGER IF EXISTS refuse_app ON connector_oauth_apps');
+        try {
+          await refuse();
+          await expect(pods[0].upsert(vendor, actor, { clientSecret: 'cs-1' })).rejects.toThrow('refused by the test');
+          expect(await stored()).toBeNull();
+          await allow();
+          await pods[0].upsert(vendor, actor, { clientId: 'id-1', clientSecret: 'cs-1' });
+          await refuse();
+          await expect(pods[0].upsert(vendor, actor, { clientSecret: 'cs-2' })).rejects.toThrow('refused by the test');
+          expect(await stored()).toEqual({ clientId: 'id-1', clientSecret: 'cs-1' });
+        } finally {
+          await allow();
+          await ds.query('DROP FUNCTION refuse_app()');
+        }
+      });
+
+      it('who waits for a change that does not end takes no connection, and gets a 503', async () => {
+        const holder = ds.createQueryRunner();
+        await holder.startTransaction();
+        try {
+          await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))', [`connector-app:${vendor}`]);
+          const waiting = Array.from({ length: 30 }, (_, n) => pods[n % 3].upsert(vendor, actor, { clientSecret: 'x' }).catch((err: unknown) => err));
+          const since = Date.now();
+          await Promise.all(Array.from({ length: 20 }, () => ds.query('SELECT pg_sleep(0.05)')));
+          expect(Date.now() - since).toBeLessThan(2_000);
+          expect(await pods[0].upsert('another-vendor', actor, { enabled: false })).toMatchObject({ enabled: false });
+          for (const err of await Promise.all(waiting)) expect(err).toMatchObject({ status: 503, response: { code: 'CONNECTOR_APP_BUSY' } });
+          expect(await stored()).toBeNull();
+        } finally {
+          await holder.rollbackTransaction();
+          await holder.release();
+          await apps().delete({ vendor: 'another-vendor' });
+        }
+      }, 40_000);
     });
   });
 
