@@ -1188,15 +1188,27 @@ export class RunsEnqueueService {
       .getMany();
 
     // 4. Per-vertex walk-back: find the most recent run with a matching hash + output
+    //    A hash is that of the vertex alone. An output also comes from what is above the vertex, so
+    //    the run must have had all of that as it is now, too: after A was changed and run on its own,
+    //    B of an older run still has its hash, but was made from the old A (svc-097-02).
+    const madeAsNow = (r: FlowRun, id: string): boolean => {
+      const seen = new Set<string>();
+      const open = [id];
+      for (let v = open.pop(); v !== undefined; v = open.pop()) {
+        if (seen.has(v)) continue;
+        seen.add(v);
+        if (r.vertexConfigHashes?.[v] !== currentHashes[v]) return false;
+        open.push(...(upstream.get(v) ?? []));
+      }
+      return true;
+    };
     const candidateByVertex = new Map<string, { run: FlowRun; output: unknown; masked: MaskedOutput | undefined }>();
     for (const id of subgraphIds) {
-      const ch = currentHashes[id];
-      if (!ch) continue;
+      if (!currentHashes[id]) continue;
       for (const r of recentRuns) {
-        const rh = r.vertexConfigHashes?.[id];
         const result = r.result as { outputs?: Record<string, unknown>; maskedOutputs?: MaskedOutput[] } | null;
         const ro = result?.outputs?.[id];
-        if (rh === ch && ro !== undefined) {
+        if (ro !== undefined && madeAsNow(r, id)) {
           // A step that failed there, and was handled, is to run again (runner-157-05).
           if (typeof ro === 'object' && ro !== null && Object.hasOwn(ro, ERROR_OUTPUT_HANDLE)) break;
           candidateByVertex.set(id, { run: r, output: ro, masked: result?.maskedOutputs?.find((m) => m.vertexId === id) });

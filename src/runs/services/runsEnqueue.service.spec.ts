@@ -1148,6 +1148,21 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  it('takes no output that was made from an older version of a step above it (svc-097-02)', async () => {
+    const data = makeChain('A', 'B', 'C');
+    const now = computeHashesFor(data);
+    flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data }));
+    const run = (flowRunId: string, vertexConfigHashes: object, outputs: object) => ({ flowRunId, status: RunStatusENUM.SUCCEEDED, result: { outputs }, vertexConfigHashes, enqueuedAt: new Date() }) as unknown as FlowRun;
+    // A was changed after the full run, and then run on its own.
+    const onlyA = run('fr-2', { A: now.A }, { A: { v: 'new' } });
+    recentRunsGetMany.mockResolvedValue([onlyA, run('fr-1', { ...now, A: 'before' }, { A: { v: 'old' }, B: { v: 'from the old A' } })]);
+    const preview = () => service.previewReuse({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'C' });
+    expect(await preview()).toMatchObject({ reusable: ['A'], mustReExecute: expect.arrayContaining(['B', 'C']) as string[], seedOutputs: { A: { v: 'new' } } });
+    // An older run that had both as they are now will do.
+    recentRunsGetMany.mockResolvedValue([onlyA, run('fr-0', now, { A: { v: 'x' }, B: { v: 'b' } })]);
+    expect((await preview()).reusable.sort()).toEqual(['A', 'B']);
+  });
+
   describe('the ways through the reuse that no test held (svc-1015-08)', () => {
     const run = (flowRunId: string, data: ReturnType<typeof makeChain>, result: object) => ({ flowRunId, status: RunStatusENUM.SUCCEEDED, result, vertexConfigHashes: computeHashesFor(data), enqueuedAt: new Date() }) as unknown as FlowRun;
 
