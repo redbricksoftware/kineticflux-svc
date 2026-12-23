@@ -1397,6 +1397,40 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  // ─── The hosts of Dataverse are known (svc-986-01) ────────────────────────
+  describe('dynamics365 is saved with an address of Dataverse only', () => {
+    const connector = buildConnector({ vendor: 'dynamics365', authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, allowedAuthTypes: [ConnectorAuthTypeENUM.MICROSOFT_OAUTH2] });
+    const ids = { tenantId: '11111111-1111-4111-8111-111111111111', clientId: '22222222-2222-4222-8222-222222222222' };
+    const secrets = { clientSecret: 'cs', accessToken: 'at', refreshToken: 'rt' };
+    const dataverseUrl = 'https://vm1.cloud.dynamics.com';
+    const REFUSED = { response: { code: 'DYNAMICS365_DATAVERSE_URL_INVALID' } };
+
+    it.each<[string, UpdateConnectorInstanceDTO]>([
+      ['credsJsonPatch', { credsJsonPatch: { dataverseUrl, ...secrets } }],
+      ['credsJson', { credsJson: { ...ids, dataverseUrl, ...secrets } }],
+      ['metadata', { metadata: { ...ids, dataverseUrl } }],
+    ])('in an update by %s', async (_name, dto) => {
+      const { svc, instanceWrite, secretRefService } = build([buildInstance({ connector, metadata: { ...ids, dataverseUrl: 'https://contoso.crm.dynamics.com' } })], [connector]);
+      secretRefService.resolve.mockResolvedValue(JSON.stringify(secrets));
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toMatchObject(REFUSED);
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('in a new connection, from credentials and from metadata', async () => {
+      const { svc, secretRefService } = build([], [connector]);
+      secretRefService.findActiveInOrg.mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'mine' }));
+      const base = { connectorId: CONNECTOR_ID, name: 'CRM', environment: ConnectorEnvironmentENUM.PRODUCTION };
+      await expect(svc.create(ORG_A, { ...base, credsJson: { ...ids, dataverseUrl, ...secrets } }, ACTOR)).rejects.toMatchObject(REFUSED);
+      await expect(svc.create(ORG_A, { ...base, secretRefId: SECRET_REF_ID, metadata: { ...ids, dataverseUrl } }, ACTOR)).rejects.toMatchObject(REFUSED);
+    });
+
+    it('an old row with another address can still be renamed', async () => {
+      const { svc, instanceWrite } = build([buildInstance({ connector, metadata: { ...ids, dataverseUrl } })], [connector]);
+      await svc.update(ORG_A, INSTANCE_ID, { enabled: false }, ACTOR);
+      expect(instanceWrite.save).toHaveBeenCalled();
+    });
+  });
+
   // ─── update — credsJsonPatch ──────────────────────────────────────────────
   describe('update — credsJsonPatch', () => {
     it('fast-path: S3 patch of accessKeyId + bucket merges metadata without rotating Vault', async () => {

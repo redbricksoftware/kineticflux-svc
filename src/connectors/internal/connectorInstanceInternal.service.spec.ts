@@ -1326,6 +1326,14 @@ describe('ConnectorInstanceInternalService', () => {
       expect(microsoftRefreshFn).not.toHaveBeenCalled();
     });
 
+    it.each(['https://vm1.cloud.dynamics.com', 'https://evil.invalid/x.crm.dynamics.com', 'https://contoso.crm.dynamics.com@evil.invalid'])('dynamics365 hands out no stored token, which is still valid, for %s (svc-986-01)', async (dataverseUrl) => {
+      const instance = buildMicrosoftInstance('dynamics365', { metadata: { tenantId: 'tenant-abc', clientId: 'client-xyz', dataverseUrl } });
+      const vaultValue = JSON.stringify({ ...(JSON.parse(MS_VAULT) as object), accessTokenExpiresAt: Date.now() + 60 * 60 * 1000 });
+      const { svc, microsoftRefreshFn } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toMatchObject({ response: { code: 'DYNAMICS365_DATAVERSE_URL_INVALID' } });
+      expect(microsoftRefreshFn).not.toHaveBeenCalled();
+    });
+
     it('power-bi refreshes with the Power BI scope', async () => {
       const instance = buildMicrosoftInstance('power-bi');
       const { svc, microsoftRefreshFn } = build({ instance, vaultValue: MS_VAULT });
