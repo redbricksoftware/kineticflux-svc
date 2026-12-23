@@ -5,7 +5,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { AssistMessageRoleENUM, Connector, ConnectorInstance, ConnectorInstanceUsage, Flow, type FlowGraph, FlowRun, PermissionENUM, RoleENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, Connector, ConnectorAuthTypeENUM, ConnectorInstance, ConnectorInstanceUsage, Flow, type FlowGraph, FlowRun, PermissionENUM, RoleENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
@@ -79,10 +79,12 @@ class SlowModel implements LlmProvider {
 }
 
 const STEP = randomUUID();
+/** Without a connection an HTTP step cannot run, so a flow with it cannot be published. */
+const CONNECTION = randomUUID();
 const GRAPH: FlowGraph = {
   nodes: [
     { id: 'start', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.manual_trigger' } },
-    { id: STEP, type: 'component', position: { x: 200, y: 0 }, data: { componentId: 'kineticflux.http_request', url: 'https://example.com' } },
+    { id: STEP, type: 'component', position: { x: 200, y: 0 }, data: { componentId: 'kineticflux.http_request', url: 'https://example.com', connectorInstanceId: CONNECTION } },
   ],
   edges: [],
   viewport: { x: 0, y: 0, zoom: 1 },
@@ -151,6 +153,8 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
     const fixture = await seedOrgAndFlow(ds, { flowGraph: GRAPH });
     orgId = fixture.org.organizationId;
     flowId = fixture.flow.flowId;
+    const { connectorId } = await ds.getRepository(Connector).findOneByOrFail({ vendor: 'generic_http' });
+    await ds.getRepository(ConnectorInstance).insert({ connectorInstanceId: CONNECTION, organizationId: orgId, connectorId, name: 'example.com', authType: ConnectorAuthTypeENUM.NONE, metadata: {}, enabled: true });
     const user = await bootstrapTestUser(ds, orgId, app.get(JwtService), [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
     users.push(user);
     token = user.accessToken;
@@ -646,7 +650,7 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       a.leave();
       await until('the turn ends', async () => (await answers()).some((m) => m.blocks.some((b) => b.kind === 'error')));
 
-      expect((await draft()).step).toEqual({ componentId: 'kineticflux.http_request', url: 'https://example.com', method: 'PUT' });
+      expect((await draft()).step).toEqual({ componentId: 'kineticflux.http_request', url: 'https://example.com', connectorInstanceId: CONNECTION, method: 'PUT' });
       expect((await answers())[0].blocks.at(-1)).toEqual(notSaved('url'));
       expect(JSON.stringify((await answers())[0].blocks.at(-1))).not.toContain('assistant.example');
       second.model.scripts.push(says('done'));
