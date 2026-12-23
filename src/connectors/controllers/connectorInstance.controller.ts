@@ -21,7 +21,7 @@ import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDT
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { type ActingPerson, ActingUser, CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { actingUserOf, evaluateUserPermissions, type ActingRequest } from '../../auth/services/permission-evaluator.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
 import { type ConnectionCaller, ConnectorInstanceService } from '../services/connectorInstance.service.js';
@@ -285,7 +285,7 @@ export class ConnectorInstanceController {
   @ApiNoContentResponse({ description: 'Connector instance deleted.' })
   @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
   @ApiConflictResponse({ description: 'Instance is still referenced by one or more flows (DEPENDENT_FLOWS_EXIST) or its usage check failed (CONNECTOR_INSTANCE_IN_USE).' })
-  async delete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @Query('force') force: string | undefined, @CurrentUser() user: RequestUser) {
+  async delete(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @Query('force') force: string | undefined, @CurrentUser() user: RequestUser, @ActingUser() acting: ActingPerson) {
     const inbound = await this.dependencyGraph.findInboundEdgesFresh({
       organizationId,
       targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
@@ -293,8 +293,7 @@ export class ConnectorInstanceController {
       refreshIfOlderThanMs: 5 * 60 * 1000,
     });
 
-    const hasAdminPermission = user.userPermissions?.some((entry) => (entry.organizationId === null || entry.organizationId === organizationId) && entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN)) ?? false;
-    const canForce = force === 'true' && hasAdminPermission;
+    const canForce = force === 'true' && evaluateUserPermissions(acting, organizationId, { requireAll: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] });
     if (inbound.length > 0 && !canForce) {
       throw new ConflictException({
         code: 'DEPENDENT_FLOWS_EXIST',

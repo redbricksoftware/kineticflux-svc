@@ -47,6 +47,7 @@ import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.
 import { BUDGET_CHECK_UNAVAILABLE_CODE, BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
+import { getImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { RunsQueryService } from '../../runs/services/runsQuery.service.js';
 import { RunsRerunService } from '../../runs/services/runsRerun.service.js';
@@ -756,6 +757,16 @@ export class AssistService {
     return conv;
   }
 
+  /**
+   * What the tools of a turn may do. During impersonation the rights of the target in the organization
+   * of the session, as for a request over HTTP; the administrator stays the one who did it. (svc-1003-02)
+   */
+  private async actingPermissions(actorUserId: string): Promise<UserPermissionEntryDTO[]> {
+    const session = getImpersonationContext();
+    if (!session) return this.userService.computeUserPermissions(actorUserId);
+    return (await this.userService.computeUserPermissions(session.effectiveUserId)).filter((entry) => entry.organizationId === session.effectiveOrgId);
+  }
+
   private async runOrgTurn(
     orgId: string,
     actorUserId: string,
@@ -769,7 +780,7 @@ export class AssistService {
     lease: TurnLease,
   ): Promise<void> {
     // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
-    const turnPerms = await this.userService.computeUserPermissions(actorUserId);
+    const turnPerms = await this.actingPermissions(actorUserId);
 
     const history = await this.loadMessagesForTurn(conv, orgId);
     const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
@@ -892,7 +903,7 @@ export class AssistService {
     // Compute the actor's permissions ONCE per turn (not per tool call). This is
     // the RBAC spine: tool handlers call svc services directly, bypassing the
     // controller @RequirePermissions guard, so we gate them here before dispatch.
-    const turnPerms = await this.userService.computeUserPermissions(actorUserId);
+    const turnPerms = await this.actingPermissions(actorUserId);
 
     // Build LLM context: system prompt + the full message history.
     const tplCtx = await this.flowTemplateContext.buildContext(orgId, flowId, this.flowsService, this.templatesService);
