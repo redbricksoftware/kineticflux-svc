@@ -1,12 +1,13 @@
 // svc/src/agents/controllers/agentsAdmin.controller.ts
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiParam, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { AgentRegistrationResponseDto, AgentResponseDto, CreateAgentDto, PermissionENUM } from '@kineticflux/shared-dto';
+import { AgentRegistrationResponseDto, CreateAgentDto, PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { AgentDetailDTO } from '../dto/agentDetail.dto.js';
 import { AgentsService } from '../services/agents.service.js';
 
 @ApiTags('Agents')
@@ -31,9 +32,9 @@ export class AgentsAdminController {
   @Get()
   @ApiOperation({ summary: 'List agents for the organization' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
-  @ApiOkResponse({ type: [AgentResponseDto], description: 'List of agents in the organization.' })
+  @ApiOkResponse({ type: [AgentDetailDTO], description: 'List of agents in the organization.' })
   @RequirePermissions(PermissionENUM.AGENT_READ)
-  list(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<AgentResponseDto[]> {
+  list(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<AgentDetailDTO[]> {
     return this.agents.list(orgId);
   }
 
@@ -41,9 +42,9 @@ export class AgentsAdminController {
   @ApiOperation({ summary: 'Get agent detail' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
-  @ApiOkResponse({ type: AgentResponseDto, description: 'Agent detail.' })
+  @ApiOkResponse({ type: AgentDetailDTO, description: 'Agent detail.' })
   @RequirePermissions(PermissionENUM.AGENT_READ)
-  findOne(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string): Promise<AgentResponseDto> {
+  findOne(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string): Promise<AgentDetailDTO> {
     return this.agents.findOne(orgId, agentId);
   }
 

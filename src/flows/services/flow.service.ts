@@ -27,6 +27,7 @@ import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
+import { namesOfMembers } from '../../shared/db/namesOfMembers.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
 import { type NewSecrets, SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -101,6 +102,11 @@ function projectFieldTypes(fields: FlowIoFieldDTO[] | undefined): FlowIoFieldDTO
     }
   });
 }
+
+type NamedVersion = FlowVersion & { createdByName: string | null };
+
+/** A flow as the editor reads it: with the names of who locked it and who saved the versions. */
+export type FlowForEditor = Flow & { lockedByName: string | null; draftVersion?: NamedVersion | null; publishedVersion?: NamedVersion | null };
 
 @Injectable()
 export class FlowService {
@@ -401,6 +407,15 @@ export class FlowService {
     return flow;
   }
 
+  async findForEditor(organizationId: string, flowId: string): Promise<FlowForEditor> {
+    const flow = await this.findOne(organizationId, flowId);
+    const nameOf = await namesOfMembers(this.flowReadRepo.manager, organizationId, [flow.lockedByUserId, flow.draftVersion?.createdByUserId, flow.publishedVersion?.createdByUserId]);
+    for (const version of [flow.draftVersion, flow.publishedVersion]) {
+      if (version) Object.assign(version, { createdByName: nameOf(version.createdByUserId) });
+    }
+    return Object.assign(flow, { lockedByName: nameOf(flow.lockedByUserId) }) as FlowForEditor;
+  }
+
   /**
    * Thin wrapper used by feature areas (e.g. AssistService) that consume
    * FlowService through a string-token injection contract. Returns a
@@ -589,6 +604,7 @@ export class FlowService {
           throw new ConflictException({
             code: 'FLOW_LOCKED',
             lockedByUserId: flow.lockedByUserId,
+            lockedByName: (await namesOfMembers(em, organizationId, [flow.lockedByUserId]))(flow.lockedByUserId),
             lockedAt: flow.lockedAt,
           });
         }
@@ -623,6 +639,7 @@ export class FlowService {
             currentVersionId,
             currentVersionNumber: conflictingVersion?.versionNumber ?? null,
             updatedByUserId: conflictingVersion?.createdByUserId ?? null,
+            updatedByName: (await namesOfMembers(em, organizationId, [conflictingVersion?.createdByUserId]))(conflictingVersion?.createdByUserId),
             updatedAt: conflictingVersion?.standardFields?.createdDate ?? null,
           });
         }
@@ -840,7 +857,7 @@ export class FlowService {
     if (invalidSchedules.length === 0) return;
     throw new UnprocessableEntityException({
       message: 'Flow graph invalid',
-      errors: invalidSchedules.map(({ vertexId, message }) => ({ code: 'INVALID_SCHEDULE', nodeId: vertexId, message })),
+      errors: invalidSchedules.map(({ vertexId, ...reason }) => ({ code: 'INVALID_SCHEDULE', nodeId: vertexId, ...reason })),
     });
   }
 

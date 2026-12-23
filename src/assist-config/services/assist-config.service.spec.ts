@@ -844,6 +844,12 @@ describe('AssistConfigService.updateOrgConfig', () => {
       expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.OPENAI, 'claude-opus-5-6');
     });
 
+    it.each([{ modelId: '' }, { provider: AssistProviderENUM.OLLAMA, modelId: '', baseUrl: 'http://localhost:11434' }])('refuses an empty model also without a change of vendor, or for Ollama: %j (web-057-01)', async (body) => {
+      const { svc, dataSource } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+      await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], body)).rejects.toThrow('modelId required');
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
     it('refuses an empty model', async () => {
       const { svc, dataSource } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
       await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { provider: AssistProviderENUM.OPENAI, modelId: '', apiKey: 'sk-1' })).rejects.toThrow('modelId required');
