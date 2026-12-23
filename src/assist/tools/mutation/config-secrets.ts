@@ -121,8 +121,12 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isRandomWord = (text: string): boolean => /^[A-Za-z0-9+/=_~.-]{16,}$/.test(text) && !UUID.test(text) && !isMadeOfWords(text);
 
 /** `session_id`, `JSESSIONID`: who has it is signed in (svc-1002-03). That of a conversation has the same name, but is a UUID or made of words. */
-const namesSession = (name: string): boolean => /(?:^| )(?:session ids?|(?:php|j|asp)?sess(?:ion)?id|connect sid)$/.test(segmentsOf(name).join(' '));
-const holdsSession = (name: string, text: string): boolean => namesSession(name) && isLiteral(text) && isRandomWord(text.trim());
+const namesSession = (name: string): boolean => /^sid$|(?:^| )(?:session(?: ids?)?|(?:php|j|asp)?sess(?:ion)?id|connect sid)$/.test(segmentsOf(name).join(' '));
+/** A checkout at Stripe, which is called a session too, and a thing at Twilio, whose `sid` it is (svc-1008-05). They open nothing. */
+const ID_OF_THING = /^(?:(?:cs|bps)_(?:test|live)_[A-Za-z0-9]+|[A-Z]{2}[0-9a-f]{32})$/;
+/** Express writes `s:` and a signature into its cookie, and encodes both. */
+const isSession = (text: string): boolean => !ID_OF_THING.test(text) && isRandomWord(text.replace(/^s(?::|%3A)/i, '').replace(/%(?:2B|2F|3D)/gi, '+'));
+const holdsSession = (name: string, text: string): boolean => namesSession(name) && isLiteral(text) && isSession(text.trim());
 
 /** Credentials that a mark beside or around them gives away. Each has to be linear in the length of the text: it is applied to what a vendor or a webhook sends. */
 const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> = [
@@ -133,8 +137,11 @@ const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> 
   [/\bhooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9]+\/[A-Za-z0-9/]{8,}/gi],
   [/\bdiscord(?:app)?\.com\/api\/(?:v\d{1,2}\/)?webhooks\/\d{10,25}\/[A-Za-z0-9_-]{20,}/gi],
   [/\bwebhook\.office\.com\/webhookb2\/[^\s"']{20,}/gi],
-  // A link that sets a new password or signs in, also with the user or a word in front of the token (svc-1002-03).
-  [/\/(?:reset|(?:reset|forgot|set|new|change)[-_]?password|password[-_]?reset|(?:magic|login|signin)[-_]?link|verify[-_]?email|activate)(?:\/[A-Za-z0-9_=-]{1,12})?\/([A-Za-z0-9_~.-]{16,})/gi, (token) => UUID.test(token) || isRandomWord(token)],
+  // A link that sets a new password, signs in, or proves who somebody is, also with the user or a word in front of the token (svc-1002-03).
+  [
+    /\/(?:reset|(?:reset|forgot|set|new|change)[-_]?password|password[-_]?reset|(?:magic|login|signin)[-_]?link|(?:verify|confirm)(?:[-_]?(?:email|account))?|(?:account[-_]?)?recover(?:y)?|verification|confirmation|invit(?:e|ation)s?|activate)(?:\/[A-Za-z0-9_=-]{1,12})?\/([A-Za-z0-9_~.-]{16,})/gi,
+    (token) => UUID.test(token) || isRandomWord(token),
+  ],
   // Telegram bot.
   [/(?<![A-Za-z0-9])(?:bot)?\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g],
   [/\b(?:api_?key|access_?token|client_?secret|password|pwd)=([^\s&;"',]{8,})/gi, hasLetterAndDigit],
@@ -177,7 +184,7 @@ function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean)
   // Inside a value a bare `key` is a credential to `isSensitiveKey`, unless the text is that of a thing.
   if (label && !label.declared && segmentsOf(label.name).join() === 'key' && isLiteral(raw) && !KEY_OF_THING.test(trimmed)) return true;
   const isRandom = secretKind(text) === 'entropy' || (/^[0-9a-f]{32,}$/i.test(trimmed) && /\d/.test(trimmed) && /[a-f]/i.test(trimmed));
-  return isRandom && !(label && namesIdentifier(label)) && !isMadeOfWords(trimmed);
+  return isRandom && !ID_OF_THING.test(trimmed) && !(label && namesIdentifier(label)) && !isMadeOfWords(trimmed);
 }
 
 /** Of a longer text nobody waits for the parts. It is hidden as a whole if a word in it can be the name of a credential. */
