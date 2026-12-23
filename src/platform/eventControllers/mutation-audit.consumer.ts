@@ -1811,10 +1811,8 @@ export class MutationAuditConsumer {
   // ─── token_svc.* billing policy (real actor — SVC-SEC-141 CLOSED) ──────────
   // The admin-token-svc proxy now threads auditActorFields(auditActorOf(user))
   // into these emits, so this.actor(p) resolves the real acting admin instead
-  // of the SYSTEM sentinel. `token_svc.credit_policy.updated` has a second,
-  // org-scoped emitter (OrgTokenSvcController.updateCreditPolicy) that does NOT
-  // yet thread an actor — out of scope here (admin-token-svc.controller only);
-  // this.actor(p)'s SYSTEM fallback keeps that path's behaviour unchanged.
+  // of the SYSTEM sentinel. So does the org-scoped emitter of
+  // `token_svc.credit_policy.updated`, OrgTokenSvcController (svc-111-05).
   @OnEvent('token_svc.billing_plan.updated')
   async onTokenSvcBillingPlanUpdated(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);

@@ -23,6 +23,7 @@ import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
 import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service.js';
+import { auditActorFields, auditActorOf } from '../../auth/helpers/auditActor.js';
 import { CreditEstimateService } from '../services/credit-estimate.service.js';
 
 /**
@@ -325,7 +326,7 @@ export class OrgTokenSvcController {
     }
     await this.assertOrgKnown(orgId);
     const updated = await this.client.adminPatch<CreditPolicyDTO>(`/v1/admin/organizations/${orgId}/credit/policy`, body);
-    this.events.emit('token_svc.credit_policy.updated', { orgId, platformFieldsTouched: touchesPlatformOnly });
+    this.events.emit('token_svc.credit_policy.updated', { orgId, platformFieldsTouched: touchesPlatformOnly, ...auditActorFields(auditActorOf(user)) });
     return updated;
   }
 

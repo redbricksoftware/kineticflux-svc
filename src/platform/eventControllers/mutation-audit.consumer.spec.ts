@@ -1366,7 +1366,7 @@ describe('MutationAuditConsumer', () => {
       expect(erow.actorRole).toBe('PLATFORM_ADMIN');
     });
 
-    it("token_svc.credit_policy.updated falls back to SYSTEM when no actorUserId is threaded (e.g. the org-scoped sibling emitter, which does not thread one — out of this fix's scope)", async () => {
+    it('token_svc.credit_policy.updated falls back to SYSTEM when no actorUserId is threaded', async () => {
       const { consumer, auditWrite } = build();
       await consumer.onTokenSvcCreditPolicyUpdated({ orgId: ORG_A, platformFieldsTouched: true });
       expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
