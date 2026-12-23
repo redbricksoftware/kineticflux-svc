@@ -322,6 +322,22 @@ describe('AppRoleTokenProvider — renew retry backoff (RES-SVC-13)', () => {
     await p.stop();
   });
 
+  it('keeps giving the token while its lease lasts, although Vault refuses to log in (svc-102-03)', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({ auth: { client_token: 'hvs.first', lease_duration: 3600 } }) });
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    await p.getToken();
+
+    fetchSpy.mockResolvedValue({ ok: false, status: 503, text: () => Promise.resolve('sealed') });
+    await jest.advanceTimersByTimeAsync(1_900_000);
+    expect(fetchSpy.mock.calls.length).toBeGreaterThan(2); // it goes on trying
+    await expect(p.getToken()).resolves.toBe('hvs.first');
+
+    // After the lease it is of no use.
+    await jest.advanceTimersByTimeAsync(1_800_000);
+    await expect(p.getToken()).rejects.toThrow(/503/);
+    await p.stop();
+  });
+
   it('stop() halts the retry loop', async () => {
     fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({ auth: { client_token: 'hvs.first', lease_duration: 2 } }) });
     const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
