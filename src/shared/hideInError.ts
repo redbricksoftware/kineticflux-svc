@@ -11,7 +11,15 @@ export function hideInMessage(text: string): string {
   const hide = (part: string): string => hideSecretsInValue(part, undefined, true) as string;
   const known = redactSecretsFromText(text);
   const hidden = hide(known);
-  return hidden === SECRET_REDACTION_SENTINEL ? hide(known.replace(/\S+/g, (word) => (hide(word) === SECRET_REDACTION_SENTINEL ? SECRET_REDACTION_SENTINEL : word))) : hidden;
+  if (hidden !== SECRET_REDACTION_SENTINEL) return hidden;
+  // A word is looked at once, however often it is in the text. A credential of its own form has eight characters or more.
+  const seen = new Map<string, string>();
+  const word = (text: string): string => {
+    const shown = seen.get(text) ?? (hide(text) === SECRET_REDACTION_SENTINEL ? SECRET_REDACTION_SENTINEL : text);
+    seen.set(text, shown);
+    return shown;
+  };
+  return hide(known.replace(/\S{8,}/g, word));
 }
 
 /** The same for an error with fields. */
