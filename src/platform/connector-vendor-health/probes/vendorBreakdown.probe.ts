@@ -42,6 +42,10 @@ export class VendorBreakdownProbe {
            FROM flow_run_vertex_results
            WHERE vendor <> ALL($1) -- which leaves a NULL out as well
              AND "createdAt" > now() - interval '24 hours'
+             -- Template tests, whose flows stay for a day and are few (svc-1024-03)
+             AND "flowRunId" NOT IN (
+               SELECT t."flowRunId" FROM flows f JOIN flow_runs t ON t."organizationId" = f."organizationId" AND t."flowId" = f."flowId"
+               WHERE f."isEphemeralTestRun")
            GROUP BY vendor, status, error_code, error_type`,
         [BUILT_IN_NAMESPACES],
       ),

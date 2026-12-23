@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorHealthDTO, ConnectorHealthStatusENUM, Flow, FlowRunVertexResult, TimeRangeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { resolveDashboardWindow } from './dashboardWindow.util.js';
+import { IS_STEP_OF_WORK } from './stepsOfWork.const.js';
 
 interface VendorAggregateRow {
   vendor: string;
@@ -82,6 +83,7 @@ export class DashboardConnectorHealthService {
          AND v."vendor" IS NOT NULL
          AND v."createdAt" >= $2
          AND v."createdAt" < $3
+         AND ${IS_STEP_OF_WORK}
        GROUP BY v."vendor"
        HAVING COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT','FAILED_HANDLED')) > 0`,
       [organizationId, start, end],
@@ -98,6 +100,7 @@ export class DashboardConnectorHealthService {
        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v."data"->'nodes', '[]'::jsonb)) AS n
        WHERE f."organizationId" = $1
          AND f."deletedDate" IS NULL
+         AND NOT f."isEphemeralTestRun"
          ${activeOnly ? 'AND f."isActive" = true' : ''}
          AND n->'data'->>'componentId' IS NOT NULL
          AND length(split_part(n->'data'->>'componentId', '.', 1)) > 0`,
