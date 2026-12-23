@@ -1,4 +1,5 @@
 import { type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { cpuSeconds } from '../../../../../test/helpers/cpuSeconds.js';
 import { applyBlanking } from '../../../../templates/services/templateBlanking.js';
 import { componentInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInValue, holdsSentinel, keepHiddenSecrets, marksWithoutValue } from '../config-secrets.js';
 
@@ -94,9 +95,7 @@ describe('2 MB of the worst text take less than two seconds', () => {
   )('%j', (unit) => {
     for (const text of [fill(unit), `{"a":"${fill(unit)}`]) {
       for (const check of [() => hideSecretsInValue(text), () => holdsSentinel(`${text}${MARK}`)]) {
-        const start = process.cpuUsage();
-        check();
-        expect(process.cpuUsage(start).user / 1e6).toBeLessThan(2);
+        expect(cpuSeconds(check, 2)).toBeLessThan(2);
       }
     }
   });

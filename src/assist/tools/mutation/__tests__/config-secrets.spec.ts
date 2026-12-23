@@ -10,6 +10,7 @@ import { runFlowTool } from '../../run/run-flow.tool.js';
 import { isSensitiveKey } from '../secret-pattern-detector.js';
 import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import { componentInputs, describeRunInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInToolArgs, hideSecretsInValue, holdsSentinel } from '../config-secrets.js';
+import { cpuSeconds } from '../../../../../test/helpers/cpuSeconds.js';
 
 /** svc-016-02, svc-023-02. Every value is made up: it has the form of a real one and was never issued. */
 
@@ -362,18 +363,8 @@ describe('2 MB of the worst text take less than a second (svc-926-02)', () => {
     GitLab: `glpat-${fill('a.')}!`,
   };
   it.each(Object.entries(worst))('%s', (_name, text) => {
-    // Time of this process, and the best of three: other work on the machine slows this one down too.
-    const seconds = (check: () => unknown) => {
-      let best = Infinity;
-      for (let i = 0; i < 3 && best >= 1; i++) {
-        const start = process.cpuUsage();
-        check();
-        best = Math.min(best, process.cpuUsage(start).user / 1e6);
-      }
-      return best;
-    };
-    for (const value of [{ note: text }, { key: text }, { [text.slice(0, 200_000)]: 'x' }]) expect(seconds(() => hideSecretsInValue(value))).toBeLessThan(1);
-    expect(seconds(() => hideSecretsInField(undefined, text))).toBeLessThan(1);
+    for (const value of [{ note: text }, { key: text }, { [text.slice(0, 200_000)]: 'x' }]) expect(cpuSeconds(() => hideSecretsInValue(value), 1)).toBeLessThan(1);
+    expect(cpuSeconds(() => hideSecretsInField(undefined, text), 1)).toBeLessThan(1);
   });
 });
 

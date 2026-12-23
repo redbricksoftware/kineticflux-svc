@@ -151,7 +151,7 @@ export function credentialPlacesIn(raw: string, isCredential: (name: string) => 
   // An expression is no value, and what stands in it is no name. `${ }` is one in a program or a command.
   const text = raw.replace(/\{\{[^{}]*\}\}|\$\{[^{}]*\}/g, (t) => '\0'.repeat(t.length)).replace(/%5([BD])/gi, (_, c: string) => (c.toUpperCase() === 'B' ? '\0\0[' : '\0\0]'));
   const isHeaders = text.split('\n').every((l) => HEADER_LINE.test(l) || l.trim() === '');
-  const isForm = !/\s/.test(text.trim()) && text.split('&').every((p) => /^\s*[^=:"'{}()]+(?:=|\s*$)/.test(p));
+  const isForm = !/\s/.test(text.trim()) && text.split('&').every((p) => /^[^=:"'{}()]+(?:=|$)/.test(p));
   const read = (form: RegExp, at: number): string => {
     form.lastIndex = at;
     return form.exec(text)?.[0] ?? '';
