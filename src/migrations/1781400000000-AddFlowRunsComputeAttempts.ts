@@ -42,7 +42,8 @@ const INDEXES = [
  * was lost before. Losses within 10 minutes belong to one event, such as a deployment that
  * ends five runs at once (D113). Earlier attempts of this run are found the same way. The look
  * back is limited to 90 days; it reads "idx_flow_runs_lost", which holds only runs with a lost
- * attempt, and only when one is lost.
+ * attempt, and only when one is lost. One that ended because we stopped its worker says nothing
+ * of the flow and does not count as an earlier loss: AddComputeLossAllowance marks it `stopped`.
  *
  * WROTE. The runner sets `wroteNonce` to the nonce of the attempt before its first step that
  * changes anything. `unwrittenNonce` alone does not say it: that stays while all writes are
@@ -105,7 +106,7 @@ export class AddFlowRunsComputeAttempts1781400000000 implements MigrationInterfa
           IF NOT wrote AND NOT attempts @> '[{"wrote": true}]' AND NOT EXISTS (
             SELECT FROM "flow_runs" r, jsonb_array_elements(r."computeAttempts") a
              WHERE r."flowId" = OLD."flowId" AND r."computeAttempts" @> '[{"lost": true}]' AND r."enqueuedAt" > now() - interval '90 days'
-               AND (a ->> 'seen')::bigint < seen_ms - one_event
+               AND (a ->> 'seen')::bigint < seen_ms - one_event AND NOT a ? 'stopped'
           ) THEN
             ended := ended || '{"free": true}';
           END IF;

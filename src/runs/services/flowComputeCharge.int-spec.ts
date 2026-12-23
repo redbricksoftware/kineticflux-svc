@@ -14,6 +14,7 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { type ComputeAttempt } from '../billableCompute.js';
 import { UNCHARGED_TERMINAL_RUNS_SQL } from '../schedules/flowComputeSweep.schedule.js';
+import { STOPPED_OVER_ALLOWANCE_SQL } from '../schedules/stoppedCompute.schedule.js';
 import { FlowComputeChargeService } from './flowComputeCharge.service.js';
 
 const ORG = randomUUID();
@@ -469,6 +470,50 @@ describe('the allowance for what is lost (D117)', () => {
     await later.isStopped();
     await later.lost(0, 600);
     expect(await charged(later)).toBe(1);
+  });
+
+  it('does not make the next loss of the flow a second one', async () => {
+    const flow = randomUUID();
+    for (const write of [false, true]) {
+      const stopped = await claimed(flow);
+      if (write) await stopped.writes();
+      await stopped.isStopped();
+      await stopped.lost(60);
+    }
+    expect(await charged(await lost(10, flow))).toBe(0);
+    // That one was a loss of the flow.
+    await ds.query(`UPDATE "flow_runs" SET "computeAttempts" = jsonb_set("computeAttempts", '{0,seen}', to_jsonb(("computeAttempts" -> 0 ->> 'seen')::bigint - 3600000)) WHERE "flowId" = $1`, [flow]);
+    expect(await charged(await lost(10, flow))).toBe(10);
+  });
+
+  it('is used up only by the part of a loss that was free', async () => {
+    const old = await lost(590);
+    expect(await charged(await lost(30))).toBe(20);
+    await old.sql(`"computeAttempts" = jsonb_set("computeAttempts", '{0,seen}', to_jsonb((("computeAttempts" -> 0 ->> 'seen')::bigint - 30 * 86400000::bigint)))`);
+    expect(await charged(await lost(595))).toBe(5);
+  });
+
+  it('is what the free minutes of stopped workers are held against, for the log', async () => {
+    const stop = async (minutes: number, of: typeof org, wrote = false) => {
+      const run = await claimed(undefined, of);
+      if (wrote) await run.writes();
+      await run.isStopped();
+      await run.lost(0, minutes * 60);
+      return run;
+    };
+    const [over, within, other] = [randomUUID(), randomUUID(), randomUUID()];
+    for (let i = 0; i < 11; i++) await stop(60, over);
+    for (let i = 0; i < 9; i++) await stop(60, within);
+    // Charged, long ago, or no stop.
+    await stop(600, within, true);
+    await (await stop(600, within)).sql(`"computeAttempts" = jsonb_set("computeAttempts", '{0,seen}', '1000')`);
+    await lost(700, undefined, other);
+    const seen = () => ds.query<Array<{ organizationId: string }>>(STOPPED_OVER_ALLOWANCE_SQL);
+    expect(await seen()).toEqual([{ organizationId: over, stops: 11, minutes: 660, allowance: 600 }]);
+    await ds.query(`INSERT INTO "platform_settings" VALUES ('compute_loss_allowance_minutes', ' 500 ')`);
+    expect((await seen()).map((r) => r.organizationId)).toEqual([over, within]);
+    await ds.query(`UPDATE "platform_settings" SET "value" = 'many'`);
+    expect(await seen()).toHaveLength(1);
   });
 
   it('says nothing of a stop in an attempt that came to its end', async () => {
