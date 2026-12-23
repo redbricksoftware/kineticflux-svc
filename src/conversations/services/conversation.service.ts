@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, MoreThan, Repository } from 'typeorm';
+import { LessThan, DataSource, EntityManager, MoreThan, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { Conversation } from '@kineticflux/shared-dto/conversations/conversation.entity';
 import { ConversationMessage } from '@kineticflux/shared-dto/conversations/conversationMessage.entity';
@@ -179,9 +179,13 @@ export class ConversationService {
     };
   }
 
+  /** Only if it goes further than the one that is stored: of two runs at once the slower one has read less. (svc-046-02) */
   async saveSummary(input: { organizationId: string; conversationId: string; summary: string; summarizedThroughSeq: number }): Promise<void> {
     // Use the default (write) DataSource repo — this is a mutation.
-    await this.ds.getRepository(Conversation).update({ conversationId: input.conversationId, organizationId: input.organizationId }, { summary: input.summary, summarizedThroughSeq: input.summarizedThroughSeq });
+    const { affected } = await this.ds
+      .getRepository(Conversation)
+      .update({ conversationId: input.conversationId, organizationId: input.organizationId, summarizedThroughSeq: LessThan(input.summarizedThroughSeq) }, { summary: input.summary, summarizedThroughSeq: input.summarizedThroughSeq });
+    if (!affected) return;
     this.events.emit('conversation.summarized', {
       organizationId: input.organizationId,
       conversationId: input.conversationId,
