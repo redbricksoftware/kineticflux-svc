@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { AWS_CLIENT_BOUNDS, AWS_CONNECTION_TIMEOUT_MS, AWS_MAX_ATTEMPTS, AWS_REQUEST_TIMEOUT_MS } from './awsClientBounds.js';
+import { AWS_CLIENT_BOUNDS, AWS_CONNECTION_TIMEOUT_MS, AWS_MAX_ATTEMPTS, AWS_REQUEST_TIMEOUT_MS, uploadBounds } from './awsClientBounds.js';
 
 const SRC_ROOT = new URL('../../', import.meta.url).pathname;
 
@@ -59,5 +59,28 @@ describe('AWS_CLIENT_BOUNDS', () => {
     // assertion above passes vacuously. Pin the floor at the five clients that
     // exist today (S3 × 4 + SES × 1).
     expect(constructionSites).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe('uploadBounds', () => {
+  const MB = 1_000_000;
+  const timeout = () => jest.spyOn(AbortSignal, 'timeout');
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    ['a small body', 100, undefined, 15_001, 30_001],
+    ['40 MB', 40 * MB, undefined, 60_000, 110_000],
+    ['40 MB, within half of the threshold of the reaper', 40 * MB, 150_000, 60_000, 110_000],
+    ['100 MB, for which that is short: one attempt with all of the time', 100 * MB, 150_000, 150_000, 150_000],
+    ['a small body with little time: still two attempts', 100, 2_000, 1_000, 2_000],
+  ])('%s', (_what, bytes, atMostMs, attempt, total) => {
+    const signal = timeout();
+    expect(uploadBounds(bytes, atMostMs).requestTimeout).toBe(attempt);
+    expect(signal).toHaveBeenCalledWith(total);
+  });
+
+  it('leaves a store that takes 1 MB/s the time for every body that fits into the whole time', () => {
+    timeout();
+    for (let mb = 1; mb <= 100; mb++) expect(uploadBounds(mb * MB, 150_000).requestTimeout).toBeGreaterThanOrEqual(1.4 * mb * 1_000);
   });
 });

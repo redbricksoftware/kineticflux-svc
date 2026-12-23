@@ -48,11 +48,12 @@ export const AWS_CLIENT_BOUNDS = {
 } as const;
 
 /**
- * For one upload, as the second argument of `send`: a limit for all its attempts together,
- * 30 s and one more for each MB, and half of it for each. Large ones may take longer than
- * AWS_REQUEST_TIMEOUT_MS, which would end them.
+ * For one upload, as the second argument of `send`. All attempts together have twice 15 s and
+ * one more second for each MB, or `atMostMs`. An attempt has half of that, or more when the body
+ * needs it at 1 MB/s: AWS_REQUEST_TIMEOUT_MS would end it while it is still sending.
  */
 export function uploadBounds(bytes: number, atMostMs = Number.POSITIVE_INFINITY): { abortSignal: AbortSignal; requestTimeout: number } {
-  const ms = Math.ceil(Math.min(30_000 + bytes / 1_000, atMostMs));
-  return { abortSignal: AbortSignal.timeout(ms), requestTimeout: Math.ceil(ms / 2) };
+  const sending = bytes / 1_000;
+  const ms = Math.min(2 * (AWS_REQUEST_TIMEOUT_MS + sending), atMostMs);
+  return { abortSignal: AbortSignal.timeout(Math.ceil(ms)), requestTimeout: Math.ceil(Math.max(ms / 2, Math.min(ms, 1.5 * sending))) };
 }

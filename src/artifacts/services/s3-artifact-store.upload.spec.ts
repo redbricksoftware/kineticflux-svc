@@ -51,6 +51,18 @@ describe('S3ArtifactStore.upload against a server', () => {
     expect(took).toBeLessThan(2_000);
   });
 
+  it('ends in time when the answer begins and then trickles', async () => {
+    answer = (req, res) => {
+      req.resume();
+      res.writeHead(200);
+      const timer = setInterval(() => res.write(' '), 50);
+      res.on('close', () => clearInterval(timer));
+    };
+    const { result, took } = await upload(100, 1_000);
+    expect(result).toBe('the upload did not end in time');
+    expect(took).toBeLessThan(2_000);
+  });
+
   it('tries once more within the time when one request hangs', async () => {
     answer = (req, res) => {
       if (requests > 1) req.resume().on('end', () => res.end());

@@ -320,7 +320,7 @@ describe('RunArtifactService', () => {
       // 2 emits — which is precisely the bug.
       let persisted: RunArtifact[] = [];
       writeRepo.save.mockImplementation((toSave) => {
-        persisted = (toSave as RunArtifact[]).map((r, i) => ({ ...r, runArtifactId: `saved-${i}` }));
+        persisted = toSave.map((r, i) => ({ ...r, runArtifactId: `saved-${i}` }));
         return Promise.resolve(persisted);
       });
       writeRepo.find
@@ -331,7 +331,7 @@ describe('RunArtifactService', () => {
       await service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto()]);
 
       expect(writeRepo.save).toHaveBeenCalledTimes(1);
-      const [savedRows] = writeRepo.save.mock.calls[0] as [RunArtifact[]];
+      const [savedRows] = writeRepo.save.mock.calls[0];
       expect(savedRows).toHaveLength(1);
       expect(events.emit).toHaveBeenCalledTimes(1);
       expect(events.emit).toHaveBeenCalledWith('artifact.created', expect.objectContaining({ organizationId: ORG_A }));
@@ -353,14 +353,14 @@ describe('RunArtifactService', () => {
     it('persists and emits EVERY record when a batch has all-distinct dedupeKeys (runart-4 negative control)', async () => {
       let persisted: RunArtifact[] = [];
       writeRepo.save.mockImplementation((toSave) => {
-        persisted = (toSave as RunArtifact[]).map((r, i) => ({ ...r, runArtifactId: `saved-${i}` }));
+        persisted = toSave.map((r, i) => ({ ...r, runArtifactId: `saved-${i}` }));
         return Promise.resolve(persisted);
       });
       writeRepo.find.mockResolvedValueOnce([]).mockImplementationOnce(() => Promise.resolve(persisted));
 
       await service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto({ vertexId: 'v2', checksum: 'def', filename: 'other.csv' })]);
 
-      const [savedRows] = writeRepo.save.mock.calls[0] as [RunArtifact[]];
+      const [savedRows] = writeRepo.save.mock.calls[0];
       expect(savedRows).toHaveLength(2);
       expect(events.emit).toHaveBeenCalledTimes(2);
     });
