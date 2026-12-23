@@ -3,6 +3,9 @@ import type { GuardedRedis } from '../shared/guardedRedis.js';
 import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_TAIL_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT } from './runEvents.constants.js';
 import { RunEventsModule } from './runEvents.module.js';
 import { STREAM_REDIS_CLIENT } from './services/runEvents.service.js';
+import { RunEventsConsumerService } from './services/runEventsConsumer.service.js';
+import { StepTraceFlushService } from './services/stepTraceFlush.service.js';
+import { ShutdownCoordinator } from '../shared/shutdownCoordinator.js';
 
 /** Every loop that reads the stream blocks for as long as this in one read. */
 const BLOCK_MS = 5_000;
@@ -29,5 +32,22 @@ describe('RunEventsModule Redis clients', () => {
     for (const token of [STREAM_REDIS_CLIENT, RUN_EVENTS_TAIL_REDIS_CLIENT, RUN_EVENTS_CONSUMER_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT]) {
       expect(make(token).options.commandTimeout).toBeUndefined();
     }
+  });
+});
+
+describe('RunEventsModule shutdown', () => {
+  it('waits for the events and for the step traces that are being written (svc-1024-06)', async () => {
+    const providers = Reflect.getMetadata('providers', RunEventsModule) as FactoryProvider[];
+    const guard = providers.find((p) => p.inject?.includes(StepTraceFlushService))!;
+    const done: string[] = [];
+    const later = (name: string) => () => new Promise<void>((resolve) => setTimeout(() => (done.push(name), resolve()), 20));
+    const parts = new Map<unknown, unknown>([
+      [ShutdownCoordinator, new ShutdownCoordinator()],
+      [RunEventsConsumerService, { onApplicationShutdown: later('events'), abandonDrain: () => undefined }],
+      [StepTraceFlushService, { drain: later('step traces') }],
+    ]);
+    guard.useFactory(...guard.inject!.map((token) => parts.get(token)));
+    await (parts.get(ShutdownCoordinator) as ShutdownCoordinator).beforeApplicationShutdown();
+    expect(done.sort()).toEqual(['events', 'step traces']);
   });
 });
