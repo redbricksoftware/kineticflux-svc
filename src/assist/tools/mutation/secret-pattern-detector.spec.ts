@@ -364,6 +364,14 @@ describe('redactSecretsFromText', () => {
     ['connect to postgres://app:pw-1@db.example.com:5432/shop failed', 'connect to postgres://app:[REDACTED]@db.example.com:5432/shop failed'],
     ['redis://:pw-1@cache.example.com', 'redis://:[REDACTED]@cache.example.com'],
     ['https://app:p@ss:1@example.com/a', 'https://app:[REDACTED]@example.com/a'],
+    ['mysql://app:pw-1/x?y#z@db.example.com/shop', 'mysql://app:[REDACTED]@db.example.com/shop'],
+    ['mysql://app:x/p@pw-1@db.example.com/shop', 'mysql://app:[REDACTED]@db.example.com/shop'],
+    [`postgres://app:db.example.com:5432/?Action=connect&X-Amz-Signature=${'k'.repeat(1500)}pw-1@db.example.com/shop`, 'postgres://app:[REDACTED]@db.example.com/shop'],
+    ['smtp://a@example.com:pw-1@smtp.example.com:587', 'smtp://a@example.com:[REDACTED]@smtp.example.com:587'],
+    ['amqp://a:pw-1@h1.example.com,amqp://b:pw-1@h2.example.com', 'amqp://a:[REDACTED]@h1.example.com,amqp://b:[REDACTED]@h2.example.com'],
+    ['https://app:a"pw-1@example.com', 'https://app:[REDACTED]@example.com'],
+    [String.raw`{"url":"postgres:\/\/app:pw-1@db.example.com\/shop"}`, String.raw`{"url":"postgres:\/\/app:[REDACTED]@db.example.com\/shop"}`],
+    ['http://app:8080pw-1@example.com', 'http://app:[REDACTED]@example.com'],
     ['{"url":"https://app:pw-1@example.com","mail":"a@example.com"}', '{"url":"https://app:[REDACTED]@example.com","mail":"a@example.com"}'],
   ])('hides the password inside an address, and only that (svc-997-01): %s', (text, shown) => {
     expect(redactSecretsFromText(text)).toBe(shown);
@@ -371,13 +379,25 @@ describe('redactSecretsFromText', () => {
     expect(hideInMessage(text)).not.toMatch(/pw-1|ss:1/);
   });
 
-  it.each(['mongodb://user:password@host', 'http://localhost:8080/users/a@example.com', 'https://example.com: write to a@example.com', 'mailto:a@example.com'])('leaves %s as it is (svc-997-01)', (text) => {
+  it.each([
+    'https://example.com:443?mail=a@example.com',
+    'https://example.com:443#a@example.com',
+    'http://h.example.com:80,a@example.com',
+    "'http://h.example.com:80','a@example.com'",
+    'http://a@example.com:8080/b@example.com',
+    'http://[::1]:8080/users/a@example.com',
+    'https://a@example.com/x:y',
+    'mongodb://user:password@host',
+    'http://localhost:8080/users/a@example.com',
+    'https://example.com: write to a@example.com',
+    'mailto:a@example.com',
+  ])('leaves %s as it is (svc-997-01)', (text) => {
     expect(redactSecretsFromText(text)).toBe(text);
   });
 
   it('is fast for a text made of beginnings of addresses (svc-997-01)', () => {
     const started = performance.now();
-    for (const part of ['a://b:', 'a://b:c@d', 'x:', ':@']) redactSecretsFromText(`${part.repeat(200_000)} `);
+    for (const part of ['a://b:', 'a://b:c@d', 'x:', ':@', 'a', 'a://', 'a://b:c@', 'a://b:c/', '@', ':', `a://${'b'.repeat(200)}:${'c'.repeat(300)}`, `a://b:${'c@'.repeat(100)}/`]) redactSecretsFromText(`${part.repeat(400_000 / part.length)} `);
     expect(performance.now() - started).toBeLessThan(3_000);
   });
 

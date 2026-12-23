@@ -261,11 +261,11 @@ const SECRET_CANDIDATE_RX = /[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g;
 const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
 
 /**
- * The password of an address or a connection string, in group 1. One that is not encoded can hold an `@`:
- * the last one before the host counts, but not one of the next value in a list or in JSON. Linear in the
- * length of the text.
+ * The password of an address or a connection string, in group 1. One that is not encoded can hold an `@`, a `/` or a `?`:
+ * it ends at the last `@` before the host, but not at one of the next value in a list or in JSON. A number that
+ * ends there or before the path is the port. Linear in the length of the text: each address is read once.
  */
-export const ADDRESS_PASSWORD_RX = /(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]{0,200}:)([^\s/@]{1,200}(?:@[^\s/@"',;]{1,200}){0,3})(?=@)/gi;
+export const ADDRESS_PASSWORD_RX = /(?<=[a-z0-9]:(?:\/\/|\\\/\\\/)(?!\[)[^\s/?#:"]{0,200}:)(?!\d{1,5}(?:[\s/?#,;"'\\)\]}<>&|]|$))((?:(?!:\/\/)[^\s"@]|"(?![,:}\]\s]))+(?:@[^\s/?#@"',;]+)*)(?=@)/gi;
 
 /** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
 const ADDRESS_PASSWORD_PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
