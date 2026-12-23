@@ -233,7 +233,7 @@ async function createHarness(): Promise<Harness> {
 // ---------------------------------------------------------------------------
 
 const ORG_ID = 'org-test-111';
-const USER_ID = 'user-test-abc';
+const USER_ID = '01a00000-0000-7000-8000-00000000abcd';
 const KEK_VERSION = 1;
 const TRANSIT_KEY = `org-kek-${ORG_ID}`;
 
@@ -872,6 +872,10 @@ describe('SecretRefService', () => {
       await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, USER_ID);
 
       expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID, actorUserId: USER_ID });
+
+      // No person: the audit has no place for the name of a job. (svc-969-01)
+      await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, 'system-oauth-refresh');
+      expect(h.events.sendMessage).toHaveBeenLastCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID, actorUserId: null });
       expect((h.vault.write as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan((h.events.sendMessage as jest.Mock).mock.invocationCallOrder[0]);
     });
 

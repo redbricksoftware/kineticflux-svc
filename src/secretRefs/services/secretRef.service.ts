@@ -1,3 +1,4 @@
+import { personOrNull } from '../../shared/events/personOrNull.js';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
@@ -287,7 +288,7 @@ export class SecretRefService {
           });
           // secretrefser-1-3: consumers run synchronously on connections of their own, so only after the commit.
           for (const { vaultPath } of created) unused.delete(vaultPath);
-          for (const { secretRefId } of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId, actorUserId });
+          for (const { secretRefId } of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId, actorUserId: personOrNull(actorUserId) });
           return result;
         } catch (err) {
           if (err instanceof MoreSecretsWanted) {
@@ -469,7 +470,7 @@ export class SecretRefService {
     // Invalidate BEFORE the event: any listener (and any concurrent resolve
     // racing this return) must already be unable to read the superseded value.
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
-    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId, actorUserId });
+    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId, actorUserId: personOrNull(actorUserId) });
     return saved;
   }
 
@@ -987,7 +988,7 @@ export class SecretRefService {
         secretRefId,
         organizationId,
         hardDeleted: false,
-        actorUserId,
+        actorUserId: personOrNull(actorUserId),
       });
       this.resolvedSecretCache.invalidate(organizationId, secretRefId);
       return { hardDeleted: false };
@@ -1009,7 +1010,7 @@ export class SecretRefService {
       secretRefId,
       organizationId,
       hardDeleted: true,
-      actorUserId,
+      actorUserId: personOrNull(actorUserId),
     });
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
     return { hardDeleted: true };

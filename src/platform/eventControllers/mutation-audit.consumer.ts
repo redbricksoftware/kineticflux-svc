@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformAuditLog, type PlatformAuditActorRole } from '@kineticflux/shared-dto';
+import { personOrNull } from '../../shared/events/personOrNull.js';
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 /**
@@ -72,7 +73,7 @@ const SENT_BY_THE_SYSTEM: ReadonlySet<string> = new Set([
 ]);
 
 const ACTOR_KEYS = ['actorUserId', 'updatedByUserId', 'userId', 'deletedByUserId', 'requesterUserId', 'restoredByUserId', 'createdBy'];
-const saysItWasNobody = (payload: Record<string, unknown>): boolean => ACTOR_KEYS.some((key) => payload[key] === null);
+const saysItWasNobody = (payload: Record<string, unknown>): boolean => ACTOR_KEYS.some((key) => payload[key] === null || (typeof payload[key] === 'string' && personOrNull(payload[key]) === null));
 
 /**
  * MutationAuditConsumer subscribes to every mutation event emitted by svc via
@@ -188,26 +189,25 @@ export class MutationAuditConsumer {
   }
 
   private actor(payload: Record<string, unknown>): { actorUserId: string; actorRole: PlatformAuditActorRole } {
-    // svc-25-F2: route every candidate through asStringOrNull() so a non-string
-    // payload value (number, boolean, object) does not coerce into a column that
-    // expects a UUID string, which would cause a DB error and swallow the row.
+    // svc-25-F2, svc-969-01: route every candidate through personOrNull(), because the
+    // column takes nothing but a UUID: anything else would cause a DB error and swallow the row.
     const nested = this.nestedActor(payload);
     const uid =
-      asStringOrNull(payload['actorUserId']) ??
-      asStringOrNull(payload['updatedByUserId']) ??
-      asStringOrNull(payload['userId']) ??
-      asStringOrNull(payload['deletedByUserId']) ??
-      asStringOrNull(payload['requesterUserId']) ??
+      personOrNull(payload['actorUserId']) ??
+      personOrNull(payload['updatedByUserId']) ??
+      personOrNull(payload['userId']) ??
+      personOrNull(payload['deletedByUserId']) ??
+      personOrNull(payload['requesterUserId']) ??
       // SVC-SEC-051: platform flow-restore threads the actor as restoredByUserId.
-      asStringOrNull(payload['restoredByUserId']) ??
-      asStringOrNull(payload['createdBy']) ??
-      (nested ? asStringOrNull(nested['userId']) : null) ??
+      personOrNull(payload['restoredByUserId']) ??
+      personOrNull(payload['createdBy']) ??
+      (nested ? personOrNull(nested['userId']) : null) ??
       SYSTEM_ACTOR_USER_ID;
 
     // Role precedence:
     //  1. The role the emitter threaded into the payload (the actor's real role).
     //  2. A role nested under the actor object.
-    //  3. SYSTEM sentinel — the emitter says that there is no person (null).
+    //  3. SYSTEM sentinel — the emitter says that there is no person: null, or the name of a job.
     //  4. 'UNKNOWN' — a real actor exists but the emitter omitted the role, or it
     //     omitted the actor too: `write` then looks whether that is as it should be.
     // Cast at this single boundary: the column is varchar(32) with no DB CHECK,
@@ -227,7 +227,7 @@ export class MutationAuditConsumer {
    */
   private actorStrict(payload: Record<string, unknown>): { actorUserId: string; actorRole: PlatformAuditActorRole } {
     const nested = this.nestedActor(payload);
-    const uid = asStringOrNull(payload['actorUserId']) ?? (nested ? asStringOrNull(nested['userId']) : null) ?? SYSTEM_ACTOR_USER_ID;
+    const uid = personOrNull(payload['actorUserId']) ?? (nested ? personOrNull(nested['userId']) : null) ?? SYSTEM_ACTOR_USER_ID;
     const role = asStringOrNull(payload['actorRole']) ?? (nested ? asStringOrNull(nested['role']) : null) ?? (uid === SYSTEM_ACTOR_USER_ID && saysItWasNobody(payload) ? SYSTEM_ACTOR_ROLE : UNKNOWN_ACTOR_ROLE);
     return { actorUserId: uid, actorRole: role as PlatformAuditActorRole };
   }
