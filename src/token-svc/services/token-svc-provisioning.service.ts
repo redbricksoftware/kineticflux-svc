@@ -5,9 +5,10 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { Repository } from 'typeorm';
-import { Organization, SecretRef } from '@kineticflux/shared-dto';
+import { Organization, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { parseRetryAfterSeconds } from '../../shared/http/upstreamRetry.js';
+import { BILLING_SECRET_PREFIX } from '../../secretRefs/secretRefNames.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 
@@ -148,7 +149,7 @@ export class TokenSvcProvisioningService {
    * name (svc-113-02). `tokenSvcOrgId` stays null until token-svc has confirmed.
    */
   private createConfig(orgId: string): Promise<{ refs: SecretRefIds; created?: { alert: string; billing: string } }> {
-    const secret = (what: string) => ({ name: `token-svc/${what}-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: randomBytes(32).toString('hex') });
+    const secret = (what: string) => ({ name: `${BILLING_SECRET_PREFIX}${what}-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: randomBytes(32).toString('hex'), madeFor: SecretMadeForENUM.BILLING });
     const wanted = { alert: secret('alert'), billing: secret('billing') };
     return this.secretRefService.transactionWithNewSecrets(orgId, wanted, SYSTEM_ACTOR, async (em, secrets) => {
       // The try at creation and one from a request can run at the same time: one row, one pair of secrets.

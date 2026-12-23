@@ -73,7 +73,7 @@ describeVault('provisioning of token-svc', () => {
     await expect(service.provisionOrg(org)).resolves.toEqual({ done: true });
     const [alert, billing] = await activeSecrets();
     expect(await configRow()).toMatchObject({ tokenSvcOrgId: org.organizationId, alertWebhookSecretRefId: alert.secretRefId, billingWebhookSecretRefId: billing.secretRefId });
-    await expect(pod.secrets.resolve(org.organizationId, alert.secretRefId, 'test')).resolves.toBe(sentSecrets().alertWebhookSecret);
+    await expect(pod.secrets.resolve(org.organizationId, alert.secretRefId, 'token-webhook-guard')).resolves.toBe(sentSecrets().alertWebhookSecret);
   });
 
   it('gets past a secret that an earlier version left behind under the same name', async () => {
@@ -89,7 +89,7 @@ describeVault('provisioning of token-svc', () => {
     const [alert, billing] = await activeSecrets();
     expect(await activeSecrets()).toHaveLength(2);
     expect(await configRow()).toMatchObject({ alertWebhookSecretRefId: alert.secretRefId, billingWebhookSecretRefId: billing.secretRefId });
-    await expect(pod.secrets.resolve(org.organizationId, billing.secretRefId, 'test')).resolves.toBe(sentSecrets().billingWebhookSecret);
+    await expect(pod.secrets.resolve(org.organizationId, billing.secretRefId, 'token-webhook-guard')).resolves.toBe(sentSecrets().billingWebhookSecret);
   });
 
   it('gives secrets to a row that has none', async () => {

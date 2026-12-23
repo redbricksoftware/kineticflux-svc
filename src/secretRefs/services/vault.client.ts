@@ -346,23 +346,29 @@ export class VaultClient {
    * SecretAccessLog emission, auth-error classification and service-token
    * refresh-and-retry behaviour.
    */
-  async kvDeleteMetadata(path: string, ctx: AccessContext): Promise<void> {
+  async kvDeleteMetadata(path: string, ctx: AccessContext, recordAccess = this.deps.recordAccess): Promise<void> {
     const encodedPath = this.encodePath(path);
-    await this.execute<void>(path, ctx, SecretAccessActionENUM.DELETE, async (token) => {
-      const res = await this.vaultFetch(
-        `${this.deps.baseUrl}/v1/secret/metadata/${encodedPath}`,
-        {
-          method: 'DELETE',
-          headers: { 'X-Vault-Token': token },
-        },
-        'kvDeleteMetadata',
-      );
-      if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
-      // 404 means the path is already gone — the desired end state, not a failure.
-      if (res.status === 404) return { kind: 'ok', value: undefined };
-      if (!res.ok) return { kind: 'error', status: res.status };
-      return { kind: 'ok', value: undefined };
-    });
+    await this.execute<void>(
+      path,
+      ctx,
+      SecretAccessActionENUM.DELETE,
+      async (token) => {
+        const res = await this.vaultFetch(
+          `${this.deps.baseUrl}/v1/secret/metadata/${encodedPath}`,
+          {
+            method: 'DELETE',
+            headers: { 'X-Vault-Token': token },
+          },
+          'kvDeleteMetadata',
+        );
+        if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
+        // 404 means the path is already gone — the desired end state, not a failure.
+        if (res.status === 404) return { kind: 'ok', value: undefined };
+        if (!res.ok) return { kind: 'error', status: res.status };
+        return { kind: 'ok', value: undefined };
+      },
+      recordAccess,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -788,7 +794,13 @@ export class VaultClient {
     return 'Vault transport error';
   }
 
-  private async execute<T>(path: string, ctx: AccessContext, action: SecretAccessActionENUM, op: (token: string) => Promise<{ kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number }>): Promise<T> {
+  private async execute<T>(
+    path: string,
+    ctx: AccessContext,
+    action: SecretAccessActionENUM,
+    op: (token: string) => Promise<{ kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number }>,
+    recordAccess = this.deps.recordAccess,
+  ): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt++) {
       let result: { kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number };
       try {
@@ -817,14 +829,14 @@ export class VaultClient {
         // swallows its own errors — the "never throws" contract).
         const errorReason = this.classifyTransportFailure(err);
         this.logger.warn(`Vault ${action} failed at the transport/parse layer (${errorReason}) — recording failed access`);
-        await this.deps.recordAccess({ ...ctx, action, succeeded: false, errorReason, ts: new Date() });
+        await recordAccess({ ...ctx, action, succeeded: false, errorReason, ts: new Date() });
         throw err;
       }
       if (result.kind === 'ok') {
         // SVC-SEC-012: await so the Phase-1 access-log write completes (or fails +
         // ERROR-logs) before the vault op returns — no fire-and-forget silent drop.
         // recordAccess never throws, so the op's success is unaffected.
-        await this.deps.recordAccess({ ...ctx, action, succeeded: true, ts: new Date() });
+        await recordAccess({ ...ctx, action, succeeded: true, ts: new Date() });
         return result.value;
       }
       if (result.kind === 'auth-error') {
@@ -839,12 +851,12 @@ export class VaultClient {
           } catch (err) {
             const errorReason = this.classifyTransportFailure(err);
             this.logger.warn(`Vault ${action} token refresh failed (${errorReason}) — recording failed access`);
-            await this.deps.recordAccess({ ...ctx, action: SecretAccessActionENUM.AUTH_FAILED, succeeded: false, errorReason, ts: new Date() });
+            await recordAccess({ ...ctx, action: SecretAccessActionENUM.AUTH_FAILED, succeeded: false, errorReason, ts: new Date() });
             throw err;
           }
           continue;
         }
-        await this.deps.recordAccess({
+        await recordAccess({
           ...ctx,
           action: SecretAccessActionENUM.AUTH_FAILED,
           succeeded: false,
@@ -853,7 +865,7 @@ export class VaultClient {
         });
         throw new InternalServerErrorException(`Vault auth failed (${result.status})`);
       }
-      await this.deps.recordAccess({
+      await recordAccess({
         ...ctx,
         action,
         succeeded: false,

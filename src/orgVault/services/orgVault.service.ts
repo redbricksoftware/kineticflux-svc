@@ -6,12 +6,15 @@ import * as crypto from 'node:crypto';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, RunStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
+import { notForFlows, SecretReservedException } from '../../secretRefs/secretRefNames.js';
 import { VaultClient, VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { type OldValues, SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
+import { vaultOperationError, VaultOperationService } from './vaultOperation.service.js';
+import { OldSecretPathService } from './oldSecretPath.service.js';
 import { KekRetirementService } from './kekRetirement.service.js';
 import { type ReturnTo, returnToShares, type VaultHandover, VaultHandoverService } from './vaultHandover.service.js';
 import { VaultLockService } from './vaultLock.service.js';
@@ -349,6 +352,8 @@ export class OrgVaultService {
     private readonly handovers: VaultHandoverService,
     private readonly values: SecretValuePurgeService,
     private readonly keks: KekRetirementService,
+    private readonly operations: VaultOperationService,
+    private readonly oldPaths: OldSecretPathService,
   ) {}
 
   /**
@@ -644,17 +649,9 @@ export class OrgVaultService {
       // without that answer.
       const stored = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(stored);
-      const done = stored ? await this.lostAnswerToToken(stored, dto.currentToken, this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_ROTATE)) : undefined;
-      const orgVault = done ? stored! : this.assertActive(orgId, stored);
-      if (done) {
-        return {
-          orgVaultId: orgVault.orgVaultId,
-          organizationId: orgId,
-          kekVersion: orgVault.kekVersion,
-          rotatedAt: orgVault.rotatedAt ?? new Date(),
-          ...(await this.secretsToSave(orgId, done.kNew, done.newToken, dto.newToken)),
-        };
-      }
+      const again = stored && (await this.answerAgain(stored, dto.currentToken, dto.newToken, userId));
+      if (again) return again;
+      const orgVault = this.assertActive(orgId, stored);
 
       const kOld = await this.proveCurrentToken(orgVault, dto.currentToken, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
@@ -759,6 +756,7 @@ export class OrgVaultService {
       const change = this.continueKeyChange(orgVault, kOld, this.verifyNewToken(orgVault, dto.newToken), await this.recordedChange(orgVault));
 
       const operationId = crypto.randomUUID();
+      await this.operations.start(orgId, operationId, 'rotation');
       releaseLockOnError = false;
       this.runRotationTask(change, userId, operationId, lock).catch((err: unknown) => {
         this.logger.error('runRotationTask escaped error', { orgId, operationId, err });
@@ -792,6 +790,7 @@ export class OrgVaultService {
       });
       // Metadata only — NO share material on the SSE event (PATTERN-NOLOG-SECRET).
       const [shares] = await this.shareRows(orgId).catch(() => []);
+      await this.operations.end(orgId, operationId, { done: progress.rewrapped, total: progress.total });
       this.vaultEventBus.publish(orgId, 'rotation.completed', {
         operationId,
         ...progress,
@@ -799,6 +798,8 @@ export class OrgVaultService {
         ...(shares ? { threshold: shares.threshold, totalShares: shares.totalShares } : {}),
       });
     } catch (err) {
+      this.logger.error(`vault rotation ${operationId} of org ${orgId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      await this.operations.end(orgId, operationId, { done: progress.rewrapped, total: progress.total }, vaultOperationError(err));
       this.vaultEventBus.publish(orgId, 'rotation.failed', { operationId, ...progress, error: err instanceof Error ? err.message : 'unknown' });
     } finally {
       this.zeroKeys(change);
@@ -816,7 +817,12 @@ export class OrgVaultService {
     return this.withExclusiveRotationLock(orgId, async () => {
       const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(orgVault);
-      if (!orgVault || orgVault.pendingKekVersion == null) throw new ConflictException('NO_ROTATION_IN_PROGRESS');
+      if (!orgVault || orgVault.pendingKekVersion == null) {
+        // This call has done it already, and its answer was lost (svc-942-01).
+        const again = orgVault && dto.currentToken ? await this.answerAgain(orgVault, dto.currentToken, dto.newToken, userId) : undefined;
+        if (again) return again;
+        throw new ConflictException('NO_ROTATION_IN_PROGRESS');
+      }
       const handover = await this.recordedChange(orgVault);
 
       let kOld = dto.currentToken
@@ -1010,13 +1016,16 @@ export class OrgVaultService {
    * Vault fails or there is too much: that is due, and the sweep does it.
    */
   async destroyOldData(orgId: string, userId: string): Promise<OldDataStatus> {
+    // What an earlier svc left is not on the list yet.
+    const deadline = Date.now() + DESTROY_NOW_MS;
+    await this.oldPaths.sweep(orgId, deadline);
     await this.dataSource.transaction(async (em) => {
       await this.values.stopKeeping(em, orgId);
       await this.keks.stopKeeping(em, orgId);
       await em.save(SecretAccessLog, this.vaultAudit(orgId, userId, SecretAccessActionENUM.DELETE, { errorReason: 'destroy-old-data' }));
     });
     await this.keks.sweep(orgId);
-    await this.values.sweep(orgId, Date.now() + DESTROY_NOW_MS);
+    await this.values.sweep(orgId, deadline);
     return this.oldData(orgId);
   }
 
@@ -1274,6 +1283,7 @@ export class OrgVaultService {
       }
 
       const operationId = crypto.randomUUID();
+      await this.operations.start(orgId, operationId, 'migration');
       releaseLockOnError = false;
       this.runMigrationTask(orgVault, kDerived, userId, operationId, lock).catch((err: unknown) => {
         this.logger.error('runMigrationTask escaped error', { orgId, operationId, err });
@@ -1310,8 +1320,12 @@ export class OrgVaultService {
         );
         this.vaultEventBus.publish(orgId, 'migration.progress', { operationId, migrated, total });
       }
+      const incomplete = failed > 0 ? { code: 'MIGRATION_INCOMPLETE', message: `${failed} of ${total} secrets could not be encrypted. They are unchanged and can still be used; repeat this.` } : undefined;
+      await this.operations.end(orgId, operationId, { done: migrated, failed, total }, incomplete);
       this.vaultEventBus.publish(orgId, 'migration.completed', { operationId, migrated, failed, total, durationMs: Date.now() - startedAt });
     } catch (err) {
+      this.logger.error(`vault migration ${operationId} of org ${orgId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      await this.operations.end(orgId, operationId, { done: migrated, failed, total }, vaultOperationError(err));
       this.vaultEventBus.publish(orgId, 'migration.failed', { operationId, migrated, total, error: err instanceof Error ? err.message : 'unknown' });
     } finally {
       kDerived.fill(0);
@@ -1461,6 +1475,9 @@ export class OrgVaultService {
         throw new ForbiddenException('SecretRef does not belong to the run organization');
       }
     }
+
+    // A flow saved before that was refused, or whose secret has become the token of a connection since (svc-944-05).
+    if ((await notForFlows(this.dataSource, orgId, requestedIds)).size > 0) throw new SecretReservedException();
 
     // RES-SVC-13r: resolve with BOUNDED CONCURRENCY under ONE overall deadline.
     //
@@ -1737,6 +1754,13 @@ export class OrgVaultService {
 
   private needsNewToken(): ConflictException {
     return new ConflictException({ code: 'ROTATION_NEEDS_NEW_TOKEN', message: 'Some secrets are already encrypted with the new token of an unfinished rotation. Complete it with both tokens (resume).' });
+  }
+
+  /** The answer of a rotation that is complete, for whoever repeats the request that completed it. */
+  private async answerAgain(orgVault: OrganizationVault, currentToken: string, newToken: string | undefined, userId: string): Promise<RotateOrgVaultResult | undefined> {
+    const { orgVaultId, organizationId, kekVersion, rotatedAt } = orgVault;
+    const done = await this.lostAnswerToToken(orgVault, currentToken, this.vaultAudit(organizationId, userId, SecretAccessActionENUM.KEK_ROTATE));
+    return done && { orgVaultId, organizationId, kekVersion, rotatedAt: rotatedAt ?? new Date(), ...(await this.secretsToSave(organizationId, done.kNew, done.newToken, newToken)) };
   }
 
   /** {@link lostResult} for a token. It says whether a token is the one of before, so it is limited, like every place that does. */
