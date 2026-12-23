@@ -40,6 +40,7 @@ const makeRes = (): ResMock => ({
 interface SelectQbMock {
   comment: jest.Mock;
   select: jest.Mock;
+  leftJoin: jest.Mock;
   where: jest.Mock;
   andWhere: jest.Mock;
   limit: jest.Mock;
@@ -52,6 +53,7 @@ function makeSelectQbMock(rowsFor: (status: string | undefined) => FlowRun[]): S
   const qb: SelectQbMock = {
     comment: jest.fn(),
     select: jest.fn(),
+    leftJoin: jest.fn(),
     where: jest.fn(),
     andWhere: jest.fn(),
     limit: jest.fn(),
@@ -60,6 +62,7 @@ function makeSelectQbMock(rowsFor: (status: string | undefined) => FlowRun[]): S
   };
   qb.comment.mockReturnValue(qb);
   qb.select.mockReturnValue(qb);
+  qb.leftJoin.mockReturnValue(qb);
   qb.limit.mockReturnValue(qb);
   qb.where.mockImplementation((_sql: string, params?: Record<string, unknown>) => {
     if (typeof params?.status === 'string') qb.status = params.status;

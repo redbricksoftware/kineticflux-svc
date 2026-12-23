@@ -32,6 +32,7 @@ import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
 import { inPlaceOf, isRunCancelRequested, whoCancelledRun } from '../../shared/runCancelRequest.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { runEnded } from '../../runs/runTerminalEvent.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { onlyClaimable, ORG_SUSPENDED } from '../../runs/services/runAdmission.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
@@ -523,13 +524,16 @@ export class AgentRuntimeService {
     };
     const { affected } = await this.flowRuns.update(mine, { ...end, finishedAt: new Date() });
     if (!affected) return;
-    const run = await this.flowRuns.findOne({ where: { flowRunId, organizationId: agentCtx.organizationId }, select: { flowRunId: true, flowId: true, actorUserId: true } });
-    const by = end.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: run?.actorUserId ?? null };
+    const run = await this.flowRuns.findOne({
+      where: { flowRunId, organizationId: agentCtx.organizationId },
+      select: { flowRunId: true, organizationId: true, flowId: true, actorUserId: true, flow: { flowId: true, name: true } },
+      relations: { flow: true },
+    });
+    if (!run) return;
+    const by = end.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: run.actorUserId ?? null };
     inPlaceOf(by, () =>
       this.events.emit(mapStatusToEventName(end.status), {
-        flowRunId,
-        flowId: run?.flowId,
-        organizationId: agentCtx.organizationId,
+        ...runEnded(run, 'error' in end ? end.error : null),
         status: end.status,
         actorUserId: by.actorUserId,
       }),
@@ -608,6 +612,7 @@ export class AgentRuntimeService {
         executionTargetAgentId: agentCtx.agentId,
         organizationId: agentCtx.organizationId,
       },
+      relations: { flow: true },
     });
 
     if (!flowRun) {
@@ -779,9 +784,7 @@ export class AgentRuntimeService {
     const by = dto.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: flowRun.actorUserId ?? null };
     inPlaceOf(by, () =>
       this.events.emit(mapStatusToEventName(dto.status), {
-        flowRunId,
-        flowId: flowRun.flowId,
-        organizationId: flowRun.organizationId,
+        ...runEnded(flowRun, dto.error),
         status: dto.status,
         actorUserId: by.actorUserId,
       }),

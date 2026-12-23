@@ -664,6 +664,13 @@ describe('AgentRuntimeService', () => {
       );
     });
 
+    it('says the name of the flow and the error, for the alert (svc-004-06)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, flow: { name: 'Orders' } as Flow }));
+      await svc.applyTerminal('run-1', agentCtx, failedDto);
+      expect(flowRunsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ relations: { flow: true } }));
+      expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowId: 'flow-1', flowName: 'Orders', errorType: 'Error', errorMessage: 'boom' }));
+    });
+
     it('is idempotent — no-op when run already SUCCEEDED', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.SUCCEEDED }));
 

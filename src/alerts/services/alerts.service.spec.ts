@@ -1,5 +1,5 @@
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM, User } from '@kineticflux/shared-dto';
-import { DataSource, Repository, type Relation } from 'typeorm';
+import { DataSource, In, Repository, type Relation } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { AlertService, ALERT_DEFAULT_DEBOUNCE_MS } from './alerts.service.js';
 
@@ -35,6 +35,7 @@ type AlertWriteRepoMock = {
   create: jest.Mock;
   update: jest.Mock<Promise<unknown>, [unknown, Partial<Alert>]>;
   findOne: jest.Mock<Promise<unknown>, [unknown]>;
+  find: jest.Mock<Promise<unknown[]>, [unknown]>;
 };
 type AlertReadRepoMock = { findOne: jest.Mock };
 type AlertEventsMock = { sendMessage: jest.Mock; emit: jest.Mock };
@@ -47,6 +48,7 @@ function build() {
     // M25: debounce/merge and recovery lookups use the writer repo (or the
     // transaction EntityManager which proxies back to writeRepo in tests).
     findOne: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(null),
+    find: jest.fn<Promise<unknown[]>, [unknown]>().mockResolvedValue([]),
   };
   const readRepo: AlertReadRepoMock = {
     findOne: jest.fn().mockResolvedValue(null),
@@ -60,6 +62,7 @@ function build() {
   // that proxies getRepository(Alert) back to writeRepo so existing test stubs work.
   const emMock = {
     getRepository: jest.fn().mockReturnValue(writeRepo),
+    query: jest.fn().mockResolvedValue([]),
   };
   const dsMock = {
     manager: emMock,
@@ -195,13 +198,13 @@ describe('AlertService.create', () => {
 
   describe('recovery linking', () => {
     it('recovery path runs inside ds.transaction with pessimistic_write lock on incident lookup (svc-02-F4)', async () => {
-      // The entire recovery path (findIncidentForRecovery + insertRecovery +
+      // The entire recovery path (findOpenIncidents + insertRecovery +
       // resolveIncident) must run in a single ds.transaction() call with a
       // pessimistic_write lock on the incident lookup so that concurrent
       // recoveries serialize and only one can resolve the same incident.
       const { svc, writeRepo, dsMock } = build();
       const incident = makeAlert({ alertId: 'incident-tx', kind: AlertKindENUM.RUN_FAILED });
-      writeRepo.findOne.mockResolvedValueOnce(incident);
+      writeRepo.find.mockResolvedValueOnce([incident]);
 
       await svc.create({
         organizationId: ORG_A,
@@ -215,8 +218,8 @@ describe('AlertService.create', () => {
 
       // ds.transaction must be called once for the recovery path
       expect(dsMock.transaction).toHaveBeenCalledTimes(1);
-      // The incident lookup uses em.getRepository(Alert).findOne with the lock
-      const findCallArg = writeRepo.findOne.mock.calls[0][0] as { lock: { mode: string } };
+      // The incident lookup uses em.getRepository(Alert).find with the lock
+      const findCallArg = writeRepo.find.mock.calls[0][0] as { lock: { mode: string } };
       expect(findCallArg.lock).toEqual({ mode: 'pessimistic_write' });
     });
 
@@ -224,7 +227,7 @@ describe('AlertService.create', () => {
       // Even when no incident is found, the transaction was still opened (the
       // null short-circuit happens inside the tx callback).
       const { svc, writeRepo, dsMock } = build();
-      writeRepo.findOne.mockResolvedValueOnce(null);
+      writeRepo.find.mockResolvedValueOnce([]);
 
       const result = await svc.create({
         organizationId: ORG_A,
@@ -243,7 +246,7 @@ describe('AlertService.create', () => {
     it('with matching unresolved incident: inserts recovery with relatedAlertId, sets incident.resolvedAt, emits both events', async () => {
       const { svc, writeRepo, events } = build();
       const incident = makeAlert({ alertId: 'incident-1', kind: AlertKindENUM.RUN_FAILED });
-      writeRepo.findOne.mockResolvedValueOnce(incident);
+      writeRepo.find.mockResolvedValueOnce([incident]);
 
       await svc.create({
         organizationId: ORG_A,
@@ -262,7 +265,7 @@ describe('AlertService.create', () => {
       expect(recoveryArg.relatedAlertId).toBe('incident-1');
 
       const [updateCriteria, updatePatch] = writeRepo.update.mock.calls[0];
-      expect(updateCriteria).toEqual({ alertId: 'incident-1' });
+      expect(updateCriteria).toEqual({ alertId: In(['incident-1']) });
       expect(updatePatch.resolvedAt).toBeInstanceOf(Date);
 
       expect(events.sendMessage).toHaveBeenCalledWith('alert.created', expect.objectContaining({ relatedAlertId: 'incident-1' }));
@@ -271,7 +274,7 @@ describe('AlertService.create', () => {
 
     it('with NO matching incident: skips insert, returns null, no events emitted (spec §11 Q4)', async () => {
       const { svc, writeRepo, events } = build();
-      writeRepo.findOne.mockResolvedValueOnce(null);
+      writeRepo.find.mockResolvedValueOnce([]);
 
       const result = await svc.create({
         organizationId: ORG_A,
@@ -295,7 +298,7 @@ describe('AlertService.create', () => {
     it('with multiple matching incidents: links to the most recent (DESC order)', async () => {
       const { svc, writeRepo } = build();
       const newer = makeAlert({ alertId: 'incident-newer', createdAt: new Date('2026-05-09T11:30:00.000Z') });
-      writeRepo.findOne.mockResolvedValueOnce(newer);
+      writeRepo.find.mockResolvedValueOnce([newer]);
 
       await svc.create({
         organizationId: ORG_A,
@@ -307,17 +310,17 @@ describe('AlertService.create', () => {
         recoversKind: AlertKindENUM.RUN_FAILED,
       });
 
-      // The repo's findOne uses ORDER BY createdAt DESC — verified by inspection of
-      // findIncidentForRecovery; here we verify the link uses the returned incident.
+      // The repo's find uses ORDER BY createdAt DESC — verified by inspection of
+      // findOpenIncidents; here we verify the link uses the returned incident.
       const recoveryArg = writeRepo.save.mock.calls[0][0];
       expect(recoveryArg.relatedAlertId).toBe('incident-newer');
-      const findCall = writeRepo.findOne.mock.calls[0][0] as { order: { createdAt: 'ASC' | 'DESC' } };
+      const findCall = writeRepo.find.mock.calls[0][0] as { order: { createdAt: 'ASC' | 'DESC' } };
       expect(findCall.order.createdAt).toBe('DESC');
     });
 
     it('org-scoping: recovery in org A never resolves an incident in org B', async () => {
       const { svc, writeRepo } = build();
-      writeRepo.findOne.mockResolvedValueOnce(null);
+      writeRepo.find.mockResolvedValueOnce([]);
 
       await svc.create({
         organizationId: ORG_A,
@@ -329,7 +332,7 @@ describe('AlertService.create', () => {
         recoversKind: AlertKindENUM.RUN_FAILED,
       });
 
-      const findCall = writeRepo.findOne.mock.calls[0][0] as { where: { organizationId: string } };
+      const findCall = writeRepo.find.mock.calls[0][0] as { where: { organizationId: string } };
       expect(findCall.where.organizationId).toBe(ORG_A);
       expect(findCall.where.organizationId).not.toBe(ORG_B);
     });

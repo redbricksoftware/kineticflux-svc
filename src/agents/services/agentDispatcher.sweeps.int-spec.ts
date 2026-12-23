@@ -146,6 +146,7 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
       const chain = () => qb;
       qb.comment = jest.fn(chain);
       qb.select = jest.fn(chain);
+      qb.leftJoin = jest.fn(chain);
       qb.limit = jest.fn(chain);
       qb.where = jest.fn((_sql: string, params?: Record<string, unknown>) => {
         if (typeof params?.status === 'string') status = params.status;
@@ -221,6 +222,7 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
       expect(row.finishedAt).not.toBeNull();
       const emitted = failedEvents(emit).filter((c) => (c[1] as { flowRunId: string }).flowRunId === seed.flowRunId);
       expect(emitted).toHaveLength(1);
+      expect(emitted[0][1]).toMatchObject({ flowName: expect.stringMatching(/./) as string, errorType: 'agent_offline', errorMessage: 'Agent was offline for too long' });
     } finally {
       await teardown(seed);
     }
@@ -236,7 +238,9 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
       const row = await reload(seed);
       expect(row.status).toBe(RunStatusENUM.FAILED);
       expect((row.error as { type: string } | null)?.type).toBe('agent_stale_heartbeat');
-      expect(failedEvents(emit).filter((c) => (c[1] as { flowRunId: string }).flowRunId === seed.flowRunId)).toHaveLength(1);
+      const emitted = failedEvents(emit).filter((c) => (c[1] as { flowRunId: string }).flowRunId === seed.flowRunId);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0][1]).toMatchObject({ flowName: expect.stringMatching(/./) as string, errorType: 'agent_stale_heartbeat', errorMessage: expect.stringContaining('heartbeat') as string });
     } finally {
       await teardown(seed);
     }
