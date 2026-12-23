@@ -887,13 +887,11 @@ describe('FlowService.update — expectedVersionId optimistic lock', () => {
     //
     // Calibrated against the no-token save rather than a hardcoded count, so the
     // test keeps meaning if update()'s other version lookups change.
-    const countVersionLookups = async (patch: Parameters<typeof sut.update>[2]): Promise<number> => {
+    const countVersionLookups = async (patch: Parameters<InstanceType<typeof FlowService>['update']>[2]): Promise<number> => {
       const { sut: s, em } = build(buildFlow());
       await s.update(ORG, FLOW_ID, patch, ACTOR);
       return (em.findOne as jest.Mock).mock.calls.filter(([cls]) => cls === FlowVersion).length;
     };
-    const { sut } = build(buildFlow());
-
     const withoutToken = await countVersionLookups({ data: EMPTY_GRAPH });
     const withToken = await countVersionLookups({ data: EMPTY_GRAPH, expectedVersionId: DRAFT_VERSION_ID });
 
