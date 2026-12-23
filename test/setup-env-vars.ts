@@ -16,6 +16,7 @@
 // prior `dotenv/config` setupFiles entry has already populated process.env by the
 // time this module evaluates.
 import './helpers/assertTestDb.js';
+import { useTestRedis } from './helpers/testRedis.js';
 
 // ---------------------------------------------------------------------------
 // Per-worker isolation (parallel e2e — TRTO Task C). assertTestDb (imported
@@ -48,12 +49,11 @@ if (!kfIsIntTier && kfWorker) {
 // prefix) — svc must match it, so serial keeps the default. Also suppressed for
 // the int tier (keeps default `bull`, matching pre-parallelization behavior).
 if (!kfIsIntTier && process.env.KF_E2E_SERIAL !== '1') {
-  process.env.BULL_QUEUE_PREFIX ??= `bull:w${kfWorker ?? '1'}`;
+  process.env.BULL_QUEUE_PREFIX = `bull:w${kfWorker ?? '1'}`;
 }
 
 process.env.JWT_ACCESS_SECRET ??= 'e2e-access-secret-with-enough-entropy-for-prod-check';
 process.env.JWT_REFRESH_SECRET ??= 'e2e-refresh-secret-with-enough-entropy-for-prod-check';
-process.env.REDIS_URL ??= 'redis://localhost:6379';
 // DB_HOST/DB_PORT/etc. all default to localhost/5432/postgres in app.module.ts —
 // matches the local dev DB the pre-flight requires running.
 // token-svc proxy module (svc/src/token-svc/) — see spec §5.1.
@@ -74,10 +74,7 @@ process.env.PRO_SERVICE_WEBHOOK_KEY ??= 'a'.repeat(64);
 // consumer group, or a DLQ — a leaked usage entry or a lingering consumer in one
 // worker cannot steal another worker's cost events. The int tier (maxWorkers:1)
 // keeps the base namespace (no suffix), matching pre-parallelization behavior.
-const kfRunEventsSuffix = kfIsIntTier ? '' : `:w${process.env.JEST_WORKER_ID ?? '1'}`;
-process.env.RUN_EVENTS_STREAM_KEY ??= `kf:run-events:e2e-test${kfRunEventsSuffix}`;
-process.env.RUN_EVENTS_CONSUMER_GROUP ??= `vertex-results-persistence:e2e-test${kfRunEventsSuffix}`;
-process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= `kf:run-events:dlq:e2e-test${kfRunEventsSuffix}`;
+useTestRedis(process.env, kfIsIntTier ? undefined : (kfWorker ?? '1'));
 // Run-events metering consumer subsystem OFF by default for every suite that
 // boots AppModule. Most e2e/int suites are route/HTTP tests that never assert
 // metering; with the read loop + reconciler live, a cross-suite-leaked usage
