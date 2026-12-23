@@ -111,6 +111,23 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
       await close(invited, 'SUPER_ADMIN');
     });
 
+    it('a new link to set a password, which takes the old one away, is refused in the same cases (svc-973-04)', async () => {
+      const [first] = await activeSuperAdmins();
+      // A password from before D35, which staff chose.
+      const temporary = (userId: string): Promise<unknown> => ds.query(`UPDATE users SET "hashedPassword" = 'some hash', "mustChangePassword" = true, "userVerified" = false WHERE "userId" = $1`, [userId]);
+      const link = (userId: string, role: 'PLATFORM_ADMIN' | 'SUPER_ADMIN'): Promise<unknown> => users.sendSetPasswordLink(userId, { userId: randomUUID(), role });
+      await temporary(first.userId);
+      await expect(link(first.userId, 'SUPER_ADMIN')).rejects.toMatchObject({ status: 409, response: { code: 'LAST_SUPER_ADMIN' } });
+
+      const second = await newAdmin(RoleENUM.SUPER_ADMIN);
+      await temporary(second);
+      await expect(link(second, 'PLATFORM_ADMIN')).rejects.toMatchObject({ status: 403, response: { code: 'NEEDS_SUPER_ADMIN' } });
+      await link(second, 'SUPER_ADMIN');
+      await link(second, 'PLATFORM_ADMIN'); // again: nothing is left to take away
+      await expect(link(first.userId, 'SUPER_ADMIN')).rejects.toMatchObject({ status: 409, response: { code: 'LAST_SUPER_ADMIN' } });
+      await close(second, 'SUPER_ADMIN');
+    });
+
     it('is up to a platform admin once the role is gone', async () => {
       const target = await newAdmin(RoleENUM.PLATFORM_ADMIN);
       const [{ roleMembershipId }] = (await users.get(target)).memberships;

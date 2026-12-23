@@ -242,6 +242,7 @@ export class AdminUserService {
       if (hasOwnPassword(row)) {
         throw new ConflictException({ code: 'PASSWORD_ALREADY_SET', message: 'This person has set a password. They can choose a new one with "Forgot password" on the sign-in page.' });
       }
+      if (row.hashedPassword) await assertMayClosePlatformAccount(em, userId, actor);
       await em.update(User, { userId }, { ...code.stored, hashedPassword: () => 'NULL', mustChangePassword: false, tokenVersion: () => '"tokenVersion" + 1' });
       await em.delete(RefreshTokenSession, { user: { userId } });
       return row;

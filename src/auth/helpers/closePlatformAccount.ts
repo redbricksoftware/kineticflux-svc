@@ -6,6 +6,8 @@ import type { AuditActor } from './auditActor.js';
  * Refuse to close the account of a platform administrator, unless a super admin asks and
  * another super admin stays: taking the role away needs a super admin too, and nobody
  * else could appoint a new one. Call it before the write, in the same transaction. (svc-018-02)
+ *
+ * Also to take away the password of one, who cannot sign in without it. (svc-973-04)
  */
 export async function assertMayClosePlatformAccount(em: EntityManager, userId: string, actor: AuditActor | undefined): Promise<void> {
   const held = await platformRolesNeedingSuperAdmin(em, userId, actor);
@@ -25,7 +27,7 @@ async function platformRolesNeedingSuperAdmin(em: EntityManager, userId: string,
     [userId],
   );
   if (held.length > 0 && actor?.role !== 'SUPER_ADMIN') {
-    throw new ForbiddenException({ code: 'NEEDS_SUPER_ADMIN', message: 'Only a super admin can close or reopen the account of a platform administrator.' });
+    throw new ForbiddenException({ code: 'NEEDS_SUPER_ADMIN', message: 'Only a super admin can close or reopen the account of a platform administrator, or take its password away.' });
   }
   return held.map((r) => r.roleENUM);
 }
