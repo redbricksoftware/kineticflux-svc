@@ -1,3 +1,4 @@
+import { withStorableText } from '../../shared/storableText.js';
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
@@ -72,7 +73,8 @@ interface ComponentAIMetadataServiceLike {
 interface FlowNodeLike {
   id: string;
   type?: string;
-  data?: { componentId?: string; config?: Record<string, unknown> } & Record<string, unknown>;
+  /** The settings stand beside the componentId, each under the name of its input. */
+  data?: { componentId?: string } & Record<string, unknown>;
 }
 
 interface FlowEdgeLike {
@@ -118,6 +120,24 @@ function redactProposedPatch(patch: Record<string, unknown>, inputs: readonly { 
           ).hidden,
     ]),
   );
+}
+
+/** What the settings of the step may take up in the prompt, in characters of JSON. */
+const MAX_SETTINGS_CHARS = 20_000;
+const NOT_SHOWN = /\[\d+ more characters are not shown\]/;
+
+/** What the step has set, without secrets. Too much of it is cut, the longest settings first. */
+function settingsForPrompt(data: Record<string, unknown>, inputs: ComponentManifestLike['inputs']): Record<string, unknown> {
+  const set = Object.fromEntries(inputs.filter((i) => data[i.name] !== undefined).map((i) => [i.name, data[i.name]]));
+  const shown = redactProposedPatch(set, inputs);
+  const text = (name: string): string => (typeof shown[name] === 'string' ? shown[name] : JSON.stringify(shown[name]));
+  let left = MAX_SETTINGS_CHARS;
+  for (const name of Object.keys(shown).sort((a, b) => text(a).length - text(b).length)) {
+    const whole = text(name);
+    if (whole.length > left) shown[name] = withStorableText(`${whole.slice(0, left)}[${whole.length - left} more characters are not shown]`);
+    left = Math.max(0, left - whole.length);
+  }
+  return shown;
 }
 
 @Injectable()
@@ -214,7 +234,7 @@ export class ComponentAssistService {
     // Prompt-injection mitigation (AS1 MEDIUM): wrap the user-controlled config
     // in XML delimiters so the model can distinguish canvas field values from
     // surrounding instruction text, per Anthropic's prompt hardening guidance.
-    const targetCfg = redactProposedPatch(target.data?.config ?? {}, manifest.inputs);
+    const targetCfg = settingsForPrompt(target.data ?? {}, manifest.inputs);
     // XML-escape the JSON-serialised config so a crafted field value containing
     // `</vertex_config>` cannot break out of the delimiter (AS1 MEDIUM).
     const systemPrompt = buildComponentSystemPrompt({
@@ -427,6 +447,13 @@ export class ComponentAssistService {
           continue;
         }
 
+        // The browser would put the shortened text in the place of the whole one.
+        const shortened = Object.keys(proposedPatch).filter((k) => NOT_SHOWN.test(JSON.stringify(proposedPatch[k])));
+        if (shortened.length > 0) {
+          lastError = `You see only the start of ${shortened.join(', ')}. Leave it out, or write a complete new value.`;
+          continue;
+        }
+
         // Success — emit tool-call + tool-result + done and return.
         // SVC-SEC-004: redact the STREAMED copy before it crosses the SSE
         // boundary. The REAL patch was already validated against the manifest
@@ -523,8 +550,8 @@ export class ComponentAssistService {
    * popover's credit hold — mirrors `AssistService.holdCreditsFor`,
    * scaled down to this surface's much smaller call shape: at most
    * MAX_VALIDATION_RETRIES real provider calls, each up to its output cap, with
-   * input bounded at ~4K tokens
-   * (system prompt + manifest schema + one user prompt — no conversation
+   * input bounded at ~12K tokens
+   * (system prompt + manifest schema + up to MAX_SETTINGS_CHARS of settings + one user prompt — no conversation
    * history, unlike the panel).
    *
    * Over-estimating only reserves headroom — it never over-CHARGES, because
@@ -539,7 +566,7 @@ export class ComponentAssistService {
       return '0';
     }
     const PER_REQUEST_OUTPUT_TOKENS = MAX_VALIDATION_RETRIES * POPOVER_MAX_OUTPUT_TOKENS;
-    const PER_REQUEST_INPUT_TOKENS = MAX_VALIDATION_RETRIES * 4096;
+    const PER_REQUEST_INPUT_TOKENS = MAX_VALIDATION_RETRIES * (4096 + 8192);
     const { costUsd } = this.cost.calculate({
       modelId,
       inputTokens: PER_REQUEST_INPUT_TOKENS,

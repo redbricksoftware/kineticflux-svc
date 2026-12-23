@@ -66,7 +66,7 @@ describe('ComponentAssistService', () => {
           id: 'v-1',
           type: 'component',
           position: { x: 0, y: 0 },
-          data: { componentId: 'http.request', config: {} },
+          data: { componentId: 'http.request' },
         },
       ],
       edges: [],
@@ -466,6 +466,38 @@ describe('ComponentAssistService', () => {
     expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
   });
 
+  /** Asks with these settings on the step; gives the prompt of each request, and what the browser got. */
+  async function askWith(data: Record<string, unknown>, patches: Record<string, unknown>[]) {
+    const inputs = ['bucket', 'key', 'body', 'config'].map((name) => ({ name, type: 'string' }));
+    const manifest = { ...enabledManifest, componentId: 's3.upload', inputs: [...inputs, { name: 'password', type: 'SECRET' }] };
+    const flow = { getById: jest.fn().mockResolvedValue({ ...baseFlow, data: { nodes: [{ id: 'v-1', data: { componentId: 's3.upload', componentVersion: '1.0.0', ...data } }], edges: [] } }) };
+    const svc = new ComponentAssistService(new AssistStreamService(), flow, { listManifests: () => [manifest] }, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    const stream = jest.fn();
+    for (const patch of patches) stream.mockReturnValueOnce(asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch, rationale: 'r' } } }]));
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream } } as never));
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'append .csv to the key', sink);
+    const requests = (stream.mock.calls as unknown as Array<[{ system: unknown; messages: unknown }]>).map((c) => c[0]);
+    const system = requests[0].system;
+    const prompt = typeof system === 'string' ? system : (system as Array<{ text: string }>).map((b) => b.text).join('');
+    const xml = /<vertex_config>(.*)<\/vertex_config>/.exec(prompt)![1];
+    const settings = JSON.parse(xml.replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')) as Record<string, unknown>;
+    return { settings, requests, sink };
+  }
+
+  it('the model sees what the step has set, without secrets and without what is no input (svc-023-01)', async () => {
+    const { settings } = await askWith({ bucket: 'a', key: 'b/<c>', config: { mappings: [1] }, body: 'postgres://ann:hunter2pw@db/x', password: 'hunter2pw', label: 'My step' }, [{ key: 'b.csv' }]);
+    expect(settings).toMatchObject({ bucket: 'a', key: 'b/<c>', config: { mappings: [1] }, password: '[REDACTED]' });
+    expect(JSON.stringify(settings)).not.toMatch(/hunter2pw|My step|componentVersion/);
+  });
+
+  it('long settings are cut, and the start of one never takes the place of the whole (svc-023-01)', async () => {
+    const { settings, requests, sink } = await askWith({ body: 'x'.repeat(50_000), key: 'b', bucket: 'a' }, [{ body: `${'x'.repeat(9)}[30002 more characters are not shown]` }, { key: 'b.csv' }]);
+    expect(settings).toEqual({ key: 'b', bucket: 'a', body: `${'x'.repeat(19_998)}[30002 more characters are not shown]` });
+    expect(JSON.stringify(requests[1].messages)).toContain('You see only the start of body.');
+    expect(sink.events.filter((e) => e.type === 'tool-call').map((e) => (e.args as { patch: unknown }).patch)).toEqual([{ key: 'b.csv' }]);
+  });
+
   it('rejects vertex on a component with assistEnabled: false (404)', async () => {
     const disabledManifest = { ...enabledManifest, assistEnabled: false };
     const componentsDisabled = { listManifests: () => [disabledManifest] };
@@ -497,7 +529,7 @@ describe('ComponentAssistService', () => {
     const noComponentIdFlow = {
       id: 'flow-1',
       data: {
-        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { config: {} } }],
+        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: {} }],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       },
@@ -516,7 +548,7 @@ describe('ComponentAssistService', () => {
     const unknownComponentFlow = {
       id: 'flow-1',
       data: {
-        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'does.not.exist', config: {} } }],
+        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'does.not.exist' } }],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       },

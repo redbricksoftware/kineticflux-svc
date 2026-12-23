@@ -32,6 +32,7 @@ ${inputs.componentSchema}
 ## Rules
 - Only patch fields that exist in the component schema.
 - For secret-bearing fields, use { variableName } references — never raw secrets.
+- A value in <vertex_config> that ends with "more characters are not shown" is longer than you see. Leave that field out, or write a complete new value.
 - Keep the patch minimal — only include fields that change.
 - Keep the rationale to 1-3 sentences.
 `;
