@@ -74,7 +74,6 @@ describe('TriggerPollScheduler', () => {
     upsertJobScheduler: jest.Mock;
     removeJobScheduler: jest.Mock;
     getJobSchedulers: jest.Mock;
-    removeRepeatableByKey: jest.Mock;
   };
   let connectorInternal: jest.Mocked<Pick<ConnectorInstanceInternalService, 'resolveCredentialsEnvelope'>>;
   let events: jest.Mocked<Pick<KFEventEmitterV2, 'sendMessage'>>;
@@ -82,7 +81,7 @@ describe('TriggerPollScheduler', () => {
   let enqueueService: jest.Mocked<Pick<RunsEnqueueService, 'messageTriggerBlockReason'>>;
   let gate: jest.Mocked<Pick<TriggerPollGate, 'allowance' | 'pause'>>;
 
-  // QueryBuilder mock used for reconcileRepeatableJobs
+  // QueryBuilder mock used for reconcileSchedules
   const mockQb = {
     comment: jest.fn().mockReturnThis(),
     innerJoin: jest.fn().mockReturnThis(),
@@ -109,7 +108,6 @@ describe('TriggerPollScheduler', () => {
       upsertJobScheduler: jest.fn().mockResolvedValue({}),
       removeJobScheduler: jest.fn().mockResolvedValue(true),
       getJobSchedulers: jest.fn().mockResolvedValue([]),
-      removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
     };
 
     connectorInternal = { resolveCredentialsEnvelope: jest.fn().mockResolvedValue({ authType: 'API_KEY', creds: { apiKey: 'test-key' } }) };
@@ -164,7 +162,7 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.onApplicationBootstrap();
 
-      expect(pollQueue.removeRepeatableByKey).toHaveBeenCalledWith('orphan-key');
+      expect(pollQueue.removeJobScheduler).toHaveBeenCalledWith('orphan-key');
       expect(pollQueue.removeJobScheduler).toHaveBeenCalledWith(TRIGGER_ID);
       expect(pollQueue.upsertJobScheduler).not.toHaveBeenCalled();
     });
@@ -176,7 +174,7 @@ describe('TriggerPollScheduler', () => {
       await scheduler.onApplicationBootstrap();
 
       expect(pollQueue.upsertJobScheduler).not.toHaveBeenCalled();
-      expect(pollQueue.removeRepeatableByKey).not.toHaveBeenCalled();
+      expect(pollQueue.removeJobScheduler).not.toHaveBeenCalled();
     });
 
     it('uses org-scoped query with POLLING kind filter and enabled=true', async () => {
@@ -223,7 +221,7 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.unscheduleTrigger(TRIGGER_ID);
 
-      expect(pollQueue.removeRepeatableByKey).toHaveBeenCalledWith('job-key');
+      expect(pollQueue.removeJobScheduler).toHaveBeenCalledWith('job-key');
       expect(pollQueue.removeJobScheduler).toHaveBeenCalledWith(TRIGGER_ID);
       expect(events.sendMessage).toHaveBeenCalledWith('trigger.poll_unscheduled', { triggerId: TRIGGER_ID });
     });
@@ -233,7 +231,6 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.unscheduleTrigger(TRIGGER_ID);
 
-      expect(pollQueue.removeRepeatableByKey).not.toHaveBeenCalled();
       expect(events.sendMessage).toHaveBeenCalledWith('trigger.poll_unscheduled', { triggerId: TRIGGER_ID });
     });
   });

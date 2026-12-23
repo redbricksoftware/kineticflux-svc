@@ -134,7 +134,7 @@ describe('chaos: svc boots with Redis unreachable', () => {
    * awaits; this tier then found two MORE unbounded Redis awaits in lifecycle
    * hooks that Nest runs inside `app.init()` —
    * `RateLimitAlertSubscriberService.onModuleInit` (`subscribe`) and
-   * `TriggerPollScheduler.onApplicationBootstrap` (`getRepeatableJobs`). Both
+   * `TriggerPollScheduler.onApplicationBootstrap` (`getJobSchedulers`). Both
    * were fixed in `a70926e3`. The failure mode they produced is the nastiest
    * kind: no crash, no log, just a port that never binds — so a pod restarted
    * during a Redis outage never comes back and there is nothing to alert on.

@@ -148,8 +148,7 @@ describe('chaos: shutdown with BullMQ work in flight', () => {
     jobMs = 1_500;
     const job = await queue.add('in-flight', {});
     await jobStarted;
-    const { blockingConnection } = worker as unknown as { blockingConnection: { client: Promise<Redis> } };
-    const blocking = await blockingConnection.client;
+    const blocking = (await worker.getBackend().blockingConnection!.client) as unknown as Redis;
     // Long backoff, so shutdown meets it in `reconnecting` rather than racing it.
     blocking.options.retryStrategy = () => 30_000;
     blocking.disconnect(true);

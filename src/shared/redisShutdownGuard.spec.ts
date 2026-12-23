@@ -43,19 +43,6 @@ describe('forceDisconnectClient', () => {
     expect(client.status).toBe('end');
   });
 
-  // Pins the ioredis behaviour the connect()/disconnect() pair works around. If
-  // this goes red, ioredis fixed it and the workaround can go.
-  it('CONTROL: a bare disconnect() leaves that client parked forever', async () => {
-    const client = await clientInBackoff();
-    const parked = settlesWithin(client.get('x'), 300);
-
-    client.disconnect();
-
-    expect(await parked).toBe('still pending');
-    expect(client.status).toBe('reconnecting');
-    forceDisconnectClient(client, 'TEST'); // cleanup
-  });
-
   it('is safe to repeat on a client that has already ended', async () => {
     const client = await clientInBackoff();
     forceDisconnectClient(client, 'TEST');

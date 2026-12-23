@@ -145,11 +145,10 @@ export interface PollJobData {
 /**
  * Manages the BullMQ job schedulers of the POLLING-kind triggers, one per trigger.
  *
- * The id and the job name of a scheduler are the id of its trigger. Before
- * that, the polls were repeatable jobs, which BullMQ 6 no longer has. Those are in the same
- * list in Redis, under a hash as key, and have the same name. So the two versions can
- * share a queue: an old server finds a new entry by its name, and polls, changes and
- * removes it; a new one converts what it finds under another key.
+ * The id and the job name of a scheduler are the id of its trigger. Before that, the
+ * polls were repeatable jobs, which BullMQ 6 can no longer make. Those are in the same
+ * list in Redis, under a hash as key, and have the same name. BullMQ 6 takes them for
+ * schedulers: it polls and removes them, and we convert what we find under another key.
  *
  * On application bootstrap, reconciles the schedulers against the enabled POLLING
  * triggers in the database: missing ones are created, old ones converted, changed
@@ -351,7 +350,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     } else {
       await this.pollQueue.removeJobScheduler(triggerId);
     }
-    for (const { key } of old) await this.pollQueue.removeRepeatableByKey(key);
+    for (const { key } of old) await this.pollQueue.removeJobScheduler(key);
   }
 
   /**
