@@ -29,8 +29,6 @@ export const REDIS_ERROR_LOG_INTERVAL_MS = 30_000;
  * comes later than that would leave its entries pending, with nobody working on them.
  */
 export const REDIS_SOCKET_TIMEOUT_MS = 20_000;
-/** For the client on which browser streams block for up to 30 s. */
-export const STREAM_REDIS_SOCKET_TIMEOUT_MS = 45_000;
 
 /** See `startHeartbeat`. */
 const HEARTBEAT_INTERVAL_MS = 10_000;

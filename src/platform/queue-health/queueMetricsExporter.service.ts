@@ -19,6 +19,8 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
 
   /** 1 or 0 as the health poller last saw it; NaN while nobody knows, so that no alert reads an outage of Redis as a dead reaper. */
   private readonly reaperGauge: Gauge;
+  /** The same for the archiving of old partitions. (svc-945-01) */
+  private readonly archivalGauge: Gauge;
 
   constructor(
     private readonly queueMetrics: QueueMetricsService,
@@ -30,6 +32,12 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
       registers: [this.registry],
     });
     this.reaperGauge.set(NaN);
+    this.archivalGauge = new Gauge({
+      name: 'kf_partition_archival_up',
+      help: 'Whether the old partitions go. 0 when some are overdue or the archiving does not run',
+      registers: [this.registry],
+    });
+    this.archivalGauge.set(NaN);
     this.waitingGauge = new Gauge({
       name: 'kf_queue_waiting',
       help: 'Jobs waiting in queue',
@@ -68,12 +76,14 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     // this registration is inert rather than a crash risk.
     KFMetrics.queueDepth.addCallback(this.observeQueueDepth);
     KFMetrics.reaperUp.addCallback(this.observeReaper);
+    KFMetrics.partitionArchivalUp.addCallback(this.observeArchival);
   }
 
   onModuleDestroy(): void {
     if (this.interval) clearInterval(this.interval);
     KFMetrics.queueDepth.removeCallback(this.observeQueueDepth);
     KFMetrics.reaperUp.removeCallback(this.observeReaper);
+    KFMetrics.partitionArchivalUp.removeCallback(this.observeArchival);
   }
 
   /**
@@ -95,14 +105,19 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   };
 
   private readonly observeReaper = async (result: ObservableResult): Promise<void> => {
-    const up = await this.reaperUp();
+    const up = await this.upOf('reaper');
+    if (!Number.isNaN(up)) result.observe(up);
+  };
+
+  private readonly observeArchival = async (result: ObservableResult): Promise<void> => {
+    const up = await this.upOf('partition-archival');
     if (!Number.isNaN(up)) result.observe(up);
   };
 
   /** The state the leader has recorded, not a scan of its own: every pod runs this. */
-  private async reaperUp(): Promise<number> {
-    const state = await this.healthState.readState('reaper').catch((err: unknown) => {
-      this.logger.warn('reaper_gauge_refresh_failed', { err: (err as Error).message });
+  private async upOf(entityId: 'reaper' | 'partition-archival'): Promise<number> {
+    const state = await this.healthState.readState(entityId).catch((err: unknown) => {
+      this.logger.warn('health_gauge_refresh_failed', { entityId, err: (err as Error).message });
       return null;
     });
     if (state?.status === 'up') return 1;
@@ -110,7 +125,8 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   }
 
   async refresh(): Promise<void> {
-    this.reaperGauge.set(await this.reaperUp());
+    this.reaperGauge.set(await this.upOf('reaper'));
+    this.archivalGauge.set(await this.upOf('partition-archival'));
     try {
       const metrics = await this.queueMetrics.getMetrics();
       for (const m of metrics) {

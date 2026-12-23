@@ -623,6 +623,27 @@ export class MutationAuditConsumer {
     });
   }
 
+  // ─── artifact.files_left ────────────────────────────────────────────────────
+
+  /**
+   * Files in a bucket of the customer that svc could not delete before it dropped its last
+   * record of them, because their connection was deleted. One event for each destination in
+   * a partition, so this is the only place that still names them. (svc-945-01)
+   */
+  @OnEvent('artifact.files_left')
+  async onArtifactFilesLeft(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'artifact.files_left',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'connector_instance',
+      targetResourceId: asStringOrNull(p['connectorInstanceId']),
+      metadata: { bucket: p['bucket'] ?? null, endpoint: p['endpoint'] ?? null, files: p['files'] ?? null, bucketKeys: asStringArrayOrNull(p['bucketKeys']), partition: p['partition'] ?? null },
+    });
+  }
+
   // ─── step_trace.* ───────────────────────────────────────────────────────────
 
   /**
@@ -779,7 +800,7 @@ export class MutationAuditConsumer {
       targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'token_budget',
       targetResourceId: null,
-      metadata: { periodType: p['periodType'] ?? null, thresholdKind: p['thresholdKind'] ?? null, currentCents: p['currentCents'] ?? null, capCents: p['capCents'] ?? null },
+      metadata: { periodKey: p['periodKey'] ?? null, thresholdKind: p['thresholdKind'] ?? null, spentCredits: p['spentCredits'] ?? null, allotmentCredits: p['allotmentCredits'] ?? null },
     });
   }
 
@@ -1811,10 +1832,8 @@ export class MutationAuditConsumer {
   // ─── token_svc.* billing policy (real actor — SVC-SEC-141 CLOSED) ──────────
   // The admin-token-svc proxy now threads auditActorFields(auditActorOf(user))
   // into these emits, so this.actor(p) resolves the real acting admin instead
-  // of the SYSTEM sentinel. `token_svc.credit_policy.updated` has a second,
-  // org-scoped emitter (OrgTokenSvcController.updateCreditPolicy) that does NOT
-  // yet thread an actor — out of scope here (admin-token-svc.controller only);
-  // this.actor(p)'s SYSTEM fallback keeps that path's behaviour unchanged.
+  // of the SYSTEM sentinel. So does the org-scoped emitter of
+  // `token_svc.credit_policy.updated`, OrgTokenSvcController (svc-111-05).
   @OnEvent('token_svc.billing_plan.updated')
   async onTokenSvcBillingPlanUpdated(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);

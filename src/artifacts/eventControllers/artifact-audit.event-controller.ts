@@ -33,7 +33,6 @@ export interface ArtifactSweepFailedPayload {
 
 export interface ArtifactSweepAbortedPayload {
   reason: string;
-  consecutiveFailedBatches: number;
   deletedCount: number;
 }
 
@@ -100,16 +99,13 @@ export class ArtifactAuditEventController {
     });
   }
 
-  // SVC-PERF-001: the S3 retention-sweep phase gave up after
-  // MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES fully-failed batches in a row — logged
-  // at error level since this signals a likely-systemic issue (e.g. a deleted
-  // S3 connector) that will keep recurring on every scheduled sweep until fixed.
+  // The S3 retention-sweep phase stopped at its time limit — logged at error level,
+  // because expired objects stay longer than promised until a sweep catches up.
   @OnEvent('artifact.sweep_aborted')
   onArtifactSweepAborted(payload: ArtifactSweepAbortedPayload): void {
     this.logger.error('artifact.sweep_aborted', {
       event: 'artifact.sweep_aborted',
       reason: payload.reason,
-      consecutive_failed_batches: payload.consecutiveFailedBatches,
       deleted_count: payload.deletedCount,
     });
   }

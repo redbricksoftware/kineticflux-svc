@@ -16,13 +16,16 @@ export const TOO_MANY_REQUESTS = 429;
  * neither service emits it, and mis-parsing a date into a wild number would be
  * worse than omitting the hint — so an unparseable value yields `undefined`
  * and the response simply carries no `Retry-After`.
+ *
+ * The rate limits of token-svc have names, which its throttler adds to the header:
+ * it never sends the plain one. (svc-936-07)
  */
 export function parseRetryAfterSeconds(headers: unknown): number | undefined {
   if (headers === null || typeof headers !== 'object') return undefined;
   // Axios lowercases response header keys, but a synthesized response (the
   // stream path builds one) may not — check both.
   const bag = headers as Record<string, unknown>;
-  const raw = bag['retry-after'] ?? bag['Retry-After'];
+  const raw = bag['retry-after'] ?? bag['Retry-After'] ?? bag['retry-after-admin'] ?? bag['retry-after-org'];
   if (typeof raw !== 'string' && typeof raw !== 'number') return undefined;
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0) return undefined;

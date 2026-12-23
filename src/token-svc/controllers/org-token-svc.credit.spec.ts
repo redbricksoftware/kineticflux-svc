@@ -232,13 +232,13 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
     it('emits token_svc.credit_policy.updated with platformFieldsTouched=true on a billing-terms write', async () => {
       clientMock.adminPatch.mockResolvedValueOnce(policyFixture());
       await controller.updateCreditPolicy(ORG, platformAdminUser(), { billingMode: BillingModeENUM.POSTPAID });
-      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG, platformFieldsTouched: true });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG, platformFieldsTouched: true, actorUserId: 'platform-admin-1', actorRole: 'PLATFORM_ADMIN' });
     });
 
     it('emits token_svc.credit_policy.updated with platformFieldsTouched=false on a thresholdPercents-only write', async () => {
       clientMock.adminPatch.mockResolvedValueOnce(policyFixture());
       await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { thresholdPercents: [60] });
-      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG, platformFieldsTouched: false });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG, platformFieldsTouched: false, actorUserId: 'org-admin-1' });
     });
 
     it('does NOT emit an event when the RBAC check rejects (no mutation occurred)', async () => {

@@ -35,6 +35,11 @@ describe('requirePosIntEnv (SVC-BUG-208 fail-closed env parsing)', () => {
     expect(() => requirePosIntEnv('X', '6.5', 6)).toThrow();
   });
 
+  it('honors a max, and says it', () => {
+    expect(requirePosIntEnv('X', '9', 5, 1, 9)).toBe(9);
+    expect(() => requirePosIntEnv('X', '10', 5, 1, 9)).toThrow(/>= 1 and <= 9/);
+  });
+
   it('honors a custom min', () => {
     expect(requirePosIntEnv('X', '5', 10, 5)).toBe(5);
     expect(() => requirePosIntEnv('X', '4', 10, 5)).toThrow();

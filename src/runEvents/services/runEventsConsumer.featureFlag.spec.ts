@@ -10,6 +10,7 @@
  */
 import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
+import { fakeUsageQueue } from '../../../test-support/fakeUsageQueue.js';
 import { RunEventsConsumerService, parseEventSeqFromStreamId } from './runEventsConsumer.service.js';
 
 // eventSeq folds the stream id `<ms>-<seq>` to `ms*1e5 + seq` (commit 024e198)
@@ -33,6 +34,7 @@ function makeRedisMock(): jest.Mocked<Pick<Redis, 'xgroup' | 'xreadgroup' | 'xac
 function makeResultsServiceMock() {
   const snapshotCache = {
     getComponentId: jest.fn().mockResolvedValue('anthropic.agent'),
+    getFlowId: jest.fn().mockResolvedValue('flow-1'),
     getOrganizationId: jest.fn().mockResolvedValue('org-123'),
   };
   const upsertFromEvent = jest.fn() as jest.Mock<Promise<boolean>, [{ type: string; runId?: string }, string, { costMicros?: bigint } | undefined]>;
@@ -44,9 +46,9 @@ function makeResultsServiceMock() {
   };
 }
 
-function makeConsumer(redis: ReturnType<typeof makeRedisMock>, results: ReturnType<typeof makeResultsServiceMock>, tokenSvcClient: { recordUsageAdmin: jest.Mock }) {
+function makeConsumer(redis: ReturnType<typeof makeRedisMock>, results: ReturnType<typeof makeResultsServiceMock>, usageQueue: ReturnType<typeof fakeUsageQueue>) {
   const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
-  return new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, tokenSvc: unknown) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient);
+  return new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, undefined, undefined, usageQueue);
 }
 
 /** A vertex-built event that carries LLM usage data. */
@@ -72,7 +74,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
   let originalEnv: string | undefined;
   let redis: ReturnType<typeof makeRedisMock>;
   let results: ReturnType<typeof makeResultsServiceMock>;
-  let tokenSvcClient: { recordUsageAdmin: jest.Mock };
+  let usageQueue: ReturnType<typeof fakeUsageQueue>;
   let consumer: RunEventsConsumerService;
 
   beforeAll(() => {
@@ -87,10 +89,8 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
   beforeEach(() => {
     redis = makeRedisMock();
     results = makeResultsServiceMock();
-    tokenSvcClient = {
-      recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '5', costUsd: '$0.05' }),
-    };
-    consumer = makeConsumer(redis, results, tokenSvcClient);
+    usageQueue = fakeUsageQueue();
+    consumer = makeConsumer(redis, results, usageQueue);
   });
 
   afterEach(() => {
@@ -104,7 +104,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordUsageAdmin).not.toHaveBeenCalled();
+    expect(usageQueue.llm).not.toHaveBeenCalled();
     // upsertFromEvent must still be called (row still written) but with usage=undefined
     expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-built', runId: 'fr-flag-test' }), EVENT_SEQ, undefined);
     // Entry should still be ACKed (upsert succeeded)
@@ -117,7 +117,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     const [id, fields] = makeEntry(makeVertexBuiltEventWithUsage());
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordUsageAdmin).not.toHaveBeenCalled();
+    expect(usageQueue.llm).not.toHaveBeenCalled();
     const call = results.upsertFromEvent.mock.calls[0];
     expect(call[2]).toBeUndefined();
   });
@@ -128,7 +128,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     const [id, fields] = makeEntry(makeVertexBuiltEventWithUsage());
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordUsageAdmin).not.toHaveBeenCalled();
+    expect(usageQueue.llm).not.toHaveBeenCalled();
     const call = results.upsertFromEvent.mock.calls[0];
     expect(call[2]).toBeUndefined();
   });
@@ -139,7 +139,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     const [id, fields] = makeEntry(makeVertexBuiltEventWithUsage());
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalled();
+    expect(usageQueue.llm).toHaveBeenCalled();
     {
       const [event, , usage] = results.upsertFromEvent.mock.calls[0];
       expect(event).toMatchObject({ type: 'vertex-built' });
@@ -153,7 +153,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     const [id, fields] = makeEntry(makeVertexBuiltEventWithUsage());
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalled();
+    expect(usageQueue.llm).toHaveBeenCalled();
     {
       const [event, , usage] = results.upsertFromEvent.mock.calls[0];
       expect(event).toMatchObject({ type: 'vertex-built' });
@@ -167,7 +167,7 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     const [id, fields] = makeEntry(makeVertexBuiltEventWithUsage());
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalled();
+    expect(usageQueue.llm).toHaveBeenCalled();
   });
 });
 
@@ -196,16 +196,12 @@ describe('COST_TRACKING_ENABLED — connector usage branch', () => {
   function makeConnectorConsumer() {
     const redis = makeRedisMock();
     const results = makeResultsServiceMock();
-    const tokenSvcClient = {
-      recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '0', costUsd: '$0' }),
-      recordConnectorUsageAdmin: jest.fn().mockResolvedValue({ id: 'c-1' }),
-    };
     const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
-    const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) };
+    const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) };
     const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
-    const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
-    const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient, stepTraceFlush, droppedUsage, usageRetryQueue);
-    return { consumer, redis, results, tokenSvcClient };
+    const usageQueue = fakeUsageQueue();
+    const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, stepTraceFlush, droppedUsage, usageQueue);
+    return { consumer, redis, results, usageQueue };
   }
 
   const CONNECTOR_EVENT = {
@@ -219,12 +215,12 @@ describe('COST_TRACKING_ENABLED — connector usage branch', () => {
 
   it('when false, does NOT forward connector calls to token-svc', async () => {
     process.env.COST_TRACKING_ENABLED = 'false';
-    const { consumer, redis, results, tokenSvcClient } = makeConnectorConsumer();
+    const { consumer, redis, results, usageQueue } = makeConnectorConsumer();
 
     const [id, fields] = makeEntry(CONNECTOR_EVENT);
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordConnectorUsageAdmin).not.toHaveBeenCalled();
+    expect(usageQueue.connector).not.toHaveBeenCalled();
     // The row is still written and the entry still ACKed — the flag suppresses
     // billing forwarding, not persistence.
     expect(results.upsertFromEvent).toHaveBeenCalled();
@@ -233,12 +229,12 @@ describe('COST_TRACKING_ENABLED — connector usage branch', () => {
 
   it('when unset (default true), forwards connector calls', async () => {
     delete process.env.COST_TRACKING_ENABLED;
-    const { consumer, tokenSvcClient } = makeConnectorConsumer();
+    const { consumer, usageQueue } = makeConnectorConsumer();
 
     const [id, fields] = makeEntry(CONNECTOR_EVENT);
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordConnectorUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ connectorSlug: 'github', orgId: 'org-123' }));
+    expect(usageQueue.connector).toHaveBeenCalledWith(expect.objectContaining({ connectorSlug: 'github', orgId: 'org-123' }));
   });
 
   /**
@@ -251,24 +247,24 @@ describe('COST_TRACKING_ENABLED — connector usage branch', () => {
    */
   it('does NOT forward connector calls carried on a NON-terminal event.type', async () => {
     delete process.env.COST_TRACKING_ENABLED;
-    const { consumer, tokenSvcClient } = makeConnectorConsumer();
+    const { consumer, usageQueue } = makeConnectorConsumer();
 
     const nonTerminal = { ...(CONNECTOR_EVENT as unknown as Record<string, unknown>), type: 'vertex-started', category: 'lifecycle' } as unknown as RunEvent;
     const [id, fields] = makeEntry(nonTerminal);
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordConnectorUsageAdmin).not.toHaveBeenCalled();
+    expect(usageQueue.connector).not.toHaveBeenCalled();
   });
 
   it('is gated in lockstep with the LLM branch on one event carrying both', async () => {
     process.env.COST_TRACKING_ENABLED = 'false';
-    const { consumer, tokenSvcClient } = makeConnectorConsumer();
+    const { consumer, usageQueue } = makeConnectorConsumer();
 
     const both = { ...(CONNECTOR_EVENT as unknown as Record<string, unknown>), usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' }] } as unknown as RunEvent;
     const [id, fields] = makeEntry(both);
     await consumer.processEntry(id, fields);
 
-    expect(tokenSvcClient.recordUsageAdmin).not.toHaveBeenCalled();
-    expect(tokenSvcClient.recordConnectorUsageAdmin).not.toHaveBeenCalled();
+    expect(usageQueue.llm).not.toHaveBeenCalled();
+    expect(usageQueue.connector).not.toHaveBeenCalled();
   });
 });

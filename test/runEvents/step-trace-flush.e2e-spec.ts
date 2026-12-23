@@ -24,7 +24,7 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { Redis } from 'ioredis';
 import { AppModule } from '../../src/app.module.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
-import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service.js';
+import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/runEvents.constants.js';
 import { RunEventsConsumerService } from '../../src/runEvents/services/runEventsConsumer.service.js';
 import { S3ArtifactStore, type S3UploadInput, type S3UploadResult } from '../../src/artifacts/services/s3-artifact-store.service.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
@@ -129,6 +129,11 @@ describe('StepTraceFlushService e2e', () => {
         }),
       );
 
+      // The consumer handles the first two; another replica has the third and has not got to it.
+      await redis.xgroup('CREATE', RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '0').catch(() => undefined);
+      const read = (await redis.xreadgroup('GROUP', RUN_EVENTS_CONSUMER_GROUP, 'replica', 'COUNT', 100, 'STREAMS', RUN_EVENTS_STREAM_KEY, '>')) as Array<[string, Array<[string, string[]]>]>;
+      for (const [id, fields] of read[0][1].slice(0, 2)) await consumer.processEntry(id, fields);
+
       // 2. Process a run-finished event through the consumer (simulates
       //    what the XREADGROUP loop does when the runner emits run-finished)
       await consumer.processEntry('9999999999999-0', [
@@ -178,6 +183,7 @@ describe('StepTraceFlushService e2e', () => {
         }
       });
       expect(contentRemaining).toHaveLength(0);
+      expect(await redis.exists(`${RUN_EVENTS_STREAM_KEY}:content:${runId}`)).toBe(0);
     } finally {
       // Cleanup: remove run_artifacts rows for this run, then the flow run and org
       await artifactRepo.delete({ flowRunId: runId });
@@ -193,6 +199,7 @@ describe('StepTraceFlushService e2e', () => {
     const run = await seedFlowRun(org.organizationId, flow.flowId);
 
     try {
+      await redis.xgroup('CREATE', RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '0', 'MKSTREAM').catch(() => undefined);
       // No content events added — just fire run-finished
       await consumer.processEntry('8888888888888-0', [
         'event',

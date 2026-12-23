@@ -13,8 +13,7 @@ type RunEnded = Pick<RunEndedEventPayload, 'flowRunId' | 'runFinishedSent'>;
  * worker was lost, it was cancelled while it waited, or an on-prem agent ran it.
  * Without the event a live view keeps waiting although the run is over.
  *
- * Over the client that only publishes: the one that reads the stream blocks for up
- * to 30 seconds at a time.
+ * Over the client that only publishes: those that follow the stream block.
  */
 @Injectable()
 export class RunFinishedEventController {

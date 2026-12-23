@@ -13,7 +13,7 @@ const STARTED = new Date('2026-08-01T00:00:00.000Z');
 const FINISHED = new Date('2026-08-01T00:15:00.000Z'); // 15 min
 
 function makeRun(overrides: Partial<FlowRun> = {}): Partial<FlowRun> {
-  return { flowRunId: RUN_ID, organizationId: ORG_ID, status: RunStatusENUM.SUCCEEDED, startedAt: STARTED, finishedAt: FINISHED, computeChargedAt: null, ...overrides };
+  return { flowRunId: RUN_ID, flowId: 'flow-1', organizationId: ORG_ID, status: RunStatusENUM.SUCCEEDED, startedAt: STARTED, finishedAt: FINISHED, computeChargedAt: null, ...overrides };
 }
 
 function harness(run: Partial<FlowRun> | null) {
@@ -67,7 +67,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
     const h = harness(makeRun());
     await h.svc.chargeForRun(RUN_ID, ORG_ID);
     const { select } = firstArg<{ select: Record<string, boolean> }>(h.findOne);
-    expect(select).toEqual({ flowRunId: true, organizationId: true, status: true, startedAt: true, finishedAt: true, computeChargedAt: true });
+    expect(select).toEqual({ flowRunId: true, flowId: true, organizationId: true, status: true, startedAt: true, finishedAt: true, computeChargedAt: true });
   });
 
   it('skips a run that never started — a queued-then-cancelled run is free', async () => {

@@ -304,7 +304,7 @@ export interface UsageResultInput {
  * is "many events for the same run", which keeps the run hot at the head).
  */
 export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
-  private readonly cache = new Map<string, { componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string }>();
+  private readonly cache = new Map<string, { componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string; flowId: string }>();
 
   constructor(
     private readonly runs: Repository<FlowRun>,
@@ -320,6 +320,11 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
   async getOrganizationId(flowRunId: string): Promise<string | null> {
     const entry = await this.loadRun(flowRunId);
     return entry?.organizationId ?? null;
+  }
+
+  async getFlowId(flowRunId: string): Promise<string | null> {
+    const entry = await this.loadRun(flowRunId);
+    return entry?.flowId ?? null;
   }
 
   /**
@@ -338,7 +343,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
     return entry.vertexIds.has(vertexId);
   }
 
-  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string } | null> {
+  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string; flowId: string } | null> {
     const cached = this.cache.get(flowRunId);
     if (cached) return cached;
 
@@ -353,7 +358,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
     const run = await this.runs
       .createQueryBuilder('r')
       .comment('@cross-org: runEventsConsumer resolves orgId from FlowRun row; payload lacks orgId.')
-      .select(['r.flowRunId', 'r.organizationId', 'r.flowSnapshot'])
+      .select(['r.flowRunId', 'r.organizationId', 'r.flowId', 'r.flowSnapshot'])
       .where('r.flowRunId = :flowRunId', { flowRunId })
       .getOne();
     if (!run) return null;
@@ -373,7 +378,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
         }
       }
     }
-    const entry = { componentByVertex, vertexIds, organizationId: run.organizationId };
+    const entry = { componentByVertex, vertexIds, organizationId: run.organizationId, flowId: run.flowId };
 
     if (this.cache.size >= this.capacity) {
       // Evict the oldest entry (insertion-ordered Map)
