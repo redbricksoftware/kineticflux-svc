@@ -8,21 +8,31 @@ import type { AuditActor } from './auditActor.js';
  * else could appoint a new one. Call it before the write, in the same transaction. (svc-018-02)
  */
 export async function assertMayClosePlatformAccount(em: EntityManager, userId: string, actor: AuditActor | undefined): Promise<void> {
+  const held = await platformRolesNeedingSuperAdmin(em, userId, actor);
+  if (held.includes('SUPER_ADMIN')) await assertAnotherSuperAdmin(em, userId);
+}
+
+/** The same for opening it again, which gives the role back: a super admin may have closed it. (svc-962-01) */
+export async function assertMayReopenPlatformAccount(em: EntityManager, userId: string, actor: AuditActor | undefined): Promise<void> {
+  await platformRolesNeedingSuperAdmin(em, userId, actor);
+}
+
+/** The platform roles of the account. 403 if it has one and somebody else than a super admin asks. */
+async function platformRolesNeedingSuperAdmin(em: EntityManager, userId: string, actor: AuditActor | undefined): Promise<string[]> {
   const held: Array<{ roleENUM: string }> = await em.query(
     `SELECT r."roleENUM" FROM "role_memberships" m JOIN "roles" r ON r."roleId" = m."roleId"
       WHERE m."userId" = $1 AND m."organizationId" IS NULL AND m."isActive" AND r."roleENUM" IN ('PLATFORM_ADMIN', 'SUPER_ADMIN')`,
     [userId],
   );
-  if (held.length === 0) return;
-  if (actor?.role !== 'SUPER_ADMIN') {
-    throw new ForbiddenException({ code: 'NEEDS_SUPER_ADMIN', message: 'Only a super admin can close the account of a platform administrator.' });
+  if (held.length > 0 && actor?.role !== 'SUPER_ADMIN') {
+    throw new ForbiddenException({ code: 'NEEDS_SUPER_ADMIN', message: 'Only a super admin can close or reopen the account of a platform administrator.' });
   }
-  if (held.some((r) => r.roleENUM === 'SUPER_ADMIN')) await assertAnotherSuperAdmin(em, userId);
+  return held.map((r) => r.roleENUM);
 }
 
 /**
- * Refuse with 409 if nobody but this user is an active super admin. For all that takes
- * one away, before the write and in the same transaction: the lock on the role makes two
+ * Refuse with 409 if nobody but this user is an active super admin who can sign in, which
+ * takes a password. For all that takes one away, with the user locked already (svc-962-02), before the write and in the same transaction: the lock on the role makes two
  * such requests wait for each other, and the second one sees what the first one left.
  */
 export async function assertAnotherSuperAdmin(em: EntityManager, userId: string): Promise<void> {
@@ -30,7 +40,7 @@ export async function assertAnotherSuperAdmin(em: EntityManager, userId: string)
   const others: unknown[] = await em.query(
     `SELECT 1 FROM "role_memberships" m
        JOIN "roles" r ON r."roleId" = m."roleId" AND r."roleENUM" = 'SUPER_ADMIN'
-       JOIN "users" u ON u."userId" = m."userId" AND u."isAccountActive"
+       JOIN "users" u ON u."userId" = m."userId" AND u."isAccountActive" AND u."hashedPassword" IS NOT NULL
       WHERE m."organizationId" IS NULL AND m."isActive" AND m."userId" <> $1 LIMIT 1`,
     [userId],
   );

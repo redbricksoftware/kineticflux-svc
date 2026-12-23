@@ -57,8 +57,12 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
     const newAdmin = async (role: RoleENUM): Promise<string> => {
       const { userId } = await users.create({ emailOrUserName: `${randomUUID()}@new-installation.invalid`, name: 'Staff' });
       await users.grantPlatformRole(userId, role);
+      await ds.query(`UPDATE users SET "hashedPassword" = 'some hash' WHERE "userId" = $1`, [userId]);
       return userId;
     };
+    const reopen = (userId: string, role: 'PLATFORM_ADMIN' | 'SUPER_ADMIN'): Promise<unknown> => users.update(userId, { isAccountActive: true }, { userId: randomUUID(), role });
+    const superRoleOf = async (userId: string): Promise<string> =>
+      (await ds.query<Array<{ id: string }>>(`SELECT m."roleMembershipId" AS id FROM role_memberships m JOIN roles r USING ("roleId") WHERE m."userId" = $1 AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [userId]))[0].id;
     const close = (userId: string, role: 'PLATFORM_ADMIN' | 'SUPER_ADMIN'): Promise<unknown> => users.update(userId, { isAccountActive: false }, { userId: randomUUID(), role });
     const isOpen = async (userId: string): Promise<boolean> => (await ds.query<Array<{ isAccountActive: boolean }>>(`SELECT "isAccountActive" FROM users WHERE "userId" = $1`, [userId]))[0].isAccountActive;
 
@@ -68,6 +72,43 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
       expect(await isOpen(target)).toBe(true);
       await close(target, 'SUPER_ADMIN');
       expect(await isOpen(target)).toBe(false);
+    });
+
+    it.each([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN])('takes a super admin to open that of a %s again (svc-962-01)', async (role) => {
+      const target = await newAdmin(role);
+      await reopen(target, 'PLATFORM_ADMIN'); // it is open, so this changes nothing
+      await close(target, 'SUPER_ADMIN');
+      await expect(reopen(target, 'PLATFORM_ADMIN')).rejects.toMatchObject({ status: 403, response: { code: 'NEEDS_SUPER_ADMIN' } });
+      expect(await isOpen(target)).toBe(false);
+      await reopen(target, 'SUPER_ADMIN');
+      expect(await isOpen(target)).toBe(true);
+      await close(target, 'SUPER_ADMIN');
+    });
+
+    it('and taking the role away at the same moment wait for each other (svc-962-02)', async () => {
+      const target = await newAdmin(RoleENUM.SUPER_ADMIN);
+      const role = await superRoleOf(target);
+      const waiting = async (n: number): Promise<void> => {
+        const locks = `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        while ((await ds.query<unknown[]>(locks)).length < n) await new Promise((resolve) => setTimeout(resolve, 20));
+      };
+      let both: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      await ds.transaction(async (em) => {
+        await em.query(`SELECT 1 FROM roles WHERE "roleENUM" = 'SUPER_ADMIN' FOR NO KEY UPDATE`);
+        const revoking = users.revokePlatformRole(target, role);
+        await waiting(1);
+        both = Promise.allSettled([revoking, close(target, 'SUPER_ADMIN')]);
+        await waiting(2);
+      });
+      expect((await both!).map((r) => (r.status === 'rejected' ? String(r.reason) : r.status))).toEqual(['fulfilled', 'fulfilled']);
+    });
+
+    it('is refused for the last one who can sign in: a super admin without a password does not count (svc-962-06)', async () => {
+      const [first] = await activeSuperAdmins();
+      const invited = await newAdmin(RoleENUM.SUPER_ADMIN);
+      await ds.query(`UPDATE users SET "hashedPassword" = NULL WHERE "userId" = $1`, [invited]);
+      await expect(close(first.userId, 'SUPER_ADMIN')).rejects.toMatchObject({ status: 409, response: { code: 'LAST_SUPER_ADMIN' } });
+      await close(invited, 'SUPER_ADMIN');
     });
 
     it('is up to a platform admin once the role is gone', async () => {
@@ -91,9 +132,7 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
     });
 
     it('the last super admin cannot lose the role either, also when one closes the other who takes the role away', async () => {
-      const roleOf = async (userId: string): Promise<string> =>
-        (await ds.query<Array<{ id: string }>>(`SELECT m."roleMembershipId" AS id FROM role_memberships m JOIN roles r USING ("roleId") WHERE m."userId" = $1 AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [userId]))[0].id;
-      const revoke = async (userId: string): Promise<unknown> => users.revokePlatformRole(userId, await roleOf(userId));
+      const revoke = async (userId: string): Promise<unknown> => users.revokePlatformRole(userId, await superRoleOf(userId));
       const [last] = await activeSuperAdmins();
       await expect(revoke(last.userId)).rejects.toMatchObject({ status: 409, response: { code: 'LAST_SUPER_ADMIN' } });
       for (const how of [

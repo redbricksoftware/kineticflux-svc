@@ -9,7 +9,7 @@ import { MailService } from '../../mail/mail.service.js';
 import type { AccountDetailDTO, CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
 import { WEB_BASE_URL_INJECT } from './auth.service.js';
 import { StringUtil } from '../../utils/string.util.js';
-import { assertAnotherSuperAdmin, assertMayClosePlatformAccount } from '../helpers/closePlatformAccount.js';
+import { assertAnotherSuperAdmin, assertMayClosePlatformAccount, assertMayReopenPlatformAccount } from '../helpers/closePlatformAccount.js';
 import { keepAnAdministrator } from '../helpers/keepAnAdministrator.js';
 import { auditActorFields, type AuditActor } from '../helpers/auditActor.js';
 
@@ -288,6 +288,12 @@ export class AdminUserService {
           await em.delete(RefreshTokenSession, { user: { userId } });
         }),
       );
+    } else if (dto.isAccountActive) {
+      await this.dataSource.transaction(async (em) => {
+        const row = await em.findOne(User, { where: { userId }, lock: { mode: 'pessimistic_write' } });
+        if (row && !row.isAccountActive) await assertMayReopenPlatformAccount(em, userId, actor);
+        await em.update(User, { userId }, patch);
+      });
     } else {
       await this.userRepo.update({ userId }, patch);
     }
@@ -358,6 +364,8 @@ export class AdminUserService {
       throw new NotFoundException(`Platform role membership not found: ${roleMembershipId}`);
     }
     await this.dataSource.transaction(async (em) => {
+      // First, as `update` does it, or the two wait for each other. (svc-962-02)
+      await em.query(`SELECT 1 FROM "users" WHERE "userId" = $1 FOR NO KEY UPDATE`, [userId]);
       const superAdmin: unknown[] = await em.query(`SELECT 1 FROM "role_memberships" m JOIN "roles" r USING ("roleId") WHERE m."roleMembershipId" = $1 AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [roleMembershipId]);
       if (superAdmin.length > 0) await assertAnotherSuperAdmin(em, userId);
       await em.update(RoleMembership, { roleMembershipId, userId, organizationId: IsNull() }, { isActive: false, deactivatedAt: new Date() });
