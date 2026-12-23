@@ -324,7 +324,7 @@ describe('McpServerDispatchService', () => {
   // SVC-SEC-056: redactForbiddenValues catches whole-string-secret leaves + sensitive
   // keys, but a vendor token embedded INSIDE a larger free-text value (spaces defeat the
   // whole-string looksLikeSecret) used to return verbatim to the FLOW_READ MCP client.
-  // The dispatch boundary now scrubs residual string leaves with redactSecretsFromText.
+  // The dispatch boundary now scrubs residual string leaves with hideInMessage.
   it('SVC-SEC-056: FAILED errorMessage with an embedded secret is scrubbed, surrounding prose preserved', async () => {
     waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.FAILED, result: null, error: { type: 'ComponentExecutionError', message: 'auth failed for token xoxb-1234567890-abcdefghijklmnop retry' } });
     const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
@@ -334,6 +334,12 @@ describe('McpServerDispatchService', () => {
     expect(parsed.errorMessage).toContain('[REDACTED]');
     expect(parsed.errorMessage).toContain('auth failed for token');
     expect(parsed.errorType).toBe('ComponentExecutionError');
+  });
+
+  it('takes the password out of an address in an error message (svc-989-02)', async () => {
+    waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.FAILED, result: null, error: { type: 'Error', message: 'cannot reach postgres://app:Tr0ub4dor@db.internal:5432/crm' } });
+    const { text } = (await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {})).content![0];
+    expect(text).toContain('cannot reach [REDACTED]');
   });
 
   it('SVC-SEC-056: SUCCEEDED output with a secret embedded in free text under a benign key is scrubbed', async () => {

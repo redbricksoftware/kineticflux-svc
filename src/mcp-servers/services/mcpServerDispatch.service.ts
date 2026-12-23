@@ -14,7 +14,7 @@ import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGa
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
-import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { hideInMessage } from '../../shared/hideInError.js';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService } from './mcpServerToolset.service.js';
@@ -493,7 +493,8 @@ export class McpServerDispatchService {
    * sensitive-key values, but a vendor token embedded INSIDE a larger free-text value
    * under a benign key — e.g. `errorMessage: 'auth failed for token xoxb-… retry'` — is
    * never token-split, so it returns verbatim to the FLOW_READ MCP client. Mirror the
-   * run-inspector getError path: run `redactSecretsFromText` over every residual string
+   * run-inspector getError path: run `hideInMessage`, which also knows the password in an
+   * address (svc-989-02), over every residual string
    * leaf of the already key/value-sanitized payload, isolating the embedded secret core
    * while preserving surrounding prose (and the `[withheld: …]` markers, which carry no
    * secret-shaped run). The shared `outputSecretScan` primitive has the same free-text
@@ -501,7 +502,7 @@ export class McpServerDispatchService {
    * redaction pass — would let this dispatch-boundary scrub be removed.
    */
   private scrubEmbeddedSecrets(value: unknown): unknown {
-    if (typeof value === 'string') return redactSecretsFromText(value);
+    if (typeof value === 'string') return hideInMessage(value);
     if (Array.isArray(value)) return value.map((v) => this.scrubEmbeddedSecrets(v));
     if (value !== null && typeof value === 'object') {
       const out: Record<string, unknown> = {};
