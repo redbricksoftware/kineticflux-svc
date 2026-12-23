@@ -254,6 +254,21 @@ describe('SignedUrlService', () => {
       expect(secretRefService.resolve).toHaveBeenCalledTimes(2);
     });
 
+    it('resolves once for artifacts that are signed at the same time, as listForRun does (svc-007-02)', async () => {
+      const credsCache: S3CredsCache = new Map();
+      const urls = await Promise.all(['art-1', 'art-2', 'art-3'].map((runArtifactId) => service.mint(ORG_ID, makeS3Artifact({ runArtifactId }), credsCache)));
+      expect(urls.every((u) => u !== null)).toBe(true);
+      expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
+      expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not remember that the database was away', async () => {
+      const credsCache: S3CredsCache = new Map();
+      connectorInstanceRead.findOne.mockRejectedValueOnce(new Error('connection terminated'));
+      await expect(service.mint(ORG_ID, makeS3Artifact(), credsCache)).rejects.toThrow('connection terminated');
+      expect(await service.mint(ORG_ID, makeS3Artifact(), credsCache)).not.toBeNull();
+    });
+
     it('with a shared credsCache, resolves creds ONCE for multiple artifacts sharing (org, connectorInstance)', async () => {
       const credsCache: S3CredsCache = new Map();
 

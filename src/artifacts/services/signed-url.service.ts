@@ -69,8 +69,11 @@ export type S3ResolutionFailure = 'connector_gone' | 'creds_failed' | 'incomplet
  * too, so a batch with bad creds doesn't retry the doomed
  * resolution for every remaining row. NOT shared across requests/batches —
  * callers construct a fresh Map per listForRun call / per sweep run.
+ *
+ * It holds the resolution itself and not its result, because listForRun signs all rows
+ * at once. (svc-007-02)
  */
-export type S3CredsCache = Map<string, S3Creds | S3ResolutionFailure>;
+export type S3CredsCache = Map<string, Promise<S3Creds | S3ResolutionFailure>>;
 
 /** The S3 endpoint did not answer a delete in time. The object may still exist. */
 export class S3DeleteTimeoutError extends Error {
@@ -283,9 +286,11 @@ export class SignedUrlService implements OnModuleDestroy {
       return cached;
     }
 
-    const resolved = await this.resolveS3CredsUncached(orgId, connectorInstanceId);
-    credsCache?.set(cacheKey, resolved);
-    return resolved;
+    const resolving = this.resolveS3CredsUncached(orgId, connectorInstanceId);
+    credsCache?.set(cacheKey, resolving);
+    // Thrown, not returned: the database was away, so the next row of a sweep may try again.
+    resolving.catch(() => credsCache?.delete(cacheKey));
+    return resolving;
   }
 
   private async resolveS3CredsUncached(orgId: string, connectorInstanceId: string): Promise<S3Creds | S3ResolutionFailure> {
