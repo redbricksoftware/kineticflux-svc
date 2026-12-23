@@ -3,11 +3,13 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DashboardKpisDTO, Flow, FlowRun, KpiValueDTO, TimeRangeENUM } from '@kineticflux/shared-dto';
 import type { KpiDeltaDirection } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import { BUILT_IN_VENDORS, ENDED_RUN_STATUSES } from './dashboardSql.js';
 import { resolveDashboardWindow } from './dashboardWindow.util.js';
 
 interface RunAggregateRow {
   succeeded: string;
   failed: string;
+  ended: string;
   total: string;
   avg_latency_ms: string | null;
 }
@@ -51,8 +53,8 @@ export class DashboardKpisService {
     const currEvents = curr.total / windowMinutes;
     const prevEvents = prev.total / windowMinutes;
 
-    const currErrorRate = curr.total > 0 ? (curr.failed * 100) / curr.total : 0;
-    const prevErrorRate = prev.total > 0 ? (prev.failed * 100) / prev.total : 0;
+    const currErrorRate = curr.ended > 0 ? (curr.failed * 100) / curr.ended : 0;
+    const prevErrorRate = prev.ended > 0 ? (prev.failed * 100) / prev.ended : 0;
 
     const currLatency = curr.avgLatencyMs ?? 0;
     const prevLatency = prev.avgLatencyMs ?? 0;
@@ -73,11 +75,12 @@ export class DashboardKpisService {
     };
   }
 
-  private async aggregateRuns(organizationId: string, start: Date, end: Date): Promise<{ succeeded: number; failed: number; total: number; avgLatencyMs: number | null }> {
+  private async aggregateRuns(organizationId: string, start: Date, end: Date): Promise<{ succeeded: number; failed: number; ended: number; total: number; avgLatencyMs: number | null }> {
     const rows = await this.runsReadRepo.query<RunAggregateRow[]>(
       `SELECT
          COUNT(*) FILTER (WHERE r."status" = 'SUCCEEDED')                 AS succeeded,
          COUNT(*) FILTER (WHERE r."status" IN ('FAILED','TIMED_OUT'))     AS failed,
+         COUNT(*) FILTER (WHERE r."status" IN ${ENDED_RUN_STATUSES})      AS ended,
          COUNT(*)                                                         AS total,
          AVG(EXTRACT(EPOCH FROM (r."finishedAt" - r."startedAt")) * 1000)
            FILTER (WHERE r."finishedAt" IS NOT NULL AND r."startedAt" IS NOT NULL) AS avg_latency_ms
@@ -87,10 +90,11 @@ export class DashboardKpisService {
          AND r."enqueuedAt" < $3`,
       [organizationId, start, end],
     );
-    const row: RunAggregateRow = rows[0] ?? { succeeded: '0', failed: '0', total: '0', avg_latency_ms: null };
+    const row: RunAggregateRow = rows[0] ?? { succeeded: '0', failed: '0', ended: '0', total: '0', avg_latency_ms: null };
     return {
       succeeded: Number(row.succeeded),
       failed: Number(row.failed),
+      ended: Number(row.ended),
       total: Number(row.total),
       avgLatencyMs: row.avg_latency_ms == null ? null : Number(row.avg_latency_ms),
     };
@@ -124,6 +128,7 @@ export class DashboardKpisService {
          AND f."isActive" = true
          AND f."deletedDate" IS NULL
          AND n->'data'->>'componentId' IS NOT NULL
+         AND split_part(n->'data'->>'componentId', '.', 1) NOT IN ${BUILT_IN_VENDORS}
          AND EXISTS (
            SELECT 1 FROM "flow_runs" r
            WHERE r."flowId" = f."flowId"
