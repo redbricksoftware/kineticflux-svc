@@ -117,6 +117,36 @@ describe('CostEstimatorService', () => {
     expect(agentRow?.resolvedModelId).toBe('claude-haiku-5-5');
   });
 
+  // svc-046-05, svc-047-04: a node that was dropped on the canvas and not edited has only
+  // its component in `data`; the runner fills in the defaults of the manifest.
+  it('estimates an untouched node with the defaults the runner gives it', () => {
+    const agent = baseManifests['kineticflux.agent'];
+    const withPrompt = {
+      ...baseManifests,
+      'kineticflux.agent': {
+        ...agent,
+        costContract: { ...agent.costContract, promptInputs: ['input', 'systemPrompt'] } as ComponentCostContractDTO,
+        inputs: [...agent.inputs, { type: InputTypeENUM.MULTILINE_STRING, name: 'systemPrompt', displayName: 'Instructions', value: 'You are a helpful assistant.' } as const],
+      },
+    };
+    const service = new CostEstimatorService(makeCache(), withPrompt);
+    const graph = (data: Record<string, unknown>, llm: Record<string, unknown>): FlowGraph => ({
+      ...flowAgentLlm(5, ''),
+      nodes: [
+        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', ...llm } },
+        { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', ...data } },
+      ],
+    });
+
+    const untouched = graph({}, {});
+    const r = service.estimate({ flowData: untouched, sampleSizesByVertexId: {} });
+    expect(r).toEqual(service.estimate({ flowData: graph({ maxIterations: 5, systemPrompt: 'You are a helpful assistant.' }, { model: 'claude-haiku-5-5', maxTokens: 1024 }), sampleSizesByVertexId: {} }));
+    expect(r.perVertex[0]).toMatchObject({ agentMaxIterations: 5, outputTokens: '1024', resolvedModelId: 'claude-haiku-5-5' });
+    expect(parseFloat(r.perVertex[0].highUsd)).toBeGreaterThan(4 * parseFloat(r.perVertex[0].lowUsd));
+    // The graph of the caller stays as it is.
+    expect(untouched.nodes[1].data).toEqual({ componentId: 'kineticflux.agent' });
+  });
+
   it('emits warning when Agent has no upstream Llm', () => {
     const flowData: FlowGraph = {
       nodes: [{ id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'hi', maxIterations: 5 } }],
@@ -189,8 +219,7 @@ describe('CostEstimatorService', () => {
       'kineticflux.llm': { ...baseManifests['kineticflux.llm'], vendor: 'anthropic' },
     };
     const svc2 = new CostEstimatorService(makeCache(), manifests);
-    // Build a flow that omits maxTokens on the LLM data so outputTokens falls
-    // back to DEFAULT_MAX_OUT_TOKENS (4096).
+    // The flow omits maxTokens on the LLM data, so it is the 1024 of the manifest.
     const flowData: FlowGraph = {
       nodes: [
         { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-5-5' } },
@@ -203,7 +232,7 @@ describe('CostEstimatorService', () => {
     const agentRow = r.perVertex.find((p) => p.vertexId === 'agent');
     expect(agentRow?.llmVendor).toBe('anthropic');
     expect(agentRow?.inputTokens).toMatch(/^\d+$/);
-    expect(agentRow?.outputTokens).toBe('4096');
+    expect(agentRow?.outputTokens).toBe('1024');
   });
 
   it('leaves llmVendor/inputTokens/outputTokens null for Agent vertices with no upstream LLM', () => {

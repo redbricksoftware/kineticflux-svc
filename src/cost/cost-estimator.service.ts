@@ -6,6 +6,7 @@ import { joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
 import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
+import { withDefaultInputs } from './default-inputs.js';
 import { propagateSizes, type SizePropagationResult } from './size-propagation.js';
 import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers/index.js';
 import type { CostRangeStringified } from './handlers/types.js';
@@ -179,12 +180,12 @@ export class CostEstimatorService {
    *  the result into `estimate(..., sizes)` to avoid recomputing the same
    *  topo walk twice. */
   propagate(flowData: FlowGraph, sampleSizesByVertexId: Record<string, number>): SizePropagationResult {
-    return propagateSizes(flowData, this.manifestById, sampleSizesByVertexId);
+    return propagateSizes(withDefaultInputs(flowData, this.manifestById), this.manifestById, sampleSizesByVertexId);
   }
 
   estimate(input: CostEstimateRequestWithArrayLengths, precomputedSizes?: SizePropagationResult): CostEstimateResponseDTO {
-    const { flowData, sampleSizesByVertexId } = input;
-    const sizes = precomputedSizes ?? this.propagate(flowData, sampleSizesByVertexId);
+    const sizes = precomputedSizes ?? this.propagate(input.flowData, input.sampleSizesByVertexId);
+    const flowData = withDefaultInputs(input.flowData, this.manifestById);
 
     const perVertex: CostEstimateVertexDTO[] = [];
     const warnings: string[] = [];
