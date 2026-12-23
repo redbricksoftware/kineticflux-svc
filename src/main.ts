@@ -16,7 +16,18 @@ import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
 import { adpNotReachedMiddleware } from './connectors/internal/adpReached.js';
-import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, isSwaggerEnabled, oauthCallbackCspMiddleware, swaggerRequiresAuth, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import {
+  buildGlobalHelmetOptions,
+  CORS_ALLOWED_HEADERS,
+  CORS_EXPOSED_HEADERS,
+  GLOBAL_JSON_BODY_LIMIT,
+  isSwaggerEnabled,
+  oauthCallbackCspMiddleware,
+  swaggerRequiresAuth,
+  WEBHOOK_INGRESS_PREFIXES,
+  WEBHOOK_JSON_BODY_LIMIT,
+  resolveTrustProxy,
+} from './httpHardening.js';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
@@ -217,6 +228,7 @@ async function bootstrap() {
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: [...CORS_ALLOWED_HEADERS],
+    exposedHeaders: [...CORS_EXPOSED_HEADERS],
   });
   app.useGlobalPipes(
     new ValidationPipe({
