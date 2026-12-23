@@ -487,6 +487,21 @@ describe('StepTraceFlushService', () => {
       expect(uploading()).toEqual(['a', 'b', 'org3']);
     });
 
+    it('what is kept for one with nothing under way goes to no other', async () => {
+      const MB = 1024 * 1024;
+      const sizes = { a: 15 * MB, b: 12 * MB, c: 6 * MB };
+      stream = Object.entries(sizes).map(([runId, size], i): Entry => [`${1000 + i}-0`, ['event', makeContentEvent(runId, 'v1', 't', { type: 'text', text: 'x'.repeat(size) })]]);
+      stream.push(['1100-0', ['event', makeContentEvent('c2', 'v1', 't', { type: 'text', text: 'x' })]]);
+      noted = stream.map(([id]) => id);
+      Object.keys(sizes).forEach((id, i) => service.storeLater({ runId: id, organizationId: id, entryId: `${200 + i}-0` }));
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(uploading()).toEqual(['a', 'b', 'c']);
+      service.storeLater({ runId: 'c2', organizationId: 'c', entryId: '203-0' });
+      others('org4');
+      await settle();
+      expect(uploading()).toEqual(['a', 'b', 'c', 'org4']);
+    });
+
     /** Others with one run each, after those of org1. */
     const others = (...orgs: string[]) => {
       for (const org of orgs) {
