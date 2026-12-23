@@ -6,7 +6,7 @@ import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../
 import { stopReasonError } from '../llm/stop-reason-message.js';
 import { emptyUsage } from '../llm/types.js';
 import { unreportedUsageOf } from '../llm/usage.js';
-import type { LlmProvider, LlmMessage, LlmBlock, LlmReplay, LlmStopReason, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
+import type { LlmProvider, LlmMessage, LlmBlock, LlmReplay, LlmStopReason, LlmSystem, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
   AssistConversationKindENUM,
@@ -379,7 +379,7 @@ interface RunTurnParams {
   /** FLOW only — the mutable in-memory graph. Undefined for ORG. */
   workingFlowData?: AssistToolWorkingFlowData;
   /** Builds the surface's system prompt once the rolling summary is known. */
-  buildSystemPromptFor: (priorSummary: string | undefined) => string;
+  buildSystemPromptFor: (priorSummary: string | undefined) => Pick<LlmSystem, 'text' | 'changing'>;
   /** FLOW only — persist a confirmed mutation tool's graph in the resume pre-step. */
   onConfirmResumePersist?: (suspended: { id: string; name: string; input: unknown }) => Promise<void>;
   /** FLOW only — persist the working graph before a form-prompt/confirmation suspend. */
@@ -1242,7 +1242,7 @@ export class AssistService {
         // prompt for caching; Ollama and other adapters ignore it.
         const req: LlmTurnRequest = {
           modelId: resolved.modelId,
-          system: { text: systemPrompt, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
+          system: { ...systemPrompt, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
           messages: pendingMessages,
           tools: this.buildNeutralToolsManifest(surface),
           maxOutputTokens: TURN_MAX_OUTPUT_TOKENS,

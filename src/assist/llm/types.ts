@@ -72,9 +72,17 @@ export type LlmCredential = { kind: 'api_key'; apiKey: string; baseUrl: string |
 
 export interface LlmSystem {
   text: string;
+  /**
+   * What differs from turn to turn, such as the state of the canvas. It is sent after `text`,
+   * so that a change here leaves the vendor's prompt cache of `text` and the tools valid (svc-011-12).
+   */
+  changing?: string;
   /** Adapter hint — Anthropic sets ephemeral cache_control; others ignore it. */
   cacheable: boolean;
 }
+
+/** The whole of it, for a vendor that takes one text. */
+export const systemText = ({ text, changing }: LlmSystem): string => (changing ? `${text}\n\n${changing}` : text);
 
 export type LlmStreamEvent =
   | { type: 'text-delta'; text: string }

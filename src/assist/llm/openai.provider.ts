@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type OpenAI from 'openai';
-import { LlmResponseError, readStopReason, type LlmProvider, type LlmTurnRequest, type LlmCompleteRequest, type LlmCompleteResult, type LlmStopReason, type LlmStreamEvent, type LlmToolCall } from './types.js';
+import { LlmResponseError, readStopReason, systemText, type LlmProvider, type LlmTurnRequest, type LlmCompleteRequest, type LlmCompleteResult, type LlmStopReason, type LlmStreamEvent, type LlmToolCall } from './types.js';
 import { openaiResponsesUsage } from './usage.js';
 import { toResponsesInput, toResponsesTools } from './openai-serialize.js';
 import { pairToolCalls } from './tool-pairing.js';
@@ -58,7 +58,7 @@ export class OpenAiProvider implements LlmProvider {
     const stream = await this.client.responses.create(
       {
         model: req.modelId,
-        instructions: req.system.text,
+        instructions: systemText(req.system),
         input: toResponsesInput(pairToolCalls(req.messages)) as never,
         tools: toResponsesTools(req.tools) as never,
         max_output_tokens: req.maxOutputTokens,
@@ -113,7 +113,7 @@ export class OpenAiProvider implements LlmProvider {
     const res = await this.client.responses.create(
       {
         model: req.modelId,
-        ...(req.system ? { instructions: req.system.text } : {}),
+        ...(req.system ? { instructions: systemText(req.system) } : {}),
         input: toResponsesInput(pairToolCalls(req.messages)) as never,
         max_output_tokens: req.maxOutputTokens,
         reasoning: { effort: req.effort },

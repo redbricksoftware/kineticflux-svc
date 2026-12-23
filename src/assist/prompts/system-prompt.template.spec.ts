@@ -1,4 +1,18 @@
-import { buildSystemPrompt, buildOrgSystemPrompt } from './system-prompt.template.js';
+import * as template from './system-prompt.template.js';
+import { systemText } from '../llm/types.js';
+
+const buildSystemPrompt = (inputs: template.SystemPromptInputs): string => systemText({ ...template.buildSystemPrompt(inputs), cacheable: true });
+const buildOrgSystemPrompt = (inputs: template.OrgSystemPromptInputs): string => systemText({ ...template.buildOrgSystemPrompt(inputs), cacheable: true });
+
+describe('what the vendor can cache (svc-011-12)', () => {
+  it('is the same in every turn, whatever the canvas, the templates and the summary say', () => {
+    const a = template.buildSystemPrompt({ canvasSummary: 'EMPTY_ONE', flowTemplateContext: '', availableTemplates: '(none)' });
+    const b = template.buildSystemPrompt({ canvasSummary: 'CANVAS_TWO', flowTemplateContext: 'CONTEXT_TWO', availableTemplates: 'TEMPLATE_TWO', priorConversationSummary: 'SUMMARY_TWO', extraNote: 'NOTE_TWO' });
+    expect(b.text).toBe(a.text);
+    for (const part of ['CANVAS_TWO', 'CONTEXT_TWO', 'TEMPLATE_TWO', 'SUMMARY_TWO', 'NOTE_TWO']) expect(b.changing).toContain(part);
+    expect(template.buildOrgSystemPrompt({ priorConversationSummary: 'S' }).text).toBe(template.buildOrgSystemPrompt({}).text);
+  });
+});
 
 describe('buildSystemPrompt — operating a flow guidance', () => {
   const base = {
@@ -137,10 +151,8 @@ describe('buildSystemPrompt — <conversation_summary> section (T3)', () => {
   it('omits <conversation_summary> when priorConversationSummary is absent (no stray blank line)', () => {
     const out = buildSystemPrompt(base);
     expect(out).not.toContain('<conversation_summary>');
-    // Byte-identical join: the absent path must not introduce an extra blank line
-    // between </template_context> and the next section.
-    expect(out).toContain('</template_context>\n\n## Unknown components');
-    expect(out).not.toContain('</template_context>\n\n\n');
+    // The section that changes comes last (svc-011-12): nothing follows it.
+    expect(out).toMatch(/<\/template_context>$/);
   });
 
   it('XML-escapes injection attempts in priorConversationSummary', () => {
