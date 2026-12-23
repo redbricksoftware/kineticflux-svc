@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import { SpanStatusCode, trace } from '@opentelemetry/api';
@@ -10,10 +10,12 @@ import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.ent
 import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { UserService } from '../../auth/services/user.service.js';
-import { refusalOf } from '../../runs/services/runAdmission.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
 import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService } from './mcpServerToolset.service.js';
 import { RunTerminalWaiter, TERMINAL_STATUSES, type TerminalOutcome } from '../../runs/services/runTerminalWaiter.service.js';
@@ -156,6 +158,12 @@ export class McpServerDispatchService {
           autoRetry: false, // the caller waits for the result
         });
       } catch (err) {
+        if (err instanceof PostCommitEnqueueError) {
+          // The run exists and the reconciler starts it in some minutes. Without its id
+          // the caller would call again, and the flow would run twice (svc-063-01).
+          this.logger.warn(`mcp-server run ${err.flowRunId} is saved but not in the queue yet. errorId=${ctx.errorId}`);
+          return this.stillRunning(ctx, err.flowRunId);
+        }
         const classified = classifyEnqueueError(err);
         if (classified?.kind === 'input_validation') {
           ctx.outcome = 'invalid_params';
@@ -174,21 +182,25 @@ export class McpServerDispatchService {
         }
         const refusal = refusalOf(err);
         if (refusal) {
-          // The organization's own state forbids runs. The person at the other end
-          // can act on that, so say it instead of answering "internal error".
+          // No run was started, for a reason that somebody can act on: say it instead of
+          // answering "internal error" (svc-073-03, svc-063-03).
           ctx.outcome = 'failed';
-          return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(refusal) }] };
+          return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(this.scrubEmbeddedSecrets(refusal)) }] };
         }
         throw err;
       }
       ctx.flowRunId = run.flowRunId;
 
       // Block until terminal, or until the server's per-call sync budget.
-      const res = await this.waiter.waitForTerminal(run.flowRunId, server.organizationId, server.syncTimeoutMs);
-      if (res.state === 'timeout') {
-        ctx.outcome = 'running';
-        return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId: run.flowRunId, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` }) }] };
+      let res: TerminalOutcome;
+      try {
+        res = await this.waiter.waitForTerminal(run.flowRunId, server.organizationId, server.syncTimeoutMs);
+      } catch (err) {
+        // Only the look at the run failed. The run goes on, so the caller needs its id (svc-063-01).
+        this.logger.error(`mcp-server wait for run ${run.flowRunId} failed. errorId=${ctx.errorId}`, err instanceof Error ? err.stack : String(err));
+        return this.stillRunning(ctx, run.flowRunId);
       }
+      if (res.state === 'timeout') return this.stillRunning(ctx, run.flowRunId);
 
       const shaped = this.shapeTerminal(res.status, res.result, res.error, ctx.errorId);
       ctx.outcome = shaped.outcome;
@@ -271,9 +283,15 @@ export class McpServerDispatchService {
       }
 
       const tools = await this.toolset.resolveToolset(server);
-      const payload = tools.map((t) => ({
+      // By its randomness the scan takes a long name for a secret, and the names are in
+      // tools/list anyway. So only the description, which is free text, goes through it, and
+      // names lose no more than what has the form of a credential (svc-063-02).
+      const { sanitized, redactions } = redactForbiddenValues(tools.map((t) => ({ description: t.description })));
+      this.recordRedactions(redactions, ctx.errorId);
+      const descriptions = this.scrubEmbeddedSecrets(sanitized) as Array<{ description: string }>;
+      const payload = tools.map((t, i) => ({
         toolName: t.toolName,
-        description: t.description,
+        description: descriptions[i].description,
         inputFields: Object.entries(t.inputSchema?.properties ?? {}).map(([name, prop]) => ({
           name,
           type: (prop as Record<string, unknown>).type as string,
@@ -282,9 +300,7 @@ export class McpServerDispatchService {
       }));
 
       ctx.outcome = 'success';
-      const { sanitized, redactions } = redactForbiddenValues(payload);
-      this.recordRedactions(redactions, ctx.errorId);
-      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(this.scrubEmbeddedSecrets(sanitized)) }] };
+      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(hideSecretsInValue(payload, undefined, true)) }] };
     });
   }
 
@@ -339,9 +355,8 @@ export class McpServerDispatchService {
       });
 
       ctx.outcome = 'success';
-      const { sanitized, redactions } = redactForbiddenValues(payload);
-      this.recordRedactions(redactions, ctx.errorId);
-      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(this.scrubEmbeddedSecrets(sanitized)) }] };
+      // Ids, states, times and names, which the scan for randomness would take for secrets (svc-063-02).
+      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(hideSecretsInValue(payload, undefined, true)) }] };
     });
   }
 
@@ -496,6 +511,13 @@ export class McpServerDispatchService {
     return value;
   }
 
+  /** The answer for a run that exists and has no end yet: its id, to ask for the result later. */
+  private stillRunning(ctx: ToolInvocationContext, runId: string): McpCallResult {
+    ctx.flowRunId = runId;
+    ctx.outcome = 'running';
+    return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` }) }] };
+  }
+
   private rpc(code: number, message: string, data?: unknown): McpCallResult {
     return { isError: true, jsonRpcError: data === undefined ? { code, message } : { code, message, data } };
   }
@@ -557,6 +579,17 @@ function classifyEnqueueError(err: unknown): EnqueueErrorClassification | null {
     return { kind: 'interface_schema', detail: typeof detail === 'string' ? detail : null };
   }
   return null;
+}
+
+/**
+ * Why the enqueue refused to start the run: the flow is disabled, the organization is
+ * suspended or has no credits, and so on. svc writes these texts for people. Null for
+ * a failure of svc itself; that the credits could not be checked is no such failure.
+ */
+function refusalOf(err: unknown): { code: string; message: string } | null {
+  if (!(err instanceof HttpException) || (err.getStatus() >= 500 && !(err instanceof BudgetGateUnavailableException))) return null;
+  const body = err.getResponse() as { code?: unknown };
+  return { code: typeof body.code === 'string' ? body.code : 'RUN_REFUSED', message: err.message };
 }
 
 /** Narrow one raw enqueue-error issue to the `{ field, message }` per-field shape. */

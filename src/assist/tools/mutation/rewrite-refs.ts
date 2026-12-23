@@ -42,3 +42,16 @@ export function rewriteRefsInConfigValue(value: unknown, refToId: ReadonlyMap<st
   }
   return value;
 }
+
+/** Inputs whose whole value is the id of another step: the two ends of a loop name each other. */
+const STEP_ID_INPUTS: ReadonlyMap<string, string> = new Map([
+  ['core.loop', 'endVertexId'],
+  ['core.loop-end', 'loopId'],
+]);
+
+export const isStepIdInput = (componentId: unknown, inputName: string): boolean => typeof componentId === 'string' && STEP_ID_INPUTS.get(componentId) === inputName;
+
+/** The settings of a step after the ids of the steps have changed, in expressions and where an id stands alone. */
+export function rewriteRefsInStepData(data: Record<string, unknown>, newIds: ReadonlyMap<string, string>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(data).map(([name, value]) => [name, (isStepIdInput(data.componentId, name) && newIds.get(value as string)) || rewriteRefsInConfigValue(value, newIds)]));
+}

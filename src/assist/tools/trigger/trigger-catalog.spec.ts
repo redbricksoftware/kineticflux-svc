@@ -1,4 +1,5 @@
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { challengeResponderFor } from '@kineticflux/runner/challenges';
 import { TRIGGER_KIND_BY_COMPONENT_ID, TRIGGER_COMPONENT_IDS, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
 
 describe('trigger-catalog', () => {
@@ -55,25 +56,9 @@ describe('trigger-catalog vs. pinned-runner manifest drift', () => {
   /** Minimal manifest shape the drift check actually reads. */
   type ManifestLike = { componentId: string; webhookSignature?: boolean };
 
-  // Kept in sync with the "EXCLUDED FROM CATALOG" comment block in
-  // trigger-catalog.ts — see that block for the full reasoning on each
-  // entry. If a fix lands that closes one of these gaps (e.g. the generic
-  // ingress gets a response-shaping seam for challenge/validation echoes),
-  // remove it from BOTH places and add a real TRIGGER_KIND_BY_COMPONENT_ID
-  // entry — do not just delete it from here, which would silently disable
-  // the drift guard's coverage of that id without re-enabling the trigger.
-  const DOCUMENTED_EXCLUSIONS: ReadonlySet<string> = new Set<string>([
-    // monday.monday_webhook_trigger was here until MONDAY-OAUTH-APP-CREDENTIAL
-    // closed its second blocker (the first, the create_webhook challenge-echo,
-    // was closed earlier by the runner challenge registry). It now has a real
-    // TRIGGER_KIND_BY_COMPONENT_ID entry, which is what the "still real"
-    // assertion below requires of anything left in this set.
-    // zoom's marketplace "Validate" step is unanswerable by the generic
-    // ingress for app types that gate publish on it, and neither this
-    // catalog nor zoom's own aiSystemPromptNotes can surface that caveat to
-    // the LLM/user today — excluded rather than offered with no warning.
-    'zoom.zoom_events_trigger',
-  ]);
+  // Triggers that cannot deliver, each with the reason. When the gap is closed, the id moves to
+  // TRIGGER_KIND_BY_COMPONENT_ID: only taking it out of here fails the test below.
+  const DOCUMENTED_EXCLUSIONS: ReadonlySet<string> = new Set<string>();
 
   const flaggedComponentIds = (): string[] =>
     (ALL_MANIFESTS as ReadonlyArray<ManifestLike>)
@@ -100,6 +85,11 @@ describe('trigger-catalog vs. pinned-runner manifest drift', () => {
       // be updated too (see the comment above) rather than left stale.
       expect(isTriggerComponentId(id)).toBe(false);
     }
+  });
+
+  it('offers the Zoom trigger, whose validation request the ingress answers (svc-017-03)', () => {
+    expect(isTriggerComponentId('zoom.zoom_events_trigger')).toBe(true);
+    expect(challengeResponderFor('zoom.zoom_events_trigger')).toBeTruthy();
   });
 
   it('sanity: the T6 batch is actually present in the pinned runner (catches a stale runner pin)', () => {

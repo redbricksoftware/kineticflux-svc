@@ -193,41 +193,13 @@ describe('McpServerRuntimeController', () => {
     });
   });
 
-  describe('GET — SSE / capability negotiation', () => {
-    it('omits the body arg to handleRequest (lets the SDK emit its own 405)', async () => {
-      const { controller } = build();
-      const { req, res } = makeReqRes();
-
-      await controller.get(req, res);
-
-      // toHaveBeenCalledWith checks the exact argument list — a 3-arg call
-      // (with a body, like POST) would fail this even without a separate
-      // length assertion.
-      expect(transportInstances[0].handleRequest).toHaveBeenCalledWith(req, res);
-      expect(transportInstances[0].handleRequest).toHaveBeenCalledTimes(1);
-    });
-
-    it('still builds a stateless transport + connects a Server', async () => {
-      const { controller } = build();
-      const { req, res } = makeReqRes();
-
-      await controller.get(req, res);
-
-      expect(transportInstances[0].opts).toEqual({ sessionIdGenerator: undefined });
-      expect(serverInstances[0].connect).toHaveBeenCalledWith(transportInstances[0]);
-    });
-
-    it('wires res.on(close) to close both the transport and the server (symmetric with POST)', async () => {
-      const { controller } = build();
-      const { req, res, closeHandlers } = makeReqRes();
-
-      await controller.get(req, res);
-      expect(closeHandlers).toHaveLength(1);
-      closeHandlers[0]();
-
-      expect(transportInstances[0].close).toHaveBeenCalledTimes(1);
-      expect(serverInstances[0].close).toHaveBeenCalledTimes(1);
-    });
+  it('answers GET with 405 and opens nothing: there is no stream of its own to offer (svc-062-03)', () => {
+    const { controller } = build();
+    const res = { status: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), json: jest.fn() };
+    controller.get(res as never);
+    expect(res.status).toHaveBeenCalledWith(405);
+    expect(res.set).toHaveBeenCalledWith('Allow', 'POST');
+    expect(transportInstances).toHaveLength(0);
   });
 
   describe('tools/list handler', () => {

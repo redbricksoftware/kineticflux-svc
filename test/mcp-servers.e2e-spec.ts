@@ -366,6 +366,14 @@ describe('Virtual MCP servers (e2e)', () => {
     });
   });
 
+  it('answers GET with 405, for there is no stream of its own to offer (svc-062-03)', async () => {
+    const address = httpServer(app).address() as AddressInfo;
+    const headers = { Authorization: `Bearer ${await mintUserToken(serverSel)}`, Accept: 'text/event-stream' };
+    const res = await fetch(`http://127.0.0.1:${address.port}/organizations/${orgId}/mcp/${serverSel.slug}`, { headers, signal: AbortSignal.timeout(5_000) });
+    expect([res.status, res.headers.get('allow')]).toEqual([405, 'POST']);
+    await res.body?.cancel();
+  });
+
   // ───────────────────────────────────────────────────────────────────────────
   // 4. tools/call → flow_runs row with triggeredBy = MCP + mcpServerId set
   // ───────────────────────────────────────────────────────────────────────────

@@ -45,7 +45,17 @@ describe('cleanAndCut (svc-954-01)', () => {
   });
 
   // Credentials that only the name beside them gives away. `part` is the shortest piece that must not be seen.
-  const NAMED = ['token=hunter2pw9', '{"password":"hunter2pw9","n":1}', 'X-Api-Key: hunter2pw9', 'curl -u app:hunter2pw9 https://a.invalid', 'postgres://app:hunter2pw9@db.invalid/orders', 'Authorization: Token hunter2pw9'];
+  const NAMED = [
+    'token=hunter2pw9',
+    '{"password":"hunter2pw9","n":1}',
+    'X-Api-Key: hunter2pw9',
+    'curl -u app:hunter2pw9 https://a.invalid',
+    'postgres://app:hunter2pw9@db.invalid/orders',
+    'Authorization: Token hunter2pw9',
+    '[{"name":"X-Api-Key","value":"hunter2pw9"}]',
+    '<password>hunter2pw9</password>',
+    'Cookie: sid=hunter2pw9',
+  ];
   const part = /hun|r2pw|pw9/;
 
   it.each(NAMED)('shows no part of %s, wherever the cut is', (named) => {
@@ -57,10 +67,10 @@ describe('cleanAndCut (svc-954-01)', () => {
 
   it.each(NAMED)('shows no part of %s, wherever the reading ends', (named) => {
     // What is hidden before it makes the text so short that the end of what is read is shown.
-    const long = `sk_live_${'aB3dE6gH9k'.repeat(792)}`;
     const end = readLengthFor(100) - 1;
     for (let from = end - named.length - 1; from <= end; from++) {
-      const lead = `${long} `.padEnd(from - 1, ' ').slice(0, from - 1) + '\n';
+      // One long credential up to there, so that no blank is left for the cut.
+      const lead = `${'sk_live_'.padEnd(from - 1, 'aB3dE6gH9k')}\n`;
       expect(lead).toHaveLength(from);
       expect(cleanAndCut(`${lead}${named}\n${'more '.repeat(30)}`, 100)).not.toMatch(part);
     }
@@ -71,6 +81,22 @@ describe('cleanAndCut (svc-954-01)', () => {
       const text = cleanAndCut(`${'接続できません。'.repeat(15).slice(0, at)}${named}\n${'more '.repeat(30)}`, 100);
       expect(text).not.toMatch(part);
     }
+  });
+
+  it.each(['postgres://app:Qz7hW3漢x9@db.invalid/orders', '{"password":"Qz7hW3漢x9"}', 'token=Qz7hW3漢x9'])('shows no start of %s, wherever the reading ends (svc-981-02)', (named) => {
+    const end = readLengthFor(100) - 1;
+    for (let from = end - named.length - 1; from <= end; from++) {
+      // One long credential up to there, so that no blank is left for the cut.
+      const lead = `${'sk_live_'.padEnd(from - 1, 'aB3dE6gH9k')}\n`;
+      expect(cleanAndCut(`${lead}${named}\n${'more '.repeat(30)}`, 100)).not.toMatch(/Qz7|W3|漢|x9/);
+    }
+  });
+
+  it('keeps a long sentence without spaces when the reading ends inside it (svc-981-02)', () => {
+    const japanese = '接続できませんでした。'.repeat(2000);
+    expect(cleanAndCut(japanese, 100)).toBe(japanese.slice(0, 100));
+    const long = `sk_live_${'aB3dE6gH9k'.repeat(400)}`;
+    expect(cleanAndCut(`${long} ${japanese}`, 100)).toBe(`[REDACTED] ${japanese}`.slice(0, 100));
   });
 
   it('hides all of a word when only its start gives the secret away', () => {

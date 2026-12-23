@@ -20,6 +20,15 @@ describe('long texts of strangers (svc-968-01, svc-968-02)', () => {
     }
   });
 
+  it('an error with many words that a credential could follow is read once (svc-968-08)', () => {
+    const words = Array.from({ length: 100_000 }, (_, i) => `w${i}`).join(' ');
+    for (const text of ['Token: ab ab '.repeat(80_000), words]) {
+      const error = `${text} postgres://ann:hunter2pw@db.invalid/x`;
+      expect(hideInError(error)).toBe(`${text} ${SECRET_REDACTION_SENTINEL}`);
+      expect(cpuSeconds(() => hideInError(error), 0.5)).toBeLessThan(0.5);
+    }
+  });
+
   it('takes little time for a list of 100,000 texts that begin like JSON (svc-968-07)', () => {
     const list = JSON.stringify(Array.from({ length: 100_000 }, () => '{{x}}abc'));
     expect(cpuSeconds(() => hideSecretsInValue(list), 1)).toBeLessThan(1);

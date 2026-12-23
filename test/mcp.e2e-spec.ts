@@ -102,6 +102,12 @@ describe('MCP /mcp (e2e)', () => {
     return client;
   }
 
+  it('answers GET with 405, for there is no stream of its own to offer (svc-062-03)', async () => {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${editorA.accessToken}`, Accept: 'text/event-stream' }, signal: AbortSignal.timeout(5_000) });
+    expect([res.status, res.headers.get('allow')]).toEqual([405, 'POST']);
+    await res.body?.cancel();
+  });
+
   // ---------------------------------------------------------------------------
   // Case 1: tools/list returns the mcpReadOnly tool surface
   // ---------------------------------------------------------------------------

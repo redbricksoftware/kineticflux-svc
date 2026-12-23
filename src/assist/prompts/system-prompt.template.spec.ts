@@ -160,6 +160,10 @@ describe('system prompt — publish + triggers (O2/O3)', () => {
     expect(prompt).toMatch(/list_triggers/);
     expect(prompt).toMatch(/Trigger settings panel|shown once/i);
   });
+  it('leaves it to the result of add_trigger who makes the signing secret (svc-017-01)', () => {
+    expect(prompt).toContain('follow the `credentialsHint` that `add_trigger` returns');
+    expect(prompt).not.toContain('The webhook URL and signing key are generated server-side');
+  });
   it('documents publishing and that it requires confirmation', () => {
     expect(prompt).toMatch(/publish_flow/);
     expect(prompt).toMatch(/confirm/i);

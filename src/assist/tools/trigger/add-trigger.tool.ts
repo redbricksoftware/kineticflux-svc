@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowNode, PermissionENUM, TriggerKindENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, compileScheduleSpec, FlowNode, PermissionENUM, TriggerKindENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
+import { CONNECTOR_WEBHOOK_TRIGGER_INDEX, SecretProvenanceENUM } from '../../../triggers/services/connectorWebhookTriggers.js';
 import type { AssistToolDefinition } from '../types.js';
 import { SCHEDULE_TRIGGER_COMPONENT_ID, TRIGGER_COMPONENT_IDS, TRIGGER_KIND_BY_COMPONENT_ID, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
@@ -44,6 +45,14 @@ const inputSchema = z
         overlapPolicy: z.enum(['SKIP', 'ALLOW']).optional(),
         priorityTier: z.enum(['HIGH', 'DEFAULT', 'LOW']).optional(),
       })
+      // What the save cannot compile it leaves out without an error, and the flow never fires (svc-017-02).
+      .superRefine((schedule, refinement) => {
+        try {
+          compileScheduleSpec(schedule);
+        } catch (e) {
+          refinement.addIssue({ code: 'custom', message: (e as Error).message });
+        }
+      })
       .optional(),
   })
   .strict();
@@ -61,6 +70,8 @@ const outputSchema = z.object({
 });
 
 const WEBHOOK_HINT = "The webhook URL and signing key are generated when the flow is saved/published. Open the flow's Trigger settings panel to copy them — they are shown once. Never ask the user to paste a secret into the chat.";
+const VENDOR_SECRET_HINT =
+  "This vendor makes the signing secret itself, so kineticflux shows none. After the save, the user registers the webhook URL from the flow's Trigger settings panel with the vendor, copies the vendor's signing secret and enters it in that panel. Until then every event is refused. Never ask the user to paste a secret into the chat.";
 const NO_CRED_HINT = 'This trigger needs no credentials.';
 
 function formatScheduleEcho(s: NonNullable<z.infer<typeof inputSchema>['schedule']>): string {
@@ -83,7 +94,7 @@ function formatScheduleEcho(s: NonNullable<z.infer<typeof inputSchema>['schedule
 export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> = {
   name: AssistToolNameENUM.ADD_TRIGGER,
   description:
-    "Add a trigger that starts this flow. Pass a trigger componentId from list_triggers (e.g. generic.webhook_trigger). For webhooks, set requireSignature to require a signed body. The webhook URL + signing key appear in the flow's Trigger settings panel after save — never put a secret in the chat. Returns the new vertexId. For a scheduled trigger, pass componentId generic.schedule_trigger and a schedule object (frequency + time + timezone) — schedules need no secret and start firing only after the flow is PUBLISHED.",
+    "Add a trigger that starts this flow. Pass a trigger componentId from list_triggers (e.g. generic.webhook_trigger). For webhooks, set requireSignature to require a signed body. The webhook URL appears in the flow's Trigger settings panel after save; `credentialsHint` of the result says who makes the signing secret — never put a secret in the chat. Returns the new vertexId. For a scheduled trigger, pass componentId generic.schedule_trigger and a schedule object (frequency + time + timezone) — schedules need no secret and start firing only after the flow is PUBLISHED.",
   inputSchema,
   outputSchema,
   surfaces: ['flow'],
@@ -141,7 +152,8 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
       const credentialsHint = NO_CRED_HINT + ' The flow must be PUBLISHED for the schedule to start firing; your org may enforce a minimum interval (15 min by default).';
       return { vertexId: id, credentialsHint, scheduleEcho: formatScheduleEcho(args.schedule), aiSystemPromptNotes };
     }
-    const credentialsHint = TRIGGER_KIND_BY_COMPONENT_ID[args.componentId] === TriggerKindENUM.WEBHOOK ? WEBHOOK_HINT : NO_CRED_HINT;
+    const vendorsSecret = CONNECTOR_WEBHOOK_TRIGGER_INDEX.get(args.componentId)?.signature.secretProvenance === SecretProvenanceENUM.VENDOR_MINTED;
+    const credentialsHint = TRIGGER_KIND_BY_COMPONENT_ID[args.componentId] !== TriggerKindENUM.WEBHOOK ? NO_CRED_HINT : vendorsSecret ? VENDOR_SECRET_HINT : WEBHOOK_HINT;
     return { vertexId: id, credentialsHint, aiSystemPromptNotes };
   },
 };

@@ -543,6 +543,18 @@ describe('FlowService.update with data patch', () => {
     expect(savedArg.draftVersionId).toBe('new-version-id');
   });
 
+  it('saves the stored value where the sent graph has the mark for it (svc-981-05)', async () => {
+    const graphWith = (body: string): FlowGraph => ({ nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: FAKE_COMPONENT_ID, body } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const flow = buildFlow({ draftVersionId: DRAFT_VERSION_ID });
+    const { sut, flowVersionService, em, validator } = build(flow);
+    Object.assign(validator, { manifests: [{ componentId: FAKE_COMPONENT_ID, inputs: [{ name: 'body', type: 'STRING' }] }] });
+    (em.findOne as jest.Mock).mockImplementation((cls: unknown) => Promise.resolve(cls === FlowVersion ? buildVersion({ data: graphWith('token=Qz7hW3xKp9vR2') }) : flow));
+
+    await sut.update(ORG, FLOW_ID, { data: graphWith('token=[REDACTED]') }, ACTOR);
+
+    expect(flowVersionService.createNewVersion).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ data: graphWith('token=Qz7hW3xKp9vR2') }));
+  });
+
   it('leaves publishedVersionId unchanged when saving draft', async () => {
     const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
     const { sut, em } = build(flow);
