@@ -1,13 +1,15 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException, ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ImpersonationElevation } from '@kineticflux/shared-dto';
+import { ComponentController } from '../../components/controllers/component.controller.js';
 import { PlatformImpersonationReadOnlyGuard } from './platformImpersonationReadOnly.guard.js';
 
-function ctxFor(req: Record<string, unknown>): ExecutionContext {
+function ctxFor(req: Record<string, unknown>, handler: unknown = () => {}): ExecutionContext {
   return {
     switchToHttp: () => ({ getRequest: () => req, getResponse: () => ({}) }),
-    getHandler: () => () => {},
+    getHandler: () => handler,
     getClass: () => class {},
   } as unknown as ExecutionContext;
 }
@@ -15,7 +17,7 @@ function ctxFor(req: Record<string, unknown>): ExecutionContext {
 async function build() {
   const elevations = { insert: jest.fn().mockResolvedValue({}) };
   const mod = await Test.createTestingModule({
-    providers: [PlatformImpersonationReadOnlyGuard, { provide: getRepositoryToken(ImpersonationElevation), useValue: elevations }],
+    providers: [Reflector, PlatformImpersonationReadOnlyGuard, { provide: getRepositoryToken(ImpersonationElevation), useValue: elevations }],
   }).compile();
   return { guard: mod.get(PlatformImpersonationReadOnlyGuard), elevations };
 }
@@ -38,6 +40,13 @@ describe('PlatformImpersonationReadOnlyGuard', () => {
     const { guard, elevations } = await build();
     const req = { impersonation: { sessionId: 's' }, method: 'GET', header: () => undefined };
     await expect(guard.canActivate(ctxFor(req))).resolves.toBe(true);
+    expect(elevations.insert).not.toHaveBeenCalled();
+  });
+
+  it('takes the options of a dropdown as a read, though they are asked for with a POST (svc half of web-001-02)', async () => {
+    const { guard, elevations } = await build();
+    const req = { impersonation: { sessionId: 's' }, method: 'POST', header: () => undefined };
+    await expect(guard.canActivate(ctxFor(req, ComponentController.prototype.invokeLoadOptions))).resolves.toBe(true);
     expect(elevations.insert).not.toHaveBeenCalled();
   });
 
