@@ -100,8 +100,12 @@ const refusal = (message: string): ConflictException => new ConflictException({ 
 export const flowChangedMeanwhile = (missing: string): ConflictException =>
   refusal(`The flow was changed while the assistant was working on it. That version was kept, and these changes of the assistant were not saved: ${missing}. Ask again, and the assistant starts from the flow as it is now.`);
 
-/** For a tool that would run or publish what a person changed and the model has not seen. Nothing is lost. */
-export const flowNotSeen = (): ConflictException => refusal('A person changed the flow while you were working on it. Your changes are in it, and nothing was started. Look at the flow as it is now, and tell the user before you try again.');
+/** For a tool that would run or publish what a person changed and the model has not seen. */
+export const flowNotSeen = (): ConflictException => refusal('A person changed the flow while you were working on it. Nothing was started. Look at the flow as it is now, and tell the user before you try again.');
+
+/** For a yes to a question about a flow that was changed after it. */
+export const flowChangedSinceQuestion = (): ConflictException =>
+  refusal('The flow was changed after you asked the user, so the yes was for another version. Nothing was published. Tell the user that the flow was changed, and ask again if they still want to publish it.');
 
 /** Tells the model, whose own calls all say that they were applied. */
 export const noteForModel = (message: string): string => `System note: ${message} Do not say that these changes are in the flow.`;

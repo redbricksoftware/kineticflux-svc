@@ -46,9 +46,12 @@ export interface AssistToolContext {
   /**
    * Saves `workingFlowData` to the draft if it has changed, or in any case with `always`, and sends new
    * trigger secrets to the person. For a tool that runs or publishes the saved draft: it throws when a
-   * person changed the flow meanwhile, also if nothing of this turn is lost. FLOW surface only.
+   * person changed the flow meanwhile, also if nothing of this turn is lost. Gives the version that is saved
+   * now, null if the flow has none: see `withSavedFlow`. FLOW surface only.
    */
-  saveWorkingFlow?(options?: { always: boolean }): Promise<void>;
+  saveWorkingFlow?(options?: { always: boolean }): Promise<string | null>;
+  /** The version that a person said yes to, for a tool with `confirmsDraftOf`. */
+  confirmedVersionId?: string;
   emit(event: AssistStreamEvent): void;
   /** Aborted when the user has stopped the turn. For a tool that only waits: one that writes always finishes. */
   signal?: AbortSignal;
@@ -127,6 +130,8 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   consequence?: 'confirm';
   /** Resolve consequence from args (e.g. run_flow is consequential only for mode='prod'). */
   consequenceFor?: (args: I) => 'confirm' | undefined;
+  /** The flow whose draft the yes is for. The tool is refused when that draft was changed after the question (svc-955-06). */
+  confirmsDraftOf?: (args: I, ctx: AssistToolContext) => string;
   /** Human summary rendered in the confirmation card (synchronous — no I/O). */
   confirmationSummary?(args: I, ctx: AssistToolContext): { title: string; detail: string };
   /**

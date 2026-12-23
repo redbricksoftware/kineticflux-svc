@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { PublishWarning } from '../../../flows/services/flow.service.js';
 import type { AssistToolDefinition } from '../types.js';
+import { withSavedFlow } from '../with-saved-flow.js';
 
 // Local structural view of the flows facade this tool needs. ctx.services.flows is
 // typed `unknown` in AssistToolServices; the real instance (FlowService, wired via
 // the 'FlowsService' provider) has the method.
 interface FlowsPublishLike {
-  publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date; warnings?: PublishWarning[] }>;
+  publish: (orgId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date; warnings?: PublishWarning[] }>;
 }
 
 const inputSchema = z.object({}).strict();
@@ -28,14 +29,14 @@ export const publishFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_PUBLISH,
   consequence: 'confirm',
+  confirmsDraftOf: (_args, ctx) => ctx.flowId!,
   confirmationSummary: () => ({ title: 'Publish flow', detail: 'Make the current draft the runnable (published) version. Live runs and triggers will use it.' }),
   handler: async (_args, ctx) => {
     const flows = ctx.services.flows as FlowsPublishLike;
     // Flush in-memory edits to the draft first so publish promotes the latest graph
     // even when set_field_value/add_trigger ran earlier in this same turn (assist
     // otherwise persists only at end-of-turn).
-    await ctx.saveWorkingFlow!({ always: true });
-    const r = await flows.publish(ctx.organizationId, ctx.flowId!, ctx.actorUserId);
+    const r = await withSavedFlow(ctx, { always: true }, (versionId) => flows.publish(ctx.organizationId, ctx.flowId!, ctx.actorUserId, versionId));
     return { publishedVersionId: r.publishedVersionId, versionNumber: r.publishedVersionNumber, publishedAt: r.publishedAt.toISOString(), ...(r.warnings?.length ? { warnings: r.warnings } : {}) };
   },
 };

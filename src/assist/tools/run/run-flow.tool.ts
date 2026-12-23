@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { describeRunInputs, runInputsProblem } from '../mutation/config-secrets.js';
 import type { AssistToolDefinition } from '../types.js';
+import { withSavedFlow } from '../with-saved-flow.js';
 
 const inputSchema = z
   .object({
@@ -23,18 +24,20 @@ export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { fl
   consequenceFor: (a) => (a.mode === 'prod' ? 'confirm' : undefined),
   confirmationSummary: (a) => ({ title: 'Run flow', detail: `Run this flow against ${a.mode === 'prod' ? 'production' : 'test'}.${describeRunInputs(a.inputs)}` }),
   handler: async (args, ctx) => {
+    const start = (expectedDraftVersionId?: string | null) =>
+      ctx.services.runsEnqueue.enqueue({
+        organizationId: ctx.organizationId,
+        flowId: ctx.flowId!,
+        actorUserId: ctx.actorUserId,
+        triggeredBy: RunTriggerENUM.ASSIST,
+        inputs: args.inputs,
+        mode: args.mode,
+        draftJustSaved: args.mode === 'test',
+        expectedDraftVersionId,
+        autoRetry: false, // the assistant and the person in the chat wait for the result
+      });
     // A test runs the saved draft, and edits of this turn are saved only at its end.
-    if (args.mode === 'test') await ctx.saveWorkingFlow?.();
-    const run = await ctx.services.runsEnqueue.enqueue({
-      organizationId: ctx.organizationId,
-      flowId: ctx.flowId!,
-      actorUserId: ctx.actorUserId,
-      triggeredBy: RunTriggerENUM.ASSIST,
-      inputs: args.inputs,
-      mode: args.mode,
-      draftJustSaved: args.mode === 'test',
-      autoRetry: false, // the assistant and the person in the chat wait for the result
-    });
+    const run = args.mode === 'test' ? await withSavedFlow(ctx, { always: false }, start) : await start();
     return { flowRunId: run.flowRunId, status: run.status };
   },
 };

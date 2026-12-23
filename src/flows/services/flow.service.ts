@@ -461,6 +461,29 @@ export class FlowService {
     return { flowVersionId: flow.draftVersionId!, triggerSecrets };
   }
 
+  /** The graph of one version, null if it is gone. */
+  async graphOfVersion(organizationId: string, flowId: string, flowVersionId: string): Promise<FlowGraph | null> {
+    const version = await this.dataSource.getRepository(FlowVersion).findOne({ where: { flowVersionId, flowId, organizationId } });
+    return version?.data ?? null;
+  }
+
+  /** The 409 for a caller that has seen another version. Only this case costs the extra queries. */
+  private async staleVersion(em: EntityManager, organizationId: string, currentVersionId: string): Promise<ConflictException> {
+    const version = await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } });
+    return new ConflictException({
+      // NOT 'FLOW_VERSION_CONFLICT' — FlowVersionService.createNewVersion() already
+      // throws that for a (flowId, versionNumber) unique-violation, which is an
+      // unrelated retryable condition. Reusing it would make the editor surface a
+      // concurrent-editor dialog for a version-number collision.
+      code: 'FLOW_VERSION_STALE',
+      currentVersionId,
+      currentVersionNumber: version?.versionNumber ?? null,
+      updatedByUserId: version?.createdByUserId ?? null,
+      updatedByName: (await namesOfMembers(em, organizationId, [version?.createdByUserId]))(version?.createdByUserId),
+      updatedAt: version?.standardFields?.createdDate ?? null,
+    });
+  }
+
   /** What was saved after the version `sinceVersionId`, or at all if it is null, the oldest first. From the writer: it is asked for right after a save. */
   async graphsSavedSince(organizationId: string, flowId: string, sinceVersionId: string | null): Promise<FlowGraph[]> {
     const versions = this.dataSource.getRepository(FlowVersion);
@@ -650,22 +673,7 @@ export class FlowService {
         // A turn of the assistant sends the version it started from (svc-013-07, svc-947-01).
         const currentVersionId = flow.draftVersionId ?? flow.publishedVersionId;
         if (patch.expectedVersionId !== undefined && currentVersionId !== null && patch.expectedVersionId !== currentVersionId) {
-          // Enrich the payload only on the throw path: the comparison itself needs
-          // nothing but the flow row we already hold, so a successful save — and a
-          // save that fails validation below — costs no extra query.
-          const conflictingVersion = await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } });
-          // NOT 'FLOW_VERSION_CONFLICT' — FlowVersionService.createNewVersion() already
-          // throws that for a (flowId, versionNumber) unique-violation, which is an
-          // unrelated retryable condition. Reusing it would make the editor surface a
-          // concurrent-editor dialog for a version-number collision.
-          throw new ConflictException({
-            code: 'FLOW_VERSION_STALE',
-            currentVersionId,
-            currentVersionNumber: conflictingVersion?.versionNumber ?? null,
-            updatedByUserId: conflictingVersion?.createdByUserId ?? null,
-            updatedByName: (await namesOfMembers(em, organizationId, [conflictingVersion?.createdByUserId]))(conflictingVersion?.createdByUserId),
-            updatedAt: conflictingVersion?.standardFields?.createdDate ?? null,
-          });
+          throw await this.staleVersion(em, organizationId, currentVersionId);
         }
 
         // Whoever loaded the flow without the right to edit has marks in place of its secrets.
@@ -770,7 +778,8 @@ export class FlowService {
     return result;
   }
 
-  async publish(organizationId: string, flowId: string, actorUserId: string): Promise<PublishResult> {
+  /** `expectedVersionId`: publish this version or none, for the draft may be another one by now (svc-955-04). */
+  async publish(organizationId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null): Promise<PublishResult> {
     const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
@@ -781,6 +790,8 @@ export class FlowService {
       if (!flow.draftVersionId) {
         throw new BadRequestException({ code: 'NO_DRAFT_TO_PUBLISH' });
       }
+      // The row is locked, so no save can come in between.
+      if (expectedVersionId !== undefined && expectedVersionId !== flow.draftVersionId) throw await this.staleVersion(em, organizationId, flow.draftVersionId);
 
       // Idempotent: draft is already published.
       if (flow.publishedVersionId === flow.draftVersionId) {

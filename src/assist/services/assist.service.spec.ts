@@ -436,6 +436,7 @@ function fakeFlowsService() {
   return {
     getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
     graphsSavedSince: () => Promise.resolve([]),
+    graphOfVersion: () => Promise.resolve(null),
     updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
     publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
@@ -445,6 +446,7 @@ function fakeFlowsServiceThatThrows(error: Error) {
   return {
     getById: (_orgId: string, _flowId: string) => Promise.reject(error),
     graphsSavedSince: () => Promise.resolve([]),
+    graphOfVersion: () => Promise.resolve(null),
     updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
     publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
@@ -1228,6 +1230,7 @@ describe('AssistService — sendUserMessage', () => {
         flowsService: {
           getById: () => Promise.resolve({ id: 'flow-1', flowVersionId: 'v1', data: { nodes: [node], edges: [] } }),
           graphsSavedSince: () => Promise.resolve([]),
+          graphOfVersion: () => Promise.resolve(null),
           updateData: (...args: unknown[]) => {
             order.push('save');
             expect(args[4]).toBe(noTakeover);
@@ -1456,6 +1459,7 @@ describe('AssistService — sendUserMessage', () => {
     const flowsService = {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [OLD_STEP], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
+      graphOfVersion: () => Promise.resolve(null),
       updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -1545,6 +1549,7 @@ describe('AssistService — sendUserMessage', () => {
     const flowsService = {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [OLD_STEP], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
+      graphOfVersion: () => Promise.resolve(null),
       updateData: jest.fn().mockRejectedValue(persistError),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -1646,6 +1651,7 @@ describe('AssistService — sendUserMessage', () => {
         getById: (_orgId: string, flowId: string) =>
           Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
         graphsSavedSince: () => Promise.resolve([]),
+        graphOfVersion: () => Promise.resolve(null),
         updateData,
         publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
       };
@@ -1925,6 +1931,7 @@ describe('AssistService — sendUserMessage', () => {
       const flowsService = {
         getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
         graphsSavedSince: () => Promise.resolve([]),
+        graphOfVersion: () => Promise.resolve(null),
         updateData,
         publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
       };
@@ -2185,6 +2192,7 @@ describe('AssistService — sendUserMessage', () => {
           basedOnTemplateId: null,
         }),
       graphsSavedSince: () => Promise.resolve([]),
+      graphOfVersion: () => Promise.resolve(null),
       updateData: jest.fn(() => {
         if (left) sink.close();
         return Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [{ vertexId: 'wh1', signingSecret: 'plain-sig' }] });
@@ -2277,6 +2285,7 @@ describe('AssistService — sendUserMessage', () => {
     const flowsService = {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } }], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
+      graphOfVersion: () => Promise.resolve(null),
       updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -5969,6 +5978,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
     const flowsService = {
       getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
+      graphOfVersion: () => Promise.resolve(null),
       updateData: () => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -6086,6 +6096,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       getById: (_o: string, flowId: string) =>
         Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post_message' } }], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
+      graphOfVersion: () => Promise.resolve(null),
       updateData: () => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -6144,6 +6155,7 @@ describe('AssistService — org surface (O4)', () => {
     return {
       getById: jest.fn((_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null })),
       graphsSavedSince: () => Promise.resolve([]),
+      graphOfVersion: () => Promise.resolve(null),
       updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };

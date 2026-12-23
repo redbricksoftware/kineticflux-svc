@@ -155,7 +155,7 @@ export class AssistController {
       await this.assist.sendUserMessage(orgId, flowId, user.sub, body, sink);
       this.logger.log(`[${turnId}] messages: end ok`);
     } catch (e) {
-      // messageId is '' here per the AssistStreamEvent convention documented in
+      // Without an answer messageId is '' here per the AssistStreamEvent convention documented in
       // shared-dto/src/assist/assist-stream-event.dto.ts: catch-all errors that
       // fire before any assistant message is allocated use an empty string.
       const err = e instanceof Error ? e : new Error(String(e));
@@ -170,7 +170,7 @@ export class AssistController {
       } else {
         this.logger.error(`[${turnId}] messages: dispatch_error code=${rawCode} msg=${err.message}`, err.stack);
       }
-      sink.emit({ type: 'error', messageId: '', ...clientErrorOf(e) });
+      sink.emit({ type: 'error', messageId: sink.answerId ?? '', ...clientErrorOf(e) });
       sink.close();
     }
   }

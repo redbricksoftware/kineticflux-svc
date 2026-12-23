@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { publishFlowTool } from './publish-flow.tool.js';
 import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
@@ -37,6 +38,26 @@ describe('publish_flow tool', () => {
     expect(save).toHaveBeenCalledWith({ always: true });
     // ordering: save invoked before publish
     expect(save.mock.invocationCallOrder[0]).toBeLessThan(publish.mock.invocationCallOrder[0]);
+  });
+  it('publishes the version that was saved, and saves again when the flow has another one by then (svc-955-04)', async () => {
+    const stale = new ConflictException({ code: 'FLOW_VERSION_STALE' });
+    const result = { publishedVersionId: 'v2', publishedVersionNumber: 2, publishedAt: new Date() };
+    const versionsOf = (publish: jest.Mock) => publish.mock.calls.map((call: unknown[]) => call[3]);
+    const saveTwice = () => jest.fn().mockResolvedValueOnce('v1').mockResolvedValueOnce('v2');
+
+    // Only the place of a step was changed: the save gives the new version.
+    const publish = jest.fn().mockRejectedValueOnce(stale).mockResolvedValueOnce(result);
+    expect(await publishFlowTool.handler({}, buildCtx({ save: saveTwice(), publish }))).toMatchObject({ publishedVersionId: 'v2' });
+    expect(versionsOf(publish)).toEqual(['v1', 'v2']);
+
+    const always = jest.fn().mockRejectedValue(stale);
+    await expect(publishFlowTool.handler({}, buildCtx({ save: saveTwice(), publish: always }))).rejects.toThrow('A person changed the flow');
+    expect(always).toHaveBeenCalledTimes(2);
+
+    // The model has not seen what was saved.
+    const once = jest.fn().mockRejectedValue(stale);
+    await expect(publishFlowTool.handler({}, buildCtx({ save: jest.fn().mockResolvedValueOnce('v1').mockRejectedValueOnce(new Error('not seen')), publish: once }))).rejects.toThrow('not seen');
+    expect(once).toHaveBeenCalledTimes(1);
   });
   it('passes on warnings about steps that can never run (D26)', async () => {
     const warnings = [{ code: 'STEP_NEVER_RUNS', nodeId: 'n1', inputNames: ['value'] }];

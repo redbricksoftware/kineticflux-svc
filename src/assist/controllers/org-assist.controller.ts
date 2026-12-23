@@ -127,7 +127,7 @@ export class OrgAssistController {
       } else {
         this.logger.error(`[${turnId}] messages: dispatch_error code=${rawCode} msg=${err.message}`, err.stack);
       }
-      sink.emit({ type: 'error', messageId: '', ...clientErrorOf(e) });
+      sink.emit({ type: 'error', messageId: sink.answerId ?? '', ...clientErrorOf(e) });
       sink.close();
     }
   }

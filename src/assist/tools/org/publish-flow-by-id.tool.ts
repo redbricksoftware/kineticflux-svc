@@ -1,13 +1,14 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { PublishWarning } from '../../../flows/services/flow.service.js';
+import { flowChangedSinceQuestion, isStaleVersion } from '../../services/flow-changed-meanwhile.js';
 import type { AssistToolDefinition } from '../types.js';
 import { resolveFlowLabel } from './flow-label.js';
 
 interface FlowsPublishLike {
   /** Org-guard: throws NotFoundException when the flow does not exist in this org. */
   findOne: (organizationId: string, flowId: string) => Promise<{ flowId: string; name: string }>;
-  publish: (organizationId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date; warnings?: PublishWarning[] }>;
+  publish: (organizationId: string, flowId: string, actorUserId: string, expectedVersionId?: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date; warnings?: PublishWarning[] }>;
 }
 
 const inputSchema = z.object({ flowId: z.string().uuid() });
@@ -28,6 +29,7 @@ export const publishFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchem
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_PUBLISH,
   consequence: 'confirm',
+  confirmsDraftOf: (args) => args.flowId,
   // SVC-SEC-172: resolve the flow's real NAME (org-scoped) before the confirmation gate so
   // the card names a human-recognizable flow, not just an opaque model-supplied UUID.
   resolveConfirmationSummary: async (a, ctx) => ({
@@ -38,7 +40,9 @@ export const publishFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchem
     const flows = ctx.services.flows as FlowsPublishLike;
     // Org-guard: findOne throws NotFoundException if the flow does not exist in this org.
     await flows.findOne(ctx.organizationId, args.flowId);
-    const r = await flows.publish(ctx.organizationId, args.flowId, ctx.actorUserId);
+    const r = await flows.publish(ctx.organizationId, args.flowId, ctx.actorUserId, ctx.confirmedVersionId).catch((e: unknown) => {
+      throw isStaleVersion(e) ? flowChangedSinceQuestion() : e;
+    });
     return {
       publishedVersionId: r.publishedVersionId,
       versionNumber: r.publishedVersionNumber,

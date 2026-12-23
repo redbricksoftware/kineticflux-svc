@@ -55,7 +55,7 @@ import { RunInspectorService } from '../../runs/services/runInspector.service.js
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
-import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
+import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
@@ -258,7 +258,9 @@ interface FlowsServiceLike {
   /** Persists mutated flow graph. Returns the new version and any freshly-minted trigger signing secrets. */
   updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: TurnLease['guard'], expectedVersionId?: string | null) => Promise<{ flowVersionId: string; triggerSecrets: TriggerSecretReveal[] }>;
   /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
-  publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+  publish: (orgId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+  /** The graph of one version, null if it is gone. */
+  graphOfVersion: (orgId: string, flowId: string, flowVersionId: string) => Promise<FlowGraph | null>;
 }
 
 /** The draft as this turn read it, or saved it last. */
@@ -268,6 +270,9 @@ interface SavedFlow {
   /** Saved by a person while the turn ran, with all that the turn had changed in it. */
   byPerson?: true;
 }
+
+/** The question, as it is stored, with the version of the flow that it is about. Older ones have none. */
+type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null };
 
 type SavedByPerson = SavedFlow & { byPerson: true };
 
@@ -837,7 +842,7 @@ export class AssistService {
 
   /** Closing the sink ends the turn as Stop does. */
   private endTakenOverTurn(sink: SseSink): void {
-    sink.emit({ type: 'error', messageId: '', code: TURN_TAKEN_OVER_CODE, message: TURN_TAKEN_OVER_MESSAGE });
+    sink.emit({ type: 'error', messageId: sink.answerId ?? '', code: TURN_TAKEN_OVER_CODE, message: TURN_TAKEN_OVER_MESSAGE });
     sink.close();
   }
 
@@ -858,15 +863,17 @@ export class AssistService {
     // The flow as this turn alone made it. An undo to the graph before would take back what a person did since.
     let undoFrom = preTurnGraph;
     let isShared = false;
-    const save = async (into: AssistMessageBlock[], options?: { always?: boolean; toStart?: boolean }): Promise<void> => {
+    /** Gives whether the turn has seen all that is saved now. */
+    const save = async (into: AssistMessageBlock[], options?: { always?: boolean; toStart?: boolean }): Promise<boolean> => {
       saved = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, saved, shown, options?.always);
       const isSeen = !saved.byPerson || isSameFlow(saved.graph, workingFlowData);
       isShared ||= !isSeen;
       if (!isShared) undoFrom = saved.graph;
       shown = [];
-      if (!saved.byPerson) return;
+      if (!saved.byPerson) return true;
       Object.assign(workingFlowData, structuredClone(saved.graph));
       if (options?.toStart && !isSeen) throw flowNotSeen();
+      return isSeen;
     };
 
     // Compute the actor's permissions ONCE per turn (not per tool call). This is
@@ -938,12 +945,17 @@ export class AssistService {
         }
       },
       onSuspendPersist: async () => {
+        // The question is about the flow as this turn knows it: what a person changed meanwhile is not in the yes.
+        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && 'flowVersionId' in b);
+        if (question) question.flowVersionId = saved.versionId;
         // Before a form-prompt pause, so the resumed turn re-reads any mid-turn mutations.
-        await save(blocks);
+        const isSeen = await save(blocks);
+        if (question && isSeen) question.flowVersionId = saved.versionId;
       },
       onSaveForTool: async (options) => {
         try {
           await save(blocks, { ...options, toStart: true });
+          return saved.versionId;
         } catch (e) {
           throw new Error(describeFlowPersistError(e), { cause: e });
         }
@@ -1636,6 +1648,7 @@ export class AssistService {
       }
       const persistedUserMessage = await this.persistInboundUserMessage(conversationId, orgId, body, sink);
       const assistantMsg = await this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.ASSISTANT, []);
+      sink.answerId = assistantMsg.id;
       return { persistedUserMessage, assistantMsg, holds };
     } catch (e) {
       await this.releaseTurnCredits(surface, orgId, holds);
@@ -2103,7 +2116,10 @@ export class AssistService {
           // target's real name server-side before the card is built); fall back to the sync
           // summary, then to a bare title.
           const summary = tool.resolveConfirmationSummary ? await tool.resolveConfirmationSummary(parsed, ctx) : tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
-          blocks.push({ kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary });
+          const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary };
+          // On the FLOW surface onSuspendPersist puts it in, after the save.
+          if (tool.confirmsDraftOf) question.flowVersionId = workingFlowData ? null : (await this.flowsService.getById(orgId, tool.confirmsDraftOf(parsed, ctx), { fromWriter: true })).flowVersionId;
+          blocks.push(question);
           this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
           return { kind: 'suspend' };
         }
@@ -2117,6 +2133,7 @@ export class AssistService {
           return { kind: 'result', content: JSON.stringify(declined) };
         }
         // status === 'confirmed' → fall through and invoke exactly once below.
+        if (tool.confirmsDraftOf) ctx.confirmedVersionId = await this.versionOfYes(orgId, tool.confirmsDraftOf(parsed, ctx), history, tu.id);
       }
 
       // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
@@ -2256,6 +2273,24 @@ export class AssistService {
       }
     }
     return undefined;
+  }
+
+  /**
+   * The version that a yes is for: the draft as it is now, if it is still the flow that the question was
+   * about. Otherwise it throws, for nobody was asked about the change (svc-955-06). A step that was only moved does not
+   * count. Undefined for a question that was stored without a version.
+   */
+  private async versionOfYes(orgId: string, flowId: string, history: AssistMessage[], callId: string): Promise<string | undefined> {
+    const question = history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
+    const asked = question?.flowVersionId;
+    if (asked === undefined) return undefined;
+    const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
+    if (now.flowVersionId === null) return undefined;
+    if (now.flowVersionId !== asked) {
+      const before = asked && (await this.flowsService.graphOfVersion(orgId, flowId, asked));
+      if (!before || !isSameFlow(before, now.data as FlowGraph)) throw flowChangedSinceQuestion();
+    }
+    return now.flowVersionId;
   }
 
   /**

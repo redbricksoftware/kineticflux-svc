@@ -18,6 +18,7 @@ import type { AssistUsageInput } from '../src/assist/usage/assistUsageRecorder.s
 import { AssistUsageRecorder } from '../src/assist/usage/assistUsageRecorder.service.js';
 import { ComponentAssistService } from '../src/component-assist/services/component-assist.service.js';
 import { FlowService } from '../src/flows/services/flow.service.js';
+import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { deleteSeededOrg, seedOrgAndFlow } from './helpers/seedFixtures.js';
@@ -211,6 +212,9 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
     await until('the answer ends', () => client.ended());
     const sent = [...client.text().matchAll(/^event: (.*)$/gm)].map(([, type]) => type).filter((type) => type !== 'conversation-meta');
     expect(sent).toEqual(['usage', 'error']);
+    // The answer that failed is the one that is stored (svc-955-06).
+    const error = JSON.parse(/^event: error\ndata: (.*)$/m.exec(client.text())![1]) as { messageId: string };
+    expect(error.messageId).toBe((await answers())[0].id);
     expect((await answers()).map((m) => m.blocks)).toEqual([[expect.objectContaining({ kind: 'error', code: 'provider_stream_error' })]]);
   });
 
@@ -756,6 +760,135 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
         expect((await draft()).step).toMatchObject({ url: 'https://assistant.example', timeoutSeconds: 9, method: 'POST' });
         // An undo would take back what the person did as well.
         expect((await servers[0].app.get(AssistUndoService).getAvailability(orgId, flowId)).available).toBe(false);
+      });
+    });
+
+    describe('what is started is what the assistant saved or saw (svc-955-04, svc-955-06)', () => {
+      const run = (id: string) => ({ type: 'tool-call', id, name: 'run_flow', input: { mode: 'test' } }) as LlmStreamEvent;
+      const yes = (callId: string) => ({ formSubmission: { callId, values: { __confirmation: true, confirmed: true } } });
+      const published = async () => (await servers[0].ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId })).publishedVersionId;
+      const resultOf = async (callId: string) => (await answers()).flatMap((m) => m.blocks).find((b) => b.kind === 'tool-result' && b.callId === callId);
+      const refused = (callId: string) => expect.objectContaining({ kind: 'tool-result', callId, isError: true, result: { error: { code: 'tool_error', message: expect.stringMatching(/changed the flow|flow was changed/) as string } } }) as object;
+      const ask = async (path = panel(), call = publishCall) => {
+        servers[0].model.scripts.push(call);
+        const question = open(path, { text: 'publish it' });
+        await until('the question', question.ended);
+        expect(question.text()).toContain('confirmation-required');
+        return question.text();
+      };
+      const answer = async (body: object, path = panel()) => {
+        servers[1].model.scripts.push(says('done'));
+        const a = open(path, body);
+        await until('the answer', a.ended);
+      };
+      /** The change of a person comes between the save of the assistant and the start. */
+      const personSavesBeforePublish = () => {
+        const flows = servers[1].app.get(FlowService);
+        const publish = flows.publish.bind(flows);
+        return jest.spyOn(flows, 'publish').mockImplementationOnce(async (...args) => {
+          await personSaves({ method: 'PUT' });
+          return publish(...args);
+        });
+      };
+
+      it('a save right before the publish does not go live', async () => {
+        const before = await published();
+        await ask();
+        const spy = personSavesBeforePublish();
+        await answer(yes('toolu_publish'));
+        spy.mockRestore();
+        expect(await resultOf('toolu_publish')).toEqual(refused('toolu_publish'));
+        expect(await published()).toBe(before);
+        expect((await draft()).step.method).toBe('PUT');
+      });
+
+      it.each([
+        ['during the turn', false],
+        ['right before the run', true],
+      ])('a turn that changed nothing does not test what a person saved %s, until it has seen it', async (_when, late) => {
+        servers[0].model.scripts.push(calls(run('toolu_1')), calls(run('toolu_2')), says('done'));
+        const runner = servers[0].app.get(RunsEnqueueService);
+        const enqueue = runner.enqueue.bind(runner);
+        const spy = jest.spyOn(runner, 'enqueue').mockImplementationOnce(async (input) => {
+          if (late) await personSaves({ method: 'PUT' });
+          return enqueue(input);
+        });
+        const { model } = servers[0];
+        const think = model.streamTurn.bind(model);
+        const slow = jest.spyOn(model, 'streamTurn').mockImplementationOnce(async function* (req, signal) {
+          if (!late) await personSaves({ method: 'PUT' });
+          yield* think(req, signal);
+        });
+        const a = open(panel(), { text: 'try it' });
+        await until('the answer', a.ended);
+        spy.mockRestore();
+        slow.mockRestore();
+        expect(await resultOf('toolu_1')).toEqual(refused('toolu_1'));
+        expect(await resultOf('toolu_2')).not.toMatchObject({ isError: true });
+        const started = await servers[0].ds.getRepository(FlowRun).findBy({ organizationId: orgId });
+        const flow = await servers[0].ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId });
+        expect(started.map((r) => r.flowVersionId)).toEqual([flow.draftVersionId]);
+      });
+
+      it('a yes is not for a flow that was changed after the question; asked again, it is published', async () => {
+        const before = await published();
+        await ask();
+        await personSaves({ method: 'PUT' });
+        await answer(yes('toolu_publish'));
+        expect(await resultOf('toolu_publish')).toEqual(refused('toolu_publish'));
+        expect(servers[1].model.asked.at(-1)).toContain('flow was changed');
+        expect(await published()).toBe(before);
+
+        const again = [{ ...publishCall[0], id: 'toolu_again' }, ...publishCall.slice(1)] as LlmStreamEvent[];
+        next = 0;
+        await ask(panel(), again);
+        await answer(yes('toolu_again'));
+        expect(await resultOf('toolu_again')).not.toMatchObject({ isError: true });
+        expect(await published()).not.toBe(before);
+      });
+
+      it('a step that was only moved after the question changes nothing of the yes', async () => {
+        const before = await published();
+        await ask();
+        const { graph } = await draft();
+        await personSaves({ ...graph, nodes: graph.nodes.map((n) => ({ ...n, position: { x: n.position.x + 50, y: 7 } })) });
+        await answer(yes('toolu_publish'));
+        expect(await resultOf('toolu_publish')).not.toMatchObject({ isError: true });
+        expect(await published()).not.toBe(before);
+        expect((await draft()).graph.nodes.every((n) => n.position.y === 7)).toBe(true);
+      });
+
+      it('what the assistant itself had changed before the question is what the yes is for', async () => {
+        await ask(panel(), calls(set('method', 'POST'), publishCall[0]));
+        await answer(yes('toolu_publish'));
+        expect(await resultOf('toolu_publish')).not.toMatchObject({ isError: true });
+        expect((await draft()).step.method).toBe('POST');
+      });
+
+      it('a change that the assistant had not seen when it asked is not in the yes', async () => {
+        const before = await published();
+        const spy = personSavesFirst(0, (g) => [{ ...g, nodes: g.nodes.map((n) => (n.id === STEP ? { ...n, data: { ...n.data, timeoutSeconds: 9 } } : n)) }]);
+        await ask(panel(), calls(set('method', 'POST'), publishCall[0]));
+        spy.mockRestore();
+        await answer(yes('toolu_publish'));
+        expect(await resultOf('toolu_publish')).toEqual(refused('toolu_publish'));
+        expect(await published()).toBe(before);
+      });
+
+      it.each([
+        ['after the question', false],
+        ['right before the publish', true],
+      ])('the assistant of the organization: a flow that was changed %s is not published', async (_when, late) => {
+        await personSaves({ method: 'POST' });
+        const before = await published();
+        const byId = calls({ type: 'tool-call', id: 'toolu_by_id', name: 'publish_flow_by_id', input: { flowId } });
+        const conversationId = /"conversationId":"([^"]+)"/.exec(await ask('assist/messages', byId))![1];
+        if (!late) await personSaves({ method: 'PUT' });
+        const spy = late ? personSavesBeforePublish() : undefined;
+        await answer({ ...yes('toolu_by_id'), conversationId }, 'assist/messages');
+        spy?.mockRestore();
+        expect(await resultOf('toolu_by_id')).toEqual(refused('toolu_by_id'));
+        expect(await published()).toBe(before);
       });
     });
 

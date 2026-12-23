@@ -6,6 +6,8 @@ import { posIntEnv } from '../../shared/config/posIntEnv.js';
 export interface SseSink {
   emit: (event: AssistStreamEvent) => void;
   close: () => void;
+  /** The stored answer that this stream fills. An error that ends the turn belongs to it. */
+  answerId?: string;
 }
 
 /**

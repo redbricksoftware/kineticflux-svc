@@ -128,6 +128,29 @@ describe('Flows CRUD (e2e)', () => {
       await deleteBootstrappedUser(ds, publisher);
     });
 
+    it('a publish that names a version publishes that one or none (svc-955-04)', async () => {
+      const publisher = await bootstrapTestUser(ds, flowOrg, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH], RoleENUM.ADMIN);
+      const publish = (body?: object) =>
+        request(httpServer(app))
+          .post(`${url(flowId)}/publish`)
+          .set('Authorization', `Bearer ${publisher.accessToken}`)
+          .send(body);
+      const data = graph();
+      data.nodes = [data.nodes[0]];
+      const first = jsonBody<{ draftVersionId: string }>(await save(data).expect(200)).draftVersionId;
+      const second = jsonBody<{ draftVersionId: string }>(await save(data).expect(200)).draftVersionId;
+      expect(second).not.toBe(first);
+      const stale = await publish({ expectedVersionId: first }).expect(409);
+      expect(stale.body).toMatchObject({ code: 'FLOW_VERSION_STALE', currentVersionId: second, updatedByUserId: editor.user.userId });
+      expect((await read(editor)).flow.publishedVersion?.flowVersionId).not.toBe(second);
+      await publish({ expectedVersionId: 'x' }).expect(400);
+      expect(jsonBody<{ publishedVersionId: string }>(await publish({ expectedVersionId: second }).expect(200)).publishedVersionId).toBe(second);
+      // Also when it is published already, and without a body as before.
+      await publish({ expectedVersionId: first }).expect(409);
+      await publish().expect(200);
+      await deleteBootstrappedUser(ds, publisher);
+    });
+
     it('are kept when the mark for a hidden value is saved, and an ordinary text that looks like it is not touched', async () => {
       const { data } = await read(reader);
       data.nodes[1].data.verifyToken = 'green-77y';
