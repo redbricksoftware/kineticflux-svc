@@ -144,6 +144,81 @@ describe('buildDiagnosisContext', () => {
       expect(withConfig(data)).not.toContain(secret);
     });
 
+    // What a reader of the flow may see, but the model provider must not get.
+    it.each<[string, Record<string, unknown>, string]>([
+      ...['pwd', 'passwd', 'pass', 'passphrase', 'auth', 'jwt', 'smtpPass', 'db_pwd', 'basicAuth'].map((name): [string, Record<string, unknown>, string] => [`the name ${name}`, { [name]: 'hunter2' }, 'hunter2']),
+      ['a number as a password', { pwd: 48151623 }, '48151623'],
+      ['a list under its name', { apiKeys: ['hunter2', 'hunter3'] }, 'hunter'],
+      ['an object under its name', { secrets: { a: 'hunter2' } }, 'hunter2'],
+      ['what is in auth', { auth: { type: 'basic', login: 'bob', value: 'hunter2' } }, 'hunter2'],
+      ['a row with header and val', { rows: [{ header: 'X-Api-Key', val: 'hunter2' }] }, 'hunter2'],
+      ['a row with name and value', { rows: [{ name: 'pwd', value: 'hunter2' }] }, 'hunter2'],
+      ['a pair', { headers: [['X-Api-Key', 'hunter2']] }, 'hunter2'],
+      ['a flat list of headers', { rawHeaders: ['Accept', 'text/plain', 'X-Api-Key', 'hunter2'] }, 'hunter2'],
+      ['the arguments of a command', { args: ['--host', 'db', '--password', 'hunter2'] }, 'hunter2'],
+      ['?pass=', { url: 'https://a.example.com/x?pass=hunter2' }, 'hunter2'],
+      ['?code=', { url: 'https://a.example.com/x?code=hunter2' }, 'hunter2'],
+      ['?api%5Fkey=', { url: 'https://a.example.com/x?api%5Fkey=hunter2' }, 'hunter2'],
+      ['?api%255Fkey=', { url: 'https://a.example.com/x?a=1&api%255Fkey=hunter2' }, 'hunter2'],
+      ['a sentence', { body: 'Log in, the password is hunter2.' }, 'hunter2'],
+      ['a sentence with quotes', { body: 'the passphrase is "correct-horse"' }, 'correct-horse'],
+      ['a command line', { cmd: 'mysql --password hunter2 -h db' }, 'hunter2'],
+      ['a command line with =', { cmd: 'tool --db-passwd=hunter2 run' }, 'hunter2'],
+      ['the user of curl', { cmd: 'curl -u bob:hunter2 https://a.example.com' }, 'hunter2'],
+      ['SQL', { sql: "CREATE USER bob WITH PASSWORD 'hun ter2'" }, 'hun ter2'],
+      ['SQL of MySQL', { sql: "ALTER USER bob IDENTIFIED BY 'hun ter2'" }, 'hun ter2'],
+      ['a line of a configuration', { env: 'HOST=db\nPWD=hunter2\nDEBUG=1' }, 'hunter2'],
+      ['JSON that is broken off', { body: '{"user":"bob","pwd":"hunter2","rest":' }, 'hunter2'],
+      ['JSON in JSON', { body: JSON.stringify({ inner: JSON.stringify({ jwt: 'hunter2' }) }) }, 'hunter2'],
+      ['the name of a property', { map: { Xk29fQpL7vTz81mNbR4c: 'Bob' } }, 'Xk29fQpL7vTz81mNbR4c'],
+      ['the path of an unknown address', { url: 'https://hooks.example.com/services/T012/Xk29fQpL7vTz81mNbR4c' }, 'Xk29fQpL7vTz81mNbR4c'],
+    ])('hides %s from the model', (_what, data, secret) => {
+      const asError = makeInput({ vertexResults: [makeVertex({ error: { errorType: 'E', code: 'E', message: 'boom', retryable: false, userMessage: null, details: data } as never })] });
+      asError.run.error = { type: 'E', details: data };
+      expect(withConfig(data)).not.toContain(secret);
+      expect(JSON.stringify(buildDiagnosisContext(asError))).not.toContain(secret);
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['names that only look alike', { author: 'Jane Doe', bypass: 'yes please', authType: 'BEARER', keyboard: 'qwerty', passengers: 'two of them' }],
+      ['what an error says of a password', { m1: 'the password is wrong', m2: 'password is required', m3: 'Your password is too short', m4: 'the token is expired', m5: 'auth: connection refused' }],
+      ['how to sign in', { auth: 'none', nested: { auth: { type: 'basic' } } }],
+      ['counts', { maxOutput: 500, pass: 3, text: 'pass: 3, fail: 1' }],
+      ['references', { pwd: '{{ steps.a.value }}' }],
+      ['a status and a page', { url: 'https://a.example.com/orders?code=404&page=2&author=jane' }],
+      ['words and ids in a path', { url: 'https://a.example.com/how-to-write-a-good-report-2024/11111111-1111-4111-8111-111111111111/507f1f77bcf86cd799439011' }],
+      ['a query', { sql: "SELECT id, password FROM users WHERE name = 'bob'" }],
+      ['rows', { rows: [{ header: 'Accept', val: 'text/plain' }], pairs: [['Accept', 'text/plain']] }],
+      ['JSON as it was written', { body: '{ "a": 1,  "b": "two" }' }],
+    ])('leaves %s', (_what, data) => {
+      const input = makeInput();
+      input.run.flowSnapshot!.nodes[0].data = { componentId: 'c', ...data };
+      expect(buildDiagnosisContext(input).failingVertices[0].config).toEqual({ componentId: 'c', ...data });
+    });
+
+    it('takes no long time for a hostile text, however it is made', () => {
+      for (const part of ['a', 'password is ', '"', 'token:"', 'https://a.b/', '%25', '?a=', '-p ', "password '", 'a.b-', '{"a":', 'sk-']) {
+        const text = part.repeat(4_000_000 / part.length);
+        const small = part.repeat(4_000 / part.length);
+        const input = makeInput({ vertexResults: [makeVertex({ error: { errorType: 'E', code: 'E', message: text, retryable: false, userMessage: text } })] });
+        input.run.error = { message: text };
+        input.run.flowSnapshot!.nodes[0].data = { componentId: 'c', label: text, text, many: Array.from({ length: 1000 }, () => small) };
+        const start = performance.now();
+        buildDiagnosisContext(input);
+        expect(performance.now() - start).toBeLessThan(2000);
+      }
+    });
+
+    it('cuts a long text at a blank, and says how much it lacks', () => {
+      const input = makeInput();
+      input.run.flowSnapshot!.nodes[0].data = { componentId: 'c', prompt: 'word '.repeat(20_000), blob: 'a'.repeat(50_000) };
+      const { prompt, blob } = buildDiagnosisContext(input).failingVertices[0].config as Record<string, string>;
+      expect(prompt).toMatch(/^(?:word ?)+… \(\d+ characters left out\)$/);
+      const [, n] = /\((\d+) characters/.exec(prompt)!;
+      expect(prompt.indexOf('…') + Number(n)).toBe(100_000);
+      expect(blob).toBe('… (50000 characters left out)');
+    });
+
     it('hides them in the error of the run and of the step', () => {
       const message = `GET https://api.example.com/orders?api_key=hunter2hunter failed for ${KEY}`;
       const input = makeInput({ vertexResults: [makeVertex({ error: { errorType: 'ComponentError', code: 'HTTP_500', message, retryable: false, userMessage: message } })] });

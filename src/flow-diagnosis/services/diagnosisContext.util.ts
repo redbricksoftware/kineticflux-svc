@@ -4,6 +4,7 @@ import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRu
 import type { VertexErrorPayload, VertexIOSummary } from '@kineticflux/shared-dto/runs/flowRunVertexResult.entity';
 import { isSensitiveKey, redactSecretsDeep } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { hideInError } from '../../shared/hideInError.js';
+import { hiderForModel, withoutNote } from './strictHide.js';
 
 /**
  * AUTODIAG task 4 — diagnosis LLM context assembly.
@@ -14,7 +15,9 @@ import { hideInError } from '../../shared/hideInError.js';
  *      credential (`apiKey`, `token`, `secret`, `password`, `credential`, …) from
  *      the failing-vertex config lifted off the flow graph — the key is absent,
  *      not sentinel-masked.
- *   2. {@link hideInError} hides a credential INSIDE a text: a key in a sentence, headers
+ *   2. {@link hiderForModel} cuts long texts and hides what a model provider must not get, although
+ *      a reader of the API may see it.
+ *      {@link hideInError} hides a credential INSIDE a text: a key in a sentence, headers
  *      as JSON, the password or a parameter of an address. The rules are those by which the
  *      API shows errors to readers (svc-051-02).
  *   3. {@link redactSecretsDeep} then walks the WHOLE assembled object and replaces
@@ -110,6 +113,8 @@ const MAX_CHARS = { runError: 8_000, steps: 40_000, graph: 16_000, notes: 15_000
 export const DIAGNOSIS_CONTEXT_MAX_CHARS = 80_000;
 /** Of one step, so that the first always fits. */
 const MAX_STEP_CHARS = { config: 12_000, sample: 2_500 } as const;
+/** Of each part, before the hiding: more than can be sent, so that what is sent is chosen from it. */
+const MAX_READ = { runError: 30_000, config: 40_000, stepError: 10_000, label: 200 } as const;
 const MAX_SAMPLES = 2;
 const MAX_FAILURE_KINDS = 5;
 
@@ -157,19 +162,27 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
 
   const runErrorText = JSON.stringify(input.run.error ?? null);
+  const { hide, isSpent } = hiderForModel();
+  const runError = hide(input.run.error ?? null, MAX_READ.runError);
   const namedInRunError = (vertexId: string): number => (runErrorText.includes(vertexId) ? 0 : 1);
-  const failingVertices = failingSteps(input.vertexResults)
-    .sort((a, b) => namedInRunError(a.vertexId) - namedInRunError(b.vertexId))
-    .map((step) => {
-      const rawConfig = (nodeById.get(step.vertexId)?.data ?? {}) as Record<string, unknown>;
+  const steps = failingSteps(input.vertexResults).sort((a, b) => namedInRunError(a.vertexId) - namedInRunError(b.vertexId));
+  // As many as can be looked at. More of them would not fit anyway.
+  const failingVertices: DiagnosisFailingVertex[] = [];
+  for (const step of steps) {
+    if (isSpent()) break;
+    failingVertices.push({
+      ...step,
       // Hidden first: in a row such as { key: 'X-Api-Key', value } the key says what the value is, and goes too.
-      return { ...step, config: stripSecretKeysDeep(hideInError(rawConfig)) as Record<string, unknown> };
+      config: stripSecretKeysDeep(hideInError(hide(nodeById.get(step.vertexId)?.data ?? {}, MAX_READ.config))) as Record<string, unknown>,
+      failures: step.failures.map((failure) => ({ ...failure, samples: failure.samples.map((sample) => ({ ...sample, error: hide(sample.error, MAX_READ.stepError) })) })),
     });
+  }
 
+  const { hide: hideLabel } = hiderForModel();
   const graphSummary: DiagnosisGraphSummary = {
     nodes: graph.nodes.map((n) => {
       const data = (n.data ?? {}) as Record<string, unknown>;
-      return { id: n.id, label: labelOf(data), componentId: typeof data.componentId === 'string' ? data.componentId : null };
+      return { id: n.id, label: hideLabel(labelOf(data), MAX_READ.label), componentId: typeof data.componentId === 'string' ? data.componentId : null };
     }),
     edges: graph.edges.map((e) => ({ source: e.source, target: e.target })),
   };
@@ -179,7 +192,7 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
       flowRunId: input.run.flowRunId,
       flowId: input.run.flowId,
       status: input.run.status,
-      error: input.run.error ?? null,
+      error: runError,
       startedAt: toIso(input.run.startedAt),
       finishedAt: toIso(input.run.finishedAt),
     },
@@ -189,7 +202,7 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
 
   // The notes are our own text about a component, with examples of headers in it.
   // Defense-in-depth: sentinel any value-shaped secret under an innocuous key.
-  return withinLimits(redactSecretsDeep({ ...(hideInError(context) as typeof context), componentNotes: input.componentNotes }) as DiagnosisContext);
+  return withinLimits(redactSecretsDeep({ ...(hideInError(context) as typeof context), componentNotes: input.componentNotes }) as DiagnosisContext, steps.length);
 }
 
 /** One entry for each step, however many iterations of a loop failed in it. */
@@ -217,7 +230,10 @@ const sizeOf = (value: unknown): number => JSON.stringify(value)?.length ?? 0;
 
 function cutTexts(value: unknown, max: number): unknown {
   // Not between the two halves of a character.
-  if (typeof value === 'string') return value.length <= max ? value : `${value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}… (${value.length - max} characters left out)`;
+  if (typeof value === 'string') {
+    const [text, before] = withoutNote(value);
+    return text.length <= max ? value : `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}… (${before + text.length - max} characters left out)`;
+  }
   if (Array.isArray(value)) return value.map((v) => cutTexts(v, max));
   if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, cutTexts(v, max)]));
   return value;
@@ -250,7 +266,7 @@ function firstOf<T>(items: T[], max: number): T[] {
   return end === -1 ? items : items.slice(0, end);
 }
 
-function withinLimits(context: DiagnosisContext): DiagnosisContext {
+function withinLimits(context: DiagnosisContext, stepsThatFailed: number): DiagnosisContext {
   const steps = context.failingVertices.map((step) => ({
     ...step,
     config: cutTo(step.config, MAX_STEP_CHARS.config),
@@ -258,7 +274,7 @@ function withinLimits(context: DiagnosisContext): DiagnosisContext {
   }));
   const failingVertices = firstOf(steps, MAX_CHARS.steps);
   const notes = failingVertices.filter(({ componentId }) => context.componentNotes[componentId]).map(({ componentId }): [string, DiagnosisComponentNote] => [componentId, cutTo(context.componentNotes[componentId], MAX_CHARS.notes / 2)]);
-  const leftOut = steps.length - failingVertices.length;
+  const leftOut = stepsThatFailed - failingVertices.length;
   return {
     runSummary: { ...context.runSummary, error: cutTo(context.runSummary.error, MAX_CHARS.runError) },
     failingVertices,
