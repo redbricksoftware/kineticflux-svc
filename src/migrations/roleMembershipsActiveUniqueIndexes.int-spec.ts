@@ -49,6 +49,7 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
   const lockedDb = `kfsvc_rm_lock_${randomUUID().replace(/-/g, '')}`.slice(0, 60);
   const events = { emit: jest.fn(), sendMessage: jest.fn().mockResolvedValue(undefined) };
 
+  const actor = randomUUID();
   let adminDs: DataSource;
 
   const open = async (database: string, migrations: typeof MIGRATIONS): Promise<DataSource> => {
@@ -120,7 +121,7 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
       expect((await ds.runMigrations({ transaction: 'each' })).map((m) => m.name)).toContain(MIGRATION);
       expect(await ds.query(`SELECT * FROM role_memberships ORDER BY "roleMembershipId"`)).toEqual(snapshot);
 
-      await memberships(ds).create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, randomUUID());
+      await memberships(ds).create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, actor, actor);
       await adminUsers(ds).grantPlatformRole(userId, RoleENUM.PLATFORM_ADMIN);
       expect((await rowsOf(ds, userId)).map((r) => r.isActive)).toEqual([false, false, true, true]);
     } finally {
@@ -219,25 +220,25 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
     it('re-adds a removed member with the same role', async () => {
       const [userId, organizationId] = [await createUser(ds), await createOrg(ds)];
       const sut = memberships(ds);
-      const first = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, randomUUID());
-      await sut.delete(organizationId, first.roleMembershipId, randomUUID());
-      const second = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, randomUUID());
+      const first = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, actor, actor);
+      await sut.delete(organizationId, first.roleMembershipId, actor, actor);
+      const second = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, actor, actor);
 
       expect(second.roleMembershipId).not.toBe(first.roleMembershipId);
       expect((await rowsOf(ds, userId)).map((r) => r.isActive)).toEqual([false, true]);
 
       // Reactivating the old row as well would make two active grants of one role.
-      await expect(sut.update(organizationId, first.roleMembershipId, { isActive: true }, randomUUID())).rejects.toBeInstanceOf(ConflictException);
+      await expect(sut.update(organizationId, first.roleMembershipId, { isActive: true }, actor, actor)).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('changes a member to a role held on an older, removed membership', async () => {
       const [userId, organizationId] = [await createUser(ds), await createOrg(ds)];
       const sut = memberships(ds);
-      const viewer = await sut.create(organizationId, { userId, roleENUM: RoleENUM.VIEWER }, randomUUID());
-      await sut.delete(organizationId, viewer.roleMembershipId, randomUUID());
-      const member = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, randomUUID());
+      const viewer = await sut.create(organizationId, { userId, roleENUM: RoleENUM.VIEWER }, actor, actor);
+      await sut.delete(organizationId, viewer.roleMembershipId, actor, actor);
+      const member = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, actor, actor);
 
-      const updated = await sut.update(organizationId, member.roleMembershipId, { roleENUM: RoleENUM.VIEWER }, randomUUID());
+      const updated = await sut.update(organizationId, member.roleMembershipId, { roleENUM: RoleENUM.VIEWER }, actor, actor);
       expect(updated).toMatchObject({ roleMembershipId: member.roleMembershipId, roleId: viewer.roleId, isActive: true });
     });
 

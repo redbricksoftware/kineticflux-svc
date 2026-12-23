@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
-import { EntityManager, QueryFailedError, Repository } from 'typeorm';
+import { EntityManager, IsNull, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { keepAnAdministrator } from '../../auth/helpers/keepAnAdministrator.js';
 import { StringUtil } from '../../utils/string.util.js';
@@ -173,8 +173,11 @@ export class MembershipService {
    * feature. Because arbitrary-user grants are allowed, the `membership.created`
    * event carries `actorUserId` so the platform audit trail attributes WHO made
    * the grant (the consumer's `actor()` helper reads it).
+   *
+   * Here, in `update` and in `delete`: `actorUserId` is who is recorded, `actingUserId`
+   * whose rights count. During impersonation that is the target (svc-1003-02).
    */
-  async create(organizationId: string, dto: CreateMembershipDTO, actorUserId: string): Promise<RoleMembership> {
+  async create(organizationId: string, dto: CreateMembershipDTO, actorUserId: string, actingUserId: string): Promise<RoleMembership> {
     if (PLATFORM_ROLES.has(dto.roleENUM)) {
       throw new BadRequestException(`Role ${dto.roleENUM} is platform-scoped — use POST /admin/users/:userId/platform-role.`);
     }
@@ -197,7 +200,7 @@ export class MembershipService {
     // SVC-SEC-002: a PLATFORM-derived MEMBERSHIP_MANAGE holder may not grant a
     // vault-authority role cross-org (throws Forbidden + audits). No-op for
     // MEMBER/VIEWER/OPERATOR and for genuine org ADMIN/OWNER of this org.
-    await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, role, dto.userId, 'create', null);
+    await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, actingUserId, role, user.userId, 'create', null);
 
     const dup = await this.membershipReadRepo.findOne({
       where: { userId: dto.userId, organizationId, isActive: true },
@@ -229,7 +232,7 @@ export class MembershipService {
     return saved;
   }
 
-  async update(organizationId: string, roleMembershipId: string, dto: UpdateMembershipDTO, actorUserId: string): Promise<RoleMembership> {
+  async update(organizationId: string, roleMembershipId: string, dto: UpdateMembershipDTO, actorUserId: string, actingUserId: string): Promise<RoleMembership> {
     // The DTO's @IsOptional also lets an explicit null through.
     if (dto.roleENUM === null || dto.isActive === null) {
       throw new BadRequestException('roleENUM and isActive cannot be null. Leave out the one that does not change.');
@@ -258,7 +261,7 @@ export class MembershipService {
       if (!role) throw new NotFoundException(`Role ${dto.roleENUM} not seeded.`);
       // SVC-SEC-002: same platform-derived cross-org vault-role block as create().
       // The membership's `userId` is the grantee whose role is being changed.
-      await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, role, m.userId, 'update', roleMembershipId);
+      await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, actingUserId, role, m.userId, 'update', roleMembershipId);
       patch.roleId = role.roleId;
       roleChanged = role.roleId !== m.roleId;
     } else if (dto.isActive === true) {
@@ -271,7 +274,7 @@ export class MembershipService {
         relations: { role: { rolePermissions: { permission: true } } },
       });
       if (!current) throw new NotFoundException(`Membership not found: ${roleMembershipId}`);
-      await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, current.role, current.userId, 'update', roleMembershipId);
+      await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, actingUserId, current.role, current.userId, 'update', roleMembershipId);
     }
     let deactivated = false;
     if (dto.isActive !== undefined) {
@@ -292,7 +295,7 @@ export class MembershipService {
     // Mirrors AdminUserService.revokePlatformRole's increment.
     await this.userRepo.manager.transaction((em) =>
       keepAnAdministrator(em, m.userId, organizationId, async () => {
-        await this.assertMayChangeMembership(em, organizationId, actorUserId, roleMembershipId, 'update');
+        await this.assertMayChangeMembership(em, organizationId, actorUserId, actingUserId, roleMembershipId, 'update');
         await em.update(RoleMembership, { roleMembershipId, organizationId }, patch).catch(rethrowDuplicateAsConflict);
         if (roleChanged || deactivated) await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
       }),
@@ -346,7 +349,7 @@ export class MembershipService {
    *  - Otherwise (authority is platform-derived only) → REJECT loudly with a
    *    Forbidden (never a silent no-op) and emit a privileged-security audit row.
    */
-  private async assertMayGrantPrivilegedRole(organizationId: string, actorUserId: string, role: Role, targetUserId: string, operation: 'create' | 'update', roleMembershipId: string | null): Promise<void> {
+  private async assertMayGrantPrivilegedRole(organizationId: string, actorUserId: string, actingUserId: string, role: Role, targetUserId: string, operation: 'create' | 'update', roleMembershipId: string | null): Promise<void> {
     const allConferred = rolePermissionEnums(role);
     if (allConferred.size === 0) {
       // Fail CLOSED: cannot verify what this role confers, so we cannot verify it
@@ -357,7 +360,15 @@ export class MembershipService {
       throw new ForbiddenException(`Role ${role.roleENUM ?? role.roleId} loaded with an empty or absent rolePermissions relation — cannot verify role permissions, so the grant is rejected (SVC-SEC-002 fail-closed).`);
     }
 
-    const actor = await this.authorityIn(this.userRepo.manager, actorUserId, organizationId);
+    const conferredForbidden = [...allConferred].filter((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
+    // The session of an impersonation ends; a role that staff gave themselves or each other in it would stay.
+    // As in firstOwner.service.ts: platform staff do not get the vault keys of an organization.
+    if (actingUserId !== actorUserId && conferredForbidden.length > 0 && (targetUserId === actorUserId || (await this.isPlatformStaff(targetUserId)))) {
+      await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, conferredForbidden, roleMembershipId, 'staff_account_during_impersonation');
+      throw new ForbiddenException(`You cannot give platform staff the role ${role.roleENUM ?? role.name} while you act as somebody else.`);
+    }
+
+    const actor = await this.authorityIn(this.userRepo.manager, actingUserId, organizationId);
     if (actor.permissions.has(PermissionENUM.MEMBERSHIP_MANAGE)) {
       const beyond = [...allConferred].filter((p) => !actor.permissions.has(p));
       if (beyond.length === 0 && (role.roleENUM !== RoleENUM.OWNER || actor.isOwner)) return;
@@ -365,7 +376,6 @@ export class MembershipService {
       throw new ForbiddenException(role.roleENUM === RoleENUM.OWNER ? 'Only an owner of the organization can make somebody an owner.' : `You cannot give somebody the role ${role.roleENUM ?? role.name}, because it allows more than your own role.`);
     }
 
-    const conferredForbidden = [...allConferred].filter((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
     if (conferredForbidden.length === 0) return; // non-vault role — always assignable.
 
     // Platform-derived caller attempting a cross-org vault-authority grant.
@@ -393,13 +403,18 @@ export class MembershipService {
     };
   }
 
+  /** From the primary, like `authorityIn`. */
+  private async isPlatformStaff(userId: string): Promise<boolean> {
+    return (await this.userRepo.manager.findOne(RoleMembership, { where: { userId, organizationId: IsNull(), isActive: true } })) !== null;
+  }
+
   /**
    * Only an OWNER changes or removes the membership of an OWNER (svc-073-04). Call it
    * inside `keepAnAdministrator`, whose lock on the member keeps the role as it is read.
    */
-  private async assertMayChangeMembership(em: EntityManager, organizationId: string, actorUserId: string, roleMembershipId: string, operation: 'update' | 'delete'): Promise<void> {
+  private async assertMayChangeMembership(em: EntityManager, organizationId: string, actorUserId: string, actingUserId: string, roleMembershipId: string, operation: 'update' | 'delete'): Promise<void> {
     const held = await em.findOne(RoleMembership, { where: { roleMembershipId, organizationId, isActive: true }, relations: { role: true } });
-    if (held?.role?.roleENUM !== RoleENUM.OWNER || (await this.authorityIn(em, actorUserId, organizationId)).isOwner) return;
+    if (held?.role?.roleENUM !== RoleENUM.OWNER || (await this.authorityIn(em, actingUserId, organizationId)).isOwner) return;
     await this.emitGrantBlocked(organizationId, actorUserId, held.userId, RoleENUM.OWNER, operation, [], roleMembershipId, ONLY_AN_OWNER);
     throw new ForbiddenException('Only an owner of the organization can change or remove an owner.');
   }
@@ -441,7 +456,7 @@ export class MembershipService {
     }
   }
 
-  async delete(organizationId: string, roleMembershipId: string, actorUserId: string): Promise<void> {
+  async delete(organizationId: string, roleMembershipId: string, actorUserId: string, actingUserId: string): Promise<void> {
     // PATTERN-ORGSCOPE: org-scope the lookup directly so a bare-PK match can't
     // surface another org's row.
     const m = await this.membershipReadRepo.findOne({
@@ -459,7 +474,7 @@ export class MembershipService {
     // next request. Only meaningful when the membership was still active.
     await this.userRepo.manager.transaction((em) =>
       keepAnAdministrator(em, m.userId, organizationId, async () => {
-        await this.assertMayChangeMembership(em, organizationId, actorUserId, roleMembershipId, 'delete');
+        await this.assertMayChangeMembership(em, organizationId, actorUserId, actingUserId, roleMembershipId, 'delete');
         await em.update(RoleMembership, { roleMembershipId, organizationId }, { isActive: false, deactivatedAt: new Date() });
         if (m.isActive) await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
       }),
