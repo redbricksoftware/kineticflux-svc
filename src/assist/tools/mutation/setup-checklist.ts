@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { type FlowEdge, type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { activeWhenMatches, wiredInputsOf } from '../../../flows/services/activeInputs.js';
 
 export const SetupChecklistItemSchema = z.object({
   vertexId: z.string(),
@@ -16,6 +17,9 @@ interface ScanInput {
   required?: boolean;
   displayName?: string;
   vendor?: string;
+  /** The default. */
+  value?: unknown;
+  activeWhen?: Record<string, string | number | boolean>;
 }
 interface ScanManifest {
   componentId: string;
@@ -32,21 +36,22 @@ function isUnset(v: unknown): boolean {
 
 /**
  * For each generated node, report required secret/connector inputs that are unset
- * in its config (config values live on node.data alongside componentId). Drives the
+ * in its config, unless another choice on the step makes them unused (`activeWhen`). (Config values live on node.data alongside componentId). Drives the
  * guided credential pass. Pure — no mutation.
  */
-export function buildSetupChecklist(nodes: FlowNode[], components: unknown): SetupChecklistItem[] {
+export function buildSetupChecklist(graph: { nodes: FlowNode[]; edges: FlowEdge[] }, components: unknown): SetupChecklistItem[] {
   const manifests = (components as ComponentsLike).listManifests();
   const out: SetupChecklistItem[] = [];
-  for (const node of nodes) {
+  for (const node of graph.nodes) {
     const data = node.data as Record<string, unknown>;
     const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
     const manifest = manifests.find((m) => m.componentId === componentId);
     if (!manifest || componentId === undefined) continue;
     const missingSecrets: Array<{ name: string; label: string }> = [];
     let missingConnector: { vendor: string } | undefined;
+    const wired = wiredInputsOf(graph, node.id);
     for (const input of manifest.inputs) {
-      if (input.required !== true) continue;
+      if (input.required !== true || !activeWhenMatches(input.activeWhen, data, manifest.inputs, wired)) continue;
       if (!isUnset(data[input.name])) continue;
       if (input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE) {
         missingSecrets.push({ name: input.name, label: input.displayName ?? input.name });

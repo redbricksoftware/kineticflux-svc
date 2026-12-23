@@ -15,8 +15,8 @@ export class McpService {
       tools: this.dispatcher.listForMcp(),
     }));
 
-    server.setRequestHandler(CallToolRequestSchema, async (request) => {
-      const result = await this.dispatcher.dispatch(req, request.params);
+    server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
+      const result = await this.dispatcher.dispatch(req, request.params, signal);
       if (result.isError && result.error) {
         return {
           isError: true,

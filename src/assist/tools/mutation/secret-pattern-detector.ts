@@ -8,8 +8,7 @@ const PATTERNS: RegExp[] = [
   /^sk_(test|live)_[A-Za-z0-9]{16,}$/,
   /^pk_(test|live)_[A-Za-z0-9]{16,}$/, // publishable key (still secret-shaped)
   // --- Bearer / JWT ---
-  /^Bearer\s+\S{8,}$/i,
-  /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/, // JWT three-part
+  /^Bearer\s+\S{8}(?!\S*\s)/i, // the same as `\S{8,}$`, which throws for 8 million characters
   // --- Slack ---
   /^xox[baprs]-[A-Za-z0-9-]{10,}$/,
   // --- GitHub ---
@@ -33,11 +32,40 @@ const PATTERNS: RegExp[] = [
   // heuristic (>=32 chars, charset incl. `-`/`_`) is the backstop for either shape.
   /^sk-[A-Za-z0-9]{32,}$/, // legacy OpenAI secret key
   /^sk-proj-[A-Za-z0-9_-]{20,}$/, // OpenAI project key (allows `-`/`_`, floor-quantified)
+  /^sk-(?:svcacct|admin|or-v1)-[A-Za-z0-9_-]{20,}$/, // OpenAI service account and admin keys, OpenRouter
+  // --- Further vendors whose credentials have a prefix of their own ---
+  /^(?:rk_(?:test|live)_|whsec_)[A-Za-z0-9+/=]{16,}$/, // Stripe restricted key and webhook secret
+  /^xapp-[A-Za-z0-9-]{10,}$/, // Slack app token
+  /^gh[ousr]_[A-Za-z0-9]{36,}$/, // GitHub OAuth, user, server and refresh tokens
+  /^gl(?:pat|dt|rt|cbt)-[A-Za-z0-9_.-]{20,}$/, // GitLab
+  /^ASIA[A-Z0-9]{16}$/, // temporary AWS access key ID
+  /^ya29\.[A-Za-z0-9_-]{20,}$/, // Google OAuth access token
+  /^GOCSPX-[A-Za-z0-9_-]{20,}$/, // Google OAuth client secret
+  /^SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}$/, // SendGrid
+  /^shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}$/, // Shopify
+  /^ATATT3x[A-Za-z0-9_=.-]{20,}$/, // Atlassian
+  /^lin_(?:api|oauth)_[A-Za-z0-9]{32,}$/, // Linear
+  /^(?:ntn|secret)_[A-Za-z0-9]{40,}$/, // Notion
+  /^pat-(?:na|eu|ap)\d-[a-f0-9-]{36}$/, // HubSpot
+  /^pat[A-Za-z0-9]{14}\.[a-f0-9]{64}$/, // Airtable
+  /^(?:gsk_|hf_|r8_|npm_|dop_v1_|glsa_|xkeysib-|NRAK-|PMAK-|pplx-|dapi)[A-Za-z0-9_-]{24,}$/, // Groq, Hugging Face, Replicate, npm, DigitalOcean, Grafana, Brevo, New Relic, Postman, Perplexity, Databricks
+  /^[A-Za-z0-9_~.-]{3}8Q~[A-Za-z0-9_~.-]{31,34}$/, // Azure client secret
   // Note: generic 32+ char hex strings are intentionally omitted here — they
   // produce too many false positives (all-same-char hex values like 'A'.repeat(32)
   // are valid hex but clearly not secrets). High-entropy hex secrets are caught by
   // the Shannon-entropy heuristic below (which requires >3.5 bits/char).
 ];
+
+/** Characters that nobody sees. Between those of a credential they would hide it from every check. */
+export const INVISIBLE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
+
+/** Three long parts with dots between. A JWT, but also a table (`warehouse.customers.addresses`) or a host. */
+const THREE_PARTS = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
+
+/** Whether the whole text has a form that only credentials have. */
+export function hasSecretForm(text: string): boolean {
+  return PATTERNS.some((rx) => rx.test(text)) || (text.startsWith('eyJ') && THREE_PARTS.test(text));
+}
 
 /**
  * Sensitive word segments. A property key is considered sensitive when any of
@@ -169,10 +197,27 @@ export function looksLikeSecret(value: string): boolean {
   return secretKind(value) !== null;
 }
 
+/** A regular expression keeps a place to go back to for each character of a run, and throws for one of 6 million. */
+const LONGEST_RUN = 4_000_000;
+
+/**
+ * Whether a text holds a longer run, without a space or a quote, than the expressions here can read
+ * (svc-968-02). Nobody reads such a text, so it is hidden as a whole where credentials are hidden.
+ */
+export function isTooLongToRead(text: string): boolean {
+  let start = 0;
+  for (let at = 0; text.length - start > LONGEST_RUN; at++) {
+    if (at - start > LONGEST_RUN) return true;
+    if (/[\s"']/.test(text.charAt(at))) start = at + 1;
+  }
+  return false;
+}
+
 /** Which layer of `looksLikeSecret` matches: a known form is certain, high entropy is a guess. */
 export function secretKind(value: string): 'pattern' | 'entropy' | null {
   if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
+  const trimmed = value.replace(INVISIBLE, '').trim();
+  if (isTooLongToRead(trimmed)) return 'entropy';
   // O4 HIGH-1: a canonical UUID is an org-owned identifier, never a credential —
   // exempt it BEFORE the entropy check so a flowId/flowRunId is never redacted.
   if (CANONICAL_UUID.test(trimmed)) return null;
@@ -180,7 +225,7 @@ export function secretKind(value: string): 'pattern' | 'entropy' | null {
   // it BEFORE the entropy check so a long reference name is not mistaken for a raw
   // secret by deepScanForSecret (which would reject the blessed { variableName } form).
   if (VARIABLE_REFERENCE_NAME.test(trimmed)) return null;
-  if (PATTERNS.some((rx) => rx.test(trimmed))) return 'pattern';
+  if (THREE_PARTS.test(trimmed) || PATTERNS.some((rx) => rx.test(trimmed))) return 'pattern';
   // High-entropy fallback: flag long, charset-narrow, high-entropy strings.
   if (trimmed.length >= ENTROPY_MIN_LENGTH && ENTROPY_CHARSET_RX.test(trimmed) && shannonEntropy(trimmed) >= ENTROPY_THRESHOLD) {
     return 'entropy';
@@ -222,7 +267,7 @@ const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
 const BEARER_TRAILING_PUNCT = `"'.,;:!?)]}`;
 
 /** Split off the longest end of `text` made of `chars`. A regex anchored at `$` takes quadratic time on runs that are not at the end. */
-function splitTrailing(text: string, chars: string): [core: string, trailing: string] {
+export function splitTrailing(text: string, chars: string): [core: string, trailing: string] {
   let end = text.length;
   while (end > 0 && chars.includes(text[end - 1])) end--;
   return [text.slice(0, end), text.slice(end)];
@@ -246,7 +291,7 @@ const BEARER_TOKEN_LONG_LENGTH = 20; // an opaque run this long is token-shaped 
  * `credentials`/`token`/`internationalization` all stay intact; a short pure-alphabetic
  * word of any case (`Authorization`, `Bearer`) also stays intact (no digits, < 20 chars).
  */
-function looksLikeBearerToken(token: string): boolean {
+export function looksLikeBearerToken(token: string): boolean {
   if (token.length < BEARER_TOKEN_MIN_LENGTH) return false;
   // A plain lowercase dictionary-style word is never a credential, at any length.
   if (/^[a-z]+$/.test(token)) return false;
@@ -284,6 +329,7 @@ function looksLikeBearerToken(token: string): boolean {
  */
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
+  if (isTooLongToRead(text)) return SECRET_REDACTION_SENTINEL;
   const bearerScrubbed = text.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
     const [core, suffix] = splitTrailing(token, BEARER_TRAILING_PUNCT);
     return looksLikeBearerToken(core) ? prefix + SECRET_REDACTION_SENTINEL + suffix : match;
@@ -313,7 +359,7 @@ const MAX_DEPTH = 64;
  * object so a secret stored on an instance field cannot leak (the class-instance
  * leak fix). Only these well-known built-ins short-circuit.
  */
-function isOpaqueBuiltin(value: object): boolean {
+export function isOpaqueBuiltin(value: object): boolean {
   return value instanceof Date || value instanceof RegExp || (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
 }
 

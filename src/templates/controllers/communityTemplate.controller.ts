@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { CommunityTemplateDetailDTO, CommunityTemplateListResponseDTO, ConsentFeatureKeyENUM, MyCommunityTemplateRowDTO, PermissionENUM, PublishCommunityTemplateDTO, ReportTemplateDTO, TemplateRowDTO } from '@kineticflux/shared-dto';
+import { CommunityTemplateDetailDTO, CommunityTemplateListResponseDTO, ConsentFeatureKeyENUM, MyCommunityTemplateRowDTO, PermissionENUM, PublishCommunityTemplateDTO, ReportTemplateDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { NoPermissionCheck, RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -11,7 +11,9 @@ import { TemplateRatingService } from '../services/templateRating.service.js';
 import { TemplateReportService } from '../services/templateReport.service.js';
 import { toTemplateRowDTO } from '../mappers/template.mapper.js';
 import { buildTemplateCaller, type AuthedRequest } from './buildTemplateCaller.js';
+import { SavedTemplateRowDTO } from '../dto/savedTemplate.dto.js';
 import { ListCommunityTemplatesQueryDTO } from '../dto/listCommunityTemplates.dto.js';
+import { ServesTemplates } from '../../flows/services/flowSecretsForReaders.js';
 
 /**
  * Publisher-facing community-template routes (community-templates Task 6):
@@ -32,6 +34,7 @@ import { ListCommunityTemplatesQueryDTO } from '../dto/listCommunityTemplates.dt
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks the required permission for this org.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+@ServesTemplates()
 @Controller('organizations/:orgId/templates/community')
 export class CommunityTemplateController {
   constructor(
@@ -46,12 +49,13 @@ export class CommunityTemplateController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Publishing organization id.' })
   @ApiBody({ type: PublishCommunityTemplateDTO })
-  @ApiOkResponse({ type: TemplateRowDTO, description: 'Community template published (SCANNING).' })
+  @ApiOkResponse({ type: SavedTemplateRowDTO, description: 'Community template published (SCANNING).' })
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_ORG)
   @RequiresConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES)
   @Post()
-  async publish(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: PublishCommunityTemplateDTO, @CurrentUser() user: RequestUser): Promise<TemplateRowDTO> {
-    return toTemplateRowDTO(await this.community.publish(orgId, user.sub, dto));
+  async publish(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: PublishCommunityTemplateDTO, @CurrentUser() user: RequestUser, @Req() req: AuthedRequest): Promise<SavedTemplateRowDTO> {
+    const saved = await this.community.publish(orgId, user.sub, dto, buildTemplateCaller(req).mayEditFlowsOf(orgId));
+    return { ...toTemplateRowDTO(saved), blankedFields: saved.blankedFields };
   }
 
   /** IMPORTANT: declared before ':templateId' routes — see class doc. */
@@ -88,12 +92,19 @@ export class CommunityTemplateController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
   @ApiBody({ type: PublishCommunityTemplateDTO })
-  @ApiOkResponse({ type: TemplateRowDTO })
+  @ApiOkResponse({ type: SavedTemplateRowDTO })
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_ORG)
   @RequiresConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES)
   @Post(':templateId/publish-update')
-  async publishUpdate(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('templateId', ParseUUIDPipe) templateId: string, @Body() dto: PublishCommunityTemplateDTO, @CurrentUser() user: RequestUser): Promise<TemplateRowDTO> {
-    return toTemplateRowDTO(await this.community.publishUpdate(orgId, user.sub, templateId, dto));
+  async publishUpdate(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('templateId', ParseUUIDPipe) templateId: string,
+    @Body() dto: PublishCommunityTemplateDTO,
+    @CurrentUser() user: RequestUser,
+    @Req() req: AuthedRequest,
+  ): Promise<SavedTemplateRowDTO> {
+    const saved = await this.community.publishUpdate(orgId, user.sub, templateId, dto, buildTemplateCaller(req).mayEditFlowsOf(orgId));
+    return { ...toTemplateRowDTO(saved), blankedFields: saved.blankedFields };
   }
 
   @ApiOperation({

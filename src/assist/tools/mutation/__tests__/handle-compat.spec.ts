@@ -1,3 +1,4 @@
+import { InputTypeENUM } from '@kineticflux/shared-dto';
 import { validateHandleConnection, ManifestForHandleCheck } from '../handle-compat.js';
 
 const manifests: ManifestForHandleCheck[] = [
@@ -89,6 +90,10 @@ describe('validateHandleConnection — dynamic typed-I/O handles', () => {
   it('SECURITY: still rejects a flow_input field wired into a SECRET target input', () => {
     // dynamic source, but the target is a real secret manifest input → must reject (parity w/ validator :727-739)
     expect(() => validateHandleConnection(manifests, 'generic.flow_input_trigger', 'email', 'core.data-mapper', 'apiKey', inputTrigger, undefined)).toThrow(/secret field.*set_field_value/s);
+  });
+  it.each([InputTypeENUM.CONNECTOR_INSTANCE, InputTypeENUM.JSON_SCHEMA, InputTypeENUM.TABLE])('rejects a flow_input field wired into a %s input, as the save does (svc-929-03)', (type) => {
+    const withField: ManifestForHandleCheck[] = [...manifests, { componentId: 'conn.comp', inputs: [{ name: 'connection', type }], outputs: [] }];
+    expect(() => validateHandleConnection(withField, 'generic.flow_input_trigger', 'email', 'conn.comp', 'connection', inputTrigger, undefined)).toThrow(/not connectable by an edge.*set_field_value/s);
   });
   it('still rejects a wire into flow_return.__fields (noHandle config input)', () => {
     expect(() => validateHandleConnection(manifests, 'src.comp', 'out', 'core.flow_return', '__fields', undefined, flowReturn)).toThrow(/not connectable by an edge.*set_field_value/s);

@@ -7,6 +7,7 @@ import type { StandardFields } from '@kineticflux/shared-dto/shared/models/stand
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RunAlreadyRerunError } from './rerunOnce.js';
 import { QUEUE_ADD_TIMEOUT_MS, RunsEnqueueService } from './runsEnqueue.service.js';
 import { DeadlineExceededError } from '../../shared/withDeadline.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
@@ -530,6 +531,20 @@ describe('RunsEnqueueService', () => {
     await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_NOT_PUBLISHED' } });
 
     expect(runsRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('runs the draft that was just saved, although the replica still has the old one (svc-013-02)', async () => {
+    const newer = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const primary = {
+      findOne: jest
+        .fn()
+        .mockResolvedValueOnce(buildFlow({ draftVersionId: newer }))
+        .mockResolvedValueOnce(buildVersion({ flowVersionId: newer })),
+    };
+    Object.assign(mockDataSource, { getRepository: () => primary });
+    const run = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.ASSIST, mode: 'test', draftJustSaved: true });
+    expect(run.flowVersionId).toBe(newer);
+    expect(primary.findOne).toHaveBeenLastCalledWith({ where: { flowVersionId: newer, organizationId: 'org-1' } });
   });
 
   it('throws 409 FLOW_HAS_NO_DRAFT when no draftVersionId (mode=test)', async () => {
@@ -1242,6 +1257,20 @@ describe('RunsEnqueueService', () => {
       expect(saved.timeoutSeconds).toBe(99);
       expect(saved.maxRetries).toBe(5);
       expect(saved.priorityTier).toBe(RunPriorityTierENUM.HIGH);
+    });
+
+    it('creates no second rerun of a run when it is to be rerun once, and any number otherwise (web-916-01)', async () => {
+      const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, parentFlowRunId: 'run-0', inputs: {} };
+      (mockTransactionEm.query as jest.Mock).mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'run-0', rerunFlowRunId: 'run-1' }] : [{}]));
+      await expect(service.enqueue({ ...rerun, rerunOnce: true })).rejects.toBeInstanceOf(RunAlreadyRerunError);
+      expect(mockTransactionEm.save).not.toHaveBeenCalled();
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+      const lock = () => (mockTransactionEm.query as jest.Mock).mock.calls.filter(([, params]) => (params as unknown[] | undefined)?.[0] === 'rerun:run-0').length;
+      expect(lock()).toBe(1);
+      await service.enqueue(rerun);
+      expect(savedFlowRun().parentFlowRunId).toBe('run-0');
+      // It takes the lock too, so a bulk rerun at the same moment sees it (svc-967-02).
+      expect(lock()).toBe(2);
     });
 
     it('defaults rootFlowRunId to null and autoRetry to true when omitted', async () => {

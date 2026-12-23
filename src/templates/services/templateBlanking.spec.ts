@@ -122,10 +122,11 @@ describe('applyBlanking — flat manifest-driven secret blanking (SVC-SEC-146)',
         id: 'n1',
         type: 'component',
         position: { x: 0, y: 0 },
-        data: { componentId: 'unknown.component', token: SLACK_TOKEN, label: 'just a label' },
+        data: { componentId: 'unknown.component', token: SLACK_TOKEN, apiKey: 'hunter2', label: 'just a label' },
       },
     ];
     const out = applyBlanking(nodes, [], MANIFESTS);
+    expect(field(out, 'n1', 'apiKey')).toBeUndefined(); // by its name (svc-941-02)
     expect(field(out, 'n1', 'token')).toBeUndefined();
     expect(field(out, 'n1', 'label')).toBe('just a label');
   });

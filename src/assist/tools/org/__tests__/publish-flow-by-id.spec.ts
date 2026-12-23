@@ -58,12 +58,10 @@ describe('publish_flow_by_id org tool', () => {
       publishedVersionNumber: 3,
       publishedAt: PUBLISHED_AT,
     });
-    const ctx = buildCtx({
-      services: { ...buildCtx().services, flows: { findOne, publish } },
-    });
+    const ctx = buildCtx({ confirmedVersionId: 'ver-1', services: { ...buildCtx().services, flows: { findOne, publish } } });
     const result = await publishFlowByIdTool.handler({ flowId: FLOW_ID }, ctx);
     expect(findOne).toHaveBeenCalledWith('org-1', FLOW_ID);
-    expect(publish).toHaveBeenCalledWith('org-1', FLOW_ID, 'u-1');
+    expect(publish).toHaveBeenCalledWith('org-1', FLOW_ID, 'u-1', 'ver-1');
     expect(result).toEqual({
       publishedVersionId: 'ver-1',
       versionNumber: 3,

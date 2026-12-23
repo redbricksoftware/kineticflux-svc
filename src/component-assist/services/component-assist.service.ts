@@ -3,9 +3,12 @@ import { AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, uuidv7 } from '@
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import { stopReasonError } from '../../assist/llm/stop-reason-message.js';
-import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolCall, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
+import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolCall, LlmToolDef, LlmTurnRequest, LlmUsage } from '../../assist/llm/types.js';
+import { emptyUsage } from '../../assist/llm/types.js';
+import { unreportedUsageOf } from '../../assist/llm/usage.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
-import { redactSecretsDeep, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { hideSecretsInField } from '../../assist/tools/mutation/config-secrets.js';
+import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import { componentAssistUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
@@ -100,11 +103,21 @@ interface PopoverSpendHolds {
 /**
  * Whether a field of the step holds a secret is what the manifest says, not its name: the `key` of
  * an S3 object or a `pageToken` is none. What looks like a credential, and what stands under such a
- * name inside a value, is hidden in every field.
+ * name inside a value, is hidden in every field; an ordinary identifier is not, however random it looks.
  */
 function redactProposedPatch(patch: Record<string, unknown>, inputs: readonly { name: string; type: unknown }[]): Record<string, unknown> {
   const secret = new Set(inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name));
-  return Object.fromEntries(Object.entries(patch).map(([name, value]) => [name, secret.has(name) ? SECRET_REDACTION_SENTINEL : redactSecretsDeep(value)]));
+  return Object.fromEntries(
+    Object.entries(patch).map(([name, value]) => [
+      name,
+      secret.has(name)
+        ? SECRET_REDACTION_SENTINEL
+        : hideSecretsInField(
+            inputs.find((i) => i.name === name),
+            value,
+          ).hidden,
+    ]),
+  );
 }
 
 @Injectable()
@@ -201,7 +214,7 @@ export class ComponentAssistService {
     // Prompt-injection mitigation (AS1 MEDIUM): wrap the user-controlled config
     // in XML delimiters so the model can distinguish canvas field values from
     // surrounding instruction text, per Anthropic's prompt hardening guidance.
-    const targetCfg = target.data?.config ?? {};
+    const targetCfg = redactProposedPatch(target.data?.config ?? {}, manifest.inputs);
     // XML-escape the JSON-serialised config so a crafted field value containing
     // `</vertex_config>` cannot break out of the delimiter (AS1 MEDIUM).
     const systemPrompt = buildComponentSystemPrompt({
@@ -277,6 +290,8 @@ export class ComponentAssistService {
     // `messageId` keys — accumulating here rather than posting per attempt is
     // what keeps that key one-per-unit-of-work.
     const usage = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
+    // The response that is under way, for the record of one that breaks off.
+    let underWay: { req: LlmTurnRequest; reported: LlmUsage; began: boolean } | null = null;
 
     // The hold taken above, and the meter (in this method's `finally` below),
     // must both run on EVERY exit from here — proposal emitted, retries
@@ -294,6 +309,7 @@ export class ComponentAssistService {
       this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} promptLen=${userPrompt.length}`);
 
       for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
+        if (abortCtrl.signal.aborted) return; // nobody waits for the answer
         // Build the messages array. On attempt 0 it is a plain user turn.
         // On retry (attempt > 0, priorAttempt != null) we extend the conversation
         // with the prior assistant tool_use(s) + a tool_result error for each.
@@ -351,7 +367,9 @@ export class ComponentAssistService {
         // Stream lifecycle (W15): the turn-level AbortController is threaded into the
         // provider so a client disconnect terminates the vendor stream. The adapter
         // accumulates + parses the chunked tool arguments and emits one tool-call.
+        underWay = { req, reported: emptyUsage(), began: false };
         for await (const ev of provider.streamTurn(req, abortCtrl.signal)) {
+          underWay.began = true;
           // ev.name is the raw string tool name reported by the LLM stream (LlmStreamEvent);
           // proposeConfigUpdateTool.name is AssistToolNameENUM. Cast to string for the
           // comparison rather than widening the stream event's type — a hallucinated/unknown
@@ -366,6 +384,7 @@ export class ComponentAssistService {
             // These used to be dropped on the floor with the text deltas, which
             // made the popover the one Assist surface whose LLM spend was
             // completely invisible to token-svc.
+            underWay.reported = ev.usage;
             usage.inputTokens += ev.usage.inputTokens;
             usage.outputTokens += ev.usage.outputTokens;
             usage.cacheCreationTokens += ev.usage.cacheCreationTokens;
@@ -376,6 +395,7 @@ export class ComponentAssistService {
           }
           // text-delta / activity: component-assist only consumes the tool call.
         }
+        underWay = null;
         // svc-10-F2: log structural metadata only; drop raw patch values and
         // rationale text (LLM-controlled; may echo a credential from the prompt).
         this.logger.debug(`turn complete toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`);
@@ -433,7 +453,8 @@ export class ComponentAssistService {
       this.stream.emitError(sink, messageId, 'invalid_proposal', lastError ?? 'Validation failed');
       this.stream.emitDone(sink, messageId);
     } finally {
-      await this.meterPopoverSpend({ orgId, flowId, vertexId, componentId, messageId, resolved, usage, holds });
+      const notCharged = underWay && (underWay.began || abortCtrl.signal.aborted) ? unreportedUsageOf(underWay.req, '', underWay.reported) : null;
+      await this.meterPopoverSpend({ orgId, flowId, vertexId, componentId, messageId, resolved, usage, notCharged, holds });
       // Release the pre-flight hold now that the request has reached a
       // terminal state — mirrors the panel's `runTurn` finally. The usage POST
       // above already consumed it inside token-svc's own transaction when a
@@ -471,12 +492,14 @@ export class ComponentAssistService {
     messageId: string;
     resolved: { provider: AssistProviderENUM; modelId: string; source: 'user' | 'org' | 'platform' };
     usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+    /** An estimate of what a broken-off response used beyond that, see `unreportedUsageOf`. */
+    notCharged: ReturnType<typeof unreportedUsageOf>;
     holds: PopoverSpendHolds;
   }): Promise<void> {
-    const { orgId, flowId, vertexId, componentId, messageId, resolved, usage, holds } = params;
-    // Nothing burned — a provider that reported no usage, or a request that threw
-    // before its first stream. A zero-token event is ledger noise.
-    if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
+    const { orgId, flowId, vertexId, componentId, messageId, resolved, usage, notCharged, holds } = params;
+    // Nothing burned: the request threw before its first stream. A response that broke
+    // off is recorded also when the vendor reported nothing.
+    if (!notCharged && usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
     try {
       await this.usageRecorder.recordAssistUsage({
         organizationId: orgId,
@@ -488,7 +511,7 @@ export class ComponentAssistService {
         usage,
         occurredAt: new Date(),
         creditReservationId: this.liveCreditHoldId(orgId, holds),
-        metadata: { flowId, vertexId, componentId },
+        metadata: { flowId, vertexId, componentId, ...(notCharged ? { estimatedNotCharged: notCharged } : {}) },
       });
     } catch (e) {
       this.logger.warn(`component-assist usage metering threw for message=${messageId}: ${(e as Error).message} — the proposal stands, the spend is unbilled`);
@@ -497,7 +520,7 @@ export class ComponentAssistService {
 
   /**
    * Conservative pre-request cost estimate (integer cents), used to size the
-   * popover's credit hold — mirrors `AssistService.estimateTurnCostCents`,
+   * popover's credit hold — mirrors `AssistService.holdCreditsFor`,
    * scaled down to this surface's much smaller call shape: at most
    * MAX_VALIDATION_RETRIES real provider calls, each up to its output cap, with
    * input bounded at ~4K tokens

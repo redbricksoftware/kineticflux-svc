@@ -57,6 +57,15 @@ describe('get_vertex_output tool', () => {
     expect(getVertexOutput).toHaveBeenCalledWith('org-abc', VALID_RUN_UUID, VALID_VERTEX_ID, { flowId: 'flow-123' });
   });
 
+  it('hides a credential in a JSON text, also when the output is cut afterwards (svc-955-02)', async () => {
+    for (const rest of ['', 'x '.repeat(9_000)]) {
+      const ctx = buildCtx(jest.fn().mockResolvedValue({ output: { body: `{"access_token":"hunter2","city":"Bern"}`, rest } }));
+      const text = JSON.stringify(await getVertexOutputTool.handler({ flowRunId: VALID_RUN_UUID, vertexId: VALID_VERTEX_ID }, ctx));
+      expect(text).not.toContain('hunter2');
+      expect(text).toContain('Bern');
+    }
+  });
+
   it('returns the output from getVertexOutput when within size limit', async () => {
     const outputPayload = { output: { result: 'some data', count: 42 } };
     const getVertexOutput = jest.fn().mockResolvedValue(outputPayload);

@@ -1,4 +1,4 @@
-import { ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, SecretMadeForENUM } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import type { EntityManager } from 'typeorm';
 import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
@@ -51,7 +51,7 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
 
     const result = await reissueOAuthSecretAndUpsertInstance(deps, PARAMS);
 
-    expect(secretRefService.reissueActive).toHaveBeenCalledWith('org-1', { name: PARAMS.secretName, kind: SecretKindENUM.GENERIC, value: PARAMS.secretValue }, 'user-1', expect.any(Function));
+    expect(secretRefService.reissueActive).toHaveBeenCalledWith('org-1', { name: PARAMS.secretName, kind: SecretKindENUM.GENERIC, value: PARAMS.secretValue, madeFor: SecretMadeForENUM.OAUTH }, 'user-1', expect.any(Function));
     // Existing instance repointed at the new ref, re-enabled, metadata replaced.
     expect(em.save).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: 'inst-1', secretRefId: 'new-ref', enabled: true, metadata: { subdomain: 'acct', oauthAccountId: 'acct' } }));
     expect(events.emit).toHaveBeenCalledWith('connector_instance.updated', expect.objectContaining({ organizationId: 'org-1', connectorInstanceId: 'inst-1', actorUserId: 'user-1', source: 'vendor-oauth' }));

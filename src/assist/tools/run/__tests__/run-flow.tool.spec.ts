@@ -57,6 +57,7 @@ describe('run_flow tool', () => {
       triggeredBy: RunTriggerENUM.ASSIST,
       inputs: undefined,
       mode: 'test',
+      draftJustSaved: true,
       autoRetry: false,
     });
     expect(result).toEqual({ flowRunId: 'run-aaa', status: RunStatusENUM.QUEUED });
@@ -69,6 +70,19 @@ describe('run_flow tool', () => {
 
     const enqueueSvc = ctx.services.runsEnqueue as unknown as { enqueue: jest.Mock };
     expect(enqueueSvc.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs }));
+  });
+
+  it('saves the edits of the turn before a test run, and runs nothing when that fails', async () => {
+    const ctx = buildCtx();
+    const enqueue = (ctx.services.runsEnqueue as unknown as { enqueue: jest.Mock }).enqueue;
+    const save = jest.fn().mockResolvedValue(undefined);
+    await runFlowTool.handler({ mode: 'test' }, { ...ctx, saveWorkingFlow: save });
+    expect(save.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0]);
+
+    enqueue.mockClear();
+    save.mockRejectedValue(new Error('the flow is not valid'));
+    await expect(runFlowTool.handler({ mode: 'test' }, { ...ctx, saveWorkingFlow: save })).rejects.toThrow('not valid');
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it('passes mode=prod through to enqueue', async () => {

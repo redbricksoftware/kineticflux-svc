@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
-import { ApiAcceptedResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiAcceptedResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -8,6 +8,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { WorksWithoutRedis } from '../../shared/guards/rateLimit.guard.js';
 import { OrgVaultService } from '../services/orgVault.service.js';
+import { VaultOperationService } from '../services/vaultOperation.service.js';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto.js';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto.js';
 import { RotatePreviewDTO } from '../dtos/rotatePreview.dto.js';
@@ -45,7 +46,10 @@ const VERIFY_TOKEN_THROTTLE = { default: { ttl: 60_000, limit: 3 } } as const;
 @Controller('organizations/:orgId/vault')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class OrgVaultController {
-  constructor(private readonly orgVaultService: OrgVaultService) {}
+  constructor(
+    private readonly orgVaultService: OrgVaultService,
+    private readonly operations: VaultOperationService,
+  ) {}
 
   @Post('initialize')
   @HttpCode(201)
@@ -146,7 +150,9 @@ export class OrgVaultController {
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Resume an in-progress vault rotation',
-    description: 'Completes a rotation or recovery that was interrupted. Send currentToken, newToken or both: either proves enough, because ' + 'the change recorded the other. Requires MANAGE_ORG_VAULT.',
+    description:
+      'Completes a rotation or recovery that was interrupted. Send currentToken, newToken or both: either proves enough, because ' +
+      'the change recorded the other. If this call has completed it and its answer was lost, the same request with currentToken gets the new token again, for ten minutes and until somebody uses it. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Rotation resumed.' })
@@ -183,6 +189,34 @@ export class OrgVaultController {
   @ApiOkResponse({ description: 'Vault status summary.' })
   async getStatus(@Param('orgId', ParseUUIDPipe) orgId: string) {
     return this.orgVaultService.getStatus(orgId);
+  }
+
+  @Get('operations/latest')
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'How the last background operation on the vault has ended',
+    description: 'The same as /vault/operations/:operationId, for a client that does not have the id. `operation` is null when there was none. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: '{ operation }' })
+  async latestOperation(@Param('orgId', ParseUUIDPipe) orgId: string) {
+    return { operation: await this.operations.latest(orgId) };
+  }
+
+  @Get('operations/:operationId')
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'How a background operation on the vault has ended',
+    description:
+      'For the operationId of /vault/rotate/commit or /vault/migrate, also when its events were missed or the server was restarted. status: running; succeeded; failed, with a code and text in `error`; ' +
+      'or given_up, when the server that worked on it has stopped: read /vault/status and resume. done, failed and total count secrets and are final when it has ended. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'operationId', type: String, format: 'uuid' })
+  @ApiOkResponse({ description: '{ operationId, kind, status, startedAt, endedAt, done, failed, total, error }' })
+  @ApiNotFoundResponse({ description: 'This organization has no such operation.' })
+  async getOperation(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('operationId', ParseUUIDPipe) operationId: string) {
+    return this.operations.get(orgId, operationId);
   }
 
   @Post('destroy-old-data')

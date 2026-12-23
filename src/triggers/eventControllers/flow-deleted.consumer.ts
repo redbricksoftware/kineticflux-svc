@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -68,10 +68,8 @@ export class FlowDeletedTriggerConsumer {
     private readonly runsCancel: RunsCancelService,
     private readonly crud: TriggerCrudService,
     private readonly events: KFEventEmitterV2,
-    // W14: inject the poll scheduler so POLLING triggers can be unscheduled
-    // when their flow is deleted.  Optional so tests and non-scheduler
-    // deployments don't require it.
-    @Optional() private readonly pollScheduler: TriggerPollScheduler | null = null,
+    // W14: POLLING triggers are unscheduled when their flow is deleted.
+    private readonly pollScheduler: TriggerPollScheduler,
   ) {}
 
   @OnEvent('flow.deleted')
@@ -117,7 +115,7 @@ export class FlowDeletedTriggerConsumer {
         // job does not continue firing after the flow is deleted.  Failure is
         // non-fatal (the poll executor also re-loads the trigger on each fire
         // and will skip disabled/missing rows), but we should clean up eagerly.
-        if (trigger.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
+        if (trigger.kind === TriggerKindENUM.POLLING) {
           await this.pollScheduler.unscheduleTrigger(trigger.triggerId).catch((err: unknown) => {
             this.log.warn('Failed to unschedule poll job for deleted flow trigger', {
               trigger_id: trigger.triggerId,

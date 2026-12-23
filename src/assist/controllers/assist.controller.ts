@@ -1,34 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { Body, Controller, Get, Logger, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Logger, Param, ParseUUIDPipe, Post, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AssistConversationDTO, AssistMessageDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
-import { ASSIST_STREAM_STALLED_CODE, AssistService } from '../services/assist.service.js';
+import { AssistService } from '../services/assist.service.js';
 import { AssistUndoService } from '../services/assist-undo.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
 import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
-
-// Codes that are already part of the public Assist protocol and are safe to
-// forward to the browser verbatim. Everything else is mapped to 'dispatch_error'
-// so raw internal exception codes never leak to the client (svc-03-F6 / svc-04-F7).
-const CLIENT_SAFE_CODES = new Set([
-  'flow_graph_invalid',
-  'assist_disabled',
-  'assist_platform_not_configured',
-  'assist_org_not_configured',
-  'autonomy_cap_reached',
-  'budget_exceeded',
-  'rate_limited',
-  'tool_permission_denied',
-  'already_answered',
-  'dispatch_error',
-  ASSIST_STREAM_STALLED_CODE,
-]);
+import { clientErrorOf } from './client-error.js';
 
 @ApiTags('Assist')
 @ApiBearerAuth()
@@ -152,7 +136,7 @@ export class AssistController {
     },
   })
   @ApiBadRequestResponse({ description: 'Body validation failed (e.g., neither or both of text/formSubmission supplied).' })
-  async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Req() req: Request, @Res() res: Response): Promise<void> {
+  async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Res() res: Response): Promise<void> {
     // svc-03-F8: use a collision-resistant id for log correlation instead of
     // Math.random() (6 base-36 chars → ~2bn combinations, plausible collision
     // under load).  Slice UUID to 8 hex chars for compactness in log lines.
@@ -162,13 +146,16 @@ export class AssistController {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
+    // The client went away before the turn began.
+    if (res.destroyed) return;
     const sink = createSseSink(res);
-    req.on('close', () => sink.close());
+    // On the response: the request emits its 'close' as soon as its body is read, before this handler runs.
+    res.on('close', () => sink.close());
     try {
       await this.assist.sendUserMessage(orgId, flowId, user.sub, body, sink);
       this.logger.log(`[${turnId}] messages: end ok`);
     } catch (e) {
-      // messageId is '' here per the AssistStreamEvent convention documented in
+      // Without an answer messageId is '' here per the AssistStreamEvent convention documented in
       // shared-dto/src/assist/assist-stream-event.dto.ts: catch-all errors that
       // fire before any assistant message is allocated use an empty string.
       const err = e instanceof Error ? e : new Error(String(e));
@@ -183,19 +170,7 @@ export class AssistController {
       } else {
         this.logger.error(`[${turnId}] messages: dispatch_error code=${rawCode} msg=${err.message}`, err.stack);
       }
-      // svc-03-F6 / svc-04-F7: map errors to a stable allowlist of client-safe
-      // codes and generic messages. Raw exception text (including upstream provider
-      // messages and internal detail) stays in the server log only.
-      const clientCode = CLIENT_SAFE_CODES.has(rawCode) ? rawCode : 'dispatch_error';
-      // Only surface a structured error list when the code is known-safe (graph
-      // validation errors contain user-visible field names, which are benign).
-      const clientMessage = rawCode === 'flow_graph_invalid' && responseErrors !== undefined ? 'Flow graph invalid: see errors.' : 'An error occurred. Please try again.';
-      sink.emit({
-        type: 'error',
-        messageId: '',
-        code: clientCode,
-        message: clientMessage,
-      });
+      sink.emit({ type: 'error', messageId: sink.answerId ?? '', ...clientErrorOf(e) });
       sink.close();
     }
   }

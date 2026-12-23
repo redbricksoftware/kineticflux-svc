@@ -65,7 +65,8 @@ export class FlowController {
   @Get(':flowId')
   @ApiOperation({
     summary: 'Get a flow by id',
-    description: 'Fetches a single flow scoped to the organization, with the names of who locked it (`lockedByName`) and who saved its versions (`createdByName`). Requires FLOW_READ.',
+    description:
+      'Fetches a single flow scoped to the organization, with the names of who locked it (`lockedByName`) and who saved its versions (`createdByName`). Requires FLOW_READ. Without FLOW_EDIT the credentials written into the graph are shown as `[REDACTED]`.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })

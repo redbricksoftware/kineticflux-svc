@@ -35,6 +35,7 @@ describe('TemplateService — DB-enforced optimistic lock (real DB)', () => {
     userId: randomUUID(),
     hasPlatformPermission: (p: PermissionENUM) => p === PermissionENUM.PLATFORM_ADMIN,
     hasOrgRole: () => false,
+    mayEditFlowsOf: () => true,
     membershipOrgIds: [],
   };
 

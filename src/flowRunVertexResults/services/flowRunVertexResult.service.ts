@@ -639,7 +639,7 @@ export function isPendingEventSyncRow(row: Pick<FlowRunVertexResult, 'componentI
   return row.componentId === PENDING_EVENT_SYNC_COMPONENT_ID && String(row.eventSeq) === PENDING_EVENT_SYNC_EVENT_SEQ;
 }
 
-export const VERTEX_PAYLOAD_READ_ROW_SQL = `SELECT "flowRunVertexResultId", "inputPayload", "outputPayload", "payloadPurgedAt"
+export const VERTEX_PAYLOAD_READ_ROW_SQL = `SELECT "flowRunVertexResultId", "componentId", "inputPayload", "outputPayload", "payloadPurgedAt"
      FROM "flow_run_vertex_results"
      WHERE "flowRunId" = $1 AND "vertexId" = $2 AND "organizationId" = $3
        AND (
@@ -1209,7 +1209,7 @@ export class FlowRunVertexResultService {
     vertexId: string,
     iterationIndex: number | null,
     loopIterationPath: string | null = null,
-  ): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
+  ): Promise<{ componentId: string; inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
     // Assert run ownership — a miss collapses "wrong org" + "no such run" into 404
     // (svc-flows-runs-9: standardized "don't confirm existence" idiom).
     const owns = await this.readRuns.findOne({
@@ -1218,21 +1218,25 @@ export class FlowRunVertexResultService {
     });
     if (!owns) throw new NotFoundException('flow run not found');
 
-    const rows: Array<{ flowRunVertexResultId: string; inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: Date | null }> = await this.readRepo.query(VERTEX_PAYLOAD_READ_ROW_SQL, [
-      flowRunId,
-      vertexId,
-      orgId,
-      // A malformed path degrades to the iterationIndex fallback rather than
-      // matching nothing; the controller rejects one with a 400 before we get
-      // here, so this only guards non-HTTP callers.
-      loopIterationPath !== null && LOOP_ITERATION_PATH_PATTERN.test(loopIterationPath) ? loopIterationPath : null,
-      iterationIndex,
-    ]);
+    const rows: Array<{ flowRunVertexResultId: string; componentId: string; inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: Date | null }> = await this.readRepo.query(
+      VERTEX_PAYLOAD_READ_ROW_SQL,
+      [
+        flowRunId,
+        vertexId,
+        orgId,
+        // A malformed path degrades to the iterationIndex fallback rather than
+        // matching nothing; the controller rejects one with a 400 before we get
+        // here, so this only guards non-HTTP callers.
+        loopIterationPath !== null && LOOP_ITERATION_PATH_PATTERN.test(loopIterationPath) ? loopIterationPath : null,
+        iterationIndex,
+      ],
+    );
     const row = rows[0];
 
     if (!row) throw new NotFoundException('vertex result not found');
 
     return {
+      componentId: row.componentId,
       inputPayload: row.inputPayload ?? null,
       outputPayload: row.outputPayload ?? null,
       payloadPurgedAt: row.payloadPurgedAt?.toISOString() ?? null,

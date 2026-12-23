@@ -1,32 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AssistConversationDTO, ListOrgAssistConversationsResponseDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
-import { ASSIST_STREAM_STALLED_CODE, AssistService } from '../services/assist.service.js';
+import { AssistService } from '../services/assist.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
 import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
-
-// Codes that are already part of the public Assist protocol and are safe to
-// forward to the browser verbatim. Everything else is mapped to 'dispatch_error'
-// so raw internal exception codes never leak to the client.
-const CLIENT_SAFE_CODES = new Set([
-  'assist_disabled',
-  'assist_platform_not_configured',
-  'assist_org_not_configured',
-  'autonomy_cap_reached',
-  'budget_exceeded',
-  'rate_limited',
-  'tool_permission_denied',
-  'already_answered',
-  'dispatch_error',
-  ASSIST_STREAM_STALLED_CODE,
-]);
+import { clientErrorOf } from './client-error.js';
 
 @ApiTags('Assist')
 @ApiBearerAuth()
@@ -105,7 +90,7 @@ export class OrgAssistController {
   })
   @ApiBadRequestResponse({ description: 'Body validation failed (e.g., neither or both of text/formSubmission supplied, or formSubmission supplied without conversationId).' })
   @ApiNotFoundResponse({ description: "conversationId does not resolve to one of the caller's own, non-deleted ORG conversations." })
-  async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Req() req: Request, @Res() res: Response): Promise<void> {
+  async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Res() res: Response): Promise<void> {
     const turnId = randomUUID().replaceAll('-', '').slice(0, 8);
     this.logger.log(`[${turnId}] messages: start orgId=${orgId} user=${user.sub} kind=${body.text ? 'text' : body.formSubmission ? 'formSubmission' : 'unknown'}`);
     // Validate BEFORE any SSE header is sent: once res.flushHeaders() commits
@@ -124,8 +109,11 @@ export class OrgAssistController {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
+    // The client went away before the turn began.
+    if (res.destroyed) return;
     const sink = createSseSink(res);
-    req.on('close', () => sink.close());
+    // On the response: the request emits its 'close' as soon as its body is read, before this handler runs.
+    res.on('close', () => sink.close());
     try {
       await this.assist.sendOrgUserMessage(orgId, user.sub, body, sink);
       this.logger.log(`[${turnId}] messages: end ok`);
@@ -139,14 +127,7 @@ export class OrgAssistController {
       } else {
         this.logger.error(`[${turnId}] messages: dispatch_error code=${rawCode} msg=${err.message}`, err.stack);
       }
-      const clientCode = CLIENT_SAFE_CODES.has(rawCode) ? rawCode : 'dispatch_error';
-      const clientMessage = 'An error occurred. Please try again.';
-      sink.emit({
-        type: 'error',
-        messageId: '',
-        code: clientCode,
-        message: clientMessage,
-      });
+      sink.emit({ type: 'error', messageId: sink.answerId ?? '', ...clientErrorOf(e) });
       sink.close();
     }
   }

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   Connector,
@@ -17,12 +17,12 @@ import {
 } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
-import { DataSource, EntityManager, In, QueryFailedError, Repository } from 'typeorm';
-import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
+import { DataSource, EntityManager, In, Not, QueryFailedError, Repository } from 'typeorm';
+import { ConnectorStatusENUM, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { INSTANCE_SECRET_REF_PREFIX } from '../../secretRefs/secretRefNames.js';
+import { INSTANCE_SECRET_REF_PREFIX, isForAnyUse } from '../../secretRefs/secretRefNames.js';
 import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
@@ -224,6 +224,12 @@ export class ConnectorInstanceService {
     return connectors[0].connectorId;
   }
 
+  /** The auth types between which a caller of `create` has to choose for this vendor; empty when there is no choice, or no single connector. */
+  async authTypeChoicesByVendor(vendor: string): Promise<ConnectorAuthTypeENUM[]> {
+    const connectors = await this.connectorRead.find({ where: { vendor }, select: { connectorId: true, allowedAuthTypes: true } });
+    return connectors.length === 1 && connectors[0].allowedAuthTypes.length > 1 ? connectors[0].allowedAuthTypes : [];
+  }
+
   async create(organizationId: string, dto: CreateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
     if (StringUtil.isUndefinedOrBlank(dto.name)) {
       throw new BadRequestException('name is required');
@@ -290,7 +296,7 @@ export class ConnectorInstanceService {
     // persists silently and only surfaces much later as an opaque 404 when the
     // runner resolves credentials mid-run.
     if (dto.secretRefId !== undefined) {
-      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId);
+      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId, null);
     }
 
     // Persist credsJson to Vault and derive metadata split.
@@ -378,29 +384,46 @@ export class ConnectorInstanceService {
    *
    * The lookup is org-scoped, so a ref belonging to another tenant is
    * indistinguishable from one that does not exist — both 404, and neither
-   * discloses that the id is real elsewhere.
+   * discloses that the id is real elsewhere. One that svc made for something else
+   * is refused, unless it is what the connection has already (`current`).
    */
-  private async assertSecretRefBelongsToOrg(organizationId: string, secretRefId: string): Promise<void> {
+  private async assertSecretRefBelongsToOrg(organizationId: string, secretRefId: string, current: string | null): Promise<void> {
     const ref = await this.secretRefService.findActiveInOrg(organizationId, secretRefId);
     if (!ref) {
       throw new NotFoundException(`SecretRef ${secretRefId} not found in this organization`);
     }
+    // It would be sent to whatever the connection points to (svc-944-05, svc-951-01).
+    if (secretRefId !== current && !isForAnyUse(ref)) throw new UnprocessableEntityException({ code: 'SECRET_RESERVED', message: 'This secret belongs to another connection, Assist or billing: this connection cannot use it' });
   }
 
   /**
-   * True iff this service minted the ref (reserved-name prefix), and so may
-   * rename, deactivate or destroy it. False for a caller-supplied ref, and
+   * True iff svc made the ref for a connection (`madeFor`), and so may
+   * deactivate or destroy it. False for a caller-supplied ref, and
    * false when the ref cannot be read — unknown ownership is treated as "not
    * ours", because the operations this gates are irreversible.
    */
-  private async isServiceOwnedSecretRef(organizationId: string, secretRefId: string): Promise<boolean> {
+  private async isServiceOwnedSecretRef(organizationId: string, secretRefId: string, madeFor: SecretMadeForENUM[]): Promise<boolean> {
     try {
       const ref = await this.secretRefService.findActiveInOrg(organizationId, secretRefId);
-      return ref?.name.startsWith(INSTANCE_SECRET_REF_PREFIX) ?? false;
+      return !!ref?.madeFor && madeFor.includes(ref.madeFor);
     } catch (err) {
       this.logger.warn(`ConnectorInstanceService: could not determine ownership of SecretRef ${secretRefId} — treating it as caller-owned and leaving it untouched. Error: ${(err as Error).message}`, { organizationId, secretRefId });
       return false;
     }
+  }
+
+  /**
+   * A secret that stays for another connection must not keep the name that the
+   * next secret of this one gets (svc-960-01). Does nothing to one that has
+   * another name, so not to that of a person.
+   */
+  private async leaveNameOfInstance(em: EntityManager, organizationId: string, secretRefId: string, instanceName: string): Promise<void> {
+    const name = instanceSecretRefName(instanceName);
+    await em.update(SecretRef, { secretRefId, organizationId, name }, { name: `${name} (${secretRefId})` });
+  }
+
+  private async isUsedByAnother(organizationId: string, secretRefId: string, connectorInstanceId: string): Promise<boolean> {
+    return this.instanceWrite.existsBy({ organizationId, secretRefId, connectorInstanceId: Not(connectorInstanceId) });
   }
 
   async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
@@ -410,7 +433,7 @@ export class ConnectorInstanceService {
     // Same org-ownership gate as create(): never bind an instance to a ref we
     // cannot see in this org.
     if (dto.secretRefId !== undefined) {
-      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId);
+      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId, instance.secretRefId ?? null);
     }
 
     // Name the instance carries into this call, before any rename is applied —
@@ -828,7 +851,10 @@ export class ConnectorInstanceService {
     // Skipping markInactive for a user-owned ref is also correct on its own
     // terms: that call exists to free the (orgId, name) slot for the new
     // `connector-instance:<name>` row, and a user-named ref never occupied it.
-    const oldSecretRefIsOurs = oldSecretRefId === null ? false : await this.isServiceOwnedSecretRef(organizationId, oldSecretRefId);
+    //
+    // Nor one that another connection was linked to before that was refused
+    // (svc-951-01): it would lose its credentials (svc-034-09).
+    const oldSecretRefIsOurs = oldSecretRefId === null ? false : (await this.isServiceOwnedSecretRef(organizationId, oldSecretRefId, [SecretMadeForENUM.CONNECTION])) && !(await this.isUsedByAnother(organizationId, oldSecretRefId, connectorInstanceId));
 
     let saved: ConnectorInstance;
     if (pendingRotation) {
@@ -840,6 +866,8 @@ export class ConnectorInstanceService {
           //    up the (orgId, name) slot under the partial unique index.
           if (oldSecretRefId !== null && oldSecretRefIsOurs) {
             await this.secretRefService.markInactive(em, organizationId, oldSecretRefId, actorUserId);
+          } else if (oldSecretRefId !== null) {
+            await this.leaveNameOfInstance(em, organizationId, oldSecretRefId, previousName);
           }
 
           // 2. Insert the new SecretRef (row + audit; the value is in Vault already).
@@ -1037,6 +1065,7 @@ export class ConnectorInstanceService {
       // RESTRICT). The versions themselves stay.
       await em.delete(ConnectorInstanceUsage, { organizationId, connectorInstanceId });
       await em.delete(ConnectorInstance, { organizationId, connectorInstanceId });
+      if (row.secretRefId) await this.leaveNameOfInstance(em, organizationId, row.secretRefId, row.name);
       return row;
     });
     const retiredSecretRefId = instance.secretRefId ?? null;
@@ -1056,9 +1085,7 @@ export class ConnectorInstanceService {
     // makes re-creating an instance under the same name fail with a misleading
     // "A secret with that name already exists" 409.
     //
-    // ONLY refs this service minted (see INSTANCE_SECRET_REF_PREFIX) or an OAuth
-    // connect made for this instance (it recorded the account id, which a client
-    // cannot set). Do NOT
+    // ONLY refs that svc made for a connection, typed in or by OAuth. Do NOT
     // lean on softDelete being "binding-aware" to protect a user's secret: its
     // retain branch counts FlowSecretBinding rows, and the sole writer of those
     // is flow.service.ts (flow → secret VARIABLE bindings). A connector instance
@@ -1068,7 +1095,7 @@ export class ConnectorInstanceService {
     // branch: row removal plus kvDeleteMetadata, the deliberately irreversible
     // all-versions Vault purge. Ownership has to be decided here, before the call.
     //
-    // Matched on the PREFIX rather than this instance's current name so a ref
+    // Matched on that rather than this instance's current name so a ref
     // stranded under an older instance name (renames did not carry the ref until
     // recently) is still retired.
     //
@@ -1079,8 +1106,7 @@ export class ConnectorInstanceService {
     // Best-effort throughout: the instance row is already gone, so neither the
     // ownership lookup nor the retirement may fail the user's delete. An
     // unreadable ref means unknown ownership, which means leave it alone.
-    const madeByOAuth = typeof instance.metadata?.[OAUTH_ACCOUNT_ID_KEY] === 'string';
-    if (retiredSecretRefId !== null && !secretInUse && (madeByOAuth || (await this.isServiceOwnedSecretRef(organizationId, retiredSecretRefId)))) {
+    if (retiredSecretRefId !== null && !secretInUse && (await this.isServiceOwnedSecretRef(organizationId, retiredSecretRefId, [SecretMadeForENUM.CONNECTION, SecretMadeForENUM.OAUTH]))) {
       try {
         await this.secretRefService.softDelete(organizationId, retiredSecretRefId, actorUserId);
       } catch (err) {
@@ -1631,7 +1657,7 @@ export class ConnectorInstanceService {
    * a path of its own. A locked vault (409) and a database error keep their own answer.
    */
   private async withStoredCredentials<T>(organizationId: string, instanceName: string, vaultJson: Record<string, unknown>, actorUserId: string, body: (em: EntityManager, store: () => Promise<string>) => Promise<T>): Promise<T> {
-    const credentials = { name: instanceSecretRefName(instanceName), kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultJson) };
+    const credentials = { name: instanceSecretRefName(instanceName), kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultJson), madeFor: SecretMadeForENUM.CONNECTION };
     try {
       return await this.secretRefService.transactionWithNewSecrets(organizationId, { credentials }, actorUserId, (em, secrets) => body(em, async () => (await secrets.create('credentials')).ref.secretRefId));
     } catch (err) {

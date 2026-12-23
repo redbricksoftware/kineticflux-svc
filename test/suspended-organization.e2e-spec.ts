@@ -132,6 +132,16 @@ describe('a suspended organization (e2e)', () => {
   const STARTS_FOR_OTHERS = ['/organizations/:orgId/assist/messages', '/organizations/:orgId/mcp/:slug', '/triggers/github/events/:triggerId', '/triggers/slack/events/:triggerId', '/triggers/zendesk/events/:triggerId', '/webhooks/:flowId/:triggerId'];
   const STARTS_NONE = [
     'DELETE /organizations/:orgId/assist/conversations/:conversationId',
+    // Given it through TriggerPollScheduler, of which they use only the schedule in Redis. A poll asks for the organization itself.
+    'DELETE /organizations/:orgId/flows/:flowId',
+    'DELETE /organizations/:orgId/flows/:flowId/triggers/:triggerId',
+    'GET /organizations/:orgId/flows',
+    'GET /organizations/:orgId/flows/:flowId',
+    'GET /organizations/:orgId/flows/:flowId/interface',
+    'GET /organizations/:orgId/flows/:flowId/triggers',
+    'GET /organizations/:orgId/flows/:flowId/triggers/:triggerId',
+    'GET /organizations/:orgId/flows/:flowId/versions',
+    'GET /organizations/:orgId/flows/:flowId/versions/:versionId',
     'DELETE /organizations/:orgId/flows/:flowId/ephemeral',
     'GET /organizations/:orgId/assist/conversations',
     'GET /organizations/:orgId/assist/conversations/:conversationId',

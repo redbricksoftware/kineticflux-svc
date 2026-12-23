@@ -3,7 +3,7 @@ import { BadRequestException, ConflictException, InternalServerErrorException, L
 import { QueryFailedError } from 'typeorm';
 import type { Repository, DataSource, EntityManager } from 'typeorm';
 import { jest as jestEsm } from '@jest/globals';
-import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstanceUsage } from '@kineticflux/shared-dto';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
@@ -333,6 +333,7 @@ function buildSecretRefRow(overrides: Partial<SecretRef> = {}): SecretRef {
     // create() produced, which update()/delete() may then retire. Tests covering
     // a caller-supplied (user-owned) ref override this with a plain name.
     name: 'connector-instance:Production ADP',
+    madeFor: (overrides.name ?? 'connector-instance:').startsWith('connector-instance:') ? SecretMadeForENUM.CONNECTION : null,
     kind: SecretKindENUM.GENERIC,
     vaultPath: `orgs/${ORG_A}/${NEW_SECRET_REF_ID}`,
     isActive: true,
@@ -816,8 +817,9 @@ describe('ConnectorInstanceService', () => {
   // ─── create ───────────────────────────────────────────────────────────────
   describe('create', () => {
     it('creates and returns the instance with correct fields', async () => {
-      const { svc, instanceWrite } = build([], [buildConnector()]);
+      const { svc, instanceWrite, secretRefService } = build([], [buildConnector()]);
       instanceWrite.findOne.mockResolvedValue(null); // no existing
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
       const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION };
       const result = await svc.create(ORG_A, dto, ACTOR);
       expect(instanceWrite.save).toHaveBeenCalled();
@@ -1163,8 +1165,9 @@ describe('ConnectorInstanceService', () => {
 
     describe('create — env + lastTest fields', () => {
       it('persists environment and sets lastTestStatus/lastTestedAt to null (server-managed)', async () => {
-        const { svc, instanceWrite } = build([], [buildConnector()]);
+        const { svc, instanceWrite, secretRefService } = build([], [buildConnector()]);
         instanceWrite.findOne.mockResolvedValue(null);
+        (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
         const dto: CreateConnectorInstanceDTO = {
           connectorId: CONNECTOR_ID,
           name: 'ADP Sandbox',
@@ -1180,8 +1183,9 @@ describe('ConnectorInstanceService', () => {
       });
 
       it('defaults environment to PRODUCTION and lastTest fields to null when omitted', async () => {
-        const { svc, instanceWrite } = build([], [buildConnector()]);
+        const { svc, instanceWrite, secretRefService } = build([], [buildConnector()]);
         instanceWrite.findOne.mockResolvedValue(null);
+        (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
         const dto: CreateConnectorInstanceDTO = {
           connectorId: CONNECTOR_ID,
           name: 'ADP Plain',
@@ -4673,6 +4677,7 @@ describe('ConnectorInstanceService', () => {
     it('create validates the ref against the REQUEST org, never the caller-supplied one', async () => {
       const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
       instanceWrite.findOne.mockResolvedValue(null);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
 
       await svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Own ref', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR);
 

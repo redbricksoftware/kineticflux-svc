@@ -9,6 +9,7 @@ import { buildTemplateCaller } from './buildTemplateCaller.js';
 import type { AuthedRequest } from './buildTemplateCaller.js';
 import { NoPermissionCheck } from '../../auth/decorators/permissions.decorator.js';
 import { toTemplateDetailDTO, toTemplateRowDTO } from '../mappers/template.mapper.js';
+import { ServesTemplates } from '../../flows/services/flowSecretsForReaders.js';
 
 /**
  * Read-only controller for GET /templates and GET /templates/:templateId.
@@ -60,6 +61,7 @@ export class ListTemplatesQueryDTO {
 @ApiTags('Templates')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ServesTemplates()
 @Controller('templates')
 @UseGuards(AccessTokenGuard)
 // Auth-only (any authenticated user); intentionally no permission requirement.

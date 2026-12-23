@@ -3,7 +3,7 @@ import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditC
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { TokenSvcClientService, type CreditHoldStatus, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
-import { platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
+import { MICRO_CREDITS_PER_CREDIT, platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';
@@ -207,7 +207,7 @@ export class BudgetGate {
    * ({@link reserveCredits}) so the two can never disagree about the body web
    * renders its toast from.
    */
-  private creditExceeded(blocker: TokenBudgetBlockerENUM, remainingCredits: string, effectiveLimitCredits: string): BudgetExceededException {
+  private creditExceeded(blocker: TokenBudgetBlockerENUM, remainingCredits: string, effectiveLimitCredits: string, requiredCredits?: string): BudgetExceededException {
     return new BudgetExceededException({
       code: 'BUDGET_EXCEEDED',
       blockedBy: blocker,
@@ -215,7 +215,13 @@ export class BudgetGate {
       remaining: { day: null, week: null, month: null, year: remainingCredits },
       cap: { day: null, week: null, month: null, year: effectiveLimitCredits },
       currency: 'CREDITS',
-      message: blocker === TokenBudgetBlockerENUM.BILLING ? 'Subscription inactive — billing period ended' : 'Credit balance exhausted',
+      message:
+        blocker === TokenBudgetBlockerENUM.BILLING
+          ? 'Subscription inactive — billing period ended'
+          : requiredCredits
+            ? `Not enough credits: up to ${requiredCredits} are set aside while this runs, and ${remainingCredits} are available`
+            : 'Credit balance exhausted',
+      ...(requiredCredits ? { requiredCredits } : {}),
     });
   }
 
@@ -268,7 +274,7 @@ export class BudgetGate {
     // carries its id. Both proceed.
     if (!res.configured || res.canProceed) return { reservationId: res.reservationId };
 
-    return this.handleCreditRefusal(orgId, res);
+    return this.handleCreditRefusal(orgId, res, amountCreditsMicro);
   }
 
   /**
@@ -296,10 +302,14 @@ export class BudgetGate {
    *    financial guard than a new plumbing signal. Logged at ERROR so a
    *    token-svc that grows a blocker is noisy rather than quietly over-refusing.
    */
-  private handleCreditRefusal(orgId: string, res: ReserveCreditResponse): CreditReservation {
+  private handleCreditRefusal(orgId: string, res: ReserveCreditResponse, amountCreditsMicro: string): CreditReservation {
     switch (res.blockedBy) {
-      case CreditReserveBlockerENUM.CREDITS:
-        throw this.creditExceeded(TokenBudgetBlockerENUM.CREDITS, res.remainingCredits, res.effectiveLimitCredits);
+      case CreditReserveBlockerENUM.CREDITS: {
+        // With credits left, "exhausted" would be wrong: only the hold does not fit.
+        const amount = Number(res.remainingCredits) > 0 ? this.parseNonNegativeBigInt(amountCreditsMicro) : null;
+        const required = amount === null ? undefined : ((amount + MICRO_CREDITS_PER_CREDIT - 1n) / MICRO_CREDITS_PER_CREDIT).toString();
+        throw this.creditExceeded(TokenBudgetBlockerENUM.CREDITS, res.remainingCredits, res.effectiveLimitCredits, required);
+      }
       case CreditReserveBlockerENUM.BILLING:
         throw this.creditExceeded(TokenBudgetBlockerENUM.BILLING, res.remainingCredits, res.effectiveLimitCredits);
       case CreditReserveBlockerENUM.IDEMPOTENCY_REPLAYED:

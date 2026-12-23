@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { describeRunInputs, runInputsProblem } from '../mutation/config-secrets.js';
 import type { AssistToolDefinition } from '../types.js';
 import { resolveFlowLabel } from './flow-label.js';
 
@@ -7,11 +8,16 @@ interface FlowsFindOneLike {
   findOne: (organizationId: string, flowId: string) => Promise<{ flowId: string; name: string }>;
 }
 
-const inputSchema = z.object({
-  flowId: z.string().uuid(),
-  mode: z.enum(['test', 'prod']).default('test'),
-  inputs: z.record(z.string(), z.unknown()).optional(),
-});
+const inputSchema = z
+  .object({
+    flowId: z.string().uuid(),
+    mode: z.enum(['test', 'prod']).default('test'),
+    inputs: z.record(z.string(), z.unknown()).optional(),
+  })
+  .superRefine((a, refinement) => {
+    const message = runInputsProblem(a.mode, a.inputs);
+    if (message) refinement.addIssue({ code: 'custom', path: ['inputs'], message });
+  });
 
 export const runFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchema>, { flowRunId: string; status: string }> = {
   name: AssistToolNameENUM.RUN_FLOW_BY_ID,
@@ -28,7 +34,7 @@ export const runFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
   // to the bare id only if resolution fails (transient error); a valid id always resolves.
   resolveConfirmationSummary: async (a, ctx) => ({
     title: 'Run flow',
-    detail: `Run ${await resolveFlowLabel(ctx, a.flowId)} against ${a.mode === 'prod' ? 'production' : 'test'}.`,
+    detail: `Run ${await resolveFlowLabel(ctx, a.flowId)} against ${a.mode === 'prod' ? 'production' : 'test'}.${describeRunInputs(a.inputs)}`,
   }),
   handler: async (args, ctx) => {
     // Org-guard: findOne throws NotFoundException if the flow does not exist in this org.

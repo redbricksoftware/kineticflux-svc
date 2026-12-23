@@ -23,6 +23,8 @@ import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
+import { SecretMadeForENUM } from '@kineticflux/shared-dto';
+import { mayBeReadBy } from '../../secretRefs/secretRefNames.js';
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -357,6 +359,14 @@ describe('AdpProxyService', () => {
       expect(svc.tokenCache.get(INSTANCE_ID)?.token).toBe('tok-abc');
       // Two https.request calls: one mint + one resource.
       expect(requestMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads the credentials as one who may have those of a connection (svc-951-01)', async () => {
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
+      const deps = buildDeps();
+      await buildService(deps).executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+      const [, , reader] = deps.secretRefService.resolve.mock.calls[0] as [string, string, string];
+      expect(mayBeReadBy({ madeFor: SecretMadeForENUM.CONNECTION }, reader)).toBe(true);
     });
 
     it('reuses cached token on second call (no re-mint)', async () => {

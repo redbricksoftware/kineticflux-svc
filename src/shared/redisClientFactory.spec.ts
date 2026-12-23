@@ -1,4 +1,6 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer, type AddressInfo, type Server } from 'node:net';
+import { inspect } from 'node:util';
 import { Logger } from '@nestjs/common';
 import { RedisConnection } from 'bullmq';
 import type { Redis } from 'ioredis';
@@ -99,16 +101,60 @@ describe.each<[string, (url: string) => Redis]>([
     expect(() => make('redis://Geheim#Wort@redis.invalid')).toThrow(/^(?!.*Geheim).*is not a valid Redis address/i);
   });
 
-  it('leaves the address out of what the client reports', async () => {
+  it('says which host it cannot reach, but not the password', async () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    const client = make('redis://:Geheim@wort.invalid:1');
-    const reported = new Promise<Error & { hostname?: string }>((resolve) => client.on('error', resolve));
+    const client = make('redis://:Geheim@redis.invalid:1');
+    const reported = new Promise<Error>((resolve) => client.on('error', resolve));
     await client.connect().catch(() => undefined);
     const error = await reported;
     client.disconnect();
-    expect(error.message).toMatch(/ENOTFOUND|EAI_AGAIN/);
-    expect(`${error.message} ${error.stack} ${error.hostname}`).not.toMatch(/geheim|wort/i);
+    expect(error.message).toMatch(/(ENOTFOUND|EAI_AGAIN) redis\.invalid/);
+    expect(inspect(error, { showHidden: true, depth: 9 })).not.toMatch(/geheim/i);
     warn.mockRestore();
+  });
+
+  // ioredis adds the command to the error, with all it was given: that of AUTH is the password.
+  describe('a command that Redis refuses', () => {
+    let server: Server;
+    beforeEach(async () => {
+      server = createServer((socket) => {
+        socket.on('error', () => undefined);
+        socket.on('data', (data) => {
+          for (const command of data.toString().split(/(?=\*\d+\r\n)/)) {
+            const name = command.split('\r\n')[2]?.toLowerCase();
+            if (name === 'auth') socket.write('-WRONGPASS invalid username-password pair or user is disabled.\r\n');
+            else if (name === 'set') socket.write('-OOM command not allowed\r\n');
+            else if (name === 'info') socket.write('$9\r\nloading:0\r\n');
+            else socket.write('+OK\r\n');
+          }
+        });
+      }).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+    });
+    afterEach(() => server.close());
+
+    it('does not show the password, to the listener or to whoever waits for a command (svc-975-01)', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const client = make(`redis://user:Geheim@127.0.0.1:${(server.address() as AddressInfo).port}`);
+      const reported = new Promise<Error>((resolve) => client.on('error', resolve));
+      const waiting = client.get('key').catch((err: unknown) => err);
+      const direct = await client.auth('user', 'Geheim').catch((err: unknown) => err);
+      const errors = [await reported, await waiting, direct];
+      client.disconnect();
+      for (const error of errors) {
+        expect(error).toMatchObject({ message: expect.stringContaining('WRONGPASS') as string });
+        expect(inspect(error, { showHidden: true, depth: 9 })).not.toMatch(/geheim/i);
+      }
+      warn.mockRestore();
+    });
+
+    it('names the command, but not the value', async () => {
+      const client = make(`redis://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      const error: unknown = await client.set('key', 'Geheim').catch((err: unknown) => err);
+      client.disconnect();
+      expect(error).toMatchObject({ message: 'OOM command not allowed', command: { name: 'set' } });
+      expect(inspect(error, { showHidden: true, depth: 9 })).not.toMatch(/geheim/i);
+    });
   });
 });
 

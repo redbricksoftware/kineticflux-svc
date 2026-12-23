@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { OrgAssistController } from './org-assist.controller.js';
 import { AssistService } from '../services/assist.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -111,7 +113,10 @@ describe('OrgAssistController — messages client-disconnect', () => {
   function makeFakeRes() {
     const written: string[] = [];
     let endCalled = 0;
+    const events = new EventEmitter();
     return {
+      on: (event: string, handler: () => void) => events.on(event, handler),
+      emit: (event: string) => events.emit(event),
       setHeader: jest.fn(),
       flushHeaders: jest.fn(),
       write: (s: string) => {
@@ -131,11 +136,10 @@ describe('OrgAssistController — messages client-disconnect', () => {
 
   it('sets the three SSE headers on messages()', async () => {
     assistService.sendOrgUserMessage.mockResolvedValue(undefined);
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    await controller.messages('org-abc', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-abc', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     expect(fakeRes.setHeader).toHaveBeenCalledWith('Content-Type', 'text/event-stream');
     expect(fakeRes.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-cache');
@@ -144,23 +148,21 @@ describe('OrgAssistController — messages client-disconnect', () => {
 
   it('calls flushHeaders() after setting SSE headers', async () => {
     assistService.sendOrgUserMessage.mockResolvedValue(undefined);
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    await controller.messages('org-abc', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-abc', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     expect(fakeRes.flushHeaders).toHaveBeenCalled();
   });
 
   it('delegates to assist.sendOrgUserMessage(orgId, user.sub, body, sink)', async () => {
     assistService.sendOrgUserMessage.mockResolvedValue(undefined);
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
     const body = { text: 'hello' };
 
-    await controller.messages('org-abc', body, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-abc', body, user, fakeRes as unknown as Response);
 
     expect(assistService.sendOrgUserMessage).toHaveBeenCalledTimes(1);
     const [calledOrgId, calledUserId, calledBody] = assistService.sendOrgUserMessage.mock.calls[0] as [string, string, unknown, unknown];
@@ -169,21 +171,20 @@ describe('OrgAssistController — messages client-disconnect', () => {
     expect(calledBody).toBe(body);
   });
 
-  it('closes the sink when the request emits "close" (client disconnect)', () => {
+  it('closes the sink when the response emits "close" (client disconnect)', () => {
     assistService.sendOrgUserMessage.mockReturnValue(
       new Promise(() => {
         /* never */
       }),
     );
 
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    const pending = controller.messages('org-abc', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    const pending = controller.messages('org-abc', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     // Simulate client disconnect
-    fakeReq.emit('close');
+    fakeRes.emit('close');
 
     expect(fakeRes.endCalled).toBe(1);
 
@@ -192,16 +193,15 @@ describe('OrgAssistController — messages client-disconnect', () => {
     });
   });
 
-  it('close() via req "close" is idempotent when dispatch also calls sink.close()', async () => {
+  it('close() via res "close" is idempotent when dispatch also calls sink.close()', async () => {
     assistService.sendOrgUserMessage.mockResolvedValue(undefined);
 
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    const pending = controller.messages('org-abc', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    const pending = controller.messages('org-abc', { text: 'hi' }, user, fakeRes as unknown as Response);
 
-    fakeReq.emit('close');
+    fakeRes.emit('close');
     await pending;
 
     expect(fakeRes.endCalled).toBeLessThanOrEqual(1);
@@ -211,11 +211,10 @@ describe('OrgAssistController — messages client-disconnect', () => {
     const sensitiveMessage = 'Anthropic API key invalid: sk-ant-api01-super-secret-token-abc';
     assistService.sendOrgUserMessage.mockRejectedValue(new Error(sensitiveMessage));
 
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    await controller.messages('org-abc', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-abc', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     const writtenPayload = fakeRes.written.join('');
     expect(writtenPayload).toContain('"type":"error"');
@@ -225,14 +224,32 @@ describe('OrgAssistController — messages client-disconnect', () => {
     expect(fakeRes.endCalled).toBe(1);
   });
 
+  it.each([
+    [new ForbiddenException({ code: 'assist_disabled', message: 'internal' }), 'assist_disabled', 'switched off'],
+    [new ServiceUnavailableException({ code: 'assist_org_not_configured', message: 'internal' }), 'assist_org_not_configured', 'not set up for this organization'],
+    [new ServiceUnavailableException({ code: 'assist_platform_not_configured', message: 'internal' }), 'assist_platform_not_configured', 'not available'],
+    [new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: 'CREDITS', message: 'Credit balance exhausted' } as never), 'BUDGET_EXCEEDED', 'Credit balance exhausted'],
+    [new BudgetGateUnavailableException('credit_check'), 'BUDGET_CHECK_UNAVAILABLE', 'temporarily unavailable'],
+  ])('says what is wrong: %s (svc-929-05)', async (error, code, text) => {
+    assistService.sendOrgUserMessage.mockRejectedValue(error);
+    const fakeRes = makeFakeRes();
+
+    await controller.messages('org-abc', { text: 'hi' }, { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser, fakeRes as unknown as Response);
+
+    const written = fakeRes.written.join('');
+    expect(written).toContain(`"code":"${code}"`);
+    expect(written).toContain(text);
+    expect(written).not.toContain('An error occurred');
+    expect(written).not.toContain('internal');
+  });
+
   it('emits a known-safe code (dispatch_error) when the exception has no specific code', async () => {
     assistService.sendOrgUserMessage.mockRejectedValue(new Error('some internal detail'));
 
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    await controller.messages('org-abc', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-abc', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     const writtenPayload = fakeRes.written.join('');
     expect(writtenPayload).toContain('"code":"dispatch_error"');
@@ -272,6 +289,7 @@ describe('OrgAssistController — messages pre-stream validation', () => {
         written.push(s);
       },
       end: jest.fn(),
+      on: jest.fn(),
       get written() {
         return written;
       },
@@ -279,12 +297,11 @@ describe('OrgAssistController — messages pre-stream validation', () => {
   }
 
   const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
-  const fakeReq = () => new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
 
   it('formSubmission without conversationId throws BadRequestException before any header is flushed', async () => {
     const fakeRes = makeFakeRes();
 
-    await expect(controller.messages('org-abc', { formSubmission: { callId: 'c1', values: {} } }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response)).rejects.toThrow(BadRequestException);
+    await expect(controller.messages('org-abc', { formSubmission: { callId: 'c1', values: {} } }, user, fakeRes as unknown as Response)).rejects.toThrow(BadRequestException);
 
     expect(fakeRes.flushHeaders).not.toHaveBeenCalled();
     expect(fakeRes.setHeader).not.toHaveBeenCalled();
@@ -305,7 +322,7 @@ describe('OrgAssistController — messages pre-stream validation', () => {
       return Promise.resolve();
     });
 
-    await controller.messages('org-abc', { text: 'hi', conversationId: 'conv-1' }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-abc', { text: 'hi', conversationId: 'conv-1' }, user, fakeRes as unknown as Response);
 
     expect(assistService.assertOrgConversationSendable).toHaveBeenCalledWith('org-abc', 'user-1', 'conv-1');
     expect(callOrder).toEqual(['assert', 'flush', 'send']);
@@ -315,7 +332,7 @@ describe('OrgAssistController — messages pre-stream validation', () => {
     const fakeRes = makeFakeRes();
     assistService.assertOrgConversationSendable.mockRejectedValue(new NotFoundException('Conversation not found.'));
 
-    await expect(controller.messages('org-abc', { text: 'hi', conversationId: 'does-not-exist' }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response)).rejects.toThrow(NotFoundException);
+    await expect(controller.messages('org-abc', { text: 'hi', conversationId: 'does-not-exist' }, user, fakeRes as unknown as Response)).rejects.toThrow(NotFoundException);
 
     expect(fakeRes.flushHeaders).not.toHaveBeenCalled();
     expect(fakeRes.setHeader).not.toHaveBeenCalled();
@@ -325,7 +342,7 @@ describe('OrgAssistController — messages pre-stream validation', () => {
   it('a text-only body with no conversationId (lazy create) skips the pre-check and streams normally', async () => {
     const fakeRes = makeFakeRes();
 
-    await controller.messages('org-abc', { text: 'hi' }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-abc', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     expect(assistService.assertOrgConversationSendable).not.toHaveBeenCalled();
     expect(fakeRes.flushHeaders).toHaveBeenCalled();

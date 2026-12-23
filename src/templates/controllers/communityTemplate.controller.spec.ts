@@ -70,6 +70,8 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
   } as unknown as Template;
 }
 
+const BLANKED = [{ nodeId: 'n1', fieldName: 'apiKey' }];
+const requestOf = (permission: PermissionENUM) => ({ user: { sub: ACTOR_ID, userPermissions: [{ organizationId: ORG_ID, permissions: [permission] }] } }) as unknown as AuthedRequest;
 const USER: RequestUser = { sub: ACTOR_ID, username: 'tester', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
 
 function makeDTO(overrides: Partial<PublishCommunityTemplateDTO> = {}): PublishCommunityTemplateDTO {
@@ -202,12 +204,15 @@ describe('CommunityTemplateController', () => {
   describe('publish()', () => {
     it('delegates to service.publish(orgId, user.sub, dto) and maps the result to TemplateRowDTO', async () => {
       const saved = makeTemplate();
-      service.publish.mockResolvedValue(saved);
+      service.publish.mockResolvedValue({ ...saved, blankedFields: BLANKED });
       const dto = makeDTO();
 
-      const result = await controller.publish(ORG_ID, dto, USER);
+      const result = await controller.publish(ORG_ID, dto, USER, requestOf(PermissionENUM.FLOW_EDIT));
 
-      expect(service.publish).toHaveBeenCalledWith(ORG_ID, ACTOR_ID, dto);
+      expect(service.publish).toHaveBeenCalledWith(ORG_ID, ACTOR_ID, dto, true);
+      expect(result.blankedFields).toEqual(BLANKED);
+      await controller.publish(ORG_ID, dto, USER, requestOf(PermissionENUM.FLOW_READ));
+      expect(service.publish).toHaveBeenLastCalledWith(ORG_ID, ACTOR_ID, dto, false);
       expect(result).toEqual(
         expect.objectContaining({
           templateId: saved.templateId,
@@ -222,7 +227,7 @@ describe('CommunityTemplateController', () => {
 
     it('propagates ConflictException from the service', async () => {
       service.publish.mockRejectedValue(new ConflictException());
-      await expect(controller.publish(ORG_ID, makeDTO(), USER)).rejects.toBeInstanceOf(ConflictException);
+      await expect(controller.publish(ORG_ID, makeDTO(), USER, requestOf(PermissionENUM.FLOW_EDIT))).rejects.toBeInstanceOf(ConflictException);
     });
   });
 
@@ -261,18 +266,21 @@ describe('CommunityTemplateController', () => {
   describe('publishUpdate()', () => {
     it('delegates to service.publishUpdate(orgId, user.sub, templateId, dto) and maps the result to TemplateRowDTO', async () => {
       const saved = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.SCANNING });
-      service.publishUpdate.mockResolvedValue(saved);
+      service.publishUpdate.mockResolvedValue({ ...saved, blankedFields: BLANKED });
       const dto = makeDTO({ name: 'Updated' });
 
-      const result = await controller.publishUpdate(ORG_ID, TEMPLATE_ID, dto, USER);
+      const result = await controller.publishUpdate(ORG_ID, TEMPLATE_ID, dto, USER, requestOf(PermissionENUM.FLOW_EDIT));
 
-      expect(service.publishUpdate).toHaveBeenCalledWith(ORG_ID, ACTOR_ID, TEMPLATE_ID, dto);
+      expect(service.publishUpdate).toHaveBeenCalledWith(ORG_ID, ACTOR_ID, TEMPLATE_ID, dto, true);
+      expect(result.blankedFields).toEqual(BLANKED);
+      await controller.publishUpdate(ORG_ID, TEMPLATE_ID, dto, USER, requestOf(PermissionENUM.FLOW_READ));
+      expect(service.publishUpdate).toHaveBeenLastCalledWith(ORG_ID, ACTOR_ID, TEMPLATE_ID, dto, false);
       expect(result).toEqual(expect.objectContaining({ templateId: saved.templateId, name: saved.name }));
     });
 
     it('propagates NotFoundException from the service', async () => {
       service.publishUpdate.mockRejectedValue(new NotFoundException());
-      await expect(controller.publishUpdate(ORG_ID, TEMPLATE_ID, makeDTO(), USER)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(controller.publishUpdate(ORG_ID, TEMPLATE_ID, makeDTO(), USER, requestOf(PermissionENUM.FLOW_EDIT))).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 

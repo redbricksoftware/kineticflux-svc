@@ -1,5 +1,5 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { Flow, RoleMembership, type StandardFields } from '@kineticflux/shared-dto';
+import { Flow, type StandardFields } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, type Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { FlowLockService } from './flowLock.service.js';
@@ -32,13 +32,14 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
 function buildSut(flowFindResult: Flow | null, hasMembershipManage = false) {
   const savedFlow = flowFindResult ? { ...flowFindResult } : null;
 
-  const em: Partial<EntityManager> = {
+  const em = {
+    createQueryBuilder: jest.fn(() => membershipQb),
     findOne: jest.fn().mockResolvedValue(savedFlow),
     save: jest.fn().mockImplementation((_cls, entity) => Promise.resolve(entity)),
   };
 
   const dataSource = {
-    transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) => fn(em as EntityManager)),
+    transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) => fn(em as unknown as EntityManager)),
   } as unknown as DataSource;
 
   const membershipQb = {
@@ -46,10 +47,6 @@ function buildSut(flowFindResult: Flow | null, hasMembershipManage = false) {
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     getCount: jest.fn().mockResolvedValue(hasMembershipManage ? 1 : 0),
-  };
-
-  const membershipRead = {
-    createQueryBuilder: jest.fn().mockReturnValue(membershipQb),
   };
 
   const flowRead = {
@@ -60,7 +57,7 @@ function buildSut(flowFindResult: Flow | null, hasMembershipManage = false) {
     sendMessage: jest.fn().mockResolvedValue(undefined),
   };
 
-  const sut = new FlowLockService(flowRead as unknown as Repository<Flow>, membershipRead as unknown as Repository<RoleMembership>, dataSource, events as KFEventEmitterV2);
+  const sut = new FlowLockService(flowRead as unknown as Repository<Flow>, dataSource, events as KFEventEmitterV2);
 
   return { sut, em, events, membershipQb };
 }

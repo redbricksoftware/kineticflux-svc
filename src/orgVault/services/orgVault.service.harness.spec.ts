@@ -25,6 +25,8 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { type VaultHandover, VaultHandoverService } from './vaultHandover.service.js';
+import { OldSecretPathService } from './oldSecretPath.service.js';
+import { VaultOperationService } from './vaultOperation.service.js';
 import { KekRetirementService } from './kekRetirement.service.js';
 import { VaultLockService } from './vaultLock.service.js';
 import { OrgVaultService } from './orgVault.service.js';
@@ -411,6 +413,9 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       { provide: VaultHandoverService, useValue: handovers },
       { provide: SecretValuePurgeService, useValue: values },
       { provide: KekRetirementService, useValue: keks },
+      { provide: OldSecretPathService, useValue: { sweep: jest.fn().mockResolvedValue(undefined) } },
+      // SQL: keyLifecycle.int-spec.ts covers it for real.
+      { provide: VaultOperationService, useValue: { start: jest.fn().mockResolvedValue(undefined), end: jest.fn().mockResolvedValue(undefined) } },
       { provide: VaultClient, useValue: vaultClient },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
       { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
