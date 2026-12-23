@@ -20,16 +20,22 @@ export const withoutValuePlaceholders = (text: string): string => text.replace(V
 const NAMED_VALUE_RE_G = /"[^"\n]{1,100}"\s*:\s*(?:"[^"\n]*"|[\w.-]+)/g;
 const SHORTEST_SECRET = 8;
 
+/** `YOUR_API_KEY`, `user:pass`, and `<value>` or `"string"` behind the name of a secret. Not `<name>` in a letter (svc-1024-04). */
+const FOR_SECRET_RE = /key|token|secret|pass|auth|bearer|jwt/i;
+const NAME_OF_SECRET_RE = /(?:key|token|secret|password|authorization|bearer)["']?\s?[:=]?\s?["']?$/i;
+/** An id, a date or a time: they stand beside many placeholders and are no key. */
+const ID_OR_TIME_RE = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?:\d{4}-\d\d-\d\d)?T?(?:\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?)?(?:Z|[+-]\d\d:?\d\d)?)[.:]?$/i;
+
 /**
- * The words that share a line with a placeholder and come after it. In `api_key = "YOUR_API_KEY" # Zx9k…`
+ * The words that share a line with a placeholder for a secret and come after it. In `api_key = "YOUR_API_KEY" # Zx9k…`
  * the key itself follows, and nothing there says any more that it is one (svc-1024-02).
  */
 export function wordsAfterPlaceholders(text: string): string[] {
   const words = text.split('\n').flatMap((line) => {
-    const first = [...line.matchAll(VALUE_RE_G)][0];
+    const first = [...line.matchAll(VALUE_RE_G)].find((found) => FOR_SECRET_RE.test(found[0]) || NAME_OF_SECRET_RE.test(line.slice(Math.max(0, found.index - 40), found.index)));
     if (!first) return [];
     const rest = withoutValuePlaceholders(line.slice(first.index)).replace(NAMED_VALUE_RE_G, ' ');
-    return rest.split(/[\s"'`,;()[\]{}<>]+/).filter((word) => word.length >= SHORTEST_SECRET && !/^https?:/i.test(word)); // an address has rules of its own
+    return rest.split(/[\s"'`,;()[\]{}<>]+/).filter((word) => word.length >= SHORTEST_SECRET && !/^https?:/i.test(word) && !ID_OR_TIME_RE.test(word)); // an address has rules of its own
   });
   return [...new Set(words)];
 }
