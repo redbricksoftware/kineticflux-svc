@@ -94,7 +94,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   });
 
   it('charges nothing when the platform lost every attempt, not even the smallest amount, and is done with the run', async () => {
-    const h = harness(makeRun({ status: RunStatusENUM.FAILED, computeAttempts: [{ attempt: 1, ms: 10_000, lost: true }] }));
+    const h = harness(makeRun({ status: RunStatusENUM.FAILED, computeAttempts: [{ attempt: 1, ms: 10_000, lost: true, free: true }] }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('free_platform_fault');
     expect(h.recordFlowComputeAdmin).not.toHaveBeenCalled();
     expect(h.update).toHaveBeenCalledWith({ flowRunId: RUN_ID, organizationId: ORG_ID }, { computeChargedAt: expect.any(Date) as Date });

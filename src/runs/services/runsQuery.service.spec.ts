@@ -178,7 +178,7 @@ describe('RunsQueryService', () => {
       const computeAttempts = [
         { attempt: 1, ms: 10_000 },
         { attempt: 2, ms: 60_000 },
-        { attempt: 3, ms: 90_000, lost: true },
+        { attempt: 3, ms: 90_000, lost: true, free: true },
       ];
       runsReadRepo.createQueryBuilder.mockReturnValueOnce(makeGetQb(makeRow()) as unknown as SelectQueryBuilder<FlowRun>);
       runsReadRepo.query.mockResolvedValueOnce([{ computeAttempts }]);

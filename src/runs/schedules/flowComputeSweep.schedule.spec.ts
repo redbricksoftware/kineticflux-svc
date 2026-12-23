@@ -66,7 +66,7 @@ describe('FlowComputeSweepSchedule', () => {
       expect(sql).toContain('"startedAt" IS NOT NULL');
       expect(sql).toContain('"startedAt" IS NULL AND "computeAttempts" IS NOT NULL');
       expect(sql).toContain('"finishedAt" IS NOT NULL');
-      expect(sql).toMatch(/ORDER BY "finishedAt" ASC/);
+      expect(sql).toMatch(/ORDER BY runs."finishedAt" ASC/);
       expect(sql).toContain('LIMIT $1');
       expect(queryCall(h.query)[1]).toEqual([200, 120, null, null, []]);
     });

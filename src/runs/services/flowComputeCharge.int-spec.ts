@@ -47,9 +47,9 @@ class Run {
   readonly id = randomUUID();
   private set = (values: string, params: unknown[] = []) => ds.query(`UPDATE "flow_runs" SET ${values} WHERE "flowRunId" = $1`, [this.id, ...params]);
 
-  static async queued(onAgent = false): Promise<Run> {
+  static async queued(onAgent = false, flowId: string = randomUUID()): Promise<Run> {
     const run = new Run();
-    await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId", "enqueueNonce", "executionTargetAgentId") VALUES ($1, $2, gen_random_uuid(), $3)`, [run.id, ORG, onAgent ? randomUUID() : null]);
+    await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId", "enqueueNonce", "executionTargetAgentId", "flowId") VALUES ($1, $2, gen_random_uuid(), $3, $4)`, [run.id, ORG, onAgent ? randomUUID() : null, flowId]);
     return run;
   }
   async claimed(): Promise<this> {
@@ -64,14 +64,23 @@ class Run {
     await this.set(`"status" = $2::run_status, "finishedAt" = now(), "error" = $3::jsonb`, [status, JSON.stringify(error)]);
   }
   /** The worker's `resetForRetry`. */
-  async repeated(ran: number): Promise<void> {
+  async repeated(ran: number, kept?: number): Promise<void> {
     await this.lasted(ran);
+    if (kept !== undefined) await this.set(`"keptComputeMs" = $2`, [kept * 1000]);
     await this.set(`"attempt" = "attempt" + 1, "status" = 'QUEUED', "startedAt" = NULL, "enqueueNonce" = gen_random_uuid()`);
   }
   /** The reaper's `revalidateAndRetry`. */
   async putBackByReaper(ran: number): Promise<void> {
     await this.lasted(ran);
     await this.set(`"attempt" = "attempt" + 1, "status" = 'QUEUED', "startedAt" = NULL, "enqueueNonce" = gen_random_uuid(), "unwrittenNonce" = NULL`);
+  }
+  /** The worker's `recordFirstWrite`. */
+  writes = () => this.set(`"unwrittenNonce" = NULL`);
+  /** Claimed, and lost by its worker, whose last sign of life was so many minutes ago. */
+  async lost(minutesAgo = 0): Promise<void> {
+    await this.lasted(60);
+    await this.set(`"startedAt" = "startedAt" - make_interval(mins => $2::int), "heartbeatAt" = "heartbeatAt" - make_interval(mins => $2::int)`, [minutesAgo]);
+    await this.set(`"status" = 'FAILED', "finishedAt" = now(), "error" = '{"type": "worker_lost", "message": "x"}'`);
   }
   cancelledWhileWaiting = () => this.set(`"status" = 'CANCELLED', "finishedAt" = now()`);
   sql = (values: string) => this.set(values);
@@ -117,6 +126,98 @@ describe('the compute that a run is charged for', () => {
     const run = await runWith(10, 60, 5, 7);
     await (await run.claimed()).ends(90, 'SUCCEEDED', null);
     expect(await chargeOf(run)).toBe(60 + 7 + 90);
+  });
+
+  it('is all work that was kept, and of what was repeated only the longest (D98)', async () => {
+    const run = await Run.queued();
+    await (await run.claimed()).repeated(60, 60);
+    await (await run.claimed()).repeated(65, 60);
+    await (await run.claimed()).ends(60, 'SUCCEEDED', null);
+    expect(await run.attempts()).toMatchObject([{ kept: 60_000 }, { kept: 60_000 }, {}]);
+    expect(await chargeOf(run)).toBe(180);
+  });
+
+  it('is its own for a run that somebody has started again: that is a new run and no attempt', async () => {
+    const flow = randomUUID();
+    const first = await Run.queued(false, flow);
+    await (await first.claimed()).repeated(10, 4);
+    await (await first.claimed()).ends(30);
+    const again = await (await Run.queued(false, flow)).claimed();
+    await again.ends(20, 'SUCCEEDED', null);
+    expect([await chargeOf(first), await chargeOf(again)]).toEqual([34, 20]);
+  });
+
+  it('takes no more for kept than the attempt has computed, and only from the attempt that says it', async () => {
+    const run = await Run.queued();
+    await (await run.claimed()).repeated(10, 9000);
+    await (await run.claimed()).repeated(20);
+    await (await run.claimed()).ends(5);
+    const [first, second] = (await run.attempts())!;
+    expect(first.kept).toBe(first.ms);
+    expect(second.kept).toBeUndefined();
+    expect(await chargeOf(run)).toBe(10 + 20);
+    expect(await ds.query(`SELECT "keptComputeMs" FROM "flow_runs" WHERE "flowRunId" = $1`, [run.id])).toEqual([{ keptComputeMs: null }]);
+  });
+
+  it('is that of a lost attempt up to its last sign of life, when it had begun to write (D96)', async () => {
+    const now = await (await Run.queued()).claimed();
+    await now.writes();
+    await now.lost(30);
+    expect(await now.attempts()).toMatchObject([{ ms: 60_000, wrote: true, lost: true }]);
+    expect(await chargeOf(now)).toBe(60);
+
+    const before = await (await Run.queued()).claimed();
+    await before.writes();
+    await before.repeated(10);
+    await (await before.claimed()).lost();
+    expect(await chargeOf(before)).toBe(60);
+  });
+
+  it('is that of a lost attempt when its flow was lost before, but not at the same moment (D96, D113)', async () => {
+    const flow = randomUUID();
+    const lose = async (minutesAgo: number, flowId = flow) => {
+      const run = await (await Run.queued(false, flowId)).claimed();
+      await run.lost(minutesAgo);
+      return chargeOf(run);
+    };
+    expect([await lose(30), await lose(29), await lose(21)]).toEqual([undefined, undefined, undefined]);
+    // Within 10 minutes of the one before, but not of the first.
+    expect(await lose(19)).toBe(60);
+    expect(await lose(0)).toBe(60);
+    expect(await lose(0, randomUUID())).toBeUndefined();
+    // Found late: it was the first.
+    expect(await lose(45)).toBeUndefined();
+  });
+
+  it('looks for earlier losses in the run itself too, and not further back than 90 days', async () => {
+    const run = await (await Run.queued()).claimed();
+    await run.sql(`"heartbeatAt" = now() - interval '20 minutes'`);
+    await run.putBackByReaper(0);
+    await (await run.claimed()).lost();
+    expect(await chargeOf(run)).toBe(60);
+
+    for (const [days, charged] of [
+      [89, 60],
+      [91, undefined],
+    ]) {
+      const flow = randomUUID();
+      const old = await (await Run.queued(false, flow)).claimed();
+      await old.lost(60);
+      await old.sql(`"enqueuedAt" = now() - interval '${days} days'`);
+      const next = await (await Run.queued(false, flow)).claimed();
+      await next.lost();
+      expect(await chargeOf(next)).toBe(charged);
+    }
+  });
+
+  it('finds earlier losses through their index, which other runs are not in', async () => {
+    const flow = randomUUID();
+    await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId", "flowId", "computeAttempts") SELECT gen_random_uuid(), $1, $2, '[{"attempt": 1, "ms": 5}]' FROM generate_series(1, 20000)`, [ORG, flow]);
+    await (await (await Run.queued(false, flow)).claimed()).lost(30);
+    await ds.query(`ANALYZE "flow_runs"`);
+    const plan = JSON.stringify(await ds.query(`EXPLAIN (ANALYZE) SELECT FROM "flow_runs" r WHERE r."flowId" = '${flow}' AND r."computeAttempts" @> '[{"lost": true}]' AND r."enqueuedAt" > now() - interval '90 days'`));
+    expect(plan).toMatch(/Index (Only )?Scan using \\"flow_runs_default_flowId_enqueuedAt_idx/);
+    expect(plan).toMatch(/actual[^)]*rows=1(\.00)? /);
   });
 
   it('leaves out what the platform lost, and does not count it as an attempt', async () => {
@@ -203,7 +304,7 @@ describe('the compute that a run is charged for', () => {
     const free = await runWith();
     await (await free.claimed()).ends(60, 'FAILED', { type: 'worker_lost', message: 'x' });
     await (await runWith()).cancelledWhileWaiting();
-    const picked = async () => (await ds.query<Array<{ flowRunId: string }>>(UNCHARGED_TERMINAL_RUNS_SQL, [10, 0])).map((r) => r.flowRunId);
+    const picked = async () => (await ds.query<Array<{ flowRunId: string }>>(UNCHARGED_TERMINAL_RUNS_SQL, [10, 0, null, null, []])).map((r) => r.flowRunId);
 
     expect(await picked()).toEqual([waiting.id, free.id]);
     const b = billing();

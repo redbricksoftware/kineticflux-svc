@@ -7,7 +7,7 @@ import type { PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isOrgNotProvisioned, isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
-import { billableCompute, onlyLost, type ComputeAttempt } from '../billableCompute.js';
+import { billableCompute, allFree, type ComputeAttempt } from '../billableCompute.js';
 
 /**
  * The two failure arms are distinct because the sweep batches oldest-first: a
@@ -48,10 +48,11 @@ interface EndedRun {
  * no compute and is free. Failed, timed-out and cancelled-mid-run runs did consume
  * compute and are charged. A rerun is a new flowRunId, hence a new charge.
  *
- * The amount (D44): of the first three attempts the longest, and every further one in
- * full, but none that the platform lost (`billableCompute`). It is on the row since the
- * write that ended the run, so the listener and the sweep come to the same amount. A run
- * that ended before attempts were recorded pays `finishedAt − startedAt`.
+ * The amount (D44, `billableCompute`): of the first three attempts all work that was kept and
+ * the longest of what was repeated, and every further one in full, but none that was lost
+ * through a fault of ours. It is on the row since the write that ended the run, so the
+ * listener and the sweep come to the same amount. A run that ended before attempts were
+ * recorded pays `finishedAt − startedAt`.
  */
 @Injectable()
 export class FlowComputeChargeService {
@@ -86,9 +87,9 @@ export class FlowComputeChargeService {
       const attempts = run.computeAttempts ?? [];
       const billable = billableCompute(attempts);
       if (billable === null && !run.startedAt) return 'skipped_not_started';
-      if (billable !== null && onlyLost(attempts)) {
+      if (billable !== null && allFree(attempts)) {
         await this.settled(flowRunId, organizationId);
-        this.log.log(`flow-compute charge: the platform lost every attempt of run ${flowRunId} — nothing to charge`);
+        this.log.log(`flow-compute charge: run ${flowRunId} was lost by the platform — nothing to charge`);
         return 'free_platform_fault';
       }
 

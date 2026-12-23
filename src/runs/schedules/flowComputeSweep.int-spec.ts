@@ -48,6 +48,7 @@ const CREATE_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS "flow_runs" (
     "flowRunId"      uuid NOT NULL,
     "organizationId" text NOT NULL,
+    "flowId"         uuid,
     "status"         run_compute_status_enum NOT NULL,
     "enqueuedAt"     timestamptz NOT NULL,
     "startedAt"      timestamptz,
