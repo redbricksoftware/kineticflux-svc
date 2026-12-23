@@ -19,6 +19,8 @@ function buildCtx(resolveForComponent?: (id: string) => Promise<{ aiSummary: str
       components: {
         listManifests: () => [
           { componentId: 'generic.webhook_trigger', displayName: 'Webhook', inputs: [], outputs: [] },
+          { componentId: 'stripe.stripe_events_trigger', displayName: 'Stripe', inputs: [], outputs: [] },
+          { componentId: 'github.github_webhook_trigger', displayName: 'GitHub', inputs: [], outputs: [] },
           { componentId: 'generic.manual_trigger', displayName: 'Manual', inputs: [], outputs: [] },
           { componentId: 'generic.schedule_trigger', displayName: 'Schedule', inputs: [], outputs: [] },
           { componentId: 'generic.flow_input_trigger', displayName: 'Flow Input', inputs: [], outputs: [] },
@@ -51,6 +53,17 @@ describe('add_trigger tool', () => {
     expect(node.data).toMatchObject({ componentId: 'generic.webhook_trigger', requireSignature: true });
     expect(out.credentialsHint).toMatch(/Trigger settings panel/i);
     expect(out.credentialsHint).not.toMatch(/sk_|secret-value|[0-9a-f]{32}/i);
+  });
+
+  it.each([
+    ['generic.webhook_trigger', false],
+    ['github.github_webhook_trigger', false],
+    ['stripe.stripe_events_trigger', true],
+  ])('says who makes the signing secret of %s (svc-017-01)', async (componentId, byVendor) => {
+    const { credentialsHint } = (await addTriggerTool.handler({ componentId }, buildCtx())) as { credentialsHint: string };
+    expect(credentialsHint.includes("vendor's signing secret")).toBe(byVendor);
+    expect(credentialsHint.includes('signing key are generated')).toBe(!byVendor);
+    expect(credentialsHint).toMatch(/Never ask the user to paste a secret into the chat/);
   });
 
   it('honors explicit requireSignature:false (opt-out of signed body)', async () => {
