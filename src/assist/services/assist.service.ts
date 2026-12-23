@@ -860,6 +860,8 @@ export class AssistService {
     const workingFlowData = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as AssistToolWorkingFlowData;
     // T2: untouched pre-turn graph for the undo snapshot (mutation tools never touch this clone).
     const preTurnGraph = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as FlowGraph;
+    // An answer goes on with the turn that asked for it, so its undo takes back that part, too (svc-011-09).
+    const undoTo = (body.formSubmission && (await this.assistUndo.graphBeforePause(orgId, conv.id, preTurnGraph))) || preTurnGraph;
     // FU-8: what this turn read or wrote last. A save is skipped when nothing changed
     // since (no throwaway flow_versions row, no spurious FLOW_MUTATED), and refused when
     // somebody else saved since (svc-947-01).
@@ -874,7 +876,7 @@ export class AssistService {
       const before = saved.graph;
       saved = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, saved, shown, options?.always);
       // Neither the next save nor an undo moves them back.
-      if (saved.moved) for (const graph of [workingFlowData, preTurnGraph]) takePositions(graph, before, saved.moved);
+      if (saved.moved) for (const graph of [workingFlowData, undoTo]) takePositions(graph, before, saved.moved);
       const isSeen = !saved.byPerson || isSameFlow(saved.graph, workingFlowData);
       isShared ||= !isSeen;
       if (!isShared) undoFrom = saved.graph;
@@ -958,8 +960,12 @@ export class AssistService {
         const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.toolName === (AssistToolNameENUM.PUBLISH_FLOW as string));
         if (question) question.flowVersionId = saved.versionId;
         // Before a form-prompt pause, so the resumed turn re-reads any mid-turn mutations.
-        const isSeen = await save(blocks);
-        if (question && isSeen) question.flowVersionId = saved.versionId;
+        try {
+          const isSeen = await save(blocks);
+          if (question && isSeen) question.flowVersionId = saved.versionId;
+        } finally {
+          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, undoTo, undoFrom, true);
+        }
       },
       onSaveForTool: async (options) => {
         try {
@@ -998,7 +1004,7 @@ export class AssistService {
           // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
           // didn't change the graph — captureIfChanged hash-compares pre vs post).
           // Also when this save fails: a test run may have saved earlier in the turn.
-          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, undoFrom);
+          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, undoTo, undoFrom);
         }
       },
     });
@@ -1462,12 +1468,8 @@ export class AssistService {
             // emitted the SSE event; we mirror the form-deferral teardown here:
             // persist any pre-suspend workingFlowData mutations (so the resume turn
             // doesn't reload a stale graph) then finalize + exit the turn.
-            // T2: intentionally NO assistUndo.captureIfChanged here — a suspended
-            // turn is not complete. If it already mutated the graph, the prior
-            // snapshot's postGraphHash no longer matches the now-further-mutated
-            // draft, so getAvailability fail-closes to { available:false } and undo
-            // is hidden until the next completed turn. Do not "fix" this into a
-            // capture call: it would offer undo for a half-finished turn.
+            // T2: a suspended turn is not complete, so its undo is stored but not
+            // offered (`paused` in onSuspendPersist) until the resumed turn has ended.
             // FLOW only: persist the working graph before the pause (ORG omits).
             // MUST be non-fatal: the form SSE has already been delivered, so a
             // persist throw here must NOT skip the finalize below — otherwise the

@@ -204,6 +204,7 @@ const nullOrgConfigRead = { findOne: () => Promise.resolve(null) } as unknown as
 function fakeAssistUndoService(): AssistUndoService {
   return {
     captureIfChanged: jest.fn().mockResolvedValue(undefined),
+    graphBeforePause: jest.fn().mockResolvedValue(null),
     clearForConversation: jest.fn().mockResolvedValue(undefined),
   } as unknown as AssistUndoService;
 }
@@ -1547,6 +1548,37 @@ describe('AssistService — sendUserMessage', () => {
     expect(sink.events.find((e) => e.type === 'form-prompt')).toBeTruthy();
     // FLOW_MUTATED event must also fire on suspend (canvas + listeners refresh).
     expect(events.find((e) => e.name === ASSIST_EVENTS.FLOW_MUTATED)).toBeTruthy();
+  });
+
+  it('an undo after the answer takes back what the turn did before it asked, too (svc-011-09)', async () => {
+    const asks = { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-ask', name: AssistToolNameENUM.REQUEST_USER_INPUT, input: { fields: [{ name: 'channel', label: 'Channel', kind: 'text', required: true }] } } };
+    const end = { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } };
+    const other = { ...OLD_STEP, id: '01890a5d-ac96-774b-bcce-b302099a8058' };
+    const start = { nodes: [OLD_STEP, other], edges: [] };
+    let draft: unknown = start;
+    const flows = (svc as unknown as { flowsService: Record<'getById' | 'updateData', (...args: unknown[]) => Promise<unknown>> }).flowsService;
+    jest.spyOn(flows, 'getById').mockImplementation(() => Promise.resolve({ id: 'flow-1', flowVersionId: 'v1', data: draft, basedOnTemplateId: null }));
+    jest.spyOn(flows, 'updateData').mockImplementation((_o, _f, data) => {
+      draft = structuredClone(data);
+      return Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] });
+    });
+    const { AssistUndoService: RealUndo } = await import('./assist-undo.service.js');
+    let row: unknown = null;
+    const snapRepo = { upsert: (r: unknown) => Promise.resolve((row = r)), findOne: () => Promise.resolve(row) };
+    const convRepo = { findOne: () => Promise.resolve({ id: 'conv' }) };
+    const undo = new RealUndo(snapRepo as never, convRepo as never, flows as never, {} as never, {} as never);
+    jest.replaceProperty(svc as unknown as { assistUndo: unknown }, 'assistUndo', undo);
+
+    anthropicMock.messages.stream.mockReturnValueOnce(asyncIterable([removesOldStep, asks, end]));
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'post it to the chat' }, fakeSink());
+    expect(draft).toEqual({ nodes: [other], edges: [] });
+    expect(await undo.getAvailability('org-1', 'flow-1')).toEqual({ available: false });
+
+    const removesOther = { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-2', name: AssistToolNameENUM.REMOVE_NODE, input: { vertexId: other.id } } };
+    anthropicMock.messages.stream.mockReturnValueOnce(asyncIterable([removesOther, end])).mockReturnValueOnce(asyncIterable([{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done.' } }, end]));
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-ask', values: { channel: 'general' } } }, fakeSink());
+    expect(draft).toEqual({ nodes: [], edges: [] });
+    expect(await undo.getAvailability('org-1', 'flow-1')).toMatchObject({ available: true, preGraph: start });
   });
 
   it('does NOT wedge the conversation when the suspend persist throws (finalizes the form-prompt anyway)', async () => {
