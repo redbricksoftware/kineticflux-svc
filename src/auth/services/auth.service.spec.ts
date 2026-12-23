@@ -365,9 +365,13 @@ describe('AuthService.refresh', () => {
       standardFields: { createdDate: new Date() },
     } as RefreshTokenSession;
     const { sut, sessionRepo } = build([session]);
+    const rights = jest.spyOn(FakeUserService.prototype, 'computeUserPermissions');
 
     const out = await sut.refresh({ sub: 'u1', jti: 'theJti' });
 
+    // With the transaction that holds the lock, so from the primary: a replica may not have the change yet. (svc-962-03)
+    expect(rights).toHaveBeenCalledWith('u1', expect.objectContaining({ withRepository: expect.any(Function) as unknown }));
+    rights.mockRestore();
     expect(out.response.accessToken).toBe('new-token');
     expect(out.refreshToken).toBe('new-token');
     // The same row, found by the used code: deleted and inserted anew, a sign-out at this moment would miss it.
