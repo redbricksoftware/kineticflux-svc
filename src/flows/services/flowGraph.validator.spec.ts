@@ -410,6 +410,27 @@ describe('FlowGraphValidator — per-node component validation', () => {
       expect(await codes('openai')).toEqual(['TEMPLATE_UNKNOWN_NODE_REF']);
     });
 
+    it('checks the template of an input that a wired choice can bring into play, whatever choice is stored', async () => {
+      const manifest = {
+        ...GATED_MANIFEST,
+        inputs: [
+          { type: InputTypeENUM.DROPDOWN, name: 'provider', displayName: 'Provider', options: ['anthropic', 'openai'] },
+          { type: InputTypeENUM.STRING, name: 'baseUrl', displayName: 'Base URL', activeWhen: { provider: 'openai' } },
+        ],
+      } as ComponentManifestDTO;
+      const at = { type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 } };
+      const g = {
+        nodes: [
+          { ...at, id: 'from', data: { componentId: manifest.componentId, provider: 'anthropic' } },
+          { ...at, id: 'n', data: { componentId: manifest.componentId, provider: 'anthropic', baseUrl: '{{deleted-step.out}}' } },
+        ],
+        edges: [{ id: 'e', source: 'from', target: 'n', sourceHandle: 'out', targetHandle: 'provider' }],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      } as unknown as FlowGraph;
+      const errors = await new FlowGraphValidator([manifest]).validateCompleteness(g, ORG, buildEntityManager([]));
+      expect(errors).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_NODE_REF', nodeId: 'n' }));
+    });
+
     it('treats activeWhen as inactive when the gating input is missing from node.data', async () => {
       // provider not set at all → every activeWhen-gated input is inactive → no MISSING for them.
       // (provider itself is still required and will flag.)

@@ -27,7 +27,7 @@ import { validateSync, type ValidationError as ClassValidationError } from 'clas
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
-import { activeWhenMatches, effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from './activeInputs.js';
+import { activeWhenMatches, mayBecomeActive, effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from './activeInputs.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
 
 /**
@@ -218,7 +218,7 @@ export class FlowGraphValidator {
       for (const input of manifest.inputs) {
         if (!TEMPLATE_ELIGIBLE_TYPES.has(input.type)) continue;
         // The editor hides it, so nobody could repair what is left in it, and the run leaves it alone. (svc-059-09)
-        if (!activeWhenMatches(input.activeWhen, data, manifest.inputs, wired)) continue;
+        if (!mayBecomeActive(input.activeWhen, data, manifest.inputs, wired)) continue;
         // `templateExpressions: false` — the component owns these braces
         // (Handlebars in core.template-render, {{key}} in core.logger), so the
         // flow-level node-ref grammar does not apply and the value is not
