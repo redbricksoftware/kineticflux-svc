@@ -267,6 +267,9 @@ export const VALIDATION_TABLE = REGISTRY.validationTable;
  */
 export const FORMAT_DTO_BY_AUTH_TYPE = REGISTRY.formatDtoByAuthType;
 
+/** Auth types that several vendors have, while the format is that of one: a Telegram bot token has nothing of Slack's `xoxb-…`. */
+const FORMAT_OF_VENDOR: ReadonlyMap<ConnectorAuthTypeENUM, string> = new Map([[ConnectorAuthTypeENUM.BOT_TOKEN, 'slack']]);
+
 @Injectable()
 export class CredentialValidationService {
   constructor(
@@ -312,7 +315,7 @@ export class CredentialValidationService {
       // and requiredWhen; this layer adds FORMAT on present, declared fields only.
       // skipMissingProperties tolerates vendor-divergent missing fields; forbidNonWhitelisted:false
       // tolerates legitimate metadata fields the DTO doesn't declare.
-      const FormatDto = FORMAT_DTO_BY_AUTH_TYPE.get(authType);
+      const FormatDto = this.getCredsDTOClass(connector, authType);
       if (FormatDto) {
         const instance = plainToInstance(FormatDto, credsJson);
         const formatErrors = await validate(instance, { skipMissingProperties: true, forbidNonWhitelisted: false, whitelist: true });
@@ -492,6 +495,7 @@ export class CredentialValidationService {
     if (connector.vendor === 'generic_http') {
       return GENERIC_HTTP_DTO_BY_AUTH_TYPE.get(authType) ?? null;
     }
+    if ((FORMAT_OF_VENDOR.get(authType) ?? connector.vendor) !== connector.vendor) return null;
     return FORMAT_DTO_BY_AUTH_TYPE.get(authType) ?? null;
   }
 
