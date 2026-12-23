@@ -11,7 +11,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { CONNECTOR_HOST_NOT_ALLOWED } from '../../connectors/services/credentialSsrfGuard.service.js';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 import { classifyPublicUrl } from '../../shared/network/classifyPublicUrl.js';
-import { S3DeleteTimeoutError, SignedUrlService, type S3CredsCache } from './signed-url.service.js';
+import { isAnswerOfS3, SignedUrlService, type S3CredsCache, type S3ResolutionFailure } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_METADATA_KIND } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -26,14 +26,12 @@ const DEFAULT_PASSIVE_RETENTION_DAYS = 365;
 const MAX_LIST_FOR_RUN = 200;
 /**
  * Rows that cannot be deleted must not stand in the way of the others: neither of
- * another organization nor of another destination of the same one (svc-902-01).
- * The sweep reads the oldest rows first, so without a waiting time the same
- * failing rows would come first every day.
- *
- * After this many failures in a row, a destination waits, together with all its
- * rows. An endpoint that did not answer waits at once.
+ * another organization nor of another destination of the same one (svc-902-01), nor
+ * of the other files in the same bucket (svc-936-02). So a row that failed waits by
+ * itself. A whole destination waits only when it is not there: its credentials cannot
+ * be had, or it gave no answer this many times in a row.
  */
-const MAX_FAILURES_IN_A_ROW_PER_S3_DESTINATION = 5;
+const MAX_NO_ANSWERS_IN_A_ROW = 2;
 /**
  * Waiting time after the first failure, doubled for each further one up to
  * {@link MAX_SWEEP_RETRY_DOUBLINGS} times. Over a day, so that the next daily sweep
@@ -44,10 +42,11 @@ const SWEEP_RETRY_MS = 47 * 60 * 60 * 1000;
 const MAX_SWEEP_RETRY_DOUBLINGS = 4;
 /** Under the leader lock of ArtifactRetentionScheduler (4 h), so that two sweeps never overlap. */
 const S3_SWEEP_TIME_LIMIT_MS = 3 * 60 * 60 * 1000;
-// The sweep deletes one object at a time, so each custom endpoint that does not
-// answer costs a whole delete timeout. After this many in one org, the rest of
-// that org's custom endpoints wait for the next sweep.
-const MAX_DEAD_S3_ENDPOINTS_PER_ORG = 3;
+/**
+ * The organizations take turns, and this is how long one turn is (plus the delete that is
+ * under way), so that a slow destination takes time from its own organization only. (svc-936-03)
+ */
+const S3_SWEEP_TURN_MS = 60_000;
 
 /**
  * svc-30-F3: serializes every writer of an internal (svc-side) artifact for one
@@ -121,6 +120,8 @@ export const INTERNAL_ARTIFACT_TIMEOUTS_SQL = `SELECT set_config('lock_timeout',
  */
 export const SWEEP_CROSS_ORG_COMMENT = '@cross-org: artifact retention sweep — expired S3 objects and aged passive metadata are pruned across every org (leader-locked daily cron)';
 
+const S3_ROW_IS_DUE = 'a."expiresAt" < :expiredBefore AND (a."sweepRetryAt" IS NULL OR a."sweepRetryAt" <= :expiredBefore)';
+
 /** Raw-result alias carrying the exact (microsecond) `createdAt` for the keyset cursor. */
 const SWEEP_CURSOR_ALIAS = 'sweep_cursor_created_at';
 
@@ -144,6 +145,16 @@ interface S3SweepDestination {
   connectorInstanceId?: string;
   endpoint?: string;
   bucket?: string;
+}
+
+/** Where the sweep stands with one organization. Kept between its turns. */
+interface S3SweepTurnState {
+  organizationId: string;
+  cursor: SweepCursor | null;
+  /** Of each destination, how often in a row it gave no answer. */
+  noAnswers: Map<string, number>;
+  /** Kept here as well as in the rows, because the replica may lag. */
+  waiting: Set<string>;
 }
 
 /** The keyset position just past the last row of a page. */
@@ -181,8 +192,9 @@ function dedupeKey(r: Pick<RunArtifact, 'flowRunId' | 'vertexId' | 'checksum' | 
 export class RunArtifactService {
   private readonly logger = new Logger(RunArtifactService.name);
 
-  /** A field so that a spec can shorten it. */
+  /** Fields so that a spec can shorten them. */
   private s3SweepTimeLimitMs = S3_SWEEP_TIME_LIMIT_MS;
+  private s3SweepTurnMs = S3_SWEEP_TURN_MS;
 
   constructor(
     @InjectRepository(RunArtifact)
@@ -565,7 +577,7 @@ export class RunArtifactService {
       throw new BadGatewayException(`Could not delete artifact ${runArtifactId} from S3; the artifact was left in place. Retry, or contact support if this persists.`);
     }
 
-    if (outcome === 'creds_failed') {
+    if (outcome === 'creds_failed' || outcome === 'incomplete_ref') {
       // Vault down or locked, or a broken secret. The object is most likely still
       // there and a retry can reach it once that is fixed, so the row stays.
       this.logger.error(`Could not resolve S3 creds to delete artifact ${runArtifactId} — leaving the metadata row in place`);
@@ -607,13 +619,13 @@ export class RunArtifactService {
    * cursor advances past it, so every page is genuinely new and both loops
    * terminate regardless of replica lag.
    *
-   * Wasted work is bounded for each destination, never by giving up on everybody:
+   * Wasted work is bounded for each organization, never by giving up on everybody:
    * a row that failed waits (`sweepRetryAt`), and so do all rows of a destination
-   * that keeps failing. S3_SWEEP_TIME_LIMIT_MS bounds the whole; what it leaves is
-   * first in line next time, because the rows that failed wait. (svc-902-01)
+   * that is not there. The organizations take turns of S3_SWEEP_TURN_MS, and
+   * S3_SWEEP_TIME_LIMIT_MS bounds the whole. (svc-902-01, svc-936-03)
    *
    * CROSS-ORG BY DESIGN: this is platform maintenance running under a leader
-   * lock on a cron, not a request. Every candidate query therefore carries the
+   * lock on a cron, not a request. Every query across organizations therefore carries the
    * `@cross-org:` marker that opts it out of the MissingOrgFilter guard (see
    * `assist/guards/missing-org-filter.guard.ts`); `run_artifacts` is a
    * tenant-scoped table, so WITHOUT that marker the guard throws on the very
@@ -634,82 +646,29 @@ export class RunArtifactService {
     // seconds may be missed until the next cron tick — acceptable for a daily
     // sweep. The important invariant is that we never delete without the S3
     // object removal step, which this loop preserves.
-    const S3_BATCH = 500;
-    let s3PageLength: number;
-    let cursor: SweepCursor | null = null;
     let s3SweepAborted = false;
     const deadline = Date.now() + this.s3SweepTimeLimitMs;
-    // SVC-PERF-004: one cache for the ENTIRE sweep (spans every page), since
-    // pages of the same cursor walk are likely to keep hitting the same
-    // orgs' connector instances — amortizes the DB + Vault resolve across
-    // the whole run, not just within a single 500-row page.
+    // SVC-PERF-004: one cache for the ENTIRE sweep, since the rows of an org are
+    // likely to keep hitting the same connector instances.
     const credsCache: S3CredsCache = new Map();
-    // By org: failures in a row of each destination, and the destinations that wait.
-    // Kept here as well as in the rows, because the replica may lag.
-    const failing = new Map<string, { inARow: Map<string, number>; waiting: Set<string>; deadEndpoints: number }>();
-    do {
-      const s3Page = await this.fetchSweepPage({
-        kind: DestinationKindENUM.S3,
-        agePredicate: { sql: 'a."expiresAt" < :expiredBefore AND (a."sweepRetryAt" IS NULL OR a."sweepRetryAt" <= :expiredBefore)', params: { expiredBefore: now } },
-        cursor,
-        take: S3_BATCH,
-      });
-      s3PageLength = s3Page.length;
-
-      for (const { row: artifact } of s3Page) {
+    let round: S3SweepTurnState[] = (await this.organizationsToSweep(now)).map((organizationId) => ({ organizationId, cursor: null, noAnswers: new Map<string, number>(), waiting: new Set<string>() }));
+    while (round.length > 0 && !s3SweepAborted) {
+      const next: S3SweepTurnState[] = [];
+      for (const org of round) {
         if (Date.now() >= deadline) {
           s3SweepAborted = true;
           break;
         }
-        const { runArtifactId, organizationId } = artifact;
-        const { connectorInstanceId, endpoint, bucket } = (artifact.destinationRef ?? {}) as S3SweepDestination;
-        const destination = JSON.stringify([connectorInstanceId, endpoint, bucket]);
-        let org = failing.get(organizationId);
-        if (!org) failing.set(organizationId, (org = { inARow: new Map(), waiting: new Set(), deadEndpoints: 0 }));
-
-        let reason: 'creds_failed' | 'connector_gone' | 'delete_error' | undefined;
-        let error: Error | undefined;
-        if (org.waiting.has(destination) || (endpoint && org.deadEndpoints >= MAX_DEAD_S3_ENDPOINTS_PER_ORG)) {
-          this.events.emit('artifact.sweep_failed', { runArtifactId, organizationId, reason: 'delete_error', error: 'skipped, S3 destinations of this organization failed earlier in this sweep' });
-          continue;
-        }
-        try {
-          const result = await this.signedUrl.deleteObject(organizationId, artifact, credsCache);
-          if (result === 'creds_failed' || result === 'connector_gone') reason = result;
-        } catch (err) {
-          reason = 'delete_error';
-          error = err as Error;
-        }
-
-        if (!reason) {
-          // deleted or not_found — both mean the bytes are gone (or never were)
-          org.inARow.delete(destination);
-          await this.artifactWrite.delete({ runArtifactId, organizationId });
-          this.events.emit('artifact.expired', { runArtifactId, organizationId, destinationKind: DestinationKindENUM.S3 });
-          deletedCount++;
-          continue;
-        }
-
-        this.logger.warn(`sweep: ${reason} for artifact ${runArtifactId}${error ? `: ${error.message}` : ''} — leaving row in place`);
-        this.events.emit('artifact.sweep_failed', { runArtifactId, organizationId, reason, ...(error ? { error: error.message } : {}) });
-        await this.letSweepRowWait(artifact);
-        const inARow = (org.inARow.get(destination) ?? 0) + 1;
-        org.inARow.set(destination, inARow);
-        if (inARow >= MAX_FAILURES_IN_A_ROW_PER_S3_DESTINATION || error instanceof S3DeleteTimeoutError) {
-          org.waiting.add(destination);
-          if (endpoint && error) org.deadEndpoints++;
-          await this.letSweepDestinationWait(organizationId, { connectorInstanceId, endpoint, bucket });
-        }
+        const turn = await this.sweepOrganization(org, now, Math.min(deadline, Date.now() + this.s3SweepTurnMs), credsCache);
+        deletedCount += turn.deletedCount;
+        if (!turn.done) next.push(org);
       }
-
-      if (s3Page.length > 0) cursor = cursorFromPage(s3Page);
-
-      if (s3SweepAborted) {
-        this.logger.error(`sweep: S3 phase stopped at its time limit with ${deletedCount} row(s) deleted; the next scheduled sweep goes on with the rest.`);
-        this.events.emit('artifact.sweep_aborted', { reason: 'time_limit', deletedCount });
-        break;
-      }
-    } while (s3PageLength === S3_BATCH);
+      round = next;
+    }
+    if (s3SweepAborted) {
+      this.logger.error(`sweep: S3 phase stopped at its time limit with ${deletedCount} row(s) deleted; the next scheduled sweep goes on with the rest.`);
+      this.events.emit('artifact.sweep_aborted', { reason: 'time_limit', deletedCount });
+    }
 
     // Sweep SFTP + LOCAL_FS rows past the passive metadata retention window.
     //
@@ -756,6 +715,77 @@ export class RunArtifactService {
     }
 
     return { deletedCount, s3SweepAborted };
+  }
+
+  /** Every org with an S3 row that is due, in random order, so that none is always the last when the time does not do for all. */
+  private async organizationsToSweep(now: Date): Promise<string[]> {
+    const rows = await this.artifactRead
+      .createQueryBuilder('a')
+      .comment(SWEEP_CROSS_ORG_COMMENT)
+      .select('a."organizationId"', 'organizationId')
+      .where('a."destinationKind" = :kind', { kind: DestinationKindENUM.S3 })
+      .andWhere(S3_ROW_IS_DUE, { expiredBefore: now })
+      .groupBy('a."organizationId"')
+      .orderBy('RANDOM()')
+      .getRawMany<{ organizationId: string }>();
+    return rows.map((r) => r.organizationId);
+  }
+
+  /** One turn: goes on where the last one of this org ended, until `turnEnds`, but with one row at least. */
+  private async sweepOrganization(org: S3SweepTurnState, now: Date, turnEnds: number, credsCache: S3CredsCache): Promise<{ deletedCount: number; done: boolean }> {
+    const S3_BATCH = 500;
+    let deletedCount = 0;
+    for (;;) {
+      const page = await this.fetchSweepPage({ kind: DestinationKindENUM.S3, agePredicate: { sql: S3_ROW_IS_DUE, params: { expiredBefore: now } }, organizationId: org.organizationId, cursor: org.cursor, take: S3_BATCH });
+      for (const [i, { row, cursorCreatedAt }] of page.entries()) {
+        if (await this.sweepS3Row(row, org, credsCache)) deletedCount++;
+        org.cursor = { createdAt: cursorCreatedAt, runArtifactId: row.runArtifactId };
+        const last = i === page.length - 1 && page.length < S3_BATCH;
+        if (!last && Date.now() >= turnEnds) return { deletedCount, done: false };
+      }
+      if (page.length < S3_BATCH) return { deletedCount, done: true };
+    }
+  }
+
+  /** Deletes the object and then the row. If that fails, the row waits, or its whole destination. */
+  private async sweepS3Row(artifact: RunArtifact, org: S3SweepTurnState, credsCache: S3CredsCache): Promise<boolean> {
+    const { runArtifactId, organizationId } = artifact;
+    const { connectorInstanceId, endpoint, bucket } = (artifact.destinationRef ?? {}) as S3SweepDestination;
+    const destination = JSON.stringify([connectorInstanceId, endpoint, bucket]);
+    if (org.waiting.has(destination)) {
+      this.events.emit('artifact.sweep_failed', { runArtifactId, organizationId, reason: 'delete_error', error: 'skipped, this S3 destination failed earlier in this sweep' });
+      return false;
+    }
+
+    let reason: S3ResolutionFailure | 'delete_error' | undefined;
+    let error: Error | undefined;
+    try {
+      const result = await this.signedUrl.deleteObject(organizationId, artifact, credsCache);
+      if (result !== 'deleted' && result !== 'not_found') reason = result;
+    } catch (err) {
+      reason = 'delete_error';
+      error = err as Error;
+    }
+
+    const noAnswer = error !== undefined && !isAnswerOfS3(error);
+    const noAnswers = noAnswer ? (org.noAnswers.get(destination) ?? 0) + 1 : 0;
+    org.noAnswers.set(destination, noAnswers);
+
+    if (!reason) {
+      // deleted or not_found — both mean the bytes are gone (or never were)
+      await this.artifactWrite.delete({ runArtifactId, organizationId });
+      this.events.emit('artifact.expired', { runArtifactId, organizationId, destinationKind: DestinationKindENUM.S3 });
+      return true;
+    }
+
+    this.logger.warn(`sweep: ${reason} for artifact ${runArtifactId}${error ? `: ${error.message}` : ''} — leaving row in place`);
+    this.events.emit('artifact.sweep_failed', { runArtifactId, organizationId, reason, ...(error ? { error: error.message } : {}) });
+    await this.letSweepRowWait(artifact);
+    if (reason === 'creds_failed' || reason === 'connector_gone' || noAnswers >= MAX_NO_ANSWERS_IN_A_ROW) {
+      org.waiting.add(destination);
+      await this.letSweepDestinationWait(organizationId, { connectorInstanceId, endpoint, bucket });
+    }
+    return false;
   }
 
   /** One more failure of this row: it waits, twice as long as the last time. */
@@ -805,7 +835,7 @@ export class RunArtifactService {
    *     as `(createdAt, runArtifactId) > (:ts::timestamptz, :id::uuid)`, so no
    *     precision is lost and the tie-break actually fires.
    */
-  private async fetchSweepPage(args: { kind: DestinationKindENUM; agePredicate: { sql: string; params: Record<string, unknown> }; cursor: SweepCursor | null; take: number }): Promise<SweepPageRow[]> {
+  private async fetchSweepPage(args: { kind: DestinationKindENUM; agePredicate: { sql: string; params: Record<string, unknown> }; organizationId?: string; cursor: SweepCursor | null; take: number }): Promise<SweepPageRow[]> {
     const qb = this.artifactRead
       .createQueryBuilder('a')
       .comment(SWEEP_CROSS_ORG_COMMENT)
@@ -817,6 +847,7 @@ export class RunArtifactService {
       .addOrderBy('a."runArtifactId"', 'ASC')
       .limit(args.take);
 
+    if (args.organizationId) qb.andWhere('a."organizationId" = :organizationId', { organizationId: args.organizationId });
     if (args.cursor) {
       qb.andWhere(`(a."createdAt", a."runArtifactId") > (:cursorCreatedAt::timestamptz, :cursorId::uuid)`, {
         cursorCreatedAt: args.cursor.createdAt,

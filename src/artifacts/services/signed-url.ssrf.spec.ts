@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from 'node:net';
 import type { Repository } from 'typeorm';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
@@ -6,7 +6,7 @@ import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artif
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
+import { isAnswerOfS3, S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
 
 /**
  * svc-006-02 / svc-007-01. Real AWS SDK, real guard, real socket: the endpoint
@@ -70,7 +70,7 @@ describe('SignedUrlService — endpoint SSRF', () => {
   ])('sends nothing to an endpoint that is not a string: %s', async (_name, build) => {
     for (const env of ['production', 'test']) {
       process.env.NODE_ENV = env;
-      await expect(service.deleteObject('org-1', artifact(build()))).resolves.toBe('creds_failed');
+      await expect(service.deleteObject('org-1', artifact(build()))).resolves.toBe('incomplete_ref');
       await expect(service.mint('org-1', artifact(build()))).resolves.toBeNull();
     }
     expect(hits).toEqual([]);
@@ -102,6 +102,34 @@ describe('SignedUrlService — endpoint SSRF', () => {
       expect(sockets).toHaveLength(1);
       expect(sockets[0].closed).toBe(true);
     }, 5_000);
+  });
+
+  // After an answer only the one file waits, otherwise the whole bucket. (svc-936-02)
+  describe('isAnswerOfS3', () => {
+    const failure = (endpoint: string) =>
+      service.deleteObject('org-1', artifact(endpoint)).then(
+        () => Promise.reject(new Error('should fail')),
+        (err: unknown) => err,
+      );
+
+    it.each<[string, number, string]>([
+      ['a locked object', 403, '<Error><Code>AccessDenied</Code><Message>Object is WORM protected</Message></Error>'],
+      ['an error without a body', 403, ''],
+      ['a page of a proxy', 502, '<html>Bad gateway'],
+      ['an error of the server', 503, '<Error><Code>SlowDown</Code></Error>'],
+    ])('is true for %s', async (_what, status, body) => {
+      server.removeAllListeners('request').on('request', (_req, res: ServerResponse) => void res.writeHead(status, { 'content-type': 'application/xml' }).end(body));
+      expect(isAnswerOfS3(await failure(`http://localhost:${port}`))).toBe(true);
+    });
+
+    it('is false when nobody answers', async () => {
+      server.removeAllListeners('request').on('request', (req) => void req.socket.destroy());
+      expect(isAnswerOfS3(await failure(`http://localhost:${port}`))).toBe(false);
+      expect(isAnswerOfS3(await failure('http://nothing.invalid'))).toBe(false);
+      expect(isAnswerOfS3(new S3DeleteTimeoutError(1))).toBe(false);
+      process.env.NODE_ENV = 'production';
+      expect(isAnswerOfS3(await failure(`http://localhost:${port}`))).toBe(false);
+    });
   });
 
   it('refuses at connect time when the name turns private after the check (DNS rebinding)', async () => {

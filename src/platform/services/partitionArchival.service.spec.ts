@@ -68,9 +68,20 @@ describe('PartitionArchivalService', () => {
       if (sql.trim().startsWith('SELECT inhrelid')) {
         return Promise.resolve(buildPartitionRows(names));
       }
+      if (sql.includes('EXISTS')) return Promise.resolve([{ found: false }]);
       return Promise.resolve([]);
     });
   }
+
+  it('keeps a partition of run_artifacts as long as a file in S3 depends on it (svc-936-02)', async () => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      if (sql.includes('EXISTS')) return Promise.resolve([{ found: sql.includes('"run_artifacts_y2025m09"') }]);
+      return Promise.resolve(sql.trim().startsWith('SELECT inhrelid') ? buildPartitionRows(['run_artifacts_y2025m09', 'run_artifacts_y2025m10']) : []);
+    });
+    await service.archiveOldPartitions();
+    const ddl = mockQueryRunner.query.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes('"run_artifacts" DETACH'));
+    expect(ddl).toEqual(['ALTER TABLE "run_artifacts" DETACH PARTITION "run_artifacts_y2025m10"']);
+  });
 
   // ── 0. leader-lock guard ──────────────────────────────────────────────────────
 
@@ -219,6 +230,7 @@ describe('PartitionArchivalService', () => {
       if (sql.trim().startsWith('SELECT inhrelid')) {
         return Promise.resolve(buildPartitionRows(['flow_runs_y2025m10']));
       }
+      if (sql.includes('EXISTS')) return Promise.resolve([{ found: false }]);
       if (sql.startsWith('ALTER TABLE')) {
         return Promise.reject(new Error('detach failed'));
       }
@@ -246,6 +258,7 @@ describe('PartitionArchivalService', () => {
     let detachCalled = false;
     mockQueryRunner.query.mockImplementation((sql: string) => {
       if (sql.trim().startsWith('SELECT inhrelid')) return Promise.resolve(buildPartitionRows(['flow_runs_y2025m10']));
+      if (sql.includes('EXISTS')) return Promise.resolve([{ found: false }]);
       if (sql.startsWith('ALTER TABLE')) {
         detachCalled = true;
         return Promise.resolve([]);
@@ -307,6 +320,7 @@ describe('PartitionArchivalService', () => {
       if (sql.trim().startsWith('SELECT inhrelid')) {
         return Promise.resolve(buildPartitionRows([oldName, keptName]));
       }
+      if (sql.includes('EXISTS')) return Promise.resolve([{ found: false }]);
       return Promise.resolve([]);
     });
 

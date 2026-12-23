@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { DataSource } from 'typeorm';
+import { DataSource, QueryRunner } from 'typeorm';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
@@ -111,6 +111,11 @@ export class PartitionArchivalService {
             // DETACH that can't acquire it fails fast instead of blocking live
             // run-table traffic. SET LOCAL scopes it to the current transaction.
             await qr.query(`SET LOCAL lock_timeout = '${DETACH_LOCK_TIMEOUT}'`);
+            if (table === 'run_artifacts' && (await this.hasStoredFiles(qr, safeName))) {
+              await qr.rollbackTransaction();
+              this.logger.warn(`Keeping partition ${name}: it has the only record of files that are still in S3. It goes once the retention sweep has deleted them.`);
+              continue;
+            }
             await qr.query(`ALTER TABLE "${table}" DETACH PARTITION ${safeName}`);
             await qr.query(`DROP TABLE ${safeName}`);
             await qr.commitTransaction();
@@ -125,5 +130,14 @@ export class PartitionArchivalService {
     } finally {
       await qr.release();
     }
+  }
+
+  /**
+   * The row of an S3 artifact is all that says where the file is. The sweep deletes it
+   * with the file, so one that is still there means that the file is too. (svc-936-02)
+   */
+  private async hasStoredFiles(qr: QueryRunner, safeName: string): Promise<boolean> {
+    const [{ found }] = (await qr.query(`/* @cross-org: partition archival */ SELECT EXISTS (SELECT 1 FROM ${safeName} WHERE "destinationKind" = 'S3') AS found`)) as [{ found: boolean }];
+    return found;
   }
 }

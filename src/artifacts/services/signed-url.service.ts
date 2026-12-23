@@ -51,11 +51,13 @@ type S3Creds = { accessKeyId: string; secretAccessKey: string };
  * Why there is no usable S3 context.
  *   - `connector_gone` — the connector instance row no longer exists (confirmed
  *     on the primary), so no retry can ever reach the object.
- *   - `creds_failed`   — everything else: Vault down or locked, a missing or
- *     malformed secret, an incomplete destinationRef. The object may still
- *     exist, so callers must keep the row that points at it.
+ *   - `creds_failed`   — Vault down or locked, a missing or malformed secret.
+ *   - `incomplete_ref` — the destinationRef of this row cannot be used, which says
+ *     nothing about other rows of the same connector.
+ * After the last two the object may still exist, so callers must keep the row that
+ * points at it.
  */
-type S3ResolutionFailure = 'connector_gone' | 'creds_failed';
+export type S3ResolutionFailure = 'connector_gone' | 'creds_failed' | 'incomplete_ref';
 
 /**
  * SVC-PERF-004: an optional, caller-owned cache shared across a single
@@ -76,6 +78,16 @@ export class S3DeleteTimeoutError extends Error {
     super(`The S3 endpoint did not answer within ${timeoutMs} ms`);
     this.name = 'S3DeleteTimeoutError';
   }
+}
+
+/**
+ * Whether the error is what the S3 endpoint answered (AccessDenied, a locked object, an
+ * error page), so that it is there and may well delete another object. Everything else
+ * is a timeout, a connection that failed, or a refusal of svc to connect.
+ */
+export function isAnswerOfS3(err: unknown): boolean {
+  const { $metadata, $response } = err as { $metadata?: { httpStatusCode?: number }; $response?: { statusCode?: number } };
+  return ($metadata?.httpStatusCode ?? $response?.statusCode) !== undefined;
 }
 
 @Injectable()
@@ -155,7 +167,7 @@ export class SignedUrlService implements OnModuleDestroy {
    * Issue a DeleteObject against S3 for the given artifact. Resolves creds
    * internally. Throws on unrecoverable errors; returns 'not_found' when the
    * object is already gone (404 is safe to ignore in sweeps), and
-   * 'connector_gone' or 'creds_failed' when no request could be made — see
+   * an S3ResolutionFailure when no request could be made — see
    * {@link S3ResolutionFailure} for which of the two may drop the row.
    */
   async deleteObject(orgId: string, artifact: RunArtifact, credsCache?: S3CredsCache): Promise<'deleted' | 'not_found' | S3ResolutionFailure> {
@@ -201,14 +213,14 @@ export class SignedUrlService implements OnModuleDestroy {
     const { bucketKey, bucket, region } = ref;
     if (!bucketKey || !bucket || !region) {
       this.logger.warn(`run_artifact ${artifact.runArtifactId} missing bucket/region/bucketKey in destinationRef`);
-      return 'creds_failed';
+      return 'incomplete_ref';
     }
     // A stored row can hold any JSON here, and the SDK also takes an endpoint object,
     // which the guard and the client cache key cannot read. Never legitimate, so not
     // tied to the environment. Absent means AWS itself. (svc-007-01)
     if (ref.endpoint !== undefined && ref.endpoint !== null && typeof ref.endpoint !== 'string') {
       this.logger.warn(`run_artifact ${artifact.runArtifactId} has an endpoint that is not a string`);
-      return 'creds_failed';
+      return 'incomplete_ref';
     }
 
     const creds = await this.resolveS3Creds(orgId, ref, credsCache);
