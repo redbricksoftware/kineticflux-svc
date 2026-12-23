@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { SECRET_REENTRY_REQUIRED } from '../../../connectors/utils/newAddress.util.js';
 import type { ConnectorInstanceService } from '../../../connectors/services/connectorInstance.service.js';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
@@ -124,6 +125,10 @@ export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
           code: conflictCode,
           message: typeof body.message === 'string' ? body.message : 'Name conflict — choose a different name.',
         };
+      }
+      if (err instanceof BadRequestException) {
+        const body = err.getResponse() as { code?: unknown; message?: unknown };
+        if (body.code === SECRET_REENTRY_REQUIRED) return { error: true as const, code: SECRET_REENTRY_REQUIRED, message: String(body.message) };
       }
       if (err instanceof NotFoundException) {
         return {

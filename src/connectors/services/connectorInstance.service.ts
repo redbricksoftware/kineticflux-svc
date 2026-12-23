@@ -29,6 +29,7 @@ import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
+import { assertSecretsForNewAddress, changedAddress } from '../utils/newAddress.util.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
@@ -457,6 +458,7 @@ export class ConnectorInstanceService {
       instance.name = dto.name;
     }
 
+    const previousMetadata = instance.metadata ?? {};
     // Capture old secretRefId before potentially overwriting it
     const oldSecretRefId: string | null = instance.secretRefId ?? null;
 
@@ -520,6 +522,8 @@ export class ConnectorInstanceService {
     // when the instance is saved twice in a row. See secretRef.service.ts
     // for the EntityManager-aware path.
     let pendingRotation: { vaultJson: Record<string, unknown> } | null = null;
+    // What the rotation above started from, when it read it.
+    let storedVaultJson: Record<string, unknown> | undefined;
 
     // No-op detection for a metadata-only fast-path PATCH. The canvas auth modal
     // re-PATCHes the whole field set on a routine save; when every patched value
@@ -665,6 +669,8 @@ export class ConnectorInstanceService {
           }
         }
 
+        storedVaultJson = existingVaultJson;
+
         // Reconstruct full credsJson: metadata fields first, vault fields override
         // (vault is authoritative for fields that appear in both halves, e.g. SFTP host).
         // Only what the vendor's form knows takes part: see storedCreds.
@@ -736,6 +742,7 @@ export class ConnectorInstanceService {
             throw err;
           }
         }
+        storedVaultJson = existingEnvelope;
         const storedVault = this.storedCreds(connector, effectiveAuthType, existingEnvelope);
         undeclaredVault = withoutTokenExpiry(storedVault.undeclared);
         effectiveCredsJson = { ...storedMetadata.declared, ...storedVault.declared, ...supplied.credsJson };
@@ -797,6 +804,11 @@ export class ConnectorInstanceService {
     if (dto.secretRefId !== undefined) instance.secretRefId = dto.secretRefId;
     if (dto.enabled !== undefined) instance.enabled = dto.enabled;
     if (dto.metadata !== undefined) instance.metadata = dto.metadata;
+
+    if (oldSecretRefId !== null && (pendingRotation !== null || instance.secretRefId === oldSecretRefId)) {
+      const rotated = await this.secretsForNewAddress(instance, previousMetadata, storedVaultJson, pendingRotation?.vaultJson, dto.credsJson ?? dto.credsJsonPatch ?? {}, oldSecretRefId);
+      if (rotated) pendingRotation = { vaultJson: rotated };
+    }
 
     // Task 14 — env + lastTest fields. These are label/audit columns, no rotation
     // semantics. Caller passes them explicitly; omit = keep existing.
@@ -1327,6 +1339,7 @@ export class ConnectorInstanceService {
     // (same merge order as the rotate arm in update()). The caller patch wins
     // over both so user-typed overrides take effect.
     let mergedCredsJson: Record<string, unknown>;
+    let storedVaultJson: Record<string, unknown> = {};
 
     if (instance.secretRefId) {
       let vaultRaw: string;
@@ -1344,6 +1357,7 @@ export class ConnectorInstanceService {
         throw err;
       }
       const vaultJson = JSON.parse(vaultRaw) as Record<string, unknown>;
+      storedVaultJson = vaultJson;
       const stored = { ...(instance.metadata ?? {}), ...vaultJson };
       mergedCredsJson = mergeCredsPatch(this.storedCreds(connector, authType, stored).declared, credsJsonPatch);
     } else {
@@ -1366,6 +1380,17 @@ export class ConnectorInstanceService {
     // error. The registry's dispatch is the backstop for callers that do not
     // pre-guard; this one owns the precedence on the merged-payload path.
     await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendor, mergedCredsJson);
+
+    if (instance.secretRefId) {
+      const fields = new Map((this.connectorRegistry.tryGetSchema(vendor)?.fields ?? []).map((f) => [f.key, f]));
+      const isSecret = ([key]: [string, unknown]): boolean => isVaultField(fields.get(key));
+      const merged = Object.entries(mergedCredsJson);
+      const next = { metadata: Object.fromEntries(merged.filter((e) => !isSecret(e))), vault: Object.fromEntries(merged.filter(isSecret)) };
+      const stored = { metadata: this.storedCreds(connector, authType, instance.metadata ?? {}).declared, vault: storedVaultJson };
+      if (changedAddress(fields, stored.metadata, next.metadata).length > 0) {
+        assertSecretsForNewAddress(fields, stored, next, credsJsonPatch, await this.isServiceOwnedSecretRef(organizationId, instance.secretRefId, [SecretMadeForENUM.OAUTH]));
+      }
+    }
 
     // validateAndRun shape-validates then dispatches to the runner adapter.
     // The merged payload is NEVER logged (every field is a candidate secret).
@@ -1665,6 +1690,40 @@ export class ConnectorInstanceService {
       this.logger.warn(`could not store the credentials of connection "${instanceName}" in organization ${organizationId}: ${err.message}`);
       throw credentialsNotStored();
     }
+  }
+
+  /**
+   * Refuses to go on using a stored secret with another address (D70), see
+   * assertSecretsForNewAddress. Returns what a rotation is to store: without what svc
+   * wrote beside the entered fields, such as an access token, when the address changed.
+   */
+  private async secretsForNewAddress(
+    instance: ConnectorInstance,
+    previousMetadata: Record<string, unknown>,
+    storedVaultJson: Record<string, unknown> | undefined,
+    rotatedVaultJson: Record<string, unknown> | undefined,
+    supplied: Record<string, unknown>,
+    secretRefId: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    const metadata = instance.metadata ?? {};
+    const { vendor } = instance.connector;
+    const schema = this.connectorRegistry.tryGetSchema(vendor);
+    const fields = schema && new Map(schema.fields.map((f) => [f.key, f]));
+    if (changedAddress(fields, previousMetadata, metadata).length === 0) return rotatedVaultJson;
+
+    let vault = storedVaultJson;
+    if (vault === undefined) {
+      try {
+        vault = JSON.parse(await this.readStoredCredentials(instance.organizationId, secretRefId)) as Record<string, unknown>;
+      } catch (err) {
+        if (!isVaultValueMissing(err)) throw err;
+        vault = {}; // nothing is stored that could be sent anywhere
+      }
+    }
+    const entered = rotatedVaultJson && Object.fromEntries(Object.entries(rotatedVaultJson).filter(([key]) => supplied[key] !== undefined || fields === null || fields.has(key)));
+    const madeByOAuth = await this.isServiceOwnedSecretRef(instance.organizationId, secretRefId, [SecretMadeForENUM.OAUTH]);
+    const changed = assertSecretsForNewAddress(fields, { metadata: previousMetadata, vault }, { metadata, vault: entered ?? vault }, supplied, madeByOAuth);
+    return changed ? entered : rotatedVaultJson;
   }
 
   /**
