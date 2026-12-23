@@ -632,6 +632,27 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await expectAllReadable(o, generatedToken!);
     });
 
+    it('resume: the same request with the old token gets it again, also when the vault was locked in between (svc-942-01)', async () => {
+      const o = await org(2, { totalShares: 3, threshold: 2 });
+      a.setHook(({ kind, what }, when) => {
+        if (kind === 'sql' && when === 'before' && what.startsWith('UPDATE "organization_vaults"') && what.includes('"rotatedAt"')) throw new Error('Postgres is down');
+      });
+      await expect(a.vault.rotate(o.orgId, { currentToken: OLD }, o.userId)).rejects.toThrow('Postgres is down');
+      a.setHook(undefined);
+      const { generatedToken, kekVersion } = await a.vault.resumeRotation(o.orgId, { currentToken: OLD }, o.userId);
+      const again = await b.vault.resumeRotation(o.orgId, { currentToken: OLD }, o.userId);
+      expect(again).toMatchObject({ generatedToken, kekVersion });
+      expect(again.newShares).toHaveLength(3);
+      expect((await audit(o.orgId, o.userId)).at(-1)).toEqual({ action: 'KEK_ROTATE', errorReason: 'returned-again' });
+      // Nobody else: not a wrong token, and not somebody who has only the new one.
+      for (const dto of [{ currentToken: NEW }, { newToken: generatedToken }]) await expect(b.vault.resumeRotation(o.orgId, dto, o.userId)).rejects.toMatchObject({ status: 409, message: 'NO_ROTATION_IN_PROGRESS' });
+      await a.vault.adminLock(o.orgId, o.userId);
+      expect((await b.vault.resumeRotation(o.orgId, { currentToken: OLD }, o.userId)).generatedToken).toBe(generatedToken);
+      await expectAllReadable(o, generatedToken!);
+      // It has been shown now.
+      await expect(b.vault.resumeRotation(o.orgId, { currentToken: OLD }, o.userId)).rejects.toMatchObject({ status: 409 });
+    });
+
     it('rotate: the recovery shares of the old key get it too, as the old token does (svc-921-02)', async () => {
       const o = await org(1, { totalShares: 3, threshold: 2 });
       const { generatedToken } = await a.vault.rotate(o.orgId, { currentToken: OLD }, o.userId);

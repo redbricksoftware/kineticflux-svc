@@ -146,7 +146,9 @@ export class OrgVaultController {
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Resume an in-progress vault rotation',
-    description: 'Completes a rotation or recovery that was interrupted. Send currentToken, newToken or both: either proves enough, because ' + 'the change recorded the other. Requires MANAGE_ORG_VAULT.',
+    description:
+      'Completes a rotation or recovery that was interrupted. Send currentToken, newToken or both: either proves enough, because ' +
+      'the change recorded the other. If this call has completed it and its answer was lost, the same request with currentToken gets the new token again, for ten minutes and until somebody uses it. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Rotation resumed.' })

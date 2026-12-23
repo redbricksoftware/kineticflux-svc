@@ -645,17 +645,9 @@ export class OrgVaultService {
       // without that answer.
       const stored = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(stored);
-      const done = stored ? await this.lostAnswerToToken(stored, dto.currentToken, this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_ROTATE)) : undefined;
-      const orgVault = done ? stored! : this.assertActive(orgId, stored);
-      if (done) {
-        return {
-          orgVaultId: orgVault.orgVaultId,
-          organizationId: orgId,
-          kekVersion: orgVault.kekVersion,
-          rotatedAt: orgVault.rotatedAt ?? new Date(),
-          ...(await this.secretsToSave(orgId, done.kNew, done.newToken, dto.newToken)),
-        };
-      }
+      const again = stored && (await this.answerAgain(stored, dto.currentToken, dto.newToken, userId));
+      if (again) return again;
+      const orgVault = this.assertActive(orgId, stored);
 
       const kOld = await this.proveCurrentToken(orgVault, dto.currentToken, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
@@ -817,7 +809,12 @@ export class OrgVaultService {
     return this.withExclusiveRotationLock(orgId, async () => {
       const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(orgVault);
-      if (!orgVault || orgVault.pendingKekVersion == null) throw new ConflictException('NO_ROTATION_IN_PROGRESS');
+      if (!orgVault || orgVault.pendingKekVersion == null) {
+        // This call has done it already, and its answer was lost (svc-942-01).
+        const again = orgVault && dto.currentToken ? await this.answerAgain(orgVault, dto.currentToken, dto.newToken, userId) : undefined;
+        if (again) return again;
+        throw new ConflictException('NO_ROTATION_IN_PROGRESS');
+      }
       const handover = await this.recordedChange(orgVault);
 
       let kOld = dto.currentToken
@@ -1741,6 +1738,13 @@ export class OrgVaultService {
 
   private needsNewToken(): ConflictException {
     return new ConflictException({ code: 'ROTATION_NEEDS_NEW_TOKEN', message: 'Some secrets are already encrypted with the new token of an unfinished rotation. Complete it with both tokens (resume).' });
+  }
+
+  /** The answer of a rotation that is complete, for whoever repeats the request that completed it. */
+  private async answerAgain(orgVault: OrganizationVault, currentToken: string, newToken: string | undefined, userId: string): Promise<RotateOrgVaultResult | undefined> {
+    const { orgVaultId, organizationId, kekVersion, rotatedAt } = orgVault;
+    const done = await this.lostAnswerToToken(orgVault, currentToken, this.vaultAudit(organizationId, userId, SecretAccessActionENUM.KEK_ROTATE));
+    return done && { orgVaultId, organizationId, kekVersion, rotatedAt: rotatedAt ?? new Date(), ...(await this.secretsToSave(organizationId, done.kNew, done.newToken, newToken)) };
   }
 
   /** {@link lostResult} for a token. It says whether a token is the one of before, so it is limited, like every place that does. */
