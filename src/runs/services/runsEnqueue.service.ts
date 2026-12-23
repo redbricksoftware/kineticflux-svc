@@ -16,7 +16,7 @@ import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
-import { assertNotRerun } from './rerunOnce.js';
+import { assertNotRerun, lockForRerun } from './rerunOnce.js';
 import { RunAlreadyExistsError } from '../exceptions/runAlreadyExists.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { withDeadline } from '../../shared/withDeadline.js';
@@ -667,7 +667,10 @@ export class RunsEnqueueService {
       }
     }
 
-    if (input.rerunOnce && input.parentFlowRunId) await assertNotRerun(em, input.organizationId, input.parentFlowRunId);
+    if (input.triggeredBy === RunTriggerENUM.MANUAL_RERUN && input.parentFlowRunId) {
+      await lockForRerun(em, input.parentFlowRunId);
+      if (input.rerunOnce) await assertNotRerun(em, input.organizationId, input.parentFlowRunId);
+    }
 
     const run = await em.save(
       FlowRun,

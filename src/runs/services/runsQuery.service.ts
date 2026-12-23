@@ -6,12 +6,12 @@ import { Repository } from 'typeorm';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
 import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
-import { rerunIdsOf } from './rerunOnce.js';
+import { newestRerunsOf, STATUSES_FOR_BULK_RERUN } from './rerunOnce.js';
 import { LIST_ERRORS_SQL, type ListedError, shortErrorOf } from './listErrors.js';
 import { hasRequiredInterfaceInputs, hasStoredInputs } from './rerunGates.js';
 import { TERMINAL_STATUSES_ALL } from './runsRerun.service.js';
 
-/** `wasRerun` is there for failed and timed-out runs. */
+/** `wasRerun` is there for failed, timed-out and cancelled runs. */
 export type ListedRun = FlowRun & { wasRerun?: boolean };
 
 @Injectable()
@@ -184,14 +184,14 @@ export class RunsQueryService {
 
   /** So that "rerun all failed" does not offer runs that the bulk rerun refuses. */
   private async attachWasRerun(organizationId: string, rows: ListedRun[]): Promise<void> {
-    const failed = rows.filter((r) => r.status === RunStatusENUM.FAILED || r.status === RunStatusENUM.TIMED_OUT);
+    const failed = rows.filter((r) => STATUSES_FOR_BULK_RERUN.includes(r.status));
     if (failed.length === 0) return;
-    const rerun = await rerunIdsOf(
+    const reruns = await newestRerunsOf(
       this.runsReadRepo,
       organizationId,
       failed.map((r) => r.flowRunId),
     );
-    for (const r of failed) r.wasRerun = rerun.has(r.flowRunId);
+    for (const r of failed) r.wasRerun = reruns.has(r.flowRunId);
   }
 
   /**

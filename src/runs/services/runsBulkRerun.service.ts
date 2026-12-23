@@ -5,12 +5,14 @@ import { FlowRun, FlowRunKindENUM, RunStatusENUM, RunTriggerENUM } from '@kineti
 import { In, Repository } from 'typeorm';
 import type { BulkRerunResponseDTO } from '../dto/bulkRerun.dto.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
+import { failedRunsToRerun, RunAlreadyRerunError, STATUSES_FOR_BULK_RERUN } from './rerunOnce.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { debitOrgRunRateLimit } from '../guards/org-run-rate-limit.util.js';
 
-const TERMINAL_STATUSES = [RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED];
+/** How many runs one `rerun-failed` starts at most. */
+const MAX_FAILED = 500;
 
 /** The code of the refusal, as a single run would have answered it. */
 function codeOf(err: unknown): string | undefined {
@@ -67,8 +69,8 @@ export class RunsBulkRerunService {
     }
 
     for (const run of runs) {
-      if (!TERMINAL_STATUSES.includes(run.status)) {
-        rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun status=${run.status}`, code: 'RUN_NOT_TERMINAL' });
+      if (!STATUSES_FOR_BULK_RERUN.includes(run.status)) {
+        rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun status=${run.status}`, code: run.status === RunStatusENUM.SUCCEEDED ? 'RUN_SUCCEEDED' : 'RUN_NOT_TERMINAL' });
         continue;
       }
       // Same FULL-only allowlist the single-run path enforces
@@ -105,7 +107,7 @@ export class RunsBulkRerunService {
       } catch (err) {
         // The run exists, and the reconciler puts it into the queue.
         if (err instanceof PostCommitEnqueueError) accepted.push(err.flowRunId);
-        else rejected.push({ flowRunId: run.flowRunId, reason: (err as Error).message, code: codeOf(err) });
+        else rejected.push({ flowRunId: run.flowRunId, reason: (err as Error).message, code: codeOf(err), ...(err instanceof RunAlreadyRerunError && { rerunFlowRunId: err.rerunFlowRunId }) });
       }
     }
 
@@ -144,18 +146,7 @@ export class RunsBulkRerunService {
     // exactly N total (1 + (N-1) = N), not N+1.
     await debitOrgRunRateLimit(this.redis, organizationId, 1, this.log);
 
-    const runs = await this.runsReadRepo
-      .createQueryBuilder('r')
-      .where('r.organizationId = :organizationId', { organizationId })
-      .andWhere('r.flowId = :flowId', { flowId })
-      .andWhere('r.status IN (:...statuses)', { statuses: TERMINAL_STATUSES })
-      .andWhere('r.enqueuedAt >= :since', { since })
-      .andWhere('r.enqueuedAt <= :until', { until })
-      .select(['r.flowRunId', 'r.flowId', 'r.inputs', 'r.status'])
-      .take(500)
-      .getMany();
-
-    const ids = runs.map((r) => r.flowRunId);
+    const ids = await failedRunsToRerun(this.runsReadRepo, { organizationId, flowId, since, until, limit: MAX_FAILED });
     await debitOrgRunRateLimit(this.redis, organizationId, Math.max(0, ids.length - 1), this.log);
 
     return this.processBulkRerun(organizationId, ids, actorUserId);

@@ -1,34 +1,63 @@
-import { RunTriggerENUM } from '@kineticflux/shared-dto';
+import { FlowRunKindENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 
 /** What `EntityManager`, `DataSource` and `Repository` have in common. */
 interface Queryable {
   query<T>(sql: string, params: unknown[]): Promise<T>;
 }
 
+/** What a bulk rerun takes. A single rerun also takes a run that succeeded. */
+export const STATUSES_FOR_BULK_RERUN = [RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED];
+
 /** Thrown for a rerun that is to happen once, when the run was rerun already. */
 export class RunAlreadyRerunError extends Error {
   readonly code = 'ALREADY_RERUN';
-  constructor(readonly flowRunId: string) {
+  constructor(
+    readonly flowRunId: string,
+    /** The newest rerun of it. */
+    readonly rerunFlowRunId: string,
+  ) {
     super(`Run ${flowRunId} was rerun already`);
     this.name = 'RunAlreadyRerunError';
   }
 }
 
-/** Which of these runs were rerun, whatever came of it: what is to be rerun next is the newer run. A partial run also has a parent, but is no rerun. */
-export async function rerunIdsOf(db: Queryable, organizationId: string, flowRunIds: string[]): Promise<Set<string>> {
-  const rows = await db.query<Array<{ flowRunId: string }>>(`SELECT DISTINCT "parentFlowRunId" AS "flowRunId" FROM "flow_runs" WHERE "organizationId" = $1 AND "parentFlowRunId" = ANY($2::uuid[]) AND "triggeredBy" = $3`, [
-    organizationId,
-    flowRunIds,
-    RunTriggerENUM.MANUAL_RERUN,
-  ]);
-  return new Set(rows.map((r) => r.flowRunId));
+/** The newest rerun of each of these runs that has one, whatever came of it: that is what is to be rerun next. A partial run also has a parent, but is no rerun. */
+export async function newestRerunsOf(db: Queryable, organizationId: string, flowRunIds: string[]): Promise<Map<string, string>> {
+  const rows = await db.query<Array<{ flowRunId: string; rerunFlowRunId: string }>>(
+    `SELECT DISTINCT ON ("parentFlowRunId") "parentFlowRunId" AS "flowRunId", "flowRunId" AS "rerunFlowRunId"
+     FROM "flow_runs" WHERE "organizationId" = $1 AND "parentFlowRunId" = ANY($2::uuid[]) AND "triggeredBy" = $3
+     ORDER BY "parentFlowRunId", "enqueuedAt" DESC, "flowRunId"`,
+    [organizationId, flowRunIds, RunTriggerENUM.MANUAL_RERUN],
+  );
+  return new Map(rows.map((r) => [r.flowRunId, r.rerunFlowRunId]));
 }
 
 /**
- * For the transaction that creates the rerun. The lock makes a second request wait for the first, which may
- * still be at work when its answer is lost (web-916-01, web-916-02).
+ * The failed runs of a flow that a bulk rerun can take, the oldest first. Those that were rerun are left out,
+ * so that the next request goes on where this one stopped at its limit (svc-967-01).
  */
-export async function assertNotRerun(em: Queryable, organizationId: string, flowRunId: string): Promise<void> {
+export async function failedRunsToRerun(db: Queryable, search: { organizationId: string; flowId: string; since: Date; until: Date; limit: number }): Promise<string[]> {
+  const rows = await db.query<Array<{ flowRunId: string }>>(
+    `SELECT r."flowRunId" FROM "flow_runs" r
+     WHERE r."organizationId" = $1 AND r."flowId" = $2 AND r."status" = ANY($3) AND r."kind" = $4 AND r."enqueuedAt" >= $5 AND r."enqueuedAt" <= $6
+       AND NOT EXISTS (SELECT 1 FROM "flow_runs" c WHERE c."organizationId" = r."organizationId" AND c."parentFlowRunId" = r."flowRunId" AND c."triggeredBy" = $7)
+     ORDER BY r."enqueuedAt", r."flowRunId" LIMIT $8`,
+    [search.organizationId, search.flowId, STATUSES_FOR_BULK_RERUN, FlowRunKindENUM.FULL, search.since, search.until, RunTriggerENUM.MANUAL_RERUN, search.limit],
+  );
+  return rows.map((r) => r.flowRunId);
+}
+
+/**
+ * For the transaction that creates any rerun, also one that may happen twice: a bulk rerun at the same moment
+ * waits for it, and then sees it (svc-967-02). The first request may also still be at work when its answer is
+ * lost (web-916-01, web-916-02).
+ */
+export async function lockForRerun(em: Queryable, flowRunId: string): Promise<void> {
   await em.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))', [`rerun:${flowRunId}`]);
-  if ((await rerunIdsOf(em, organizationId, [flowRunId])).size > 0) throw new RunAlreadyRerunError(flowRunId);
+}
+
+/** Under {@link lockForRerun}. */
+export async function assertNotRerun(em: Queryable, organizationId: string, flowRunId: string): Promise<void> {
+  const rerunFlowRunId = (await newestRerunsOf(em, organizationId, [flowRunId])).get(flowRunId);
+  if (rerunFlowRunId !== undefined) throw new RunAlreadyRerunError(flowRunId, rerunFlowRunId);
 }

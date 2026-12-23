@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
-import { assertNotRerun, rerunIdsOf, RunAlreadyRerunError } from './rerunOnce.js';
+import { assertNotRerun, failedRunsToRerun, lockForRerun, newestRerunsOf, RunAlreadyRerunError } from './rerunOnce.js';
 
 /** web-916-01. A schema of its own takes the place of the real `flow_runs`, so nothing else is needed or touched. */
 describe('a rerun that is to happen once (real Postgres)', () => {
@@ -20,22 +20,48 @@ describe('a rerun that is to happen once (real Postgres)', () => {
       extra: { options: `-c search_path=${SCHEMA}` },
     }).initialize();
     await ds.query(`CREATE SCHEMA ${SCHEMA}`);
-    await ds.query(`CREATE TABLE "flow_runs" ("organizationId" uuid, "parentFlowRunId" uuid, "triggeredBy" text)`);
+    await ds.query(
+      `CREATE TABLE "flow_runs" ("organizationId" uuid, "parentFlowRunId" uuid, "triggeredBy" text, "flowRunId" uuid DEFAULT gen_random_uuid(), "enqueuedAt" timestamptz DEFAULT clock_timestamp(), "flowId" uuid, "status" text, "kind" text DEFAULT 'FULL')`,
+    );
   });
   afterAll(async () => {
     await ds?.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
     await ds?.destroy();
   });
 
-  const INSERT = `INSERT INTO "flow_runs" VALUES ($1, $2, $3)`;
+  const INSERT = `INSERT INTO "flow_runs" ("organizationId", "parentFlowRunId", "triggeredBy") VALUES ($1, $2, $3)`;
 
   it('knows the runs that were rerun: not those of a partial run or of another organization', async () => {
     const [rerun, partial, foreign, never] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     await ds.query(INSERT, [ORG, rerun, 'MANUAL_RERUN']);
-    await ds.query(INSERT, [ORG, rerun, 'MANUAL_RERUN']);
+    const [{ flowRunId: newest }] = await ds.query<Array<{ flowRunId: string }>>(`${INSERT} RETURNING "flowRunId"`, [ORG, rerun, 'MANUAL_RERUN']);
     await ds.query(INSERT, [ORG, partial, 'MANUAL']);
     await ds.query(INSERT, [randomUUID(), foreign, 'MANUAL_RERUN']);
-    expect(await rerunIdsOf(ds, ORG, [rerun, partial, foreign, never])).toEqual(new Set([rerun]));
+    expect(await newestRerunsOf(ds, ORG, [rerun, partial, foreign, never])).toEqual(new Map([[rerun, newest]]));
+  });
+
+  it('finds the failed runs of a flow in parts, each once: the oldest first, and none that a rerun would be refused for (svc-967-01)', async () => {
+    const flowId = randomUUID();
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 22, 10, minute));
+    const add = async (minute: number, status: string, more: { kind?: string; flowId?: string } = {}) => {
+      const id = randomUUID();
+      await ds.query(`INSERT INTO "flow_runs" ("organizationId", "flowRunId", "enqueuedAt", "flowId", "status", "kind") VALUES ($1, $2, $3, $4, $5, $6)`, [ORG, id, at(minute), more.flowId ?? flowId, status, more.kind ?? 'FULL']);
+      return id;
+    };
+    const late = await add(30, 'FAILED');
+    const early = await add(10, 'TIMED_OUT');
+    const middle = await add(20, 'CANCELLED');
+    await add(15, 'SUCCEEDED');
+    await add(15, 'FAILED', { kind: 'PARTIAL' });
+    await add(15, 'FAILED', { flowId: randomUUID() });
+    await add(50, 'FAILED');
+    const next = () => failedRunsToRerun(ds, { organizationId: ORG, flowId, since: at(0), until: at(40), limit: 2 });
+    const first = await next();
+    expect(first).toEqual([early, middle]);
+    for (const id of first) await ds.query(INSERT, [ORG, id, 'MANUAL_RERUN']);
+    expect(await next()).toEqual([late]);
+    await ds.query(INSERT, [ORG, late, 'MANUAL']);
+    expect(await next()).toEqual([late]);
   });
 
   it('a second request waits for the first one, and then creates nothing', async () => {
@@ -46,6 +72,7 @@ describe('a rerun that is to happen once (real Postgres)', () => {
     const isInserted = new Promise<void>((resolve) => (inserted = resolve));
     const rerun = (then?: () => Promise<void>) =>
       ds.transaction(async (em) => {
+        await lockForRerun(em, parent);
         await assertNotRerun(em, ORG, parent);
         await em.query(INSERT, [ORG, parent, 'MANUAL_RERUN']);
         await then?.();

@@ -545,7 +545,7 @@ describe('RunsQueryService', () => {
   it('list() says of failed runs whether they were rerun (web-916-01)', async () => {
     const row = (flowRunId: string, status: RunStatusENUM) => ({ flowRunId, status }) as unknown as FlowRun;
     const listQb = makeListQb();
-    listQb.getMany.mockResolvedValueOnce([row('a', RunStatusENUM.SUCCEEDED), row('b', RunStatusENUM.FAILED), row('c', RunStatusENUM.TIMED_OUT)]);
+    listQb.getMany.mockResolvedValueOnce([row('a', RunStatusENUM.SUCCEEDED), row('b', RunStatusENUM.FAILED), row('c', RunStatusENUM.TIMED_OUT), row('d', RunStatusENUM.CANCELLED)]);
     const chain = {
       select: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
@@ -555,9 +555,9 @@ describe('RunsQueryService', () => {
       getRawMany: jest.fn<Promise<[]>, []>().mockResolvedValue([]),
     };
     runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>).mockReturnValueOnce(chain as unknown as SelectQueryBuilder<FlowRun>);
-    runsReadRepo.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'b' }] : []));
+    runsReadRepo.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'b' }, { flowRunId: 'd' }] : []));
 
-    expect((await service.list('org-1', {})).map((r) => r.wasRerun)).toEqual([undefined, true, false]);
+    expect((await service.list('org-1', {})).map((r) => r.wasRerun)).toEqual([undefined, true, false, true]);
   });
 
   describe('listFlowFilterOptions', () => {

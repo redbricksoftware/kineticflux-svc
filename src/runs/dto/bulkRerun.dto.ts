@@ -25,6 +25,6 @@ export class BulkRerunResponseDTO {
   @ApiProperty({ description: 'IDs of newly created FlowRuns', type: [String] })
   accepted!: string[];
 
-  @ApiProperty({ description: 'Runs that could not be rerun, with a code where there is one. ALREADY_RERUN: rerun the newer run instead.', type: 'array' })
-  rejected!: Array<{ flowRunId: string; reason: string; code?: string }>;
+  @ApiProperty({ description: 'Runs that could not be rerun, with a code where there is one. ALREADY_RERUN: rerun the newer run instead, which is `rerunFlowRunId`.', type: 'array' })
+  rejected!: Array<{ flowRunId: string; reason: string; code?: string; rerunFlowRunId?: string }>;
 }
