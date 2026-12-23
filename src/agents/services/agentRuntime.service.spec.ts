@@ -540,6 +540,22 @@ describe('AgentRuntimeService', () => {
   // heartbeat
   // -------------------------------------------------------------------------
 
+  // svc-004-06: alerts show the name of the flow and the reason.
+  describe('a claimed run that ends before its first step', () => {
+    const ctx = { agentId: 'agent-1', organizationId: 'org-1' } as AgentContext;
+    const error = { type: 'secret_unavailable', message: 'no secrets' };
+
+    it.each([
+      ['failClaimedRun', () => svc.failClaimedRun('run-1', ctx, error), 'run.failed', error],
+      ['cancelClaimedRun', () => svc.cancelClaimedRun('run-1', ctx, 1), 'run.cancelled', null],
+    ] as const)('%s tells the name of the flow and the error', async (_name, end, event, told) => {
+      flowRunsWrite.findOne.mockResolvedValue({ ...makeFlowRun(), flow: { flowId: 'flow-1', name: 'My Flow' } });
+      await end();
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith(event, expect.objectContaining({ flowRunId: 'run-1', flowName: 'My Flow', errorType: told?.type ?? null, errorMessage: told?.message ?? null }));
+    });
+  });
+
   describe('heartbeat', () => {
     it('bumps heartbeatAt via a writer compare-and-swap on status=RUNNING (affected>0 → success)', async () => {
       qbMock.execute.mockResolvedValue({ affected: 1 });
