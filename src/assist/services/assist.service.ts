@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
+import { IsNull, MoreThan, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../llm/provider.factory.js';
 import { stopReasonError } from '../llm/stop-reason-message.js';
@@ -25,6 +25,7 @@ import {
   StartAssistMessageDTO,
   UserPermissionEntryDTO,
   uuidv7,
+  ImpersonationSession,
 } from '@kineticflux/shared-dto';
 import type { AssistConfirmationSubmission } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -334,7 +335,6 @@ interface ConnectorRegistryServiceLike {
 // working graph, the SSE sink, the accumulating blocks array, and the loaded
 // message history used by the confirmation gate). `blocks` is mutated in place.
 interface DispatchContext {
-  turnPerms: UserPermissionEntryDTO[];
   orgId: string;
   actorUserId: string;
   /** Set for the FLOW surface; undefined for the ORG surface (not flow-scoped). */
@@ -385,7 +385,6 @@ interface RunTurnParams {
   body: StartAssistMessageDTO;
   sink: SseSink;
   abortCtrl: AbortController;
-  turnPerms: UserPermissionEntryDTO[];
   autonomyOverrides: AssistAutonomyOverrides;
   /** From openTurn; taken already when the turn answers a form or confirmation. */
   holds: TurnSpendHolds;
@@ -772,13 +771,16 @@ export class AssistService {
   }
 
   /**
-   * What the tools of a turn may do. During impersonation the rights of the target in the organization
+   * What a tool may do now, by the primary. During impersonation the rights of the target in the organization
    * of the session, as for a request over HTTP; the administrator stays the one who did it. (svc-1003-02)
+   * None when that session is over (svc-1008-02).
    */
   private async actingPermissions(actorUserId: string): Promise<UserPermissionEntryDTO[]> {
+    const em = this.msgRepo.manager;
     const session = getImpersonationContext();
-    if (!session) return this.userService.computeUserPermissions(actorUserId);
-    return (await this.userService.computeUserPermissions(session.effectiveUserId)).filter((entry) => entry.organizationId === session.effectiveOrgId);
+    if (!session) return this.userService.computeUserPermissions(actorUserId, em);
+    if (!(await em.existsBy(ImpersonationSession, { id: session.sessionId, endedAt: IsNull(), expiresAt: MoreThan(new Date()) }))) return [];
+    return (await this.userService.computeUserPermissions(session.effectiveUserId, em)).filter((entry) => entry.organizationId === session.effectiveOrgId);
   }
 
   private async runOrgTurn(
@@ -793,9 +795,6 @@ export class AssistService {
     provider: LlmProvider,
     lease: TurnLease,
   ): Promise<void> {
-    // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
-    const turnPerms = await this.actingPermissions(actorUserId);
-
     const history = await this.loadMessagesForTurn(conv, orgId);
     const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
     const opened = await this.openTurn('org', conv.id, orgId, actorUserId, body, resolved.modelId, sink);
@@ -822,7 +821,6 @@ export class AssistService {
       body,
       sink,
       abortCtrl,
-      turnPerms,
       autonomyOverrides,
       holds,
       orgId,
@@ -914,11 +912,6 @@ export class AssistService {
       return isSeen;
     };
 
-    // Compute the actor's permissions ONCE per turn (not per tool call). This is
-    // the RBAC spine: tool handlers call svc services directly, bypassing the
-    // controller @RequirePermissions guard, so we gate them here before dispatch.
-    const turnPerms = await this.actingPermissions(actorUserId);
-
     // Build LLM context: system prompt + the full message history.
     const tplCtx = await this.flowTemplateContext.buildContext(orgId, flowId, this.flowsService, this.templatesService);
     const tpls = await this.templatesService.listForOrg(orgId);
@@ -960,7 +953,6 @@ export class AssistService {
       body,
       sink,
       abortCtrl,
-      turnPerms,
       autonomyOverrides,
       holds,
       orgId,
@@ -1058,7 +1050,6 @@ export class AssistService {
       body,
       sink,
       abortCtrl,
-      turnPerms,
       autonomyOverrides,
       holds,
       orgId,
@@ -1196,7 +1187,6 @@ export class AssistService {
           pendingMessages = [...pendingMessages, { role: 'user', content: [{ kind: 'tool_result', toolUseId: suspended.id, content: JSON.stringify(err), isError: true }] }];
         } else if (suspended) {
           const dctx: DispatchContext = {
-            turnPerms,
             orgId,
             actorUserId,
             flowId,
@@ -1471,7 +1461,6 @@ export class AssistService {
 
         // Dispatch each tool call.
         const dctx: DispatchContext = {
-          turnPerms,
           orgId,
           actorUserId,
           flowId,
@@ -2070,7 +2059,7 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, onFlowShown, stopped, saveWorkingFlow } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, autonomyOverrides, onFlowShown, stopped, saveWorkingFlow } = dctx;
     // Every call that fails ends here: the history needs a result for each call, and so does the browser, whose card would say "running" until a reload.
     const failed = (code: string, message: string): DispatchOutcome => {
       const err = toToolFailure(code, message);
@@ -2089,15 +2078,22 @@ export class AssistService {
     }
     // Per-tool RBAC gate: tools call svc services directly, bypassing the
     // controller @RequirePermissions guard. We enforce `requiredPermissions`
-    // here using the per-turn snapshot so we don't repeat the DB round-trip
-    // on every tool call within the same turn.
+    // here with the rights of this moment: a turn can last for minutes, and a person can lose
+    // them, or staff their session, between two calls (svc-1008-02).
     const required = normalizePerms(tool.requiredPermissions);
+    let permissions: UserPermissionEntryDTO[];
+    try {
+      permissions = await this.actingPermissions(actorUserId);
+    } catch (err) {
+      this.logger.error(`dispatch: could not read the rights of ${actorUserId} for ${tu.name}: ${(err as Error).message}`);
+      return failed('tool_error', `${tu.name} was not run: svc could not check whether you may use it. Try again.`);
+    }
     // SVC-SEC-154: fail-closed. A registered tool with NO declared requiredPermissions must
     // NOT dispatch — the prior normalizePerms(undefined)=[] → actorHolds([])=true vacuously
     // PASSED, so deleting the field (or a new tool omitting it) silently stripped all per-tool
     // RBAC (Assist tools bypass the controller PermissionsRESTGuard). The type now requires the
     // field; this backstops a runtime object that casts around it.
-    if (required.length === 0 || !this.actorHolds(turnPerms, orgId, required)) {
+    if (required.length === 0 || !this.actorHolds(permissions, orgId, required)) {
       const message = required.length === 0 ? `${tu.name} cannot be dispatched: it declares no required permissions (configuration error).` : `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
       // Deliberately structured `{ error: { code, message } }` (NOT a flat
       // error string like the other dispatch error paths): the nested
@@ -2115,7 +2111,7 @@ export class AssistService {
       // quotes the org-resolved cap, not the platform default. Reused by the
       // self-driven-run backstop below.
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow, turnPerms);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow, permissions);
 
       const answer = this.confirmationStatus(history, tu.id);
 

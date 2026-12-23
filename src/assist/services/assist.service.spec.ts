@@ -4967,7 +4967,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     jest.resetModules();
   });
 
-  it('computeUserPermissions is called exactly ONCE even when two tools fire in the same turn', async () => {
+  it('the rights are read for each of two tools, so that one that is taken away counts at once (svc-1008-02)', async () => {
     jest.resetModules();
     const { AssistService: LocalAssistService } = await import('./assist.service.js');
     const repos = fakeRepoFactory();
@@ -4980,6 +4980,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     };
     const userSvc = fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]);
     const computeSpy = jest.spyOn(userSvc, 'computeUserPermissions');
+    computeSpy.mockResolvedValueOnce([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]).mockResolvedValueOnce([]);
 
     const localSvc = new LocalAssistService(
       repos.conv as unknown as Repository<AssistConversation>,
@@ -5055,11 +5056,9 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     const sink = { events: [] as unknown[], emit: jest.fn(), close: jest.fn() };
     await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
 
-    // computeUserPermissions must be called ONCE (not twice) for a turn with two tools.
-    expect(computeSpy).toHaveBeenCalledTimes(1);
-    expect(computeSpy).toHaveBeenCalledWith('user-1');
-    // Both tool calls must succeed since the actor holds FLOW_EXECUTE.
-    expect(handlerSpy).toHaveBeenCalledTimes(2);
+    expect(computeSpy.mock.calls.map(([userId]) => userId)).toEqual(['user-1', 'user-1']);
+    expect(handlerSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sink.emit.mock.calls)).toContain('tool_permission_denied');
   });
 });
 
