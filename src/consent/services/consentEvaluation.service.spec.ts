@@ -341,6 +341,26 @@ describe('ConsentEvaluationService', () => {
       expect(atThreshold[0]).toMatchObject({ canSign: true });
     });
 
+    // A notice for members that an admin has to sign blocked all members for good: no admin saw it or could sign it.
+    it('ORG mode: whoever may sign sees the notice and signs it, though it is not aimed at them and does not block them (svc-045-02)', async () => {
+      const notice = makeNotice({ ackMode: ConsentAckModeENUM.ORG, minAckRole: RoleENUM.ADMIN, targetRoles: [RoleENUM.MEMBER] });
+      noticeReadRepo.find.mockResolvedValue([notice]);
+      noticeRepo.findOne.mockResolvedValue(notice);
+      ackReadRepo.findOne.mockResolvedValue(null);
+
+      for (const role of [RoleENUM.ADMIN, RoleENUM.OWNER]) {
+        membershipReadRepo.findOne.mockResolvedValue(makeMembership(role));
+        await expect(service.computePending(ORG_ID, USER_ID)).resolves.toMatchObject([{ noticeId: NOTICE_ID, canSign: true, satisfied: false }]);
+        await expect(service.assertFeatureConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, ORG_ID, USER_ID)).resolves.toBeUndefined();
+        await service.acknowledge(ORG_ID, USER_ID, NOTICE_ID, { noticeVersion: 1 });
+      }
+      expect(ackRepo.insert).toHaveBeenCalledTimes(2);
+
+      membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.VIEWER));
+      await expect(service.computePending(ORG_ID, USER_ID)).resolves.toEqual([]);
+      await expect(service.acknowledge(ORG_ID, USER_ID, NOTICE_ID, { noticeVersion: 1 })).rejects.toThrow(ForbiddenException);
+    });
+
     it('maps minAckRole and the full DTO field set', async () => {
       const notice = makeNotice({ ackMode: ConsentAckModeENUM.ORG, minAckRole: RoleENUM.OWNER, gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null });
       noticeReadRepo.find.mockResolvedValue([notice]);
