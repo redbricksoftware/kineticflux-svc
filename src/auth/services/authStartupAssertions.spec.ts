@@ -101,6 +101,13 @@ describe('assertAuthProductionConfig', () => {
     }
   });
 
+  it.each(['NOTIFY_INTERNAL_TOKEN', 'NOTIFY_INTERNAL_TOKEN_PREVIOUS'])('production + short %s throws; without one svc starts (006-03)', (name) => {
+    prodEnv({ [name]: 'short' });
+    expect(() => assertAuthProductionConfig()).toThrow(`${name} must be at least 32`);
+    prodEnv({ [name]: '' });
+    expect(() => assertAuthProductionConfig()).not.toThrow();
+  });
+
   it('production + valid secrets, WEB_ORIGIN and SVC_INTERNAL_TOKEN passes', () => {
     prodEnv();
     expect(() => assertAuthProductionConfig()).not.toThrow();

@@ -38,7 +38,8 @@ You will also need to add a matching `SVC_INTERNAL_TOKEN` to both
 To change it without an outage: start every svc with the new value in
 `SVC_INTERNAL_TOKEN` and the old one in `SVC_INTERNAL_TOKEN_PREVIOUS`, then restart
 runner and sse-gateway with the new value. When svc no longer warns about
-`SVC_INTERNAL_TOKEN_PREVIOUS`, remove it and restart svc.
+`SVC_INTERNAL_TOKEN_PREVIOUS`, remove it and restart svc. `NOTIFY_INTERNAL_TOKEN`
+is changed the same way; its only caller is token-svc.
 
 ## Database migrations
 

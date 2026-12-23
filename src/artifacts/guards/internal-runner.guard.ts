@@ -7,12 +7,11 @@ import { CanActivate, ConflictException, ExecutionContext, Inject, Injectable, L
  * resumes promptly once the env var lands.
  */
 const INTERNAL_MISCONFIG_RETRY_AFTER_SECONDS = 30;
-import { timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
-import { StringUtil } from '../../utils/string.util.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
+import { InternalToken } from './internalToken.js';
 
 /**
  * Guards the `/internal/...` runner-only endpoints.
@@ -34,18 +33,14 @@ import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
  *
  * Only cloud workers use this guard — on-prem agents authenticate via their
  * session bearer (Phase 3). For now any valid bearer token that matches
- * SVC_INTERNAL_TOKEN is accepted.
- *
- * To change the token without an outage, svc also takes SVC_INTERNAL_TOKEN_PREVIOUS
- * while it is set: svc first with both, then the callers (runner, sse-gateway) with the
- * new one, then remove the previous one from svc. (006-03)
+ * SVC_INTERNAL_TOKEN is accepted (or the one before, see InternalToken).
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.3
  */
 @Injectable()
 export class InternalRunnerGuard implements CanActivate {
   private readonly logger = new Logger(InternalRunnerGuard.name);
-  private warnedOfPreviousAt = 0;
+  private readonly token = new InternalToken('SVC_INTERNAL_TOKEN', this.logger);
 
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
 
@@ -61,8 +56,7 @@ export class InternalRunnerGuard implements CanActivate {
       rawBody?: Buffer;
     }>();
 
-    const expectedToken = process.env['SVC_INTERNAL_TOKEN'];
-    if (StringUtil.isUndefinedOrBlank(expectedToken)) {
+    if (!this.token.isConfigured()) {
       // RES-SVC-12: an unset SVC_INTERNAL_TOKEN is a SERVER misconfiguration,
       // not a caller auth failure. As a 401 it was silent, permanent data loss:
       // a runner correctly treats 401 as "my credential is wrong, stop trying"
@@ -82,10 +76,8 @@ export class InternalRunnerGuard implements CanActivate {
     }
 
     const token = rawHeader.slice('Bearer '.length).trim();
-    const previousToken = process.env['SVC_INTERNAL_TOKEN_PREVIOUS'];
-    const isCurrent = this.same(token, expectedToken as string);
-    const isPrevious = !StringUtil.isUndefinedOrBlank(previousToken) && this.same(token, previousToken as string);
-    if (!isCurrent && !isPrevious) {
+    const which = this.token.match(token);
+    if (!which) {
       this.logger.warn(`InternalRunnerGuard: invalid token from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       throw new UnauthorizedException('Invalid internal token');
     }
@@ -129,7 +121,7 @@ export class InternalRunnerGuard implements CanActivate {
       throw new UnauthorizedException('HMAC verification failed');
     }
 
-    if (!isCurrent) this.warnOfPreviousToken(request.ip);
+    if (which === 'previous') this.token.warnOfPrevious(request.ip);
 
     // Replay protection: record the nonce in Redis so that an identical
     // (nonce, body, timestamp) triple cannot be replayed within the skew window.
@@ -164,19 +156,6 @@ export class InternalRunnerGuard implements CanActivate {
 
     this.logger.log(`${request.method ?? '?'} ${request.url ?? '?'} from ${request.ip ?? 'unknown'}`);
     return true;
-  }
-
-  private same(token: string, expected: string): boolean {
-    const a = Buffer.from(token);
-    const b = Buffer.from(expected);
-    return a.length === b.length && timingSafeEqual(a, b);
-  }
-
-  /** Every worker calls all the time, so one line a minute is enough to see that some still need the new token. */
-  private warnOfPreviousToken(ip: string | undefined): void {
-    if (Date.now() - this.warnedOfPreviousAt < 60_000) return;
-    this.warnedOfPreviousAt = Date.now();
-    this.logger.warn(`InternalRunnerGuard: a caller (${ip ?? 'unknown'}) still uses SVC_INTERNAL_TOKEN_PREVIOUS. Remove it only when this line no longer appears`);
   }
 
   private headerStr(h: string | string[] | undefined): string | undefined {

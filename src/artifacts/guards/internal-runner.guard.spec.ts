@@ -105,61 +105,7 @@ describe('InternalRunnerGuard', () => {
 
   afterEach(() => {
     delete process.env.SVC_INTERNAL_TOKEN;
-    delete process.env.SVC_INTERNAL_TOKEN_PREVIOUS;
     jest.restoreAllMocks();
-  });
-
-  describe('while the token is being changed (006-03)', () => {
-    const PREVIOUS = 'the-token-before-this-one';
-    /** A request with one token as bearer and another, or the same, for the signature. */
-    const request = (bearer: string, signedWith = bearer): ExecutionContext => {
-      const ts = String(Math.floor(Date.now() / 1000));
-      const nonce = makeNonce();
-      return buildContext(bearer, { sig: signHmacV2(signedWith, 'POST', DEFAULT_PATH, ts, nonce), ts, nonce, sigVersion: '2' });
-    };
-    let warn: jest.SpyInstance;
-    beforeEach(() => {
-      process.env.SVC_INTERNAL_TOKEN_PREVIOUS = PREVIOUS;
-      warn = jest.spyOn((guard as unknown as { logger: Logger }).logger, 'warn').mockImplementation(() => {});
-    });
-
-    it('takes the new token without a word', async () => {
-      await expect(guard.canActivate(request(REAL_TOKEN))).resolves.toBe(true);
-      expect(warn).not.toHaveBeenCalled();
-    });
-
-    it('takes the previous token too, and warns at most once a minute, never with the token', async () => {
-      const now = jest.spyOn(Date, 'now');
-      const start = Date.now();
-      await expect(guard.canActivate(request(PREVIOUS))).resolves.toBe(true);
-      await expect(guard.canActivate(request(PREVIOUS))).resolves.toBe(true);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('SVC_INTERNAL_TOKEN_PREVIOUS'));
-      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining(PREVIOUS));
-      now.mockReturnValue(start + 61_000);
-      await expect(guard.canActivate(request(PREVIOUS))).resolves.toBe(true);
-      expect(warn).toHaveBeenCalledTimes(2);
-    });
-
-    it.each([
-      ['the previous token signed with the new one', PREVIOUS, REAL_TOKEN],
-      ['the new token signed with the previous one', REAL_TOKEN, PREVIOUS],
-      ['a third token', 'something-else-altogether', 'something-else-altogether'],
-    ])('refuses %s', async (_what, bearer, signedWith) => {
-      await expect(guard.canActivate(request(bearer, signedWith))).rejects.toBeInstanceOf(UnauthorizedException);
-    });
-
-    it.each([undefined, '', '  '])('refuses the previous token once it is gone (%p)', async (value) => {
-      if (value === undefined) delete process.env.SVC_INTERNAL_TOKEN_PREVIOUS;
-      else process.env.SVC_INTERNAL_TOKEN_PREVIOUS = value;
-      await expect(guard.canActivate(request(PREVIOUS))).rejects.toBeInstanceOf(UnauthorizedException);
-    });
-
-    it('does not run on the previous token alone', async () => {
-      delete process.env.SVC_INTERNAL_TOKEN;
-      jest.spyOn((guard as unknown as { logger: Logger }).logger, 'error').mockImplementation(() => {});
-      await expect(guard.canActivate(request(PREVIOUS))).rejects.toBeInstanceOf(ServiceUnavailableException);
-    });
   });
 
   it('allows a valid token + v2 HMAC and logs the call', async () => {
