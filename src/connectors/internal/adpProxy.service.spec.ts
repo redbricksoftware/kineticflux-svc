@@ -92,13 +92,7 @@ type ReqObj = {
   write: (data: Buffer) => void;
   end: () => void;
   destroy: (err?: Error) => void;
-  // Real ClientRequest#setTimeout — mtlsRequest arms the connect-phase bound with
-  // it and disarms it (ms = 0) once response headers arrive.
-  setTimeout: (ms: number, cb?: () => void) => void;
 };
-
-/** Every `req.setTimeout(ms, cb)` the SUT made, newest last. Cleared per test. */
-const setTimeoutCalls: Array<{ ms: number; hasCb: boolean }> = [];
 
 /** Build a factory that simulates a single HTTPS response. */
 function makeHttpsMockImpl(statusCode: number, body: string | null, errorOnRequest?: Error) {
@@ -117,9 +111,6 @@ function makeHttpsMockImpl(statusCode: number, body: string | null, errorOnReque
     const reqObj: ReqObj = {
       on: (event: string, handler: (...args: unknown[]) => void) => {
         if (event === 'error') errCbs.push(handler);
-      },
-      setTimeout: (ms: number, cb?: () => void) => {
-        setTimeoutCalls.push({ ms, hasCb: cb !== undefined });
       },
       write: (_data: Buffer) => {
         /* no-op */
@@ -186,9 +177,6 @@ function makeChunkedHttpsMockImpl(statusCode: number, chunks: Buffer[]) {
       on: (event: string, handler: (...args: unknown[]) => void) => {
         if (event === 'error') errCbs.push(handler);
       },
-      setTimeout: (ms: number, cb?: () => void) => {
-        setTimeoutCalls.push({ ms, hasCb: cb !== undefined });
-      },
       write: (_data: Buffer) => {
         /* no-op */
       },
@@ -223,11 +211,9 @@ function makeChunkedHttpsMockImpl(statusCode: number, chunks: Buffer[]) {
 }
 
 /**
- * A request whose socket never connects: `end()` produces nothing at all, and
- * `setTimeout(ms, cb)` invokes `cb` on the next tick so the connect-phase bound
- * is exercised without waiting out its real duration. Models a blackholed host —
- * the case the connect bound exists for, and the one a whole-request timeout
- * alone answers 6x too slowly.
+ * A request whose socket never connects: `end()` produces nothing at all. Models a
+ * blackholed host — the case the connect bound exists for, and the one a
+ * whole-request timeout alone answers 6x too slowly.
  */
 function makeHangingHttpsMockImpl() {
   return (_opts: unknown, _cb: RequestCb): ReqObj => {
@@ -235,10 +221,6 @@ function makeHangingHttpsMockImpl() {
     return {
       on: (event: string, handler: (...args: unknown[]) => void) => {
         if (event === 'error') errCbs.push(handler);
-      },
-      setTimeout: (ms: number, cb?: () => void) => {
-        setTimeoutCalls.push({ ms, hasCb: cb !== undefined });
-        if (cb) setTimeout(cb, 0).unref();
       },
       write: (_data: Buffer) => {
         /* no-op */
@@ -356,7 +338,6 @@ describe('AdpProxyService', () => {
   beforeEach(() => {
     // Reset the https.request mock between tests.
     requestMock.mockReset();
-    setTimeoutCalls.length = 0;
   });
 
   // ── Token mint + cache reuse ────────────────────────────────────────────────
@@ -763,21 +744,18 @@ describe('AdpProxyService', () => {
       }
     });
 
-    it('arms a connect bound below the per-leg timeout and disarms it when headers arrive', async () => {
-      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
-
-      await buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
-
-      expect(ADP_CONNECT_TIMEOUT_MS).toBeLessThan(ADP_REQUEST_TIMEOUT_MS);
-      // Two legs: each arms the bound with a handler and disarms it (ms 0) on response.
-      expect(setTimeoutCalls.filter((c) => c.ms === ADP_CONNECT_TIMEOUT_MS && c.hasCb)).toHaveLength(2);
-      expect(setTimeoutCalls.filter((c) => c.ms === 0)).toHaveLength(2);
-    });
-
+    // When it ends is checked against real sockets in adpProxy.timeouts.spec.ts.
     it('maps a connect-phase timeout to 503 instead of burning the whole leg budget', async () => {
       requestMock.mockImplementationOnce(makeHangingHttpsMockImpl());
-
-      await expect(buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(ServiceUnavailableException);
+      jest.useFakeTimers();
+      try {
+        const refused = expect(buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toThrow(/connect timed out/);
+        await jest.advanceTimersByTimeAsync(ADP_CONNECT_TIMEOUT_MS);
+        await refused;
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(ADP_CONNECT_TIMEOUT_MS).toBeLessThan(ADP_REQUEST_TIMEOUT_MS);
     });
 
     it('bounds the token cache: at the cap, the oldest live entry is evicted', async () => {

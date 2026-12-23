@@ -170,6 +170,8 @@ export interface MtlsRequestOptions {
   timeoutMs?: number;
   /** Connect-phase bound, clamped to `timeoutMs`. Defaults to {@link ADP_CONNECT_TIMEOUT_MS}. */
   connectTimeoutMs?: number;
+  /** Called once the connection is up: from here on, ADP may have received the request. */
+  onConnected?: () => void;
 }
 
 export interface MtlsResponse {
@@ -217,15 +219,11 @@ export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
         clearTimeout(timer);
         timer = undefined;
       }
+      clearTimeout(connectTimer);
       fn();
     };
 
     const req = https.request(reqOptions, (res: http.IncomingMessage) => {
-      // Headers are in: the connect phase is over, so disarm its bound. The
-      // whole-request timer below still applies, and it — not the connect
-      // bound — is what a slow-but-alive body must be judged against.
-      req.setTimeout(0);
-
       const chunks: Buffer[] = [];
       let totalBytes = 0;
 
@@ -273,15 +271,26 @@ export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
     // Allow the process to exit even if a timeout is pending (test hygiene).
     timer.unref();
 
-    // Fast connect-phase bound. `req.setTimeout` arms a socket-inactivity timer,
-    // which before the socket is established is exactly a connect timeout; the
-    // response handler above disarms it the moment headers arrive so it can never
-    // fire against a slow body.
-    req.setTimeout(connectTimeoutMs, () => {
+    // Fast connect-phase bound, from now until the TLS handshake is done. Not
+    // `req.setTimeout`: that one starts when the TCP connection is up and goes on
+    // until the first byte of the answer, so it never saw a host that drops the
+    // packets and ended every call ADP took longer over. (svc-028-01)
+    const connectTimer = setTimeout(() => {
       settle(() => {
         req.destroy();
         reject(new TransientMintError(`ADP proxy connect timed out after ${connectTimeoutMs}ms`));
       });
+    }, connectTimeoutMs);
+    connectTimer.unref();
+
+    const connected = (): void => {
+      clearTimeout(connectTimer);
+      opts.onConnected?.();
+    };
+    req.on('socket', (socket) => {
+      // A connection the agent kept has its handshake behind it.
+      if (req.reusedSocket) connected();
+      else socket.once('secureConnect', connected);
     });
 
     req.on('error', (err: Error) => {
@@ -293,6 +302,17 @@ export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
     }
     req.end();
   });
+}
+
+/**
+ * A write failed after the connection was up, so ADP may have done it. There is no
+ * idempotency key to send, so it must not become a 503, which the runner tries again.
+ */
+class WriteOutcomeUnknownError extends Error {
+  constructor(cause: unknown) {
+    super(`${cause instanceof Error ? cause.message : 'unknown error'}; the change may have been carried out at ADP, so it is not tried again`, { cause });
+    this.name = 'WriteOutcomeUnknownError';
+  }
 }
 
 // ─── Token cache entry ────────────────────────────────────────────────────────
@@ -463,8 +483,9 @@ export class AdpProxyService {
       this.logger.error(`ADP proxy resource call failed for instance=${connectorInstanceId}: ${msg}`);
       // Transport-level failures (network blip / timeout) are transient → 503
       // (retryable), classified via the SAME shared helper the mint path uses; a
-      // genuine error stays a 400. mtlsRequest never puts cert/key/token in `msg`.
-      if (isTransientMintError(err)) {
+      // genuine error stays a 400, and so does a write whose outcome is unknown.
+      // mtlsRequest never puts cert/key/token in `msg`.
+      if (!(err instanceof WriteOutcomeUnknownError) && isTransientMintError(err)) {
         throw new ServiceUnavailableException(`ADP proxy resource call temporarily unavailable: ${msg}`);
       }
       throw new BadRequestException(`ADP proxy resource call failed: ${msg}`);
@@ -491,7 +512,7 @@ export class AdpProxyService {
         const msg = retryErr instanceof Error ? retryErr.message : 'unknown error';
         this.logger.error(`ADP proxy retry resource call failed for instance=${connectorInstanceId}: ${msg}`);
         // Same transient/genuine split as the first resource call above.
-        if (isTransientMintError(retryErr)) {
+        if (!(retryErr instanceof WriteOutcomeUnknownError) && isTransientMintError(retryErr)) {
           throw new ServiceUnavailableException(`ADP proxy resource call (retry) temporarily unavailable: ${msg}`);
         }
         throw new BadRequestException(`ADP proxy resource call (retry) failed: ${msg}`);
@@ -525,15 +546,22 @@ export class AdpProxyService {
       headers['Content-Length'] = String(rawBody.length);
     }
 
-    return mtlsRequest({
-      url,
-      method,
-      headers,
-      cert: creds.certificatePem,
-      key: creds.privateKeyPem,
-      rawBody,
-      timeoutMs,
-    });
+    let connected = false;
+    try {
+      return await mtlsRequest({
+        url,
+        method,
+        headers,
+        cert: creds.certificatePem,
+        key: creds.privateKeyPem,
+        rawBody,
+        timeoutMs,
+        onConnected: () => (connected = true),
+      });
+    } catch (err) {
+      if (connected && method !== 'GET') throw new WriteOutcomeUnknownError(err);
+      throw err;
+    }
   }
 
   /**
