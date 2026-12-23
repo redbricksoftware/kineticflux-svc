@@ -247,7 +247,7 @@ describe('Flows CRUD (e2e)', () => {
     orgAId = fixtureA.org.organizationId;
     orgBId = fixtureB.org.organizationId;
 
-    editorA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
+    editorA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
 
     // VIEWER role — FLOW_READ only (no FLOW_EDIT, no FLOW_EXECUTE)
     viewerA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.VIEWER);

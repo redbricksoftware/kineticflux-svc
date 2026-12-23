@@ -138,7 +138,11 @@ export class FlowService {
     private readonly secretRefs: SecretRefService,
   ) {}
 
-  async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<FlowWithTriggerSecretsDTO> {
+  /**
+   * The new flow is live at once only if its creator may publish and `publish()` would accept the graph.
+   * Otherwise it is a draft: this route asks for FLOW_EDIT alone (svc-057-02, svc-058-04).
+   */
+  async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string, mayPublish = false): Promise<FlowWithTriggerSecretsDTO> {
     // The secrets of its triggers are named after it, before the transaction that creates it.
     const flowId = uuidv7();
     const {
@@ -161,7 +165,7 @@ export class FlowService {
           isActive: true,
           basedOnTemplateId: dto.basedOnTemplateId ?? null,
           flowFailureContact: dto.flowFailureContact ?? null,
-          publish: true,
+          publish: mayPublish,
           // User-supplied graph — must be structurally validated.
           validate: true,
         },
@@ -320,8 +324,8 @@ export class FlowService {
 
   /**
    * Shared transactional body for create() and duplicate(): saves the Flow row,
-   * bootstraps v1, wires pointers, and rebuilds secret bindings and triggers. `publish` decides
-   * whether publishedVersionId is set to v1 (create) or left null (duplicate).
+   * bootstraps v1, wires pointers, and rebuilds secret bindings and triggers. `publish` asks
+   * for publishedVersionId to be set to v1, which is done if the graph is complete.
    * MUST run inside a transaction (`em`).
    */
   private async insertFlowWithV1(
@@ -347,8 +351,9 @@ export class FlowService {
     if (fields.validate) {
       await this.validateGraphStructure(graphData, fields.organizationId, em);
     }
-    // Like publish(): a created flow goes live at once, so it needs its connections (D19, svc-929-01).
-    if (fields.publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
+    const publish = fields.publish && (await this.whyNotPublishable(graphData, fields.organizationId, em)) === null;
+    // Like publish(): a flow that goes live needs its connections (D19, svc-929-01).
+    if (publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
 
     const created: Flow = await em.save(Flow, {
       flowId: fields.flowId,
@@ -376,8 +381,10 @@ export class FlowService {
       overrideVersionNumber: 1,
     });
 
-    const publishedVersionId = fields.publish ? v1.flowVersionId : null;
+    const publishedVersionId = publish ? v1.flowVersionId : null;
     await em.update(Flow, { flowId: created.flowId, organizationId: fields.organizationId }, { publishedVersionId, draftVersionId: v1.flowVersionId });
+
+    if (publish) await em.update(FlowVersion, { flowVersionId: v1.flowVersionId, organizationId: fields.organizationId }, { publishedAt: new Date() });
 
     created.publishedVersionId = publishedVersionId;
     created.draftVersionId = v1.flowVersionId;
@@ -394,7 +401,7 @@ export class FlowService {
     const bindingEvents = by(actorUserId, await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate));
     const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, graphData, actorUserId);
     // Whoever installs a template can set its schedule only afterwards; publishing that change checks it.
-    if (fields.publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
+    if (publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
 
     return { created, triggerSecrets: triggers.secrets, events: [...bindingEvents, ...triggers.events] };
   }
@@ -655,14 +662,7 @@ export class FlowService {
 
       if (patch.data !== undefined) {
         // Lock check: reject if locked by someone else.
-        if (actorUserId && actorUserId !== 'system' && flow.isLocked && flow.lockedByUserId !== actorUserId) {
-          throw new ConflictException({
-            code: 'FLOW_LOCKED',
-            lockedByUserId: flow.lockedByUserId,
-            lockedByName: (await namesOfMembers(em, organizationId, [flow.lockedByUserId]))(flow.lockedByUserId),
-            lockedAt: flow.lockedAt,
-          });
-        }
+        await this.refuseIfLocked(em, flow, actorUserId);
 
         // W9.4 / WEB-BUG-004 — optimistic concurrency. The token is the version the
         // client last observed: draftVersionId, falling back to publishedVersionId,
@@ -785,6 +785,17 @@ export class FlowService {
     return result;
   }
 
+  /** Who has the lock works on the draft: nobody else saves one, takes it live or replaces it (svc-056-03). */
+  private async refuseIfLocked(em: EntityManager, flow: Flow, actorUserId?: string): Promise<void> {
+    if (!actorUserId || actorUserId === 'system' || !flow.isLocked || flow.lockedByUserId === actorUserId) return;
+    throw new ConflictException({
+      code: 'FLOW_LOCKED',
+      lockedByUserId: flow.lockedByUserId,
+      lockedByName: (await namesOfMembers(em, flow.organizationId, [flow.lockedByUserId]))(flow.lockedByUserId),
+      lockedAt: flow.lockedAt,
+    });
+  }
+
   /** `expectedVersionId`: publish this version or none, for the draft may be another one by now (svc-955-04). */
   async publish(organizationId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null): Promise<PublishResult> {
     const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
@@ -793,6 +804,7 @@ export class FlowService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+      await this.refuseIfLocked(em, flow, actorUserId);
 
       if (!flow.draftVersionId) {
         throw new BadRequestException({ code: 'NO_DRAFT_TO_PUBLISH' });
@@ -913,11 +925,14 @@ export class FlowService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+      await this.refuseIfLocked(em, flow, actorUserId);
 
       const version = await em.findOne(FlowVersion, {
         where: { flowVersionId, flowId, organizationId },
       });
       if (!version) throw new NotFoundException(`FlowVersion ${flowVersionId} not found`);
+      // The list has every save. One that was never live was never checked for that (svc-056-02).
+      if (!version.publishedAt && flow.publishedVersionId !== flowVersionId) await this.validateGraphFull(version.data, organizationId, em);
 
       const fromVersionId = flow.publishedVersionId;
 
@@ -1131,13 +1146,14 @@ export class FlowService {
 
   private async validateGraphFull(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {
     await this.validateGraphStructure(data, organizationId, em);
+    const problem = await this.whyNotPublishable(data, organizationId, em);
+    if (problem) throw new UnprocessableEntityException(problem);
+  }
+
+  /** What a graph of a valid structure lacks to go live, or null. */
+  private async whyNotPublishable(data: FlowGraph, organizationId: string, em: EntityManager): Promise<{ message: string; errors: unknown[] } | null> {
     const completenessErrors = await this.validator.validateCompleteness(data, organizationId, em);
-    if (completenessErrors.length) {
-      throw new UnprocessableEntityException({
-        message: 'Flow graph invalid',
-        errors: completenessErrors,
-      });
-    }
+    if (completenessErrors.length) return { message: 'Flow graph invalid', errors: completenessErrors };
 
     // Build-time static-need gate (Flux Credits Workstream B, Task 16): for every
     // KF_TIER `llm` vertex, block publish when its statically-knowable downstream
@@ -1145,12 +1161,7 @@ export class FlowService {
     // capability floor guarantees. Publish-only (not the save-time
     // validateGraphStructure pass) — a draft may reference a tier mid-edit.
     const tierErrors = await this.staticNeedValidation.validateForPublish(data);
-    if (tierErrors.length) {
-      throw new UnprocessableEntityException({
-        message: 'Flow graph has unmet KF-tier capability requirements',
-        errors: tierErrors,
-      });
-    }
+    return tierErrors.length ? { message: 'Flow graph has unmet KF-tier capability requirements', errors: tierErrors } : null;
   }
 
   private enforceSizeLimits(data: FlowGraph): void {

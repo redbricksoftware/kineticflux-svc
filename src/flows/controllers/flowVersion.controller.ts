@@ -52,16 +52,21 @@ export class FlowVersionController {
   @Get('versions')
   @ApiOperation({
     summary: 'List versions for a flow',
-    description: 'Returns flow versions in reverse-chronological order. Use `before` for cursor pagination on enqueuedAt. Requires FLOW_READ.',
+    description: 'Returns flow versions in reverse-chronological order. For the next page pass the last `flowVersionId` of this one as `before`. Requires FLOW_READ.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
   @ApiQuery({ name: 'limit', type: Number, required: false, description: 'Max rows to return (default 50)' })
-  @ApiQuery({ name: 'before', type: String, required: false, description: 'Return rows older than this ISO 8601 timestamp (cursor)' })
+  @ApiQuery({ name: 'before', type: String, format: 'uuid', required: false, description: 'Return the versions older than this flowVersionId' })
   @ApiOkResponse({ description: 'Paginated envelope: { items: FlowVersionRowDTO[], hasMore: boolean }.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  async listVersions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number, @Query('before') before?: string) {
+  async listVersions(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
+    @Query('before', new ParseUUIDPipe({ optional: true })) before?: string,
+  ) {
     return this.flowVersionService.listForFlow(organizationId, flowId, limit, before);
   }
 
@@ -94,7 +99,8 @@ export class FlowVersionController {
   @ApiOkResponse({ type: Flow, description: 'The flow with the updated publishedVersionId pointer.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @ApiConflictResponse({
-    description: '`FLOW_VERSION_STALE`: the draft is not the version named by `expectedVersionId`, because somebody saved in between. Nothing was published. The body is FlowVersionConflictDTO plus `updatedByName`.',
+    description:
+      '`FLOW_VERSION_STALE`: the draft is not the version named by `expectedVersionId`, because somebody saved in between. `FLOW_LOCKED`: another person has the lock. Nothing was published. The body of the first is FlowVersionConflictDTO plus `updatedByName`.',
     type: FlowVersionConflictDTO,
   })
   @RequirePermissions(PermissionENUM.FLOW_PUBLISH)
@@ -108,12 +114,13 @@ export class FlowVersionController {
   @ApiOperation({
     summary: 'Revert the flow to a prior published version',
     description:
-      "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Reconciles Trigger rows against the reverted graph (a vertex the revert removes is disabled) and emits flow.reverted. When the reverted graph reintroduces a webhook/schedule vertex with no existing Trigger row, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. A version with a connection that is gone, or with a schedule that cannot run, is refused with 422, which names the step. Requires FLOW_PUBLISH.",
+      "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Reconciles Trigger rows against the reverted graph (a vertex the revert removes is disabled) and emits flow.reverted. When the reverted graph reintroduces a webhook/schedule vertex with no existing Trigger row, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. A version with a connection that is gone, or with a schedule that cannot run, is refused with 422, which names the step; so is one that was never live and lacks what publishing asks for. Requires FLOW_PUBLISH.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
   @ApiParam({ name: 'flowVersionId', type: String, format: 'uuid', description: 'Flow-version id to revert to' })
   @ApiOkResponse({ type: Flow, description: 'The flow with the updated publishedVersionId pointer. `triggerSecrets` is omitted when the revert introduced no new trigger rows.' })
+  @ApiConflictResponse({ description: '`FLOW_LOCKED`: another person has the lock.' })
   @ApiNotFoundResponse({ description: 'Flow or version not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_PUBLISH)
   async revert(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('flowVersionId', ParseUUIDPipe) flowVersionId: string, @CurrentUser() user: RequestUser) {

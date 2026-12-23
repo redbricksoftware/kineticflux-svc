@@ -285,7 +285,7 @@ describe('FlowService.create', () => {
       basedOnTemplateId: TEMPLATE_ID,
     };
 
-    const result = await sut.create(ORG, dto, ACTOR);
+    const result = await sut.create(ORG, dto, ACTOR, true);
 
     expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ basedOnTemplateId: TEMPLATE_ID }));
     expect(result.basedOnTemplateId).toBe(TEMPLATE_ID);
@@ -299,21 +299,21 @@ describe('FlowService.create', () => {
   it('rejects a graph missing nodes/edges with a 422, not a 500 (F1 guard)', async () => {
     const { sut, em } = build(buildFlow());
     // `{}` is truthy, so create() passes it straight through (no empty-graph default).
-    await expect(sut.create(ORG, { name: 'Malformed', data: {} as unknown as FlowGraph }, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
+    await expect(sut.create(ORG, { name: 'Malformed', data: {} as unknown as FlowGraph }, ACTOR, true)).rejects.toBeInstanceOf(UnprocessableEntityException);
     // Never persisted — the guard fires before the Flow row is saved.
     expect(em.save).not.toHaveBeenCalled();
   });
 
   it('rejects a graph whose nodes is a non-array with a 422 (F1 guard)', async () => {
     const { sut } = build(buildFlow());
-    await expect(sut.create(ORG, { name: 'Malformed', data: { nodes: 'oops', edges: [] } as unknown as FlowGraph }, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
+    await expect(sut.create(ORG, { name: 'Malformed', data: { nodes: 'oops', edges: [] } as unknown as FlowGraph }, ACTOR, true)).rejects.toBeInstanceOf(UnprocessableEntityException);
   });
 
   it('creates v1 FlowVersion and wires both pointers', async () => {
     const flow = buildFlow();
     const { sut, flowVersionService, em } = build(flow);
 
-    await sut.create(ORG, { name: 'Test' }, ACTOR);
+    await sut.create(ORG, { name: 'Test' }, ACTOR, true);
 
     expect(flowVersionService.createNewVersion).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ overrideVersionNumber: 1 }));
     // Both pointers wired to the v1 version. WHERE includes organizationId
@@ -328,6 +328,46 @@ describe('FlowService.create', () => {
     );
   });
 
+  // svc-057-02, svc-058-04: POST /flows needs FLOW_EDIT alone, and only the structure of its graph was checked.
+  describe('what stays a draft', () => {
+    const graph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } as FlowGraph;
+    const pointers = (em: MockEntityManager): unknown => em.update.mock.calls.find((c) => c[0] === Flow)?.[2];
+    const DRAFT = { publishedVersionId: null, draftVersionId: 'new-version-id' };
+
+    it('the flow of a caller who may not publish', async () => {
+      const { sut, em, flowVersionService } = build(buildFlow());
+      const flow = await sut.create(ORG, { name: 'Test', data: graph }, ACTOR, false);
+      expect(pointers(em)).toEqual(DRAFT);
+      expect(flow.publishedVersionId).toBeNull();
+      // A draft may be saved without its connections.
+      expect(flowVersionService.lockConnectorInstances).not.toHaveBeenCalled();
+    });
+
+    it('a graph that publish() would refuse, for a missing input or a tier that is not enough', async () => {
+      const incomplete = build(buildFlow());
+      incomplete.validator.validateCompleteness.mockResolvedValue([{ code: 'MISSING_REQUIRED_INPUT' }]);
+      await incomplete.sut.create(ORG, { name: 'Test', data: graph, basedOnTemplateId: TEMPLATE_ID }, ACTOR, true);
+      expect(pointers(incomplete.em)).toEqual(DRAFT);
+
+      const tier = build(buildFlow());
+      tier.staticNeedValidation.validateForPublish.mockResolvedValue([{ code: 'KF_TIER' }]);
+      await tier.sut.create(ORG, { name: 'Test', data: graph }, ACTOR, true);
+      expect(pointers(tier.em)).toEqual(DRAFT);
+    });
+
+    it('but a failure to check is no answer', async () => {
+      const { sut, validator } = build(buildFlow());
+      validator.validateCompleteness.mockRejectedValue(new Error('db away'));
+      await expect(sut.create(ORG, { name: 'Test', data: graph }, ACTOR, true)).rejects.toThrow('db away');
+    });
+
+    it('and what goes live says since when', async () => {
+      const { sut, em } = build(buildFlow());
+      await sut.create(ORG, { name: 'Test', data: graph }, ACTOR, true);
+      expect(em.update).toHaveBeenCalledWith(FlowVersion, { flowVersionId: 'new-version-id', organizationId: ORG }, { publishedAt: expect.any(Date) as Date });
+    });
+  });
+
   // svc-929-01: a created flow is live at once, so it needs what publish() and revert() ask for.
   describe('what goes live at once', () => {
     const graph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } as FlowGraph;
@@ -336,7 +376,7 @@ describe('FlowService.create', () => {
     it('refuses a schedule that cannot run, and emits nothing', async () => {
       const { sut, triggerSync, events } = build(buildFlow());
       triggerSync.rebuildForFlow.mockResolvedValue(badSchedule);
-      await expect(sut.create(ORG, { name: 'Test', data: graph }, ACTOR)).rejects.toMatchObject({
+      await expect(sut.create(ORG, { name: 'Test', data: graph }, ACTOR, true)).rejects.toMatchObject({
         response: { errors: [{ code: 'INVALID_SCHEDULE', nodeId: 'sched-1', message: 'atTime must be HH:MM' }] },
       });
       expect(events.sendMessage).not.toHaveBeenCalled();
@@ -345,14 +385,14 @@ describe('FlowService.create', () => {
     it('refuses a connection that no longer exists, before anything is saved', async () => {
       const { sut, flowVersionService, em } = build(buildFlow());
       flowVersionService.lockConnectorInstances.mockRejectedValue(new UnprocessableEntityException({ errors: [{ code: 'MISSING_REQUIRED_INPUT' }] }));
-      await expect(sut.create(ORG, { name: 'Test', data: graph }, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
+      await expect(sut.create(ORG, { name: 'Test', data: graph }, ACTOR, true)).rejects.toBeInstanceOf(UnprocessableEntityException);
       expect(em.save).not.toHaveBeenCalled();
     });
 
     it('installs a template whose schedule must still be set: publishing asks for it', async () => {
       const { sut, triggerSync } = build(buildFlow({ basedOnTemplateId: TEMPLATE_ID }));
       triggerSync.rebuildForFlow.mockResolvedValue(badSchedule);
-      await expect(sut.create(ORG, { name: 'Test', data: graph, basedOnTemplateId: TEMPLATE_ID }, ACTOR)).resolves.toBeDefined();
+      await expect(sut.create(ORG, { name: 'Test', data: graph, basedOnTemplateId: TEMPLATE_ID }, ACTOR, true)).resolves.toBeDefined();
     });
 
     it('copies a flow with either problem as a draft', async () => {
@@ -367,7 +407,7 @@ describe('FlowService.create', () => {
     const flow = buildFlow();
     const { sut, events } = build(flow);
 
-    await sut.create(ORG, { name: 'Test' }, ACTOR);
+    await sut.create(ORG, { name: 'Test' }, ACTOR, true);
 
     expect(events.sendMessage).toHaveBeenCalledWith(
       'flow.created',
@@ -390,7 +430,7 @@ describe('FlowService.create — community install counter', () => {
     // claim insert → fresh row (identifiers non-empty); then counter update.
     installQb.execute.mockResolvedValueOnce({ identifiers: [{ installId: 'inst-1' }] }).mockResolvedValueOnce({ affected: 1 });
 
-    await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
+    await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR, true);
 
     // LIVE-community gate ran with the scope+reviewStatus predicate.
     // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
@@ -410,7 +450,7 @@ describe('FlowService.create — community install counter', () => {
     templateRepo.findOne.mockResolvedValue({ templateId: TEMPLATE_ID }); // LIVE community row
     installQb.execute.mockResolvedValueOnce({ identifiers: [] }); // claim ignored — org already installed
 
-    await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
+    await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR, true);
 
     expect(installQb.orIgnore).toHaveBeenCalled();
     expect(installQb.update).not.toHaveBeenCalled(); // no second (counter) execute
@@ -422,7 +462,7 @@ describe('FlowService.create — community install counter', () => {
     const { sut, templateRepo, events } = build(flow);
     templateRepo.findOne.mockRejectedValue(new Error('db exploded'));
 
-    const result = await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
+    const result = await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR, true);
 
     expect(result.flowId).toBe(FLOW_ID);
     expect(events.sendMessage).not.toHaveBeenCalledWith('template.installed', expect.anything());
@@ -433,7 +473,7 @@ describe('FlowService.create — community install counter', () => {
     const { sut, installQb, templateRepo, events } = build(flow);
     templateRepo.findOne.mockResolvedValue(null); // not a LIVE community template
 
-    await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
+    await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR, true);
 
     expect(templateRepo.findOne).toHaveBeenCalled();
     expect(installQb.orIgnore).not.toHaveBeenCalled(); // never even claimed a slot
@@ -444,7 +484,7 @@ describe('FlowService.create — community install counter', () => {
     const flow = buildFlow();
     const { sut, installQb, events } = build(flow);
 
-    await sut.create(ORG, { name: 'Test' }, ACTOR);
+    await sut.create(ORG, { name: 'Test' }, ACTOR, true);
 
     expect(installQb.comment).not.toHaveBeenCalled();
     expect(installQb.execute).not.toHaveBeenCalled();
@@ -902,6 +942,24 @@ describe('FlowService.update scalar-only patch', () => {
 
 // ─── FlowService.publish ──────────────────────────────────────────────────────
 
+// svc-056-03: both change what the person who holds the lock works on.
+describe('FlowService publish and revert of a flow that somebody else has locked', () => {
+  it.each(['publish', 'revert'] as const)('%s answers 409 FLOW_LOCKED and changes nothing', async (what) => {
+    const lockedAt = new Date();
+    const { sut, em } = build(buildFlow({ isLocked: true, lockedByUserId: OTHER_USER, lockedAt }));
+    const call = what === 'publish' ? sut.publish(ORG, FLOW_ID, ACTOR) : sut.revert(ORG, FLOW_ID, PUB_VERSION_ID, ACTOR);
+    await expect(call).rejects.toMatchObject({ status: 409, response: { code: 'FLOW_LOCKED', lockedByUserId: OTHER_USER, lockedAt } });
+    expect(em.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['publish', 'revert'] as const)('%s is allowed to the one who holds the lock', async (what) => {
+    const flow = buildFlow({ isLocked: true, lockedByUserId: ACTOR });
+    const { sut, em } = build(flow);
+    em.findOne.mockImplementation((cls) => Promise.resolve(cls === FlowVersion ? buildVersion() : flow));
+    await expect(what === 'publish' ? sut.publish(ORG, FLOW_ID, ACTOR) : sut.revert(ORG, FLOW_ID, DRAFT_VERSION_ID, ACTOR)).resolves.toBeDefined();
+  });
+});
+
 describe('FlowService.publish', () => {
   it('flips publishedVersionId to draftVersionId and stamps publishedAt', async () => {
     const newDraftVersionId = 'new-draft-version-id';
@@ -1071,6 +1129,25 @@ describe('FlowService.publish', () => {
 // ─── FlowService.revert ───────────────────────────────────────────────────────
 
 describe('FlowService.revert', () => {
+  // svc-056-02: the version list has every save, and a revert goes live at once.
+  it.each([
+    ['a missing input', 'validateCompleteness'],
+    ['a tier that is not enough', 'validateForPublish'],
+  ])('refuses a version that was never live and that publish() would refuse, for %s', async (_why, check) => {
+    const { sut, em, validator, staticNeedValidation } = build(buildFlow());
+    em.findOne.mockImplementation((cls) => Promise.resolve(cls === FlowVersion ? buildVersion({ flowVersionId: 'never-live', publishedAt: null }) : buildFlow()));
+    (check === 'validateCompleteness' ? validator.validateCompleteness : staticNeedValidation.validateForPublish).mockResolvedValue([{ code: 'X' }]);
+    await expect(sut.revert(ORG, FLOW_ID, 'never-live', ACTOR)).rejects.toMatchObject({ status: 422, response: { errors: [{ code: 'X' }] } });
+    expect(em.update).not.toHaveBeenCalled();
+  });
+
+  it('goes back to a version that was live, whatever is asked of a new one today', async () => {
+    const { sut, em, validator } = build(buildFlow());
+    em.findOne.mockImplementation((cls) => Promise.resolve(cls === FlowVersion ? buildVersion({ flowVersionId: 'was-live', publishedAt: new Date() }) : buildFlow()));
+    validator.validateCompleteness.mockResolvedValue([{ code: 'X' }]);
+    await expect(sut.revert(ORG, FLOW_ID, 'was-live', ACTOR)).resolves.toMatchObject({ publishedVersionId: 'was-live' });
+  });
+
   it('repoints BOTH publishedVersionId AND draftVersionId to the target, in one Flow UPDATE', async () => {
     const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
     const targetVersionId = 'old-version-id';
@@ -1348,7 +1425,7 @@ describe('FlowService flowFailureContact', () => {
     const { sut, em } = build(flow);
 
     const dto: CreateFlowDTO = { name: 'Test', flowFailureContact: 'owner@acme.com' };
-    await sut.create(ORG, dto, ACTOR);
+    await sut.create(ORG, dto, ACTOR, true);
 
     expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ flowFailureContact: 'owner@acme.com' }));
   });
@@ -1357,7 +1434,7 @@ describe('FlowService flowFailureContact', () => {
     const flow = buildFlow({ flowFailureContact: null });
     const { sut, em } = build(flow);
 
-    await sut.create(ORG, { name: 'Test' }, ACTOR);
+    await sut.create(ORG, { name: 'Test' }, ACTOR, true);
 
     expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ flowFailureContact: null }));
   });
