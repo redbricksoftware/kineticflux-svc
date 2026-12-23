@@ -37,6 +37,8 @@ interface RetryRow {
   tierVersion: string | null;
   usageOccurredAt: Date | null;
   createdAt: Date;
+  /** `createdAt` to the microsecond, which a Date does not have. */
+  createdAtText: string;
   appliedEventSeqs: string[];
   parkedEventSeqs: string[];
   /** Number of individual LLM usage records folded into this row's tokens. */
@@ -49,7 +51,7 @@ interface RetryRow {
 const RETRY_ROW_COLUMNS = `/* @cross-org: usage retry sweep — bills the rows of every org */
               "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
               "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
-              "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
+              "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt", "createdAt"::text AS "createdAtText",
               "appliedEventSeqs", "parkedEventSeqs", "recordCount",
               (SELECT r."flowId" FROM "flow_runs" r WHERE r."flowRunId" = "flow_run_vertex_results"."flowRunId") AS "flowId"`;
 
@@ -73,6 +75,8 @@ const RETRY_ROW_COLUMNS = `/* @cross-org: usage retry sweep — bills the rows o
 export class UsageEventRetrySchedule {
   private readonly log = new Logger(UsageEventRetrySchedule.name);
   private readonly meteringFailuresCounter: Counter;
+  /** The last row of a full batch: the next sweep goes on after it, so that rows which stay do not keep the others from their turn (svc-055-05). */
+  private after: { createdAt: string; id: string } | null = null;
 
   constructor(
     @InjectRepository(FlowRunVertexResult)
@@ -169,12 +173,17 @@ export class UsageEventRetrySchedule {
     });
   }
 
+  private park(row: RetryRow, seq: string, what: string): Promise<void> {
+    return this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`${what} failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
+  }
+
   @Cron(CronExpression.EVERY_5_MINUTES, { name: 'usage-event-retry' })
   async sweep(): Promise<void> {
     // Retry window: rows still needing billing within 24h. The drain filter
     // `NOT (appliedEventSeqs <@ parkedEventSeqs)` drops rows whose every applied
     // seq is already parked (permanently rejected / aged out) so they are never
-    // re-selected or re-POSTed (ROULETTE-2B 8b, Hole 2).
+    // re-selected or re-POSTed (ROULETTE-2B 8b, Hole 2). Rows that the checks below
+    // would refuse every time are left out as well; the belt keeps a record of them.
     const rows: RetryRow[] = await this.repo.query(
       `SELECT ${RETRY_ROW_COLUMNS}
          FROM "flow_run_vertex_results"
@@ -183,10 +192,15 @@ export class UsageEventRetrySchedule {
           AND "createdAt" > NOW() - make_interval(hours => $2)
           AND COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)
           AND NOT ("appliedEventSeqs" <@ "parkedEventSeqs")
-        ORDER BY "createdAt" ASC
+          AND "recordCount" = cardinality("appliedEventSeqs")
+          AND "modelSlug" <> '' AND "providerSlug" <> ''
+          AND ($4::timestamptz IS NULL OR ("createdAt", "flowRunVertexResultId") > ($4::timestamptz, $5::uuid))
+        ORDER BY "createdAt" ASC, "flowRunVertexResultId" ASC
         LIMIT $1`,
-      [BATCH, MAX_AGE_HOURS, QUIET_MINUTES],
+      [BATCH, MAX_AGE_HOURS, QUIET_MINUTES, this.after?.createdAt ?? null, this.after?.id ?? null],
     );
+    const last = rows.length === BATCH ? rows[BATCH - 1] : null;
+    this.after = last && { createdAt: last.createdAtText, id: last.flowRunVertexResultId };
 
     if (rows.length > 0) {
       this.log.log(`usage-event-retry: sweeping ${rows.length} rows`);
@@ -218,7 +232,9 @@ export class UsageEventRetrySchedule {
         for (const { seq, idempotencyKey, body } of bodies) {
           try {
             const resp = await this.tokenSvc.recordUsageAdmin(body as never);
-            lastEventId = resp.id;
+            if (resp.id) lastEventId = resp.id;
+            // Metering is off in token-svc: accepted, and there is no event to name. Parking ends it (svc-055-03).
+            else await this.park(row, seq, 'park');
             await this.droppedUsage.resolveBilled(row.organizationId, idempotencyKey, resp.id).catch((e) => this.log.warn(`settling the record of ${idempotencyKey} failed: ${(e as Error).message}`));
           } catch (err) {
             if (isPermanentTokenSvcError(err)) {
@@ -240,7 +256,7 @@ export class UsageEventRetrySchedule {
                   return false;
                 });
               if (traced) {
-                await this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`park failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
+                await this.park(row, seq, 'park');
               }
             } else {
               this.log.warn(`retry POST failed for row ${row.flowRunVertexResultId} seq ${idempotencyKey}: ${(err as Error).message}`);
@@ -296,7 +312,7 @@ export class UsageEventRetrySchedule {
             return false;
           });
         if (traced) {
-          await this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`age-out park failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
+          await this.park(row, seq, 'age-out park');
         }
       }
     }
