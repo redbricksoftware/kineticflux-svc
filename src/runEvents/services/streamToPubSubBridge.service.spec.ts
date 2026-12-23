@@ -102,6 +102,52 @@ describe('StreamToPubSubBridge', () => {
       expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-abc', payload);
     });
 
+    describe('a content block that is too large for the viewers (runner-255-01)', () => {
+      const LIMIT = 256 * 1024;
+      const published = async (block: object): Promise<{ block: Record<string, unknown>; payload: string }> => {
+        const event = JSON.stringify({ type: 'vertex-content-block', category: 'content', runId: 'run-abc', vertexId: 'v1', ts: 't', block });
+        streamRedis.xreadgroup.mockResolvedValueOnce([['kf:run-events', [['1-0', ['event', event]]]]]);
+        await bridge.poll();
+        const payload = (publishRedis.publish.mock.calls[0] as [string, string])[1];
+        return { payload, block: (JSON.parse(payload) as { block: Record<string, unknown> }).block };
+      };
+
+      it('goes out as it is when it fits', async () => {
+        const block = { type: 'tool-result', toolCallId: 'c1', output: 'x'.repeat(LIMIT - 500) };
+        expect((await published(block)).block).toEqual(block);
+      });
+
+      it('has the first rows, everything small, a mark and the original size', async () => {
+        const rows = Array.from({ length: 20_000 }, (_, id) => ({ id, name: `customer ${id}` }));
+        const { block, payload } = await published({ type: 'tool-result', toolCallId: 'c1', output: { rows, total: 20_000 }, durationMs: 12 });
+        const output = block.output as { rows: unknown[]; total: number };
+        expect(output.total).toBe(20_000);
+        expect(output.rows.length).toBeGreaterThan(5_000);
+        expect(output.rows).toEqual(rows.slice(0, output.rows.length));
+        expect(block).toMatchObject({ type: 'tool-result', toolCallId: 'c1', durationMs: 12, shortened: { originalBytes: Buffer.byteLength(JSON.stringify({ rows, total: 20_000 })) } });
+        expect(Buffer.byteLength(payload)).toBeLessThan(LIMIT + 1_000);
+      });
+
+      it.each([
+        ['tool-use', 'toolInput'],
+        ['custom', 'payload'],
+      ])('%s: a text deep inside is cut at a whole character', async (type, field) => {
+        const { block, payload } = await published({ type, [field]: { a: [{ text: `"${'\u{1F600}'.repeat(LIMIT)}` }] } });
+        const { a } = block[field] as { a: { text: string }[] };
+        expect(a[0].text).toMatch(/^"\u{1F600}+$/u);
+        expect(Buffer.byteLength(payload)).toBeGreaterThan(LIMIT / 2);
+        expect(Buffer.byteLength(payload)).toBeLessThan(LIMIT + 1_000);
+        expect(block.shortened).toEqual({ originalBytes: expect.any(Number) as unknown });
+      });
+
+      it('shows nothing of a secret at the cut', async () => {
+        const secret = `sk_live_${'a1B2'.repeat(10)}`;
+        const { payload } = await published({ type: 'tool-result', toolCallId: 'c1', output: `${'x '.repeat(LIMIT / 2 - 12)}${secret} ${'y'.repeat(LIMIT)}` });
+        expect(payload).not.toContain('sk_live');
+        expect(payload).not.toContain('a1B2');
+      });
+    });
+
     it('publishes to different channels for different runIds', async () => {
       const payload1 = JSON.stringify({ runId: 'run-111', type: 'vertex-built' });
       const payload2 = JSON.stringify({ runId: 'run-222', type: 'vertex-failed' });

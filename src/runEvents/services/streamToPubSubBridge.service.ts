@@ -12,6 +12,85 @@ export const PUBLISH_REDIS_CLIENT = 'PUBLISH_REDIS_CLIENT';
 /** Sentinel distinguishing "XGROUP CREATE hit the boot deadline" from its `void` success. */
 const XGROUP_CREATE_TIMED_OUT = Symbol('xgroup-create-timed-out');
 
+/** For each content block. The trace of the steps keeps the whole one, for after the run. (runner-255-01) */
+const MAX_BLOCK_BYTES = 256 * 1024;
+/** Where a block has what a step received, gave or said. */
+const BLOCK_CONTENT = ['text', 'toolInput', 'output', 'payload', 'message'];
+
+/** The beginning of a text, up to a whole character. */
+function shortenText(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= maxBytes) return text;
+  let end = Math.max(0, maxBytes);
+  // 10xxxxxx is a byte within a character.
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+  return bytes.toString('utf8', 0, end);
+}
+
+const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? 'null');
+/** Less than this is not worth to be kept of a list, an object or a text. */
+const MIN_PART_BYTES = 16;
+
+/**
+ * As much of a JSON value as fits: the beginning of a text and of a list, and of an object
+ * everything small and a part of the smallest entry that does not fit. `undefined` when
+ * nothing of it does.
+ */
+function shortenJson(value: unknown, maxBytes: number): unknown {
+  if (jsonBytes(value) <= maxBytes) return value;
+  if (maxBytes < MIN_PART_BYTES) return undefined;
+  if (typeof value === 'string') {
+    let cut = shortenText(value, maxBytes - 2);
+    // A character with an escape takes more room in JSON than in the text.
+    for (let size = jsonBytes(cut); size > maxBytes; size = jsonBytes(cut)) {
+      cut = shortenText(cut, Math.min(Math.floor((Buffer.byteLength(cut) * maxBytes) / size), Buffer.byteLength(cut) - 1));
+    }
+    return cut;
+  }
+  if (typeof value !== 'object' || value === null) return undefined;
+  let left = maxBytes - 2;
+  if (Array.isArray(value)) {
+    const kept: unknown[] = [];
+    for (const item of value as unknown[]) {
+      const part = shortenJson(item, left - 1);
+      // The last row of a long table would only look as if it had gaps.
+      if (part !== undefined && (part === item || left > maxBytes / 2)) kept.push(part);
+      if (part === undefined || part !== item) break;
+      left -= jsonBytes(item) + 1;
+    }
+    return kept;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).map(([key, item]) => ({ key, item, keyBytes: jsonBytes(key) + 2, bytes: jsonBytes(item) }));
+  const kept = new Map<string, unknown>();
+  for (const { key, item, keyBytes } of [...entries].sort((a, b) => a.bytes - b.bytes)) {
+    const part = shortenJson(item, left - keyBytes);
+    if (part !== undefined) kept.set(key, part);
+    if (part === undefined || part !== item) break;
+    left -= jsonBytes(item) + keyBytes;
+  }
+  // In their order.
+  return Object.fromEntries(entries.filter(({ key }) => kept.has(key)).map(({ key }) => [key, kept.get(key)]));
+}
+
+/**
+ * The event with a shorter block when that is too large to go to every viewer. To be called
+ * once the secrets are hidden, so that none is cut in two.
+ */
+function withShortBlock(payload: string): string {
+  if (Buffer.byteLength(payload) <= MAX_BLOCK_BYTES) return payload;
+  const event = JSON.parse(payload) as { block?: Record<string, unknown> };
+  if (typeof event.block !== 'object' || event.block === null) return payload;
+  const block = { ...event.block };
+  let originalBytes = 0;
+  for (const name of BLOCK_CONTENT) {
+    if (jsonBytes(block[name]) <= MAX_BLOCK_BYTES) continue;
+    originalBytes += jsonBytes(block[name]);
+    block[name] = shortenJson(block[name], MAX_BLOCK_BYTES);
+  }
+  if (originalBytes === 0) return payload;
+  return JSON.stringify({ ...event, block: { ...block, shortened: { originalBytes } } });
+}
+
 /**
  * StreamToPubSubBridge reads from the shared `kf:run-events` Redis Stream via
  * a dedicated consumer group (`sse-bridge`) and publishes each event to a
@@ -158,7 +237,7 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
         // SEC-B-01: mask KF-tier served provider/model in usage[] — see
         // maskKfTierUsageIdentity's doc comment for why this is a read-path-only
         // redaction (billing fidelity is untouched upstream of this point).
-        const safePayload = runEventForViewers(rawPayload);
+        const safePayload = withShortBlock(runEventForViewers(rawPayload));
         await this.publishRedis.publish(runEventsChannel(parsed.runId), safePayload);
       } catch {
         this.logger.warn(`Bridge: unparseable event at ${id}`);
