@@ -40,7 +40,7 @@ export class PlatformDashboardService {
     // enqueuedAt and COALESCE(startedAt, enqueuedAt) are never more than ~10
     // minutes apart, negligible against the smallest window (24h).
     const enqueuedWindow = `r.enqueuedAt >= NOW() - INTERVAL '${interval}'`;
-    const activityWindow = `COALESCE(r.startedAt, r.enqueuedAt) >= NOW() - INTERVAL '${interval}'`;
+    const activityWindow = `COALESCE(r.startedAt, r.enqueuedAt) >= NOW() - INTERVAL '${interval}' AND r.triggeredBy <> 'TEMPLATE_TEST'`;
 
     const bucket = input.window === '24h' ? 'hour' : 'day';
 

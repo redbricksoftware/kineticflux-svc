@@ -7,6 +7,7 @@ import { Test } from '@nestjs/testing';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import type { AdminUserService } from './services/adminUser.service.js';
+import { installMissingOrgFilterGuard } from '../assist/guards/missing-org-filter.guard.js';
 import { migrateDatabase } from '../../test/helpers/migrateDatabase.js';
 
 /** The platform administrators of a new installation: a database of its own, because these tests count all of them. */
@@ -36,6 +37,7 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
     app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
     await app.init();
     ds = app.get(DataSource);
+    installMissingOrgFilterGuard(ds); // as main.ts does it outside production
     users = app.get((await import('./services/adminUser.service.js')).AdminUserService);
   }, 180_000);
 
@@ -62,7 +64,8 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
     };
     const reopen = (userId: string, role: 'PLATFORM_ADMIN' | 'SUPER_ADMIN'): Promise<unknown> => users.update(userId, { isAccountActive: true }, { userId: randomUUID(), role });
     const superRoleOf = async (userId: string): Promise<string> =>
-      (await ds.query<Array<{ id: string }>>(`SELECT m."roleMembershipId" AS id FROM role_memberships m JOIN roles r USING ("roleId") WHERE m."userId" = $1 AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [userId]))[0].id;
+      (await ds.query<Array<{ id: string }>>(`SELECT m."roleMembershipId" AS id FROM role_memberships m JOIN roles r USING ("roleId") WHERE m."userId" = $1 AND m."organizationId" IS NULL AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [userId]))[0]
+        .id;
     const close = (userId: string, role: 'PLATFORM_ADMIN' | 'SUPER_ADMIN'): Promise<unknown> => users.update(userId, { isAccountActive: false }, { userId: randomUUID(), role });
     const isOpen = async (userId: string): Promise<boolean> => (await ds.query<Array<{ isAccountActive: boolean }>>(`SELECT "isAccountActive" FROM users WHERE "userId" = $1`, [userId]))[0].isAccountActive;
 
@@ -83,6 +86,12 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
       await reopen(target, 'SUPER_ADMIN');
       expect(await isOpen(target)).toBe(true);
       await close(target, 'SUPER_ADMIN');
+    });
+
+    it('a platform role can be taken away with the org filter guard on (svc-1021-03)', async () => {
+      const target = await newAdmin(RoleENUM.SUPER_ADMIN);
+      await users.revokePlatformRole(target, await superRoleOf(target));
+      expect((await activeSuperAdmins()).map((admin) => admin.userId)).not.toContain(target);
     });
 
     it('and taking the role away at the same moment wait for each other (svc-962-02)', async () => {

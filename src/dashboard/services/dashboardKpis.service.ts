@@ -84,7 +84,8 @@ export class DashboardKpisService {
        FROM "flow_runs" r
        WHERE r."organizationId" = $1
          AND r."enqueuedAt" >= $2
-         AND r."enqueuedAt" < $3`,
+         AND r."enqueuedAt" < $3
+         AND r."triggeredBy" <> 'TEMPLATE_TEST'`,
       [organizationId, start, end],
     );
     const row: RunAggregateRow = rows[0] ?? { succeeded: '0', failed: '0', total: '0', avg_latency_ms: null };
@@ -130,6 +131,7 @@ export class DashboardKpisService {
              AND r."organizationId" = $1
              AND r."enqueuedAt" >= $2
              AND r."enqueuedAt" < $3
+             AND r."triggeredBy" <> 'TEMPLATE_TEST'
          )`,
       [organizationId, start, end],
     );

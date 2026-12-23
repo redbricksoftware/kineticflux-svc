@@ -47,6 +47,7 @@ export class DashboardThroughputService {
         AND r."enqueuedAt" <  s.bucket_start + $4::interval
         AND r."enqueuedAt" >= $2
         AND r."enqueuedAt" <  $3
+        AND r."triggeredBy" <> 'TEMPLATE_TEST'
        GROUP BY s.bucket_start
        ORDER BY s.bucket_start`,
       [organizationId, w.windowStart, w.windowEnd, w.bucketInterval, epoch],

@@ -365,7 +365,7 @@ export class AdminUserService {
     await this.dataSource.transaction(async (em) => {
       // First, as `update` does it, or the two wait for each other. (svc-962-02)
       await em.query(`SELECT 1 FROM "users" WHERE "userId" = $1 FOR NO KEY UPDATE`, [userId]);
-      const superAdmin: unknown[] = await em.query(`SELECT 1 FROM "role_memberships" m JOIN "roles" r USING ("roleId") WHERE m."roleMembershipId" = $1 AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [roleMembershipId]);
+      const superAdmin: unknown[] = await em.query(`SELECT 1 FROM "role_memberships" m JOIN "roles" r USING ("roleId") WHERE m."roleMembershipId" = $1 AND m."organizationId" IS NULL AND m."isActive" AND r."roleENUM" = 'SUPER_ADMIN'`, [roleMembershipId]);
       if (superAdmin.length > 0) await assertAnotherSuperAdmin(em, userId);
       await em.update(RoleMembership, { roleMembershipId, userId, organizationId: IsNull() }, { isActive: false, deactivatedAt: new Date() });
       // Revoking a platform role must take effect on the user's NEXT request, not
