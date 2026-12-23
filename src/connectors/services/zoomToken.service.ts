@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const ZOOM_TOKEN_URL = 'https://zoom.us/oauth/token';
@@ -63,7 +64,7 @@ export class ZoomTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(ZOOM_TOKEN_URL, {
+      resp = await fetchNoRedirect(ZOOM_TOKEN_URL, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${basicCredential}`,

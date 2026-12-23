@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -198,7 +199,7 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('LINKEDIN_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
+    const resp = await fetchNoRedirect('https://www.linkedin.com/oauth/v2/accessToken', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -230,7 +231,7 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
    * Fails with LINKEDIN_OAUTH_NO_PERSON_ID if userinfo returns no `sub`.
    */
   private async fetchPersonId(accessToken: string): Promise<string> {
-    const resp = await fetch('https://api.linkedin.com/v2/userinfo', {
+    const resp = await fetchNoRedirect('https://api.linkedin.com/v2/userinfo', {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',

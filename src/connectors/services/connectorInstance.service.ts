@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
@@ -1307,7 +1308,7 @@ export class ConnectorInstanceService {
           // message that embeds the request URL, all of which would then hold a
           // live refresh token. Google documents both forms; this is the safe
           // one and matches how the Slack/Airtable arms carry theirs (headers).
-          const googleResp = await fetch('https://oauth2.googleapis.com/revoke', {
+          const googleResp = await fetchNoRedirect('https://oauth2.googleapis.com/revoke', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: `token=${encodeURIComponent(token)}`,
@@ -1333,7 +1334,7 @@ export class ConnectorInstanceService {
             this.logger.warn(`OAuth revocation skipped for Slack ConnectorInstance ${instance.connectorInstanceId}: no botToken in vault`);
             return;
           }
-          const slackResp = await fetch('https://slack.com/api/auth.revoke', {
+          const slackResp = await fetchNoRedirect('https://slack.com/api/auth.revoke', {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${botToken}`,
@@ -1363,7 +1364,7 @@ export class ConnectorInstanceService {
             this.logger.warn(`OAuth revocation skipped for Airtable ConnectorInstance ${instance.connectorInstanceId}: no accessToken in vault`);
             return;
           }
-          const airtableResp = await fetch('https://airtable.com/oauth2/v1/token/revoke', {
+          const airtableResp = await fetchNoRedirect('https://airtable.com/oauth2/v1/token/revoke', {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${accessToken}` },
             signal: AbortSignal.timeout(OAUTH_REVOKE_TIMEOUT_MS),

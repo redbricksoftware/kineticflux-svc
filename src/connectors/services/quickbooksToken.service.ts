@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const QUICKBOOKS_TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer';
@@ -65,7 +66,7 @@ export class QuickbooksTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(QUICKBOOKS_TOKEN_URL, {
+      resp = await fetchNoRedirect(QUICKBOOKS_TOKEN_URL, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${basicCredential}`,
