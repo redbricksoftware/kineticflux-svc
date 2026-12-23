@@ -289,8 +289,8 @@ describe('connector instance lifecycle (e2e)', () => {
 
     it('stays known when the metadata is replaced', async () => {
       const instance = await connection('T4', { oauthAccountId: 'T4' });
-      const updated = await service.update(orgId, instance.connectorInstanceId, { metadata: { note: 'x' } }, actor);
-      expect(updated.metadata).toEqual({ note: 'x', oauthAccountId: 'T4' });
+      const updated = await service.update(orgId, instance.connectorInstanceId, { metadata: { grantedScopes: 'x' } }, actor);
+      expect(updated.metadata).toEqual({ grantedScopes: 'x', oauthAccountId: 'T4' });
     });
 
     it('is renewed once when two connections that share it are used at the same time', async () => {
