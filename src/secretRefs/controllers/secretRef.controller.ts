@@ -49,20 +49,26 @@ export class SecretRefController {
           kind: { type: 'string', enum: Object.values(SecretKindENUM) },
           vaultPath: { type: 'string' },
           isActive: { type: 'boolean' },
+          bindable: { type: 'boolean', description: 'Whether a flow may use it. False for those that belong to a connection, Assist or billing: saving a flow with one is refused.' },
           createdAt: { type: 'string', format: 'date-time', nullable: true },
         },
-        required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive'],
+        required: ['secretRefId', 'name', 'kind', 'vaultPath', 'isActive', 'bindable'],
       },
     },
   })
   async list(@Param('orgId', ParseUUIDPipe) organizationId: string, @Query('kind') kind?: SecretKindENUM) {
     const rows = await this.service.list(organizationId, kind);
+    const notBindable = await this.service.notBindable(
+      organizationId,
+      rows.map((r) => r.secretRefId),
+    );
     return rows.map((r) => ({
       secretRefId: r.secretRefId,
       name: r.name,
       kind: r.kind,
       vaultPath: r.vaultPath,
       isActive: r.isActive,
+      bindable: !notBindable.has(r.secretRefId),
       createdAt: r.standardFields?.createdDate ?? null,
     }));
   }

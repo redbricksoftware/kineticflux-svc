@@ -195,6 +195,11 @@ export class SecretRefService {
     });
   }
 
+  /** Which of these secrets saving a flow refuses, and a run too. */
+  async notBindable(organizationId: string, secretRefIds: string[]): Promise<Set<string>> {
+    return notForFlows(this.dataSource, organizationId, secretRefIds);
+  }
+
   /**
    * Org-scoped metadata lookup of a single ACTIVE SecretRef. Returns the row
    * (name, kind, migration state — never the secret value) or null.

@@ -403,6 +403,11 @@ describe('SecretRef CRUD (e2e)', () => {
           await save(id).expect(200);
           await ds.query(`UPDATE "connector_instances" SET "metadata" = '{"oauthAccountId":"T1"}' WHERE "secretRefId" = $1`, [id]);
           await save(id).expect(422);
+          // The list says the same, for pickers.
+          const own = await create('own y');
+          const reserved = await create('token-svc/billing-webhook-secret/list');
+          const list = jsonBody<Array<{ secretRefId: string; bindable: boolean }>>(await request(httpServer(app)).get(`/organizations/${orgId}/secret-refs`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(200));
+          expect([own, id, reserved].map((x) => list.find((r) => r.secretRefId === x)?.bindable)).toEqual([true, false, false]);
         } finally {
           await ds.query(`DELETE FROM "connector_instances" WHERE "secretRefId" = $1`, [id]);
           await ds.getRepository(FlowSecretBinding).delete({ organizationId: orgId, secretRefId: id });
