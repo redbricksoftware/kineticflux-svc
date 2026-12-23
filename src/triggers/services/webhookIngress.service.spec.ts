@@ -1,6 +1,7 @@
+import type { WebhookHandshakeService } from './webhookHandshake.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { createHmac } from 'node:crypto';
-import { ConflictException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import { type HttpException, ConflictException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
 import { Flow, FlowRun, FlowVersion, RunStatusENUM, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import { WebhookIngressService, WebhookIngressArgs, WebhookIngressResult, isWebhookChallengeResult, isWebhookIgnoredResult } from './webhookIngress.service.js';
@@ -184,6 +185,7 @@ function makeSvc(
     delivery: unknown;
     events: unknown;
     replayGuard: unknown;
+    handshakes: unknown;
   }> = {},
 ) {
   const triggersRead = overrides.triggersRead ?? { findOne: jest.fn() };
@@ -232,6 +234,7 @@ function makeSvc(
       delivery as unknown as WebhookDeliveryService,
       events as unknown as KFEventEmitterV2,
       replayGuard as unknown as WebhookReplayGuardService,
+      (overrides.handshakes ?? { keep: jest.fn().mockResolvedValue(undefined) }) as WebhookHandshakeService,
     ),
     triggersRead: triggersRead as { findOne: jest.Mock },
     flowsRead: flowsRead as { findOne: jest.Mock },
@@ -669,6 +672,48 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
     const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect(verifyMock).not.toHaveBeenCalled();
+  });
+
+  describe('the unsigned handshake that brings the secret (runner-101-02)', () => {
+    const token = 'secret_tMrlL1qK5vuQAh1b6cZGhFChZTSYJlce98V0pYn7yBl';
+    const send = async (config: Record<string, unknown>, body: unknown, over: { enabled?: boolean; keep?: jest.Mock } = {}) => {
+      const keep = over.keep ?? jest.fn().mockResolvedValue(undefined);
+      const enqueue = jest.fn();
+      const trigger = { ...vendorMintedTrigger({ componentId: 'notion.notion_webhook_trigger', signatureStrategy: SignatureStrategyENUM.HMAC_SHA256, signatureHeader: 'X-Notion-Signature', ...config }), enabled: over.enabled ?? true };
+      const { svc, delivery } = makeSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) }, handshakes: { keep }, enqueue: { enqueue } });
+      const outcome: unknown = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify(body)) }).catch((e: HttpException) => e.getStatus());
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(JSON.stringify([outcome, delivery.record.mock.calls])).not.toContain(token);
+      return { outcome, keep, delivery };
+    };
+
+    it('is kept for a person, and starts nothing', async () => {
+      const { outcome, keep, delivery } = await send({}, { verification_token: token });
+      expect(outcome).toEqual({ challenge: { status: 200, body: '{"status":"received"}' } });
+      expect(keep.mock.calls).toEqual([[TRIGGER_ID, token]]);
+      expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.CHALLENGE, status: 200, flowRunId: null }));
+    });
+
+    it.each<[string, Record<string, unknown>, unknown, boolean?]>([
+      ['another field beside it', {}, { verification_token: token, type: 'page.created' }],
+      ['a token that is too long', {}, { verification_token: 'x'.repeat(513) }],
+      ['a token that is too short', {}, { verification_token: 'short' }],
+      ['a token with a line break', {}, { verification_token: `${token}\nx` }],
+      ['a token that is no text', {}, { verification_token: { a: 1 } }],
+      ['a list', {}, [{ verification_token: token }]],
+      ['the trigger of another vendor', { componentId: 'stripe.stripe_events_trigger' }, { verification_token: token }],
+      ['a trigger that is switched off', {}, { verification_token: token }, false],
+      ['a trigger that has its secret', { signingSecretSupplied: true }, { verification_token: token }],
+    ])('is refused as before: %s', async (...[, config, body, enabled]) => {
+      const { outcome, keep } = await send(config, body, { enabled });
+      expect(outcome).toBe(401);
+      expect(keep).not.toHaveBeenCalled();
+    });
+
+    it('is answered with 503 when it could not be kept, so that it is sent again', async () => {
+      const { outcome } = await send({}, { verification_token: token }, { keep: jest.fn().mockRejectedValue(new Error('down')) });
+      expect(outcome).toBe(503);
+    });
   });
 
   it('once the vendor secret IS supplied, the same trigger verifies normally', async () => {

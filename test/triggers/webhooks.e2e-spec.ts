@@ -3,13 +3,15 @@ import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { FlowRun, FlowVersion, PermissionENUM, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerKindENUM, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowVersion, PermissionENUM, RoleENUM, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerKindENUM, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { signHmacSha256 } from '@kineticflux/runner';
+import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
 import express from 'express';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
+import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
@@ -172,6 +174,52 @@ describe('Webhook ingress (e2e)', () => {
     const { flowRunId } = jsonBody<{ flowRunId: string }>(await send().expect(202));
     expect(jsonBody<{ flowRunId: string }>(await send().expect(202)).flowRunId).toBe(flowRunId);
     expect(await runs()).toBe(1);
+  });
+
+  it('the token of an unsigned Notion handshake is shown to an editor, and counts only once a person has supplied it (runner-101-02)', async () => {
+    const vertexId = 'v-notion';
+    const notion = { componentId: 'notion.notion_webhook_trigger', vendor: 'notion', signatureStrategy: SignatureStrategyENUM.HMAC_SHA256, signatureHeader: 'X-Notion-Signature', timestampHeader: null, secretProvenance: 'VENDOR_MINTED' };
+    const orgId = org.org.organizationId;
+    const { triggerId } = await ds.getRepository(Trigger).save({ organizationId: orgId, flowId: org.flow.flowId, vertexId, kind: TriggerKindENUM.WEBHOOK, enabled: true, config: notion });
+    await addVertexToPublishedVersion(ds, org.flow.flowId, { id: vertexId, componentId: notion.componentId });
+    const send = (body: object, signedWith?: string) => {
+      const text = JSON.stringify(body);
+      const req = request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json');
+      if (signedWith) void req.set('X-Notion-Signature', signHmacSha256({ secret: signedWith, body: Buffer.from(text) }));
+      return req.send(text);
+    };
+    const base = `/organizations/${orgId}/flows/${org.flow.flowId}/triggers/${triggerId}`;
+    const shown = (token = userEdit.accessToken) => request(httpServer(app)).get(`${base}/handshakes`).set('Authorization', `Bearer ${token}`);
+    const [foreign, real] = ['secret_of_a_stranger_who_knows_the_address', 'secret_tMrlL1qK5vuQAh1b6cZGhFChZTSYJlce98V0pYn7yBl'];
+
+    expect((await shown().expect(200)).body).toEqual({ awaitsSecret: true, handshakes: [] });
+    for (const token of [foreign, real, real]) await send({ verification_token: token }).expect(200);
+
+    const list = await shown().expect(200);
+    expect(list.headers['cache-control']).toBe('no-store');
+    expect(jsonBody<{ handshakes: Array<{ token: string }> }>(list).handshakes.map((h) => h.token)).toEqual([real, foreign]);
+    const redis = app.get<Redis>(IB_REDIS_CLIENT, { strict: false });
+    const stored = await redis.lrange(`kf:webhook:handshake:${triggerId}`, 0, -1);
+    expect(stored).toHaveLength(3);
+    expect(stored.join()).not.toContain('secret_');
+    expect(await redis.pttl(`kf:webhook:handshake:${triggerId}`)).toBeGreaterThan(3_500_000);
+
+    const reader = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.OPERATOR);
+    await shown(reader.accessToken).expect(403);
+    await deleteBootstrappedUser(ds, reader);
+    await request(httpServer(app)).get(`/organizations/${orgId}/flows/${orgId}/triggers/${triggerId}/handshakes`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(404);
+
+    // None of them verifies anything yet.
+    const event = { type: 'page.created', id: 'e1' };
+    for (const token of [foreign, real]) await send(event, token).expect(401);
+
+    await request(httpServer(app)).put(`${base}/signing-secret`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ signingSecret: real }).expect(204);
+    expect((await shown().expect(200)).body).toEqual({ awaitsSecret: false, handshakes: [] });
+    expect(await redis.exists(`kf:webhook:handshake:${triggerId}`)).toBe(0);
+    await send(event, foreign).expect(401);
+    await send({ verification_token: foreign }).expect(401);
+    expect(await redis.exists(`kf:webhook:handshake:${triggerId}`)).toBe(0);
+    await send(event, real).expect(202);
   });
 
   it('empty {} body is valid and produces 202', async () => {

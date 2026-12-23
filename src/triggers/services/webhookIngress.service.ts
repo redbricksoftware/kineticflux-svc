@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
@@ -10,11 +10,12 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { allowsArrayBody, awaitsVendorSecret, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
+import { allowsArrayBody, awaitsVendorSecret, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { EVENT_NOT_SELECTED } from './webhookDeliveryResults.js';
 import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
+import { WebhookHandshakeService } from './webhookHandshake.service.js';
 import { WebhookReplayGuardService, type WebhookReplayHandle } from './webhookReplayGuard.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -206,6 +207,7 @@ export class WebhookIngressService {
     private readonly delivery: WebhookDeliveryService,
     private readonly events: KFEventEmitterV2,
     private readonly replayGuard: WebhookReplayGuardService,
+    private readonly handshakes: WebhookHandshakeService,
     // SVC-BUG-251: the `WebhookDelivery` READ-REPLICA repository that used to be
     // injected here is gone. Dedup state is read-your-write by definition, so
     // every read of it now goes through WebhookDeliveryService, which is bound
@@ -478,6 +480,20 @@ export class WebhookIngressService {
     // Placed AHEAD of the NONE branch deliberately: it is the one check that
     // must not be skippable by the strategy field.
     if (awaitsVendorSecret(trigger.config)) {
+      // The handshake that brings the secret is unsigned. It verifies nothing: the
+      // token is only shown to a person, who may supply it (runner-101-02).
+      const token = trigger.enabled ? handshakeTokenOf(cfg.componentId, parseJsonObjectQuietly(args.rawBody)) : null;
+      if (token !== null) {
+        try {
+          await this.handshakes.keep(trigger.triggerId, token);
+        } catch (err) {
+          this.logger.error(`Could not keep the handshake of trigger ${trigger.triggerId}: ${(err as Error).message}`);
+          throw new ServiceUnavailableException({ error: 'try_again' });
+        }
+        this.logger.warn('Kept the token of an UNSIGNED handshake until a person confirms it; no run enqueued', { triggerId: trigger.triggerId, flowId: trigger.flowId, org_id: trigger.organizationId });
+        await this.recordWithoutRun(trigger, WebhookDeliveryResultENUM.CHALLENGE, 200, { startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
+        return { challenge: { status: 200, body: '{"status":"received"}' } };
+      }
       await this.recordReject({
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,

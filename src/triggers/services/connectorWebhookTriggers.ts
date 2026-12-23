@@ -340,9 +340,9 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
       signatureHeader: 'X-Notion-Signature',
       timestampHeader: null,
-      // Keyed by the `verification_token` Notion delivers in the one-time
-      // subscription-handshake payload (and re-shows in the integration's
-      // Webhooks tab). Notion generates it; the subscriber cannot set it.
+      // Keyed by the `verification_token` that Notion generates and sends once,
+      // unsigned, when the subscription is created or its author clicks "Resend
+      // token". Notion shows it nowhere: see `handshakeTokenOf`.
       secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
     },
   ],
@@ -900,6 +900,20 @@ export function resolveConnectorManagedValue(desiredSignature: Record<string, un
  */
 export function isVendorMintedConfig(config: Record<string, unknown> | null | undefined): boolean {
   return config?.[SECRET_PROVENANCE_KEY] === SecretProvenanceENUM.VENDOR_MINTED;
+}
+
+/** Triggers whose vendor sends its secret in an unsigned request, by the only field of that request. */
+const HANDSHAKE_TOKEN_FIELD: ReadonlyMap<string, string> = new Map([['notion.notion_webhook_trigger', 'verification_token']]);
+
+/**
+ * The token of a handshake, or `null` when the request is none. The body must hold that field and
+ * nothing else, and the token must pass the rules of `SetTriggerSigningSecretDTO`.
+ */
+export function handshakeTokenOf(componentId: unknown, body: Record<string, unknown> | null): string | null {
+  const field = typeof componentId === 'string' ? HANDSHAKE_TOKEN_FIELD.get(componentId) : undefined;
+  if (!field || !body || Object.keys(body).length !== 1) return null;
+  const token = body[field];
+  return typeof token === 'string' && /^[\x21-\x7e]{16,512}$/.test(token) ? token : null;
 }
 
 /**
