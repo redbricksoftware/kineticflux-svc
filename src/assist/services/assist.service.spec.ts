@@ -2965,6 +2965,20 @@ describe('AssistService — sendUserMessage', () => {
       expect(message).not.toContain(secret);
       expect(message).toContain('[REDACTED]');
     });
+
+    it.each([
+      ['whose handler throws', AssistToolNameENUM.GET_RUN_ERROR, 'tool_error'],
+      ['that does not exist', 'no_such_tool', 'unknown_tool'],
+    ])('tells the browser the result of a tool %s, the same as it stores (svc-012-02)', async (_, name, code) => {
+      const riSvc = makeSvc({ runInspector: { getError: jest.fn().mockRejectedValue(new Error('gone')) } as unknown as RunInspectorService });
+      toolUseThenText(name, { flowRunId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' });
+      const sink = fakeSink();
+      await riSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'why did it fail' }, sink);
+
+      const stored = lastAssistantBlocks().find((b) => b.kind === 'tool-result');
+      expect(stored?.result).toMatchObject({ error: { code } });
+      expect(sink.events.filter((e) => e.type === 'tool-result')).toEqual([expect.objectContaining({ callId: 'tu-b1', result: stored?.result, isError: true })]);
+    });
   });
 
   describe('F5 settle-retry (flow-surface prose-question nudge)', () => {
@@ -3259,6 +3273,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
 
     const errorEvent = sinkEvents.find((e) => e.type === 'error' && (e as unknown as { code: string }).code === 'tool_output_invalid');
     expect(errorEvent).toBeDefined();
+    expect(sinkEvents.find((e) => e.type === 'tool-result')).toMatchObject({ callId: 'tu-bad-1', isError: true });
     expect(sinkEvents.at(-1)?.type).toBe('done');
   });
 });

@@ -2042,22 +2042,21 @@ export class AssistService {
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
     const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, onFlowShown, stopped, saveWorkingFlow } = dctx;
-    // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
-    if (stopped.aborted) {
-      const err = toToolFailure('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
+    // Every call that fails ends here: the history needs a result for each call, and so does the browser, whose card would say "running" until a reload.
+    const failed = (code: string, message: string): DispatchOutcome => {
+      const err = toToolFailure(code, message);
       blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
+      this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
       return { kind: 'result', content: JSON.stringify(err), isError: true };
-    }
+    };
+    // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
+    if (stopped.aborted) return failed('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
     // tu.name is an LLM-provided string; compare against the enum's string value.
     const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
     if (!tool) {
       const err = `unknown tool: ${tu.name}`;
       blocks.push({ kind: 'error', code: 'unknown_tool', message: err });
-      // Persist a synthesized tool-result so that on subsequent turns the
-      // replay of this assistant message satisfies Anthropic's pairing
-      // rule (every tool_use must be followed by a tool_result).
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('unknown_tool', err), isError: true });
-      return { kind: 'result', content: JSON.stringify(toToolFailure('unknown_tool', err)), isError: true };
+      return failed('unknown_tool', err);
     }
     // Per-tool RBAC gate: tools call svc services directly, bypassing the
     // controller @RequirePermissions guard. We enforce `requiredPermissions`
@@ -2076,10 +2075,7 @@ export class AssistService {
       // `code` gives the model AND the web client a stable, machine-readable
       // discriminant for "permission denied" they can branch on, distinct
       // from generic tool errors. Keep this shape stable.
-      const err = toToolFailure('tool_permission_denied', message);
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
-      this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
-      return { kind: 'result', content: JSON.stringify(err), isError: true };
+      return failed('tool_permission_denied', message);
     }
     try {
       const parsed = tool.inputSchema.parse(tu.input);
@@ -2169,10 +2165,7 @@ export class AssistService {
         const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
         if (isOverAutonomyCap(assessment, caps)) {
           const message = `Reached the automatic test-run limit (${caps.maxSelfDrivenRuns}) for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
-          const err = toToolFailure('autonomy_cap_reached', message);
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
-          this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
-          return { kind: 'result', content: JSON.stringify(err), isError: true };
+          return failed('autonomy_cap_reached', message);
         }
       }
 
@@ -2189,9 +2182,8 @@ export class AssistService {
           const errMsg = redactSecretsFromText(`outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`);
           this.logger.warn(errMsg, { toolName: tu.name });
           blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_output_invalid', errMsg), isError: true });
           this.stream.emitError(sink, assistantMessageId, 'tool_output_invalid', errMsg);
-          return { kind: 'result', content: JSON.stringify(toToolFailure('tool_output_invalid', errMsg)), isError: true };
+          return failed('tool_output_invalid', errMsg);
         }
         result = parsed2.data;
       }
@@ -2253,8 +2245,7 @@ export class AssistService {
       // a thrown handler error / ZodError echoed inline.
       const message = redactSecretsFromText(e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message);
       blocks.push({ kind: 'error', code: 'tool_error', message });
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_error', message), isError: true });
-      return { kind: 'result', content: JSON.stringify(toToolFailure('tool_error', message)), isError: true };
+      return failed('tool_error', message);
     }
   }
 
