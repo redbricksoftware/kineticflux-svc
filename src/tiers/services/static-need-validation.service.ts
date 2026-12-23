@@ -109,16 +109,22 @@ function isTierKey(value: string): value is TierKeyENUM {
   return TIER_KEYS.has(value);
 }
 
+/** What the run fills in for an `llm` step that was saved without the field. */
+function defaultModelSource(): unknown {
+  const input = MANIFEST_BY_ID.get(LLM_COMPONENT_ID)?.inputs.find(({ name }) => name === 'modelSource');
+  return input && 'value' in input ? input.value : undefined;
+}
+
 /**
  * Reads the Task-14 vertex-data contract off a node: `data.modelSource ===
- * 'KF_TIER'`, `data.tier` (TierKeyENUM string, default FOCUS), `data.versionPin`
+ * 'KF_TIER'`, or absent when that is the default of the manifest, as at run time (svc-110-01), `data.tier` (TierKeyENUM string, default FOCUS), `data.versionPin`
  * (absent/empty/'latest' = unpinned). Returns null for anything that is not a
  * KF_TIER `llm` vertex (including BYO llm vertices, which have no tier to check).
  */
 function extractKfTierPin(node: FlowNode): KfTierPin | null {
   if (node.type !== COMPONENT_NODE_TYPE) return null;
   if (node.data?.['componentId'] !== LLM_COMPONENT_ID) return null;
-  if (node.data?.['modelSource'] !== ModelSourceENUM.KF_TIER) return null;
+  if ((node.data['modelSource'] ?? defaultModelSource()) !== ModelSourceENUM.KF_TIER) return null;
 
   const rawTier = node.data['tier'];
   // `tier` is free-form persisted vertex data (a plain string, not an enum at
