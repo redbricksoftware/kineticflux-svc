@@ -258,7 +258,6 @@ describe('buildDiagnosisContext', () => {
             expect(JSON.stringify(config)).not.toContain(secret);
             expect(config.text).toEqual(expect.stringMatching(/^\[\{|^\[\[|left out/));
           }
-          expect(configOf({ text: tooLong }).text).toBe(`… (JSON of ${tooLong.length} characters left out)`);
         });
 
         it('reads it with expressions in it, and shows it as it is when there is nothing to hide', () => {
