@@ -20,15 +20,16 @@ export class FlowSampleSizesService {
 
   async compute(orgId: string, flowId: string, flowData?: FlowGraph): Promise<CostEstimateSampleSizesDTO> {
     // `result` is select:false (H5); we read lastRun.result below, so addSelect
-    // it. Embedded-column ordering via the standardFields path (same pattern as
-    // adminUser.service).
+    // it. `getOne()` sets no limit of its own: without one, the results of all runs
+    // are loaded. The order is that of ix_flow_runs_org_flow_status_enqueued. (svc-047-02)
     const lastRun = await this.runRepo
       .createQueryBuilder('run')
       .where('run.flowId = :flowId', { flowId })
       .andWhere('run.organizationId = :orgId', { orgId })
       .andWhere('run.status = :status', { status: RunStatusENUM.SUCCEEDED })
       .addSelect('run.result')
-      .orderBy('run.standardFields.createdDate', 'DESC')
+      .orderBy('run.enqueuedAt', 'DESC')
+      .limit(1)
       .getOne();
 
     if (!lastRun) {

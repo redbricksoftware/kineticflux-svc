@@ -16,6 +16,7 @@ function runRepoReturning(row: Partial<FlowRun> | null): { createQueryBuilder: j
     andWhere: jest.fn().mockReturnThis(),
     addSelect: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockReturnThis(),
     getOne: jest.fn().mockResolvedValue(row),
   };
   return { createQueryBuilder: jest.fn().mockReturnValue(qb) };
