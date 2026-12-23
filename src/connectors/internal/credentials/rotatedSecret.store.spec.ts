@@ -40,6 +40,17 @@ describe('RotatedSecretStore', () => {
     await expect(store.latest('org', 'ref', NEW, () => Promise.resolve(true))).resolves.toEqual({ value: NEW, stored: NEW });
   });
 
+  it('leaves the copy that another server has made meanwhile (svc-921-05, svc-934-02)', async () => {
+    const { store, kept } = build(
+      jest.fn(() => {
+        for (const key of kept.keys()) kept.set(key, 'of the other server');
+        return Promise.resolve({});
+      }),
+    );
+    await save(store);
+    expect([...kept.values()]).toEqual(['of the other server']);
+  });
+
   it('tries a failed write again', async () => {
     const update = jest.fn().mockRejectedValueOnce(new Error('vault down')).mockResolvedValue({});
     const { store, kept } = build(update);

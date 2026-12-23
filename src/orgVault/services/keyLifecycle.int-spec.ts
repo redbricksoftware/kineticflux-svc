@@ -978,6 +978,38 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await expectAllReadable(o, OLD);
     });
 
+    it('its write that has the lock of the secret and waits for the vault does not block the end of a key change (svc-934-02)', async () => {
+      const o = await org(1);
+      const [id] = [...o.values.keys()];
+      const earlier = ds.createQueryRunner();
+      let sharing: Promise<unknown> | undefined;
+      let ends = 0;
+      a.setHook(async ({ kind, what }, when) => {
+        if (kind !== 'sql' || !/FROM "organization_vaults".*FOR UPDATE$/s.test(what)) return;
+        // The change begins with the same lock, so this is about the first one after that: the end.
+        if (when === 'before' && ++ends === 2) {
+          // One secret is under the old key again, and another write of it has begun.
+          await a.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
+          await earlier.startTransaction();
+          await earlier.query('SELECT pg_advisory_xact_lock($1)', [computeAdvisoryLockKey(id, 'secretref-update')]);
+        }
+        if (when === 'after' && ends === 2) {
+          sharing = earlier.query(`SELECT 1 FROM "organization_vaults" WHERE "organizationId" = $1 FOR SHARE`, [o.orgId]).then(() => earlier.commitTransaction());
+          sharing.catch(() => undefined);
+        }
+      });
+      try {
+        await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+        expect(sharing).toBeDefined();
+        await sharing;
+      } finally {
+        if (earlier.isTransactionActive) await earlier.rollbackTransaction();
+        await earlier.release();
+      }
+      o.values.set(id, 'newer');
+      await expectAllReadable(o, NEW);
+    });
+
     describe('when the rotation lock was lost with its session, which normally keeps its updates apart from the whole operation (svc-930-01)', () => {
       let lost: VaultPod;
       beforeAll(async () => {
@@ -1078,6 +1110,13 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       const o = await org(1);
       const [id] = [...o.values.keys()];
       await expect(ds.getRepository(SecretRef).update({ secretRefId: id, organizationId: o.orgId }, changes)).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
+      await expectAllReadable(o, OLD);
+    });
+
+    it('its migration cannot begin with a plaintext either (svc-934-02)', async () => {
+      const o = await org(1, undefined, true);
+      const [id] = [...o.values.keys()];
+      await expect(ds.getRepository(SecretRef).update({ secretRefId: id, organizationId: o.orgId }, { migrationState: SecretRefMigrationStateENUM.MIGRATING })).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
       await expectAllReadable(o, OLD);
     });
 
@@ -1292,6 +1331,23 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await b.sweeper.sweep();
       expect(await minVersion(o.orgId)).toBe(3);
       await expectAllReadable(o, last.generatedToken!);
+    });
+
+    it('a version that a secret still uses is not retired, whatever the list says (svc-919-09, svc-934-02)', async () => {
+      const o = await org(2);
+      const [[id, value]] = [...o.values];
+      const [before] = await ds.query<Array<{ wrappedDek: string }>>(`SELECT "wrappedDek" FROM "secret_refs" WHERE "secretRefId" = $1`, [id]);
+      await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      // As in a database that was put together from two states.
+      await damage(`UPDATE "secret_refs" SET "wrappedDek" = $2, "kekVersion" = 1 WHERE "secretRefId" = $1`, [id, before.wrappedDek]);
+      await later(o.orgId, '7 days');
+      await b.sweeper.sweep();
+      expect(await minVersion(o.orgId)).toBeLessThan(2);
+      // Its value can still be read, so it can be repaired. Then the version goes.
+      await b.secrets.setValue(o.orgId, id, value, { userId: o.userId, may: () => false });
+      await b.sweeper.sweep();
+      expect(await minVersion(o.orgId)).toBe(2);
+      await expectAllReadable(o, NEW);
     });
 
     it('a version that is retired already is never brought back', async () => {
