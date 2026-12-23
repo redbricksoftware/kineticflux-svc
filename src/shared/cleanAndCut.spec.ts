@@ -31,7 +31,17 @@ describe('cleanAndCut (svc-954-01)', () => {
   });
 
   // Credentials that only the name beside them gives away. `part` is the shortest piece that must not be seen.
-  const NAMED = ['token=hunter2pw9', '{"password":"hunter2pw9","n":1}', 'X-Api-Key: hunter2pw9', 'curl -u app:hunter2pw9 https://a.invalid', 'postgres://app:hunter2pw9@db.invalid/orders', 'Authorization: Token hunter2pw9'];
+  const NAMED = [
+    'token=hunter2pw9',
+    '{"password":"hunter2pw9","n":1}',
+    'X-Api-Key: hunter2pw9',
+    'curl -u app:hunter2pw9 https://a.invalid',
+    'postgres://app:hunter2pw9@db.invalid/orders',
+    'Authorization: Token hunter2pw9',
+    '[{"name":"X-Api-Key","value":"hunter2pw9"}]',
+    '<password>hunter2pw9</password>',
+    'Cookie: sid=hunter2pw9',
+  ];
   const part = /hun|r2pw|pw9/;
 
   it.each(NAMED)('shows no part of %s, wherever the cut is', (named) => {

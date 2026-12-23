@@ -3,7 +3,7 @@ import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMP
 import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import type { AssistToolWorkingFlowData } from '../types.js';
 import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, isTooLongToRead, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
-import { credentialPlacesIn, type JsonPart, jsonPartsOf } from './secrets-in-text.js';
+import { credentialPlacesIn, type JsonPart, jsonPartsOf, withoutNamesOfCookie } from './secrets-in-text.js';
 
 /**
  * Secrets in the configuration of a step, told apart from ordinary values (svc-016-02, svc-023-02).
@@ -64,6 +64,7 @@ const isListToken = (name: string): boolean => isOnly(restOf(name, words('token'
 
 function holdsCredential({ name, declared }: Label): boolean {
   if (declared) return isCredentialName(name);
+  if (['cookie', 'cookies', 'set cookie'].includes(segmentsOf(name.replace(INVISIBLE, '')).join(' '))) return true;
   // A bare `key` is judged with its text, see `isSecretText`.
   return isSensitiveKey(name.replace(INVISIBLE, '')) && !isListToken(name) && !isOnly(restOf(name, words('key')), HARMLESS_KEY) && !['key', 'token type'].includes(segmentsOf(name).join(' '));
 }
@@ -143,8 +144,11 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** `openaiCredential` with the id of a stored connection. The id opens nothing. */
 const isConnectionId = ({ name }: Label, text: string): boolean => /^credentials?$/.test(segmentsOf(name).at(-1) ?? '') && UUID.test(text);
 
+/** Whether the name of a text says that all of it is a credential. */
+const isNamedCredential = (label: Label | undefined, text: string): boolean => label !== undefined && holdsCredential(label) && isLiteral(withoutNamesOfCookie(label.name, text)) && !isConnectionId(label, text);
+
 function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean): boolean {
-  if (label && holdsCredential(label) && isLiteral(raw) && !isConnectionId(label, raw)) return true;
+  if (isNamedCredential(label, raw)) return true;
   const text = withoutTemplates(raw.replace(INVISIBLE, ''));
   // Asked of what is read from here on: what was left out stood between two runs.
   if (isTooLongToRead(text)) return true;
@@ -165,7 +169,7 @@ function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean)
 
 /** Of a longer text nobody waits for the parts. It is hidden as a whole if a word in it can be the name of a credential. */
 const LONGEST_TEXT = 4_000_000;
-const WORD_OF_CREDENTIAL = /key|token|secret|passw|pwd|authorization|bearer|credential/i;
+const WORD_OF_CREDENTIAL = /key|token|secret|passw|pwd|authorization|bearer|credential|cookie/i;
 
 interface Hidden<T = unknown> {
   hidden: T;
@@ -212,7 +216,7 @@ function placesInJson(part: JsonPart, label: Label | undefined, formsOnly: boole
 
 /** A text without the secrets in it. What stands around one stays as it was, if the text says where the secret begins and ends. */
 function hideInText(text: string, label: Label | undefined, formsOnly: boolean, parents: readonly object[]): Hidden<string> {
-  if (label && holdsCredential(label) && isLiteral(text) && !isConnectionId(label, text)) return WHOLE;
+  if (isNamedCredential(label, text)) return WHOLE;
   if (text.length > LONGEST_TEXT && WORD_OF_CREDENTIAL.test(text)) return WHOLE;
   if (parents.length > 64) return WHOLE;
   let json: JsonPart[] | null;
