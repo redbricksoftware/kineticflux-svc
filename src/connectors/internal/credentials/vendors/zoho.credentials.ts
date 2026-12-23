@@ -20,7 +20,7 @@ import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
  *   zoho-books:  `organizationId` — Zoho Books org ID, sent as `organization_id`
  *                query param on every API call (non-secret, from metadata).
  *   zoho-desk:   `orgId`     — Zoho Desk org ID, sent as `orgId` header (non-secret).
- *                `baseUrl`   — full Desk API URL (desk.zoho.{dc}/api/v1), derived
+ *                `baseUrl`   — full Desk API URL (https://desk.zoho.eu/api/v1), derived
  *                              from the closed dataCenter enum; svc builds it.
  */
 export interface ResolvedZohoCredentials {
@@ -32,7 +32,7 @@ export interface ResolvedZohoCredentials {
    * zoho-books: https://www.zohoapis.{dc}/books/v3, derived by svc from the
    *   closed dataCenter enum. Runner client uses this as the API base URL
    *   (overridden by apiDomain when present).
-   * zoho-desk:  https://desk.zoho.{dc}/api/v1, derived by svc from the closed
+   * zoho-desk:  such as https://desk.zoho.eu/api/v1, derived by svc from the closed
    *   dataCenter enum.
    */
   readonly baseUrl?: string;
@@ -53,7 +53,7 @@ export interface ResolvedZohoCredentials {
  * the runner; refreshToken and clientSecret stay in Vault forever.
  *
  * For zoho-desk: `baseUrl` is derived from the closed dataCenter enum
- * (desk.zoho.{dc}/api/v1) so the runner never needs to know the DC — it just
+ * (such as desk.zoho.eu/api/v1) so the runner never needs to know the DC — it just
  * uses the pre-computed URL.
  */
 async function materialiseZoho(vendor: 'zoho-crm' | 'zoho-books' | 'zoho-desk', connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, deps: MaterialiserDeps): Promise<ResolvedZohoCredentials> {
@@ -104,7 +104,8 @@ async function materialiseZoho(vendor: 'zoho-crm' | 'zoho-books' | 'zoho-desk', 
     if (!deskDcHost) {
       throw new BadRequestException(`Zoho Desk ConnectorInstance ${connectorInstanceId}: unknown dataCenter "${dataCenter}"`);
     }
-    const baseUrl = `https://desk.zoho.${dataCenter}/api/v1`;
+    // accounts.zoho.eu → desk.zoho.eu, accounts.zohocloud.ca → desk.zohocloud.ca
+    const baseUrl = `https://${deskDcHost.replace(/^accounts\./, 'desk.')}/api/v1`;
     return { accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}), orgId, baseUrl };
   }
 

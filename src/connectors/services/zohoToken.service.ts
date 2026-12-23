@@ -19,7 +19,7 @@ import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
  * run keeps a token for up to 15 minutes (svc-041-02).
  *
  * The Zoho token endpoint URL is derived from a CLOSED dataCenter enum
- * (com/eu/in/com.au/jp/ca/sa → accounts.zoho.{dc}) and is NEVER interpolated
+ * (DATA_CENTER_HOSTS) and is NEVER interpolated
  * from user-supplied free text. No SSRF guard is needed here.
  *
  * SECURITY:
@@ -43,7 +43,7 @@ export class ZohoTokenService {
     in: 'accounts.zoho.in',
     'com.au': 'accounts.zoho.com.au',
     jp: 'accounts.zoho.jp',
-    ca: 'accounts.zoho.ca',
+    ca: 'accounts.zohocloud.ca',
     sa: 'accounts.zoho.sa',
   };
 
