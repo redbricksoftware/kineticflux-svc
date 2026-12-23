@@ -5,7 +5,9 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { AdminUserService } from '../src/auth/services/adminUser.service.js';
 import { UserService } from '../src/auth/services/user.service.js';
+import { OrganizationService } from '../src/organization/services/organization.service.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow } from './helpers/seedFixtures.js';
@@ -45,6 +47,28 @@ describe('Members of a deleted organization (svc-073-02) (e2e)', () => {
     await deleteSeededOrg(ds, orgId);
     await deleteSeededOrg(ds, otherOrgId);
     await app.close();
+  });
+
+  it('are closed at the same moment without a deadlock (svc-973-02)', async () => {
+    const { organizationId } = (await seedOrgAndFlow(ds)).org;
+    const people: BootstrappedUser[] = [];
+    for (let i = 0; i < 3; i++) people.push(await bootstrapTestUser(ds, organizationId, app.get(JwtService), [PermissionENUM.FLOW_READ], RoleENUM.ADMIN));
+    const waiting = async (n: number): Promise<void> => {
+      const locks = `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      while ((await ds.query<unknown[]>(locks)).length < n) await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    let both: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    await ds.transaction(async (em) => {
+      await em.query(`SELECT 1 FROM organizations WHERE "organizationId" = $1 FOR NO KEY UPDATE`, [organizationId]);
+      const deleting = app.get(OrganizationService).softDelete(organizationId, staff.user.userId);
+      await waiting(1);
+      both = Promise.allSettled([deleting, app.get(AdminUserService).update(people[1].user.userId, { isAccountActive: false })]);
+      await waiting(2);
+    });
+    expect((await both!).map((r) => (r.status === 'rejected' ? String(r.reason) : r.status))).toEqual(['fulfilled', 'fulfilled']);
+    await ds.getRepository(PlatformAuditLog).delete({ targetOrgId: organizationId });
+    for (const person of people) await deleteBootstrappedUser(ds, person);
+    await deleteSeededOrg(ds, organizationId);
   });
 
   it('lose their token and their rights there, and keep those elsewhere', async () => {

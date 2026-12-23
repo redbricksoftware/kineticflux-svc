@@ -309,6 +309,9 @@ export class OrganizationService {
     // succeeded and is surfaced through the auditPlatformAction error log.
     // The members' tokens go with it: they carry the rights that they had there. (svc-073-02)
     await this.dataSource.transaction(async (mgr) => {
+      // The members before the organization and in the order of their ids, as keepAnAdministrator
+      // does it, or the two wait for each other. (svc-973-02)
+      await mgr.query(`SELECT 1 FROM "users" WHERE "userId" IN (SELECT "userId" FROM "role_memberships" WHERE "organizationId" = $1 AND "isActive") ORDER BY "userId" FOR NO KEY UPDATE`, [organizationId]);
       await mgr.softDelete(Organization, { organizationId });
       await mgr.query(`UPDATE "users" SET "tokenVersion" = "tokenVersion" + 1 WHERE "userId" IN (SELECT "userId" FROM "role_memberships" WHERE "organizationId" = $1 AND "isActive")`, [organizationId]);
     });
