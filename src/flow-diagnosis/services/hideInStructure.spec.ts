@@ -81,6 +81,10 @@ describe('credentials that only the structure of a text gives away', () => {
       expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
   });
 
+  it('are hidden on both sides of an address without quotes, which is no comment', () => {
+    for (const text of [`{"val":"${SECRET}","u":https://a.example.com/x,"key":"X-Api-Key"}`, `{"key":"X-Api-Key","u":https://a.example.com/x,"val":"${SECRET}"}`]) expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
+  });
+
   it('are hidden when they are too deep to be looked at', () => {
     const deep = (n: number): string => inText(JSON.stringify(holders['a header in a row']), n);
     for (const text of [deep(11), deep(14), `${'['.repeat(98)}{"val":"${SECRET}","key":"X-Api-Key"}`, `${'['.repeat(150)}{"val":"${SECRET}","key":"X-Api-Key"}`]) expect(hideInStructure(text, text.length, { left: 0 })).not.toContain(SECRET);
