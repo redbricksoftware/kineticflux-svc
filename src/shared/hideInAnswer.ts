@@ -8,8 +8,18 @@ import { credentialPlacesInRows, endOfQuoted, joined, type Place, withoutInvisib
  * Such a text explains, and holds code, settings and tables that speak of passwords. So only the
  * place where a credential stands is hidden, never the text around it, and what stands behind the
  * name of one is hidden only if it looks like a value: no call, no variable, no placeholder, no word.
- * The number of a commit, a document or an order belongs to the answer. What this misses for that
- * reason is a random word that neither its form nor a name gives away.
+ * The number of a commit, a document or an order belongs to the answer.
+ *
+ * So this rule is not complete. It leaves:
+ * - a random word that neither its form nor a name gives away;
+ * - behind a name in a sentence ("Password: …", "the password is …") a value without a digit or a sign that
+ *   reads like a word, such as "swordfish". Of generated passwords of 12 letters and digits about 1% stay
+ *   visible there, of 12 letters 8%, and with all signs of the keyboard 20%, or their last part, because
+ *   brackets, commas and quotation marks also end a value. In JSON and in quotation marks it is none of 40,000;
+ * - several words as one password ("correct horse battery staple") outside quotation marks, or if one of them is a
+ *   word of a message, such as "the" or "must";
+ * - the usual words ("admin", "secret", "changeme") and what looks like a placeholder, a template or a call;
+ * - columns of a table whose heading names a credential, and names in other languages than those below.
  */
 export function hideInAnswer(raw: string): string {
   if (isTooLongToRead(raw)) return SECRET_REDACTION_SENTINEL;
@@ -25,7 +35,7 @@ export function hideInAnswer(raw: string): string {
 
 const PASSWORDS = 'pass(?:word|wort|wd|phrase|code)s?|pwd|kennwort|mot de passe|contrase(?:ñ|n)a|senha|wachtwoord|parola|has(?:ł|l)o|l(?:ö|o)senord|пароль|密码|密碼|비밀번호|(?:ş|s)ifre|パスワード|รหัสผ่าน|identified by|(?<![a-z])(?:pass|pin|otp|pw)';
 const OTHERS =
-  '(?:api|access|private|secret|signing|encryption|master|auth|shared|account|service|license)[ _-]?keys?|(?:bot|access|api|auth|refresh|id)?[ _-]?tokens?|(?:client|api|app|webhook|shared)?[ _-]?secrets?|(?:proxy-)?authorization|credentials?|(?:set-)?cookies?|bearer|トークン|APIキー|秘密鍵|シークレット';
+  '(?:api|access|private|secret|signing|encryption|master|auth|shared|account|service|license|subscription|functions?)[ _-]?keys?|(?:bot|access|api|auth|refresh|id)?[ _-]?tokens?|(?:client|api|app|webhook|shared)?[ _-]?secrets?|(?:proxy-)?authorization|credentials?|(?:set-)?cookies?|bearer|トークン|APIキー|秘密鍵|シークレット';
 /** Who has it is signed in, but a conversation has one of the same name. */
 const SESSIONS = 'session[ _-]?id|(?:php|j)sess(?:ion)?id|connect\\.sid';
 /** `api_key_prod`, `password2`. Any other word behind it names something else: `token_count`, `password_policy`. */
@@ -33,15 +43,25 @@ const NAME = new RegExp(`(?:(${PASSWORDS})|(${OTHERS})|(${SESSIONS}))(?:[ _-]?(?
 const IS_PASSWORD = new RegExp(`^(?:${PASSWORDS})$`, 'iu');
 /** Between a name and what makes a value of the rest: `Password (new)`, `Password for ann`. */
 const REMARK = /(?: \([^()\n]{1,40}\)| (?:for|of|für|von) [^\s:=|]{1,40}(?: [^\s:=|]{1,40}){0,2})?/y;
-const SIGN = /(?:\\{0,16}["'`]|[*_\]]){0,4}[ \t]{0,3}(=>|->|={1,3}|[:：＝]|\||[–—→-](?=[ \t])|(?:is|ist|lautet|est|は)(?=[\s"'`*]))[ \t]{0,32}(?:\*{1,3}|_{1,3}(?![\w]))?[ \t]{0,3}/iy;
+const SIGN = /(?:\\{0,16}["'`]|[*_\]]){0,4}[ \t]{0,3}(=>|->|={1,3}|:=|[:：＝]|\||[–—→-](?=[ \t])|(?:is|ist|lautet|est|は)(?=[\s"'`*]))[ \t]{0,32}(?:\*{1,3}|_{1,3}(?![\w]))?[ \t]{0,3}/iy;
+/** `password: string = `, `password: Optional[str] = `, and in Go `password string = `. */
+const TYPE = /[?!]?(?:[ \t]{0,3}:[ \t]{0,3}|[ \t]{1,3})(?:string|str|secretstr|secretstring|any|final|(?:optional|final)\[str\])\??(?:[ \t]{0,3}\|[ \t]{0,3}(?:string|str|null|none|undefined)){0,2}[ \t]{0,3}(?==(?![=>]))/iy;
+/** The value to take when the setting is missing: `os.getenv("DB_PASSWORD", "…")`. */
+const DEFAULT_VALUE = /["'][ \t]{0,3},[ \t]{0,3}(?=["'])/y;
 const TAGS = />(?:\s{0,3}<\/?[\w:-]{1,40}>){0,3}\s{0,3}|(?:\s{0,3}<\/?[\w:-]{1,40}>){1,3}\s{0,3}/y;
 /** The next line, also the first one of a block of code. */
 const NEXT_LINE = /[ \t]{0,20}\r?\n(?:[ \t]{0,20}\r?\n)?(?:[ \t]{0,20}```\w{0,20}\r?\n)?[ \t]{0,20}(?=[^\s`'"]{1,200}[ \t]{0,20}(?:\r?\n|$))/y;
+/** YAML: the text begins on the next line. */
+const BLOCK_TEXT = /[|>][-+]?(?=[ \t]{0,20}\r?\n)/y;
 const BLANK = /[ \t]{1,3}/y;
 const SCHEME = /(?:bearer|basic|token|digest|api-?key)[ \t]{1,3}/iy;
 const OPENING = /\\{0,16}["'`]/y;
-/** Up to a blank, or to a letter of a script that is written without them. */
-const BARE = /[^\s"'`\u0e00-\u0e7f\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]{1,4000}/y;
+/** Up to a blank, or to a letter of a script that is written without them. A quotation mark in the middle belongs to it: `kXq"9z`, not `input("`. */
+const BARE = /(?:[^\s"'`\u0e00-\u0e7f\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]|(?<=[^\s"'`([{=,:+]{3})["'`](?=[^\s"'`,;:.)\]}<>|&\\])){1,4000}/y;
+/** What is left of a value that is longer than these forms read. */
+const LONGEST = 4_000;
+const REST = /[^\s"'`<]+/y;
+const REST_OF_COOKIE = /[^\s"'`;]*(?:;[ \t]{0,3}[^\s"'`;]+)*/y;
 const COOKIE = /[\w.%-]{1,200}=[^\s"'`;]{4,4000}(?:;[ \t]{0,3}[^\s"'`;]{1,4000}){0,50}/y;
 const BETWEEN_ITEMS = /\s{0,20},\s{0,20}/y;
 
@@ -49,17 +69,36 @@ const LETTER = /\p{L}/u;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const VARIABLE = /\{\{[^{}]*\}\}|\$\{[^{}]*\}/g;
 
+/** In quotation marks only what stands for something else is code: a password may well look like a call. */
+const isTemplate = (value: string): boolean => /^(?:\$[A-Z_][A-Z0-9_]*|\$\([^()]*\)|@\{[^{}]*\}|%(?:\(\w+\))?[sdvq]|%[A-Za-z_]+%|\{[\w.]*\}|KF_VAR_\w+)$/.test(value);
+/** `hash(raw)`, also cut off at a quotation mark or a blank: `input(`, `Column(String(128),`, `decrypt(user`. */
+const isCall = (value: string): boolean => isNumbered(/^\w*(?=[([])/.exec(value)?.[0] ?? '') || /^[A-Za-z_$][A-Za-z_$.!?]*[([]/.test(value) || /^[A-Za-z_$][\w$.!?]*[([](?:.*[([,)\]])?$/.test(value);
+/** `secrets.kind.apiKey` */
+const isPath = (value: string): boolean => /^[A-Za-z_$][a-z_$]*(?:\.[A-Za-z_$][a-zA-Z_$]*){2,}$/.test(value);
 /** A variable, a call or an attribute of a program. */
 const isCode = (value: string): boolean =>
-  /^(?:\$\(|@\{|![A-Z][A-Za-z]+$|\$[A-Z_][A-Z0-9_]*$|[$@:][A-Za-z_]+$|%\(?\w*\)?[sd]?%?$|f?\{[\w.]*\}$|KF_VAR_\w+$|[\w$.!?]+[([])/.test(value) ||
+  isTemplate(value) ||
+  isCall(value) ||
+  /^(?:\$\(|@\{|![A-Z][A-Za-z]+$|[$@:][A-Za-z_]+$)/.test(value) ||
   /^(?:req|request|process|os|env|config|settings|self|this|ctx|context|options|opts|data|user|body|params|props|event|input|inputs|args|credentials|creds|secrets|vault|var|local|module|import)\.[\w$.?!]+$/i.test(value) ||
-  /^[A-Za-z_$][a-z_$]*(?:\.[A-Za-z_$][a-zA-Z_$]*){2,}$/.test(value);
+  isPath(value);
+
+/** `kXqRzTbwMpLa`, but not `userPassword`, `PostgreSQL`: most of its parts are too short for a word or have no vowel. */
+const hasStrangeCapitals = (word: string): boolean => {
+  if (!/[a-z][A-Z]/.test(word) || !/^[A-Za-z]{6,}$/.test(word)) return false;
+  const parts = word.match(/[A-Z]{2,}(?![a-z])|[A-Z]?[a-z]+|[A-Z]/g) ?? [];
+  const strange = parts.filter((part) => !/^(?:https?|html|css|xml|sql|jwt|fn|db|id|js|ts|my|by|to|ok|no|on|in|is|of|up)$/i.test(part) && (part.length < 3 || !/[aeiouy]/i.test(part))).length;
+  return strange >= 2 && strange * 2 >= parts.length;
+};
 
 /** What a documentation has in place of a credential. */
-const isPlaceholder = (value: string): boolean =>
-  /^(?:<.*>|\[.*\]|[*•x.…_#-]+)$|x{6,}|^your[-_ ]|[-_ ]here$/i.test(value) ||
+const isPlaceholder = (value: string, isQuoted = false): boolean =>
+  (isQuoted ? /^(?:<[\p{L}_ .:/-]*\d{0,3}>|<[^<> ]+ [^<>]+>|\[[\p{L}_ .:/-]*\d{0,3}\])$/u.test(value) && !hasStrangeCapitals(value.slice(1, -1)) : /^(?:<[^<>]*>|\[[^[\]]*\])$/.test(value)) ||
+  /^(?:[*•x.…_#-]+)$|x{6,}|^your[-_ ]|[-_ ]here$/i.test(value) ||
+  // Without its end, because it was cut off at a blank.
+  (!isQuoted && /^[<[][\p{L}_-]*$/u.test(value)) ||
   (!/\d/.test(value) &&
-    /^(?:<.*|\[.*|your.*|(?:my|some|change|enter|insert|example|sample|dummy|test|a|the|new|old|db|user|admin)?[-_ ]?(?:me|it|this|pass(?:wd|word|phrase|code)?|pwd|pw|token|secret|(?:api|secret|access)?[-_ ]?key|credentials?)(?:[-_ ]?(?:me|it|this|pass(?:wd|word)?|token|secret|key))*)$/i.test(
+    /^(?:your.*|(?:my|some|change|enter|insert|example|sample|dummy|test|a|the|new|old|db|user|admin)?[-_ ]?(?:me|it|this|pass(?:wd|word|phrase|code)?|pwd|pw|token|secret|(?:api|secret|access)?[-_ ]?key|credentials?)(?:[-_ ]?(?:me|it|this|pass(?:wd|word)?|token|secret|key))*)$/i.test(
       value,
     ));
 
@@ -74,16 +113,25 @@ const ORDINARY = new Set(
 const isWord = (value: string): boolean => ORDINARY.has(value.toLowerCase()) || IS_PASSWORD.test(value) || /^(?:トークン|シークレット)$/.test(value);
 /** `sha256`, `OAuth2`, `mind.8`, `2FA`, `8-20`, a day. */
 const isNumbered = (value: string): boolean =>
-  /^(?:sha|md|aes|rsa|hs|rs|es|ps|bcrypt|argon|scrypt|pbkdf|oauth|base|utf|iso|(?:n?var)?char|u?int|float|string|ed|id_ed|v|ver|version|tls|ssl|http|s|k|ec|step|page|row|type|level|option|example|line|table|section|version|min|max|mind|minimum|ca)[-_.]?\d{1,5}(?:[a-z]{0,3}|[-_.][\w.-]{0,6})$/i.test(
+  /^(?:sha|md|aes|rsa|hs|rs|es|ps|bcrypt|argon|scrypt|pbkdf|oauth|base|utf|iso|(?:n?var)?char|u?int|float|string|ed|id_ed|v|ver|version|tls|ssl|http|s|k|ec|step|page|row|type|level|option|example|line|table|section|version|min|max|mind|minimum|ca|approx|nr|no|abs|art|kap|fig|abb)[-_.]?\d{1,5}(?:[a-z]{0,3}|[-_.][\w.-]{0,6})$/i.test(
     value,
   ) ||
-  /^\p{L}{2,}\.\d{1,3}$/u.test(value) ||
-  /^\d{1,4}(?:\p{L}{1,3}|days?|hours?|minutes?|months?|chars?|characters|digits|letters|bytes)$/u.test(value) ||
+  /^\d{1,4}(?:[hdwmysbkx]|ms|sec|min|[km]b|gb|fa|px|pt|em|rem|st|nd|rd|th|bits?|days?|hours?|minutes?|months?|chars?|characters|digits|letters|bytes)$/u.test(value) ||
   /^\d{4}-\d\d-\d\d(?:T[\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?$/.test(value);
 const isPlaceOnDisk = (value: string): boolean => /:\/\//.test(value) || /^(?:\.{0,2}|~)\/(?:[a-z._-]+\/)*[a-z._-]*\d{0,4}$/i.test(value) || /\.(?:pem|key|json|txt|env|ya?ml|[jt]sx?|py|crt|cfg|ini|conf)$/i.test(value);
 
-/** Has letters with digits or signs in it, as credentials have and words have not. */
-const isMixed = (word: string): boolean => LETTER.test(word) && /[\d!@#$%^&*+=?~|\\]/.test(word.replace(/[!?*]+$/, '')) && !isNumbered(word);
+/** Has letters with digits or signs in it, or capitals here and there, as credentials have and words have not. */
+const isMixed = (word: string): boolean => LETTER.test(word) && (/[\d!@#$%^&*+=?~|\\]/.test(word.replace(/[!?*=]+$/, '')) || hasStrangeCapitals(word)) && !isNumbered(word);
+
+/** Several words that speak about a password, and are not one of several words. */
+const isMessage = (words: string[]): boolean =>
+  words.length > 10 ||
+  words.some(
+    (w) =>
+      /^(?:must|should|shall|can(?:not)?|can't|may|is|are|was|has|have|be|not|no|the|your|you|a|an|of|for|to|at|in|with|and|or|please|enter|confirm|choose|type|set|reset|required|optional|invalid|incorrect|wrong|missing|least|min|max|minimum|maximum|characters?|letters?|digits?|string|muss|soll|darf|ist|sind|bitte|ihr|dein|der|die|das|ein|eine|und|oder|nicht|kein|mindestens|höchstens|zeichen|eingeben|falsch|doit|est|le|la|les|votre|un|une|et|ou|pas|au|moins|caractères|obligatoire|debe|es|el|su|tu|una|y|o|al|menos|caracteres|obligatoria|requerida)$/i.test(
+        w.replace(/^[("']+|[.,;:!?)"']+$/g, ''),
+      ) || IS_PASSWORD.test(w.replace(/[.,;:!?)"']+$/, '')),
+  );
 
 interface Found {
   isPassword: boolean;
@@ -92,16 +140,29 @@ interface Found {
   isPlural: boolean;
   /** The text gives it as the value of a setting, so a single word is one too. */
   isSetting: boolean;
+  /** In quotation marks, so all of it belongs to the value. */
+  isQuoted?: boolean;
+  /** Between backticks, where a command or an address stands more often than a password of several words. */
+  isInCode?: boolean;
 }
 
-function isValue(written: string, { isPassword, isPin, isPlural, isSetting }: Found): boolean {
+function isValue(written: string, { isPassword, isPin, isPlural, isSetting, isQuoted = false, isInCode = false }: Found): boolean {
   const value = written.replace(VARIABLE, '').trim();
-  if (value === '' || value.includes(SECRET_REDACTION_SENTINEL) || isPlaceholder(value) || isCode(value) || isPlaceOnDisk(value) || isWord(value)) return false;
+  if (
+    value === '' ||
+    value.includes(SECRET_REDACTION_SENTINEL) ||
+    isPlaceholder(value, isQuoted) ||
+    (isQuoted ? isTemplate(value) || (!isPassword && isPath(value)) || (isInCode && /^[\w$.]+\(.*\)$/.test(value)) : isCode(value)) ||
+    (isPlaceOnDisk(value) && !(isQuoted && /^\/[^/]*$/.test(value))) ||
+    isWord(value)
+  )
+    return false;
   const words = value.split(/\s+/);
+  if (words.length > 1 && isQuoted && !isInCode && isSetting && isPassword) return !isMessage(words);
   if (words.length > 1) return words.some((w) => w.length >= 6 && isMixed(w.replace(/^[("']+|[.,;:!?)"']+$/g, '')));
   if (/^\d+$/.test(value)) return isPassword ? value.length >= 4 : isSetting && !isPlural && value.length >= 8;
   if (isPin) return false;
-  if (isSetting) return value.length >= 3 && LETTER.test(value) && !isNumbered(value);
+  if (isSetting) return value.length >= 3 && (LETTER.test(value) || (isQuoted && value.length >= 8 && /[^\d\s.,:/-]/.test(value))) && !isNumbered(value);
   return value.length >= (isPassword ? 4 : 6) && isMixed(value);
 }
 
@@ -109,6 +170,7 @@ function isValue(written: string, { isPassword, isPin, isPlural, isSetting }: Fo
 function afterNames(text: string): Place[] {
   const places: Place[] = [];
   let at = 0;
+  let isInTable = false;
   const read = (form: RegExp): RegExpExecArray | null => {
     form.lastIndex = at;
     const match = form.exec(text);
@@ -129,17 +191,20 @@ function afterNames(text: string): Place[] {
       if (end === start || (!isClosed && last < text.length)) return false;
       read(SCHEME);
       const from = Math.min(at, end);
-      if (isValue(text.slice(from, end), { ...found, isSetting: found.isSetting || takesQuoted })) places.push([from, end]);
+      if (isValue(text.slice(from, end), { ...found, isSetting: found.isSetting || takesQuoted, isQuoted: true, isInCode: quote.endsWith('`') })) places.push([from, end]);
       at = Math.min(text.length, end + quote.length);
       return true;
     }
     const start = at;
     let value = read(BARE)?.[0] ?? '';
-    const cut = value.search(isTag ? /</ : /[,;&](?=[\w-]{1,60}[=:])|<\/|\|/);
+    const cut = value.search(isTag ? /</ : isInTable ? /[,;&](?=[\w-]{1,60}[=:])|<\/|\|/ : /[,;&](?=[\w-]{1,60}[=:])|<\//);
     if (cut >= 0) value = value.slice(0, cut);
     value = trimmed(value);
     at = start + value.length;
-    if (value && isValue(value, found)) places.push([start, at]);
+    if (value && isValue(value, found)) {
+      if (cut < 0 && at === start + LONGEST) read(REST);
+      places.push([start, at]);
+    }
     return false;
   };
 
@@ -153,7 +218,9 @@ function afterNames(text: string): Place[] {
     const whole = /[\w-]*$/.exec(before)![0] + name;
     const isConstant = /^[A-Z][A-Z0-9_]*$/.test(whole);
     const isFlag = whole.startsWith('--');
-    const inQuotes = /["'`]$/.test(before.slice(0, before.length - (whole.length - name.length)));
+    const ahead = before.slice(0, before.length - (whole.length - name.length));
+    const inQuotes = /["']$/.test(ahead);
+    isInTable = ahead.includes('|');
     const found: Found = {
       isPassword: password !== undefined && !/^pass$/i.test(name),
       isPin: /^(?:pin|otp)/i.test(name),
@@ -168,15 +235,20 @@ function afterNames(text: string): Place[] {
       if (!read(TAGS)) continue;
       found.isSetting = !/^<\//.test(text.slice(nameEnd, nameEnd + 2));
     } else {
-      read(REMARK);
-      let match = read(SIGN);
-      if (!match) {
+      if (!read(TYPE)) read(REMARK);
+      const isDefault = /(?:env|get|getOrDefault)\(["']$/i.test(ahead) && read(DEFAULT_VALUE) !== null;
+      let match = isDefault ? null : read(SIGN);
+      if (!match && !isDefault) {
         at = nameEnd;
         match = read(SIGN);
       }
-      sign = match?.[1]?.toLowerCase();
+      sign = isDefault ? '=' : match?.[1]?.toLowerCase();
+      isInTable ||= sign === '|';
       // `--password x`, `password 'x'`
       if (!sign && !(read(BLANK) && (isFlag || /["'`]/.test(text.charAt(at))))) continue;
+      // `"password" is checked` speaks about it.
+      if (sign && !/[:=：＝]/.test(sign)) found.isSetting = isFlag;
+      if (sign === ':' && read(BLOCK_TEXT)) found.isSetting = true;
       if (sign === ':' || sign === '：') read(NEXT_LINE);
     }
     const isAssigned = sign === '=' && at === nameEnd + 1;
@@ -191,7 +263,10 @@ function afterNames(text: string): Place[] {
       read(OPENING);
       const start = at;
       const value = read(COOKIE)?.[0];
-      if (value && !isPlaceholder(value.slice(value.indexOf('=') + 1)) && value.replace(VARIABLE, '') === value) places.push([start, at]);
+      if (value && !isPlaceholder(value.slice(value.indexOf('=') + 1)) && value.replace(VARIABLE, '') === value) {
+        read(REST_OF_COOKIE);
+        places.push([start, at]);
+      }
       continue;
     }
     // The identifier of a stored connection opens nothing.
@@ -249,5 +324,5 @@ const inRows = (text: string): Place[] =>
   credentialPlacesInRows(
     text,
     (name) => new RegExp(`(?:${NAME.source})$`, 'iu').test(name.trim()),
-    (value, name) => isValue(value, { isPassword: true, isPin: false, isPlural: false, isSetting: name !== undefined || !isPlaceholder(value) }),
+    (value, name) => isValue(value, { isPassword: true, isPin: false, isPlural: false, isSetting: name !== undefined || !isPlaceholder(value), isQuoted: name !== undefined }),
   );
