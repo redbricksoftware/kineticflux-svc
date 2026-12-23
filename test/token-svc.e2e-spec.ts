@@ -172,6 +172,12 @@ describe('Token-svc proxy (e2e)', () => {
       expect(jsonBody<{ code: string }>(await as('post', `/${id}/publish`).send({}).expect(409)).code).toBe('TIER_DRAFT_CHANGED');
     });
 
+    it('pass on which revision is published, and the draft as it is now if that is another (web-928-02)', async () => {
+      const current = { ...draft, revision: 3 };
+      tokenSvcAdminNock().post(`/v1/admin/${path}/${id}/publish`, { expectedRevision: 2 }).reply(409, { statusCode: 409, code: 'TIER_DRAFT_CHANGED', message: 'changed', current });
+      expect(jsonBody(await as('post', `/${id}/publish`).send({ expectedRevision: 2 }).expect(409))).toMatchObject({ code: 'TIER_DRAFT_CHANGED', current });
+    });
+
     it('are not for others, and an id has to be one', async () => {
       await as('get', '/drafts', memberA.accessToken).expect(403);
       await as('patch', `/${id}`, memberA.accessToken).send(change).expect(403);

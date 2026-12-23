@@ -497,7 +497,9 @@ export class AdminTokenSvcController {
   @Post('credit/tier-rates/:id/publish')
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
-  @ApiOperation({ summary: 'Publish a DRAFT tier rate card — snapshots the blended margin + model price id (immutable thereafter)' })
+  @ApiOperation({
+    summary: 'Publish a DRAFT tier rate card — snapshots the blended margin + model price id (immutable thereafter). With `expectedRevision` only the draft that was read: 409 TIER_DRAFT_CHANGED otherwise, with it as it is now in `current`.',
+  })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiCreatedResponse({ type: PublishTierRateResponseDTO })
   async publishTierRate(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<PublishTierRateResponseDTO> {
