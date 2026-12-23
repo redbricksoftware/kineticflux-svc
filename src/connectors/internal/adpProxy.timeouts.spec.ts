@@ -8,7 +8,7 @@ import * as https from 'node:https';
 import * as net from 'node:net';
 import type { FlowRun, SecretRef } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto/connectors/connectorInstance.entity';
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { ServiceUnavailableException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -126,7 +126,8 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
 
     it('is no reason to try again for a write that ADP may have done', async () => {
       const refused = call(await resetting(), 'POST');
-      await expect(refused).rejects.toBeInstanceOf(BadRequestException);
+      // The runner reads a 400 as "nothing was written". (svc-936-01)
+      await expect(refused).rejects.toMatchObject({ status: 424 });
       await expect(refused).rejects.toThrow(/may have been carried out/);
       expect(reached).toEqual([true]);
     });
@@ -141,7 +142,7 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
       await expect(read).rejects.toThrow(/ECONNRESET/);
 
       const write = call(await answering(handler), 'POST');
-      await expect(write).rejects.toBeInstanceOf(BadRequestException);
+      await expect(write).rejects.toMatchObject({ status: 424 });
       await expect(write).rejects.toThrow(/may have been carried out/);
     });
 

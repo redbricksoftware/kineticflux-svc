@@ -1,6 +1,6 @@
 import * as https from 'node:https';
 import * as http from 'node:http';
-import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef } from '@kineticflux/shared-dto';
@@ -63,12 +63,6 @@ export const ADP_RESPONSE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
  * holds the caller, not just how long it talks to ADP.
  */
 export const ADP_CHAIN_DEADLINE_MS = requirePosIntEnv('ADP_CHAIN_DEADLINE_MS', process.env['ADP_CHAIN_DEADLINE_MS'], 25_000, 1_000, 28_000);
-
-/**
- * On every answer of the adp-request route: `no` when ADP cannot have received the call,
- * otherwise `maybe`. The runner may repeat a write only after `no`.
- */
-export const ADP_REACHED_HEADER = 'X-KF-Adp-Reached';
 
 /**
  * Connect-phase bound (ms), deliberately far below the chain deadline.
@@ -327,6 +321,18 @@ class WriteOutcomeUnknownError extends Error {
   }
 }
 
+/**
+ * Transport-level failures (network blip / timeout) are transient → 503 (retryable),
+ * classified via the SAME shared helper the mint path uses; a genuine error is a 400.
+ * Neither says that a write may have been done, and the runner reads a 400 as proof that
+ * it was not: that is a 424. (svc-936-01) mtlsRequest never puts cert/key/token in `msg`.
+ */
+function resourceCallFailure(what: string, err: unknown, msg: string): HttpException {
+  if (err instanceof WriteOutcomeUnknownError) return new HttpException(`${what} failed: ${msg}`, HttpStatus.FAILED_DEPENDENCY);
+  if (isTransientMintError(err)) return new ServiceUnavailableException(`${what} temporarily unavailable: ${msg}`);
+  return new BadRequestException(`${what} failed: ${msg}`);
+}
+
 // ─── Token cache entry ────────────────────────────────────────────────────────
 
 interface TokenCacheEntry {
@@ -495,14 +501,7 @@ export class AdpProxyService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'unknown error';
       this.logger.error(`ADP proxy resource call failed for instance=${connectorInstanceId}: ${msg}`);
-      // Transport-level failures (network blip / timeout) are transient → 503
-      // (retryable), classified via the SAME shared helper the mint path uses; a
-      // genuine error stays a 400, and so does a write whose outcome is unknown.
-      // mtlsRequest never puts cert/key/token in `msg`.
-      if (!(err instanceof WriteOutcomeUnknownError) && isTransientMintError(err)) {
-        throw new ServiceUnavailableException(`ADP proxy resource call temporarily unavailable: ${msg}`);
-      }
-      throw new BadRequestException(`ADP proxy resource call failed: ${msg}`);
+      throw resourceCallFailure('ADP proxy resource call', err, msg);
     }
 
     // ── 10. 401 → re-mint once + retry ────────────────────────────────────────
@@ -526,11 +525,7 @@ export class AdpProxyService {
       } catch (retryErr) {
         const msg = retryErr instanceof Error ? retryErr.message : 'unknown error';
         this.logger.error(`ADP proxy retry resource call failed for instance=${connectorInstanceId}: ${msg}`);
-        // Same transient/genuine split as the first resource call above.
-        if (!(retryErr instanceof WriteOutcomeUnknownError) && isTransientMintError(retryErr)) {
-          throw new ServiceUnavailableException(`ADP proxy resource call (retry) temporarily unavailable: ${msg}`);
-        }
-        throw new BadRequestException(`ADP proxy resource call (retry) failed: ${msg}`);
+        throw resourceCallFailure('ADP proxy resource call (retry)', retryErr, msg);
       }
     }
 

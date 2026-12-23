@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, HttpStatus, Param, ParseUUIDPipe, Post, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { SkipThrottle } from '@nestjs/throttler';
 import {
@@ -13,6 +13,7 @@ import {
   ApiParam,
   ApiProperty,
   ApiPropertyOptional,
+  ApiResponse,
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -23,7 +24,8 @@ import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guar
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 import type { ResolvedConnectorCredentialsEnvelope, ResolvedS3Credentials, ResolvedSftpCredentials } from './credentials/envelope.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
-import { ADP_REACHED_HEADER, AdpProxyService } from './adpProxy.service.js';
+import { AdpProxyService } from './adpProxy.service.js';
+import { ADP_REACHED_HEADER } from './adpReached.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
@@ -166,16 +168,14 @@ export class ConnectorInstanceInternalController {
   @ApiNotFoundResponse({ description: 'Run or ConnectorInstance not found (or wrong org).' })
   @ApiServiceUnavailableResponse({ description: `Try again; a write only with \`${ADP_REACHED_HEADER}: no\`, which says that ADP did not get it.` })
   @ApiBadRequestResponse({ description: 'X-KF-Run-Id missing/invalid, wrong authType, path/method rejected, or ADP returned an error.' })
+  @ApiResponse({ status: HttpStatus.FAILED_DEPENDENCY, description: 'A write went out to ADP and its outcome is unknown. Do not send it again.' })
   async adpRequest(@Param('id', ParseUUIDPipe) connectorInstanceId: string, @Headers('x-kf-run-id') runId: string | undefined, @Body() dto: AdpProxyRequestDTO, @Res({ passthrough: true }) res: Response): Promise<{ statusCode: number; body: unknown }> {
     // Require the run-id binding — same fail-closed pattern as resolveCredentials.
     if (!runId || !isUUID(runId)) {
       throw new BadRequestException('X-KF-Run-Id header is required and must be a UUID');
     }
-    // For the runner, which must not send a write again that ADP may have done: with `no`,
-    // an error answer is one from before that. An error without this header is not from
-    // here, but from a proxy in between, and says nothing. (svc-028-02)
+    // It is `no` until here, see adpNotReachedMiddleware.
     const reached = (value: boolean): void => void res.setHeader(ADP_REACHED_HEADER, value ? 'maybe' : 'no');
-    reached(false);
     return this.adpProxy.executeForRun(connectorInstanceId, runId, dto, reached);
   }
 
