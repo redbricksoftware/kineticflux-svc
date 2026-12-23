@@ -20,6 +20,12 @@ describe('long texts of strangers (svc-968-01, svc-968-02)', () => {
     }
   });
 
+  it('takes little time for a list of 100,000 texts that begin like JSON (svc-968-07)', () => {
+    const list = JSON.stringify(Array.from({ length: 100_000 }, () => '{{x}}abc'));
+    expect(cpuSeconds(() => hideSecretsInValue(list), 1)).toBeLessThan(1);
+    expect(hideSecretsInValue(list)).toBe(list);
+  });
+
   it('a form with blanks around it is still one', () => {
     expect(hideSecretsInValue(' \n user=ann&password=zq7secret \n ')).toBe(` \n user=ann&password=${SECRET_REDACTION_SENTINEL} \n `);
   });
