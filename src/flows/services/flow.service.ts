@@ -12,13 +12,13 @@ import {
   FlowRowDTO,
   FlowSecretBinding,
   InputTypeENUM,
+  RoleMembership,
   SecretRef,
   Template,
   TemplateInstall,
   TemplateReviewStatusENUM,
   TemplateScopeENUM,
   UpdateFlowDTO,
-  User,
   type FlowInterfaceDTO,
   type FlowIoFieldDTO,
   type ValidationError,
@@ -103,11 +103,15 @@ function projectFieldTypes(fields: FlowIoFieldDTO[] | undefined): FlowIoFieldDTO
   });
 }
 
-/** What the editor calls each of these people: a message that asks to talk to somebody needs a name, not an id. */
-async function namesOfUsers(em: EntityManager, userIds: (string | null | undefined)[]): Promise<(userId: string | null | undefined) => string | null> {
+/**
+ * What the editor calls each of these people: a message that asks to talk to somebody needs a name, not an id.
+ * Only people of the organization, also those who left it, have one here; anybody else (platform staff, a
+ * deleted user) is null, and so is a person without a name, for an e-mail address is for administrators only.
+ */
+async function namesOfMembers(em: EntityManager, organizationId: string, userIds: (string | null | undefined)[]): Promise<(userId: string | null | undefined) => string | null> {
   const ids = [...new Set(userIds.filter((id): id is string => !!id))];
-  const users = ids.length ? await em.find(User, { where: { userId: In(ids) }, select: { userId: true, name: true, emailOrUserName: true } }) : [];
-  const names = new Map(users.map((u) => [u.userId, u.name || u.emailOrUserName]));
+  const members = ids.length ? await em.find(RoleMembership, { where: { organizationId, userId: In(ids) }, relations: { user: true } }) : [];
+  const names = new Map(members.map((m) => [m.userId, m.user?.name?.trim()]));
   return (userId) => (userId && names.get(userId)) || null;
 }
 
@@ -417,7 +421,7 @@ export class FlowService {
 
   async findForEditor(organizationId: string, flowId: string): Promise<FlowForEditor> {
     const flow = await this.findOne(organizationId, flowId);
-    const nameOf = await namesOfUsers(this.flowReadRepo.manager, [flow.lockedByUserId, flow.draftVersion?.createdByUserId, flow.publishedVersion?.createdByUserId]);
+    const nameOf = await namesOfMembers(this.flowReadRepo.manager, organizationId, [flow.lockedByUserId, flow.draftVersion?.createdByUserId, flow.publishedVersion?.createdByUserId]);
     for (const version of [flow.draftVersion, flow.publishedVersion]) {
       if (version) Object.assign(version, { createdByName: nameOf(version.createdByUserId) });
     }
@@ -612,7 +616,7 @@ export class FlowService {
           throw new ConflictException({
             code: 'FLOW_LOCKED',
             lockedByUserId: flow.lockedByUserId,
-            lockedByName: (await namesOfUsers(em, [flow.lockedByUserId]))(flow.lockedByUserId),
+            lockedByName: (await namesOfMembers(em, organizationId, [flow.lockedByUserId]))(flow.lockedByUserId),
             lockedAt: flow.lockedAt,
           });
         }
@@ -647,7 +651,7 @@ export class FlowService {
             currentVersionId,
             currentVersionNumber: conflictingVersion?.versionNumber ?? null,
             updatedByUserId: conflictingVersion?.createdByUserId ?? null,
-            updatedByName: (await namesOfUsers(em, [conflictingVersion?.createdByUserId]))(conflictingVersion?.createdByUserId),
+            updatedByName: (await namesOfMembers(em, organizationId, [conflictingVersion?.createdByUserId]))(conflictingVersion?.createdByUserId),
             updatedAt: conflictingVersion?.standardFields?.createdDate ?? null,
           });
         }
