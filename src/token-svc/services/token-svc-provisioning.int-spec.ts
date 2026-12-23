@@ -11,7 +11,7 @@ import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
 import type { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { TokenSvcProvisioningScheduler } from './token-svc-provisioning.scheduler.js';
-import { TokenSvcProvisioningService } from './token-svc-provisioning.service.js';
+import { TokenSvcProvisioningService, type ProvisionResult } from './token-svc-provisioning.service.js';
 
 const describeVault = isVaultE2EEnabled() ? describe : describe.skip;
 const env: Record<string, string> = { TOKEN_SVC_ADMIN_KEY: 'key', TOKEN_SVC_BASE_URL: 'http://token-svc.invalid', TOKEN_SVC_CALLBACK_BASE_URL: 'http://svc.invalid' };
@@ -66,11 +66,11 @@ describeVault('provisioning of token-svc', () => {
     pod.setHook(({ what }, when) => {
       if (when === 'before' && what.startsWith('INSERT INTO "token_webhook_configs"')) throw new Error('database gone');
     });
-    await expect(service.provisionOrg(org)).resolves.toBe(false);
+    await expect(service.provisionOrg(org)).resolves.toEqual({ done: false });
     pod.setHook(undefined);
     expect(await activeSecrets()).toEqual([]);
 
-    await expect(service.provisionOrg(org)).resolves.toBe(true);
+    await expect(service.provisionOrg(org)).resolves.toEqual({ done: true });
     const [alert, billing] = await activeSecrets();
     expect(await configRow()).toMatchObject({ tokenSvcOrgId: org.organizationId, alertWebhookSecretRefId: alert.secretRefId, billingWebhookSecretRefId: billing.secretRefId });
     await expect(pod.secrets.resolve(org.organizationId, alert.secretRefId, 'test')).resolves.toBe(sentSecrets().alertWebhookSecret);
@@ -78,14 +78,14 @@ describeVault('provisioning of token-svc', () => {
 
   it('gets past a secret that an earlier version left behind under the same name', async () => {
     const left = await pod.secrets.create(org.organizationId, { name: `token-svc/alert-webhook-secret/${org.organizationId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: 'left behind' }, 'token-svc-provisioner');
-    await expect(service.provisionOrg(org)).resolves.toBe(true);
+    await expect(service.provisionOrg(org)).resolves.toEqual({ done: true });
     const refs = await activeSecrets();
     expect(refs).toHaveLength(2);
     expect(refs.map((r) => r.secretRefId)).not.toContain(left.secretRefId);
   });
 
   it('makes one row and one pair of secrets when two tries run at the same time', async () => {
-    await expect(Promise.all([service.provisionOrg(org), service.provisionOrg(org)])).resolves.toEqual([true, true]);
+    await expect(Promise.all([service.provisionOrg(org), service.provisionOrg(org)])).resolves.toEqual([{ done: true }, { done: true }]);
     const [alert, billing] = await activeSecrets();
     expect(await activeSecrets()).toHaveLength(2);
     expect(await configRow()).toMatchObject({ alertWebhookSecretRefId: alert.secretRefId, billingWebhookSecretRefId: billing.secretRefId });
@@ -94,7 +94,7 @@ describeVault('provisioning of token-svc', () => {
 
   it('gives secrets to a row that has none', async () => {
     await control.query(`INSERT INTO "token_webhook_configs" ("organizationId") VALUES ($1)`, [org.organizationId]);
-    await expect(service.provisionOrg(org)).resolves.toBe(true);
+    await expect(service.provisionOrg(org)).resolves.toEqual({ done: true });
     const [alert, billing] = await activeSecrets();
     expect(await configRow()).toMatchObject({ tokenSvcOrgId: org.organizationId, alertWebhookSecretRefId: alert.secretRefId, billingWebhookSecretRefId: billing.secretRefId });
   });
@@ -113,7 +113,7 @@ describeVault('provisioning of token-svc', () => {
       await runner.query(`UPDATE "organizations" SET "createdDate" = now() - interval '1 hour' WHERE "organizationId" = ANY($1)`, [[noRow, notConfirmed, confirmed, off].map((o) => o.organizationId)]);
       await runner.query(`UPDATE "organizations" SET "isActive" = false WHERE "organizationId" = $1`, [off.organizationId]);
 
-      const provisionOrg = jest.fn<Promise<boolean>, [Organization]>().mockResolvedValue(true);
+      const provisionOrg = jest.fn<Promise<ProvisionResult>, [Organization]>().mockResolvedValue({ done: true });
       const lock = { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService;
       await new TokenSvcProvisioningScheduler(runner.manager.getRepository(Organization), { provisionOrg } as unknown as TokenSvcProvisioningService, config, lock).run();
       expect(provisionOrg.mock.calls.map(([o]) => o.organizationId).sort()).toEqual([noRow, notConfirmed].map((o) => o.organizationId).sort());

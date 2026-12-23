@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { Organization, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
+import { parseRetryAfterSeconds } from '../../shared/http/upstreamRetry.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 
@@ -13,6 +14,14 @@ const SYSTEM_ACTOR = 'token-svc-provisioner';
 
 type SecretRefIds = { alertWebhookSecretRefId: string; billingWebhookSecretRefId: string };
 const hasSecrets = (row: TokenWebhookConfig | null): row is TokenWebhookConfig & SecretRefIds => Boolean(row?.alertWebhookSecretRefId && row.billingWebhookSecretRefId);
+
+/** `retryAfterMs` when token-svc refused only because of its rate limit. */
+export type ProvisionResult = { done: boolean; retryAfterMs?: number };
+
+function rateLimitOf(res: Response): { retryAfterMs?: number } {
+  if (res.status !== 429) return {};
+  return { retryAfterMs: (parseRetryAfterSeconds(Object.fromEntries(res.headers)) ?? 1) * 1000 };
+}
 
 export type ProvisionByOrgIdResult = 'provisioned' | 'org_not_found';
 
@@ -64,7 +73,7 @@ export class TokenSvcProvisioningService {
    * Never throws — failures are logged so the caller (org create) is unaffected.
    * Says whether token-svc has all of it now; TokenSvcProvisioningScheduler tries again if not.
    */
-  async provisionOrg(org: Organization): Promise<boolean> {
+  async provisionOrg(org: Organization): Promise<ProvisionResult> {
     const orgId = org.organizationId;
     try {
       // Reuse existing secrets if already provisioned; only generate new ones on first provision.
@@ -76,7 +85,7 @@ export class TokenSvcProvisioningService {
       const adminKey = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');
       if (!adminKey) {
         this.log.warn(`provisionOrg: TOKEN_SVC_ADMIN_KEY not set; skipping token-svc HTTP calls for org=${orgId}`);
-        return false;
+        return { done: false };
       }
 
       const baseUrl = (this.config.get<string>('TOKEN_SVC_BASE_URL') ?? 'http://localhost:3001').replace(/\/$/, '');
@@ -94,7 +103,7 @@ export class TokenSvcProvisioningService {
       if (!createRes.ok && createRes.status !== 409) {
         const body = await createRes.text().catch(() => '');
         this.log.error(`provisionOrg: token-svc POST /organizations returned ${createRes.status} for org=${orgId}: ${body}`);
-        return false;
+        return { done: false, ...rateLimitOf(createRes) };
       }
       if (createRes.status === 409) {
         this.log.log(`provisionOrg: org=${orgId} already exists in token-svc, continuing to webhook update`);
@@ -116,16 +125,16 @@ export class TokenSvcProvisioningService {
       if (!webhookRes.ok) {
         const body = await webhookRes.text().catch(() => '');
         this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${webhookRes.status} for org=${orgId}: ${body}`);
-        return false;
+        return { done: false, ...rateLimitOf(webhookRes) };
       }
       // svc-34-F4: provisioning confirmed — write back tokenSvcOrgId so the
       // column reflects "provisioning complete" per the entity doc comment.
       await this.configRepo.update({ organizationId: orgId }, { tokenSvcOrgId: orgId });
       this.log.log(`provisionOrg: successfully provisioned token-svc for org=${orgId}`);
-      return true;
+      return { done: true };
     } catch (err) {
       this.log.error(`provisionOrg: failed to provision token-svc for org=${orgId}: ${(err as Error).message}`);
-      return false;
+      return { done: false };
     }
   }
 

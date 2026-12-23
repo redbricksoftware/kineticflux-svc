@@ -15,6 +15,17 @@ const MIN_AGE_MS = 10 * 60_000;
 const MAX_ORGS_PER_RUN = 50;
 /** So many in a row mean that token-svc or Vault is down, not that these orgs are special. */
 const MAX_FAILURES_IN_A_ROW = 3;
+/**
+ * token-svc takes 10 admin requests a second (THROTTLE_ADMIN_RPS), those of users
+ * included, so this job uses less than half of that and waits when told to. (svc-936-07)
+ */
+const PAUSE_MS = 250;
+const MAX_WAITS_PER_ORG = 5;
+const MAX_WAIT_MS = 60_000;
+/** With the last org still under way, below LOCK_TTL_MS. */
+const TIME_LIMIT_MS = 20 * 60_000;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Finishes the provisioning of orgs that token-svc does not know completely.
@@ -58,10 +69,18 @@ export class TokenSvcProvisioningScheduler {
       .orderBy('RANDOM()')
       .limit(MAX_ORGS_PER_RUN)
       .getMany();
+    const deadline = Date.now() + TIME_LIMIT_MS;
     let done = 0;
     let failedInARow = 0;
     for (const org of incomplete) {
-      if (await this.provisioning.provisionOrg(org)) {
+      if (Date.now() >= deadline) break;
+      let result = await this.provisioning.provisionOrg(org);
+      for (let waits = 0; result.retryAfterMs !== undefined && waits < MAX_WAITS_PER_ORG; waits++) {
+        await sleep(Math.min(result.retryAfterMs, MAX_WAIT_MS));
+        result = await this.provisioning.provisionOrg(org);
+      }
+      await sleep(PAUSE_MS);
+      if (result.done) {
         done++;
         failedInARow = 0;
       } else if (++failedInARow === MAX_FAILURES_IN_A_ROW) break;

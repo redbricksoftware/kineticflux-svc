@@ -102,7 +102,7 @@ describe('TokenSvcProvisioningService', () => {
   });
 
   it('vaults two random secrets in the transaction of the row, and sends these to token-svc', async () => {
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(true);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: true });
     expect(secretRefSvc.transactionWithNewSecrets).toHaveBeenCalledTimes(1);
     const [, wanted] = secretRefSvc.transactionWithNewSecrets.mock.calls[0];
     for (const key of ['alert', 'billing']) expect(wanted[key]).toMatchObject({ kind: 'WEBHOOK_SECRET', name: `token-svc/${key}-webhook-secret/${ORG_ID}`, value: expect.stringMatching(/^[0-9a-f]{64}$/) as string });
@@ -113,7 +113,7 @@ describe('TokenSvcProvisioningService', () => {
 
   it('takes the row and secrets of another try that was faster', async () => {
     secretRefSvc.em.findOneBy.mockResolvedValue({ organizationId: ORG_ID, tokenSvcOrgId: null, alertWebhookSecretRefId: ALERT_REF_ID, billingWebhookSecretRefId: BILLING_REF_ID });
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(true);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: true });
     expect(secretRefSvc.saved).toHaveLength(0);
     const body = JSON.parse((fetchMock.mock.calls[1] as [string, RequestInit])[1].body as string) as WebhookBody;
     expect(body.alertWebhookSecret).toBe('alert-secret-hex');
@@ -141,7 +141,7 @@ describe('TokenSvcProvisioningService', () => {
     const row = { organizationId: ORG_ID, tokenSvcOrgId: ORG_ID, alertWebhookSecretRefId: null, billingWebhookSecretRefId: null };
     (configRepo.findOneBy as jest.Mock).mockResolvedValue(row);
     secretRefSvc.em.findOneBy.mockResolvedValueOnce(row);
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(true);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: true });
     expect(secretRefSvc.saved).toEqual([{ organizationId: ORG_ID, tokenSvcOrgId: null, alertWebhookSecretRefId: ALERT_REF_ID, billingWebhookSecretRefId: BILLING_REF_ID }]);
     expect(secretRefSvc.resolve).not.toHaveBeenCalled();
   });
@@ -172,7 +172,7 @@ describe('TokenSvcProvisioningService', () => {
 
   it('treats a 409 on POST /organizations as already-exists and continues to PUT /webhooks', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'conflict' }), { status: 409 })).mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(true);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [webhookUrl] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(webhookUrl).toContain('/webhooks');
@@ -193,26 +193,37 @@ describe('TokenSvcProvisioningService', () => {
 
   it('does not throw when token-svc POST /organizations returns non-2xx (not 409)', async () => {
     fetchMock.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false });
     expect(secretRefSvc.saved).toHaveLength(1);
+  });
+
+  it.each<[string, Record<string, string>, number]>([
+    ['the header of its throttler', { 'Retry-After-admin': '3' }, 3_000],
+    ['the usual header', { 'Retry-After': '2' }, 2_000],
+    ['no header', {}, 1_000],
+  ])('says how long to wait when token-svc is over its rate limit: %s (svc-936-07)', async (_what, headers, retryAfterMs) => {
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 429, headers }));
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false, retryAfterMs });
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 409 })).mockResolvedValueOnce(new Response('{}', { status: 429, headers }));
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false, retryAfterMs });
   });
 
   it('logs a failure to save and sends nothing', async () => {
     secretRefSvc.em.save.mockRejectedValueOnce(new Error('connection refused to postgres'));
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false });
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('connection refused to postgres'));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('does not throw when fetch rejects (token-svc unreachable)', async () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false });
     expect(secretRefSvc.saved).toHaveLength(1);
   });
 
   it('does not throw when fetch times out (AbortError)', async () => {
     fetchMock.mockRejectedValue(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false });
     expect(secretRefSvc.saved).toHaveLength(1);
   });
 
@@ -220,7 +231,7 @@ describe('TokenSvcProvisioningService', () => {
     fetchMock
       .mockResolvedValueOnce(new Response('{}', { status: 200 })) // POST succeeds
       .mockRejectedValueOnce(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
-    await expect(service.provisionOrg(makeOrg())).resolves.toBe(false);
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false });
   });
 
   describe('provisionByOrgId', () => {
