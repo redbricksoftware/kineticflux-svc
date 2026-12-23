@@ -371,4 +371,27 @@ describeVault('OrgVault happy-path (e2e)', () => {
       expect(serialized).not.toContain('canaryCiphertext');
     }
   });
+
+  it('step 11: GET /vault/operations — how a background operation ended, for those who may start one (web-059-05)', async () => {
+    const url = `/organizations/${fixture.org.organizationId}/vault`;
+    const get = (path: string, token = admin.accessToken) => request(httpServer(app)).get(`${url}/operations/${path}`).set('Authorization', `Bearer ${token}`);
+    expect((await get('latest').expect(200)).body).toEqual({ operation: null });
+    const { operationId } = jsonBody<{ operationId: string }>(await request(httpServer(app)).post(`${url}/migrate`).set('Authorization', `Bearer ${admin.accessToken}`).send({}).expect(202));
+    let operation: { status?: string } = {};
+    for (let i = 0; i < 100 && operation.status !== 'succeeded'; i++) {
+      operation = jsonBody<{ status: string }>(await get(operationId).expect(200));
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(operation).toEqual({ operationId, kind: 'migration', status: 'succeeded', startedAt: expect.any(String) as unknown, endedAt: expect.any(String) as unknown, done: 0, failed: 0, total: 0, error: null });
+    expect((await get('latest').expect(200)).body).toEqual({ operation });
+    await get(fixture.org.organizationId).expect(404);
+    await get('nonsense').expect(400);
+    const viewer = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.VIEW_ORG_VAULT_STATUS]);
+    try {
+      await get(operationId, viewer.accessToken).expect(403);
+      await get('latest', viewer.accessToken).expect(403);
+    } finally {
+      await deleteBootstrappedUser(ds, viewer);
+    }
+  });
 });

@@ -13,6 +13,7 @@ import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
+import { vaultOperationError, VaultOperationService } from './vaultOperation.service.js';
 import { KekRetirementService } from './kekRetirement.service.js';
 import { type ReturnTo, returnToShares, type VaultHandover, VaultHandoverService } from './vaultHandover.service.js';
 import { VaultLockService } from './vaultLock.service.js';
@@ -350,6 +351,7 @@ export class OrgVaultService {
     private readonly handovers: VaultHandoverService,
     private readonly values: SecretValuePurgeService,
     private readonly keks: KekRetirementService,
+    private readonly operations: VaultOperationService,
   ) {}
 
   /**
@@ -752,6 +754,7 @@ export class OrgVaultService {
       const change = this.continueKeyChange(orgVault, kOld, this.verifyNewToken(orgVault, dto.newToken), await this.recordedChange(orgVault));
 
       const operationId = crypto.randomUUID();
+      await this.operations.start(orgId, operationId, 'rotation');
       releaseLockOnError = false;
       this.runRotationTask(change, userId, operationId, lock).catch((err: unknown) => {
         this.logger.error('runRotationTask escaped error', { orgId, operationId, err });
@@ -785,6 +788,7 @@ export class OrgVaultService {
       });
       // Metadata only — NO share material on the SSE event (PATTERN-NOLOG-SECRET).
       const [shares] = await this.shareRows(orgId).catch(() => []);
+      await this.operations.end(orgId, operationId, { done: progress.rewrapped, total: progress.total });
       this.vaultEventBus.publish(orgId, 'rotation.completed', {
         operationId,
         ...progress,
@@ -792,6 +796,8 @@ export class OrgVaultService {
         ...(shares ? { threshold: shares.threshold, totalShares: shares.totalShares } : {}),
       });
     } catch (err) {
+      this.logger.error(`vault rotation ${operationId} of org ${orgId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      await this.operations.end(orgId, operationId, { done: progress.rewrapped, total: progress.total }, vaultOperationError(err));
       this.vaultEventBus.publish(orgId, 'rotation.failed', { operationId, ...progress, error: err instanceof Error ? err.message : 'unknown' });
     } finally {
       this.zeroKeys(change);
@@ -1272,6 +1278,7 @@ export class OrgVaultService {
       }
 
       const operationId = crypto.randomUUID();
+      await this.operations.start(orgId, operationId, 'migration');
       releaseLockOnError = false;
       this.runMigrationTask(orgVault, kDerived, userId, operationId, lock).catch((err: unknown) => {
         this.logger.error('runMigrationTask escaped error', { orgId, operationId, err });
@@ -1308,8 +1315,12 @@ export class OrgVaultService {
         );
         this.vaultEventBus.publish(orgId, 'migration.progress', { operationId, migrated, total });
       }
+      const incomplete = failed > 0 ? { code: 'MIGRATION_INCOMPLETE', message: `${failed} of ${total} secrets could not be encrypted. They are unchanged and can still be used; repeat this.` } : undefined;
+      await this.operations.end(orgId, operationId, { done: migrated, failed, total }, incomplete);
       this.vaultEventBus.publish(orgId, 'migration.completed', { operationId, migrated, failed, total, durationMs: Date.now() - startedAt });
     } catch (err) {
+      this.logger.error(`vault migration ${operationId} of org ${orgId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      await this.operations.end(orgId, operationId, { done: migrated, failed, total }, vaultOperationError(err));
       this.vaultEventBus.publish(orgId, 'migration.failed', { operationId, migrated, total, error: err instanceof Error ? err.message : 'unknown' });
     } finally {
       kDerived.fill(0);

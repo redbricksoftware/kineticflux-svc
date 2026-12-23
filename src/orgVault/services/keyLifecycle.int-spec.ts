@@ -584,6 +584,107 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     });
   });
 
+  describe('how a background operation has ended (web-059-05, web-060-03)', () => {
+    const ended = async (orgId: string, operationId: string) => {
+      for (let i = 0; i < 500; i++) {
+        const operation = await b.operations.get(orgId, operationId);
+        if (operation.status !== 'running') return operation;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error('it did not end');
+    };
+    const commit = async (o: { orgId: string; userId: string }) => {
+      await a.vault.rotatePreview(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      return (await a.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).operationId;
+    };
+
+    it('a rotation and a migration that succeed: running, then succeeded, never given up in between', async () => {
+      const o = await org(3);
+      expect(await b.operations.latest(o.orgId)).toBeNull();
+      const seen = new Set<string>();
+      const from = a.events.length;
+      const operationId = await commit(o);
+      while (!a.events.slice(from).some((e) => e.type === 'rotation.completed')) seen.add((await b.operations.get(o.orgId, operationId)).status);
+      expect([...seen].filter((s) => s !== 'succeeded')).toEqual(['running']);
+      // Stored before the event is sent.
+      expect(await b.operations.get(o.orgId, operationId)).toEqual({ operationId, kind: 'rotation', status: 'succeeded', startedAt: expect.any(Date) as unknown, endedAt: expect.any(Date) as unknown, done: 3, failed: 0, total: 3, error: null });
+      expect(JSON.stringify(await ds.query(`SELECT * FROM "organization_vault_operations" WHERE "organizationId" = $1`, [o.orgId]))).not.toMatch(new RegExp(`${OLD}|${NEW}`));
+      const p = await org(2, undefined, true);
+      const migration = await a.vault.migrate(p.orgId, p.userId);
+      expect(await ended(p.orgId, migration.operationId)).toMatchObject({ kind: 'migration', status: 'succeeded', done: 2, failed: 0, total: 2 });
+      await expect(b.operations.get(o.orgId, migration.operationId)).rejects.toMatchObject({ status: 404 });
+      expect((await b.operations.latest(o.orgId))?.operationId).toBe(operationId);
+    });
+
+    it('failed: with the reason, and without the text of errors that svc does not know', async () => {
+      const o = await org(2);
+      await a.vault.rotatePreview(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      for (const [err, code] of [
+        [new VaultUnavailableException('no route to 10.0.0.1', 0), 'VAULT_UNREACHABLE'],
+        [new Error('password=hunter2'), 'INTERNAL_ERROR'],
+      ] as const) {
+        let started = false;
+        a.setHook(({ kind }) => {
+          if (kind === 'vault' && started) throw err;
+        });
+        const running = a.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+        started = true;
+        const { operationId } = await running;
+        const operation = await ended(o.orgId, operationId);
+        expect(operation).toMatchObject({ status: 'failed', done: 0, total: 2, error: { code } });
+        expect(operation.error?.message).not.toMatch(/10\.0|hunter2/);
+      }
+      a.setHook(undefined);
+      const [bad] = [...o.values.keys()];
+      await damage(`UPDATE "secret_refs" SET "wrappedDek" = $1 WHERE "secretRefId" = $2`, [await a.client.transitEncrypt(`org-kek-${o.orgId}`, Buffer.alloc(60, 7)), bad]);
+      const { operationId } = await a.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      expect(await ended(o.orgId, operationId)).toMatchObject({ status: 'failed', error: { code: 'SECRET_UNREADABLE', secrets: [expect.objectContaining({ secretRefId: bad })] } });
+    });
+
+    it('a migration that leaves a secret behind has failed, with the numbers', async () => {
+      const o = await org(3, undefined, true);
+      let n = 0;
+      a.setHook(({ kind, what }, when) => {
+        if (kind === 'vault' && what === 'kvWriteVersion' && when === 'before' && n++ === 0) throw new Error('disk full');
+      });
+      const { operationId } = await a.vault.migrate(o.orgId, o.userId);
+      expect(await ended(o.orgId, operationId)).toMatchObject({ status: 'failed', done: 2, failed: 1, total: 3, error: { code: 'MIGRATION_INCOMPLETE' } });
+    });
+
+    it('given up, when its server has died; a later one does not make it run again', async () => {
+      const o = await org(2);
+      let reached: () => void;
+      const working = new Promise<void>((r) => (reached = r));
+      c.setHook(({ kind, what }) => {
+        if (kind === 'vault' && what === 'transitDecrypt') {
+          reached();
+          return new Promise(() => undefined); // for ever
+        }
+      });
+      await a.vault.rotatePreview(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      const { operationId } = await c.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      await working;
+      expect((await b.operations.get(o.orgId, operationId)).status).toBe('running');
+      await c.restart(ds);
+      expect(await b.operations.get(o.orgId, operationId)).toMatchObject({ status: 'given_up', endedAt: null, error: null });
+      expect(await b.operations.latest(o.orgId)).toMatchObject({ operationId, status: 'given_up' });
+      const next = await a.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      expect((await b.operations.get(o.orgId, operationId)).status).toBe('given_up');
+      expect((await ended(o.orgId, next.operationId)).status).toBe('succeeded');
+      await expectAllReadable(o, NEW);
+    });
+
+    it('the end is stored although the database fails for a moment', async () => {
+      const o = await org(1);
+      let n = 0;
+      a.setHook(({ kind, what }, when) => {
+        if (kind === 'sql' && when === 'before' && what.startsWith('UPDATE "organization_vault_operations"') && n++ < 2) throw new Error('Postgres is down');
+      });
+      expect((await ended(o.orgId, await commit(o))).status).toBe('succeeded');
+      expect(n).toBe(3);
+    });
+  });
+
   describe('the answer of a key change was lost (svc-919-01)', () => {
     const audit = (orgId: string, actorId: string) =>
       ds.query<Array<{ action: string; errorReason: string | null }>>(`SELECT "action", "errorReason" FROM "secret_access_logs" WHERE "organizationId" = $1 AND "actorId" = $2 AND "succeeded" ORDER BY "createdAt"`, [orgId, actorId]);

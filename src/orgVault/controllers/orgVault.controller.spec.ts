@@ -1,4 +1,5 @@
 import { OrgVaultController } from './orgVault.controller.js';
+import type { VaultOperationService } from '../services/vaultOperation.service.js';
 import { OrgVaultService } from '../services/orgVault.service.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -46,7 +47,7 @@ function build() {
     recover: jest.fn().mockResolvedValue({ status: 'ACTIVE' }),
     migrate: jest.fn().mockResolvedValue({ operationId: 'op-2' }),
   };
-  const ctrl = new OrgVaultController(service as unknown as OrgVaultService);
+  const ctrl = new OrgVaultController(service as unknown as OrgVaultService, {} as VaultOperationService);
   const mockUser: RequestUser = {
     sub: USER_ID,
     username: 'tester',

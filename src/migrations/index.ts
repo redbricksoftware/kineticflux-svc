@@ -97,6 +97,7 @@ import { CreateVaultHandoversAndSecretValuePurges1781290000000 } from './1781290
 import { AddTriggersDisabledReason1781300000000 } from './1781300000000-AddTriggersDisabledReason.js';
 import { TrackEveryConnectorInput1781310000000 } from './1781310000000-TrackEveryConnectorInput.js';
 import { CreatePendingRunCancelEvents1781320000000 } from './1781320000000-CreatePendingRunCancelEvents.js';
+import { CreateOrganizationVaultOperations1781360000000 } from './1781360000000-CreateOrganizationVaultOperations.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -204,4 +205,5 @@ export const MIGRATIONS = [
   AddTriggersDisabledReason1781300000000,
   TrackEveryConnectorInput1781310000000,
   CreatePendingRunCancelEvents1781320000000,
+  CreateOrganizationVaultOperations1781360000000,
 ];
