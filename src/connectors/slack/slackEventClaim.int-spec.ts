@@ -29,6 +29,7 @@ import { Trigger, TriggerKindENUM, StandardFields, Organization, Flow } from '@k
 import type { Relation } from 'typeorm';
 import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import type { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 
 const SIGNING_SECRET = 'int-signing-secret-1234567890abcd';
@@ -138,6 +139,7 @@ function makeHarness(): Harness {
     { resolve: jest.fn().mockResolvedValue(SIGNING_SECRET) } as unknown as SecretRefService,
     { enqueue } as unknown as RunsEnqueueService,
     ds,
+    { filterSettings: (t: Trigger) => Promise.resolve(t.config), accepted: jest.fn(), ignore: jest.fn(), failed: jest.fn() } as unknown as VendorWebhookDeliveries,
   );
 
   return {

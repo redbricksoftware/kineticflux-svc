@@ -5,6 +5,10 @@ import { Repository } from 'typeorm';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 const ERROR_MESSAGE_MAX = 500;
+const EVENT_TYPE_MAX = 100;
+
+/** The name of an event is a text of the sender: one line of what can be read, for a column and a list. */
+const eventTypeLine = (name: string | null | undefined): string | null => cleanAndCut((name ?? '').replace(/[\s\p{C}]+/gu, ' ').trim(), EVENT_TYPE_MAX) || null;
 
 export interface RecordDeliveryArgs {
   organizationId: string | null;
@@ -22,6 +26,10 @@ export interface RecordDeliveryArgs {
   bodyHash: string | null;
   sigHeader: string | null;
   errorMessage?: string | null;
+  /** Whether the sender proved who it is. Everything else is only counted for the author of the flow. */
+  verified?: boolean;
+  /** Only of a verified request. */
+  eventType?: string | null;
 }
 
 /** Arguments for the pre-enqueue dedup reservation (SVC-BUG-251). */
@@ -33,6 +41,7 @@ export interface ClaimAcceptedArgs {
   sourceIp: string | null;
   userAgent: string | null;
   sigHeader: string | null;
+  eventType: string | null;
   /** How long one (triggerId, bodyHash) claim suppresses a repeat delivery. */
   dedupWindowMs: number;
 }
@@ -86,6 +95,8 @@ export class WebhookDeliveryService {
           bodyHash: args.bodyHash,
           sigHeader: args.sigHeader,
           errorMessage,
+          verified: args.verified ?? false,
+          eventType: eventTypeLine(args.eventType),
         }),
       );
     } catch (err) {
@@ -144,8 +155,8 @@ export class WebhookDeliveryService {
     const claimed = await this.repo.query<Array<{ webhookDeliveryId: string }>>(
       `INSERT INTO "webhook_deliveries"
          ("organizationId", "triggerId", "flowId", "flowRunId", "result", "status",
-          "latencyMs", "sourceIp", "userAgent", "bodyHash", "sigHeader", "errorMessage", "direction")
-       VALUES ($1, $2, $3, NULL, 'ACCEPTED', 202, NULL, $4, $5, $6, $7, NULL, 'inbound')
+          "latencyMs", "sourceIp", "userAgent", "bodyHash", "sigHeader", "errorMessage", "direction", "verified", "eventType")
+       VALUES ($1, $2, $3, NULL, 'ACCEPTED', 202, NULL, $4, $5, $6, $7, NULL, 'inbound', true, $9)
        ON CONFLICT ("triggerId", "bodyHash")
          WHERE result = 'ACCEPTED' AND "triggerId" IS NOT NULL AND "bodyHash" IS NOT NULL
        DO UPDATE
@@ -158,10 +169,12 @@ export class WebhookDeliveryService {
              "sourceIp"       = EXCLUDED."sourceIp",
              "userAgent"      = EXCLUDED."userAgent",
              "sigHeader"      = EXCLUDED."sigHeader",
-             "errorMessage"   = NULL
+             "errorMessage"   = NULL,
+             "verified"       = true,
+             "eventType"      = EXCLUDED."eventType"
          WHERE "webhook_deliveries"."receivedAt" < now() - make_interval(secs => $8::double precision)
        RETURNING "webhookDeliveryId"`,
-      [args.organizationId, args.triggerId, args.flowId, args.sourceIp, args.userAgent, args.bodyHash, args.sigHeader, args.dedupWindowMs / 1000],
+      [args.organizationId, args.triggerId, args.flowId, args.sourceIp, args.userAgent, args.bodyHash, args.sigHeader, args.dedupWindowMs / 1000, eventTypeLine(args.eventType)],
     );
 
     if (claimed.length > 0) return { won: true, webhookDeliveryId: claimed[0].webhookDeliveryId };

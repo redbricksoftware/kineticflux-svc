@@ -8,6 +8,7 @@ import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization,
 import type { Relation } from 'typeorm';
 import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
@@ -102,6 +103,18 @@ describe('SlackEventsTriggerController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [SlackEventsTriggerController],
       providers: [
+        {
+          // Which version has the selected types, and the rows, are tested on a real database in webhookSync.e2e-spec.ts.
+          provide: VendorWebhookDeliveries,
+          useValue: {
+            filterSettings: jest.fn((t: Trigger) => Promise.resolve(t.config)),
+            accepted: jest.fn().mockResolvedValue(undefined),
+            ignore: jest.fn().mockResolvedValue(undefined),
+            refusedUnverified: jest.fn().mockResolvedValue(undefined),
+            refused: jest.fn().mockResolvedValue(undefined),
+            failed: jest.fn().mockResolvedValue(undefined),
+          },
+        },
         {
           provide: getRepositoryToken(Trigger, 'read'),
           useValue: triggersRead,

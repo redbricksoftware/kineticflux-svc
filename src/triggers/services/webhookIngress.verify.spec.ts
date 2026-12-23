@@ -85,6 +85,7 @@ function makeSvc(overrides: Partial<{ triggersRead: unknown; flowsRead: unknown;
       // reach for it would fail on a mock call instead of a null dereference.
       replayGuard as unknown as WebhookReplayGuardService,
       {} as never,
+      {} as never,
     ),
     replayGuard,
     triggersRead: triggersRead as { findOne: jest.Mock },
