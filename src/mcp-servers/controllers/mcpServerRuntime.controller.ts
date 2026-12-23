@@ -11,6 +11,7 @@ import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { McpOAuthGuard } from '../../oauth/guards/mcpOAuth.guard.js';
 import { McpServerLookupService } from '../../oauth/services/mcpServerLookup.service.js';
+import { answerNoServerStream } from '../../mcp/shared/noServerStream.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService, type ResolvedTool } from '../services/mcpServerToolset.service.js';
 import { McpServerDispatchService, type McpCallResult } from '../services/mcpServerDispatch.service.js';
@@ -119,23 +120,12 @@ export class McpServerRuntimeController {
     await transport.handleRequest(req, res, req.body);
   }
 
-  @ApiOperation({ summary: 'Virtual MCP server SSE stream — long-poll or capability negotiation' })
-  @ApiResponse({ status: 200, description: 'MCP SSE stream established.' })
-  @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
+  @ApiOperation({ summary: 'Virtual MCP server stream — not offered' })
+  @ApiResponse({ status: 405, description: 'This endpoint sends no messages of its own. Use POST.' })
   @Throttle(MCP_SERVER_THROTTLE)
   @Get()
-  async get(@Req() req: RequestWithActor, @Res() res: Response): Promise<void> {
-    const { actor, server } = await this.loadContext(req);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    const mcpServer = this.buildServer(actor, server);
-    res.on('close', () => {
-      void transport.close().catch(() => undefined);
-      void mcpServer.close().catch(() => undefined);
-    });
-    await mcpServer.connect(transport);
-    // Body arg deliberately omitted — the SDK transport treats a bodyless GET
-    // as unsupported and emits its own 405. Do NOT hand-write that response.
-    await transport.handleRequest(req, res);
+  get(@Res() res: Response): void {
+    answerNoServerStream(res);
   }
 
   /**
