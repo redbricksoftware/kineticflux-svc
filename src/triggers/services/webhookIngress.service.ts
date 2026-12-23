@@ -12,7 +12,8 @@ import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.ex
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
-import { vendorEventIdOf } from './vendorEventId.js';
+import { vendorAnswerOf } from './vendorAnswer.js';
+import { bodyHashWithoutAttempt, vendorEventIdOf } from './vendorEventId.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
@@ -66,7 +67,22 @@ export interface WebhookIgnoredResult {
   ignored: true;
 }
 
-export type WebhookResult = WebhookIngressResult | WebhookChallengeResult | WebhookIgnoredResult;
+/** The event is taken care of, and its vendor wants to read this instead of what we answer others. */
+export interface WebhookVendorAnswerResult {
+  vendorAnswer: { status: number; body: object };
+}
+
+export type WebhookResult = WebhookIngressResult | WebhookChallengeResult | WebhookIgnoredResult | WebhookVendorAnswerResult;
+
+export function isWebhookVendorAnswerResult(result: WebhookResult): result is WebhookVendorAnswerResult {
+  return 'vendorAnswer' in result;
+}
+
+/** Only for an event that needs not come again. */
+function answered(componentId: unknown, result: WebhookIngressResult | WebhookIgnoredResult): WebhookResult {
+  const body = vendorAnswerOf(componentId);
+  return body ? { vendorAnswer: { status: 'ignored' in result ? 200 : 202, body } } : result;
+}
 
 export function isWebhookChallengeResult(result: WebhookResult): result is WebhookChallengeResult {
   return 'challenge' in result;
@@ -751,9 +767,11 @@ export class WebhookIngressService {
       }
     }
 
-    const eventType = eventTypeOf(publishedVertexData['componentId'], body, args.headers);
+    const componentId = publishedVertexData['componentId'];
+    const eventType = eventTypeOf(componentId, body, args.headers);
     // How a repeat is known: by the event for as long as the row of the first is there, by the body for some minutes.
-    const identity = { bodyHash, vendorEventId: verified ? vendorEventIdOf(publishedVertexData['componentId'], body, args.headers) : null };
+    const vendorEventId = verified ? vendorEventIdOf(componentId, body, args.headers) : null;
+    const identity = { bodyHash: (verified && vendorEventId === null ? bodyHashWithoutAttempt(componentId, body) : null) ?? bodyHash, vendorEventId };
 
     // Before the claims below: after the author has selected this type, the same
     // delivery sent again must start a run.
@@ -770,7 +788,7 @@ export class WebhookIngressService {
         verified,
         eventType,
       });
-      return { ignored: true };
+      return answered(componentId, { ignored: true });
     }
 
     // runner-43-F1: Strip auth-bearing headers from the seed before persisting
@@ -821,7 +839,7 @@ export class WebhookIngressService {
     // Fail-open on a Redis error is deliberate and argued on the guard class.
     const replay = await this.replayGuard.claim({
       triggerId: trigger.triggerId,
-      bodyHash,
+      bodyHash: identity.bodyHash,
       replayWindowSeconds: cfg.replayWindowSeconds,
     });
     if (replay.outcome === 'REPLAY') {
@@ -852,7 +870,7 @@ export class WebhookIngressService {
       // gets the customer's subscription auto-disabled at the vendor (Shopify
       // removes a webhook after 8 consecutive failures). Suppressing the run is
       // the control; punishing the sender is not.
-      return await this.duplicateDeliveryResult(trigger, identity, replay.prior ? { flowRunId: replay.prior.flowRunId, receivedAt: replay.prior.enqueuedAt } : null);
+      return answered(componentId, await this.duplicateDeliveryResult(trigger, identity, replay.prior ? { flowRunId: replay.prior.flowRunId, receivedAt: replay.prior.enqueuedAt } : null));
     }
     // Present when degraded too: see `WebhookReplayClaim`.
     const replayHandle: WebhookReplayHandle = replay.handle;
@@ -919,7 +937,7 @@ export class WebhookIngressService {
       // most likely the earlier delivery that won this claim. Deleting its marker
       // would let a replay through once the database window has passed.
       if (replay.outcome === 'FIRST_SEEN') await this.replayGuard.release(replayHandle);
-      return await this.duplicateDeliveryResult(trigger, identity, claim.prior);
+      return answered(componentId, await this.duplicateDeliveryResult(trigger, identity, claim.prior));
     }
 
     // Enqueue.
@@ -1021,7 +1039,7 @@ export class WebhookIngressService {
       self: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${runId}`,
       status: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${runId}`,
     };
-    return {
+    return answered(componentId, {
       flowRunId: runId,
       organizationId: trigger.organizationId,
       flowId: trigger.flowId,
@@ -1029,7 +1047,7 @@ export class WebhookIngressService {
       status: enqueuedRun.status,
       enqueuedAt: enqueuedRun.enqueuedAt.toISOString(),
       links,
-    };
+    });
   }
 
   /** From now on no handshake is taken. Only for the secret that was used: another can have been supplied since. */

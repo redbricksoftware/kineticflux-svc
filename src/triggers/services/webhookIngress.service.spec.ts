@@ -7,7 +7,7 @@ import { createHmac } from 'node:crypto';
 import { type HttpException, ConflictException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
 import { Flow, FlowRun, FlowVersion, RunStatusENUM, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
-import { WebhookIngressService, WebhookIngressArgs, WebhookIngressResult, isWebhookChallengeResult, isWebhookIgnoredResult } from './webhookIngress.service.js';
+import { WebhookIngressService, WebhookIngressArgs, WebhookIngressResult, isWebhookChallengeResult, isWebhookIgnoredResult, isWebhookVendorAnswerResult } from './webhookIngress.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -157,7 +157,7 @@ function makeClaimTable(): {
  */
 async function ingressRun(svc: WebhookIngressService, args: WebhookIngressArgs): Promise<WebhookIngressResult> {
   const result = await svc.ingress(args);
-  if (isWebhookChallengeResult(result) || isWebhookIgnoredResult(result)) {
+  if (isWebhookChallengeResult(result) || isWebhookIgnoredResult(result) || isWebhookVendorAnswerResult(result)) {
     throw new Error(`expected the ordinary ingress result, got ${JSON.stringify(result)}`);
   }
   return result;
@@ -292,7 +292,7 @@ describe('WebhookIngressService — an event that the trigger does not accept st
     ['adp without a selected type', { componentId: 'adp.adp_trigger', event_types: [] }, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] }, {}],
   ])('%s', async (_name, step, body, headers) => {
     const { result, enqueue, made } = await deliver(step, body, headers);
-    expect(result).toEqual({ ignored: true });
+    expect(result).toEqual(String(step.componentId).startsWith('adp.') ? { vendorAnswer: { status: 200, body: { status: 'success', timestamp: expect.any(String) as unknown } } } : { ignored: true });
     expect(enqueue).not.toHaveBeenCalled();
     expect(made.delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: 'EVENT_NOT_SELECTED', status: 200, flowRunId: null }));
     expect(made.delivery.claimAccepted).not.toHaveBeenCalled();
