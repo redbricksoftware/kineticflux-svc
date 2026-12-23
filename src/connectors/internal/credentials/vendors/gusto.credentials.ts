@@ -120,6 +120,7 @@ export const gustoEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.GUSTO_OAUTH2,
     renewsStoredToken: true,
+    hasApp: () => Boolean(process.env['GUSTO_CLIENT_ID'] && process.env['GUSTO_CLIENT_SECRET'] && process.env['GUSTO_OAUTH_REDIRECT_URI']),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.GUSTO_OAUTH2, creds: await materialiseGustoOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
   },
 ];
