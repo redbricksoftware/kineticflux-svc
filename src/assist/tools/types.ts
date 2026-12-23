@@ -50,6 +50,11 @@ export interface AssistToolContext {
    * now, null if the flow has none: see `withSavedFlow`. FLOW surface only.
    */
   saveWorkingFlow?(options?: { always: boolean }): Promise<string | null>;
+  /**
+   * Whether the person may use the value of the secret with this name for a connection: with SECRET_MANAGE, or when
+   * they typed it into a form of this conversation. The same as over HTTP. Absent: none.
+   */
+  maySendSecret?(variableName: string): Promise<boolean>;
   /** The version that a person said yes to, for a tool with `confirmsVersionOf`. */
   confirmedVersionId?: string;
   emit(event: AssistStreamEvent): void;

@@ -234,6 +234,14 @@ describe('GlobalExceptionFilter — message UUID redaction', () => {
     expect(JSON.stringify(body)).not.toContain(UUID);
   });
 
+  it.each([
+    ['FLOW_VERSION_STALE', 'updatedAt'],
+    ['FLOW_LOCKED', 'lockedAt'],
+  ])('[prod] keeps the time in %s (svc-996-01)', (code, field) => {
+    const body = runCatch(mkFilter('production'), new HttpException({ code, message: 'no', [field]: new Date(0), nested: { at: new Date(1) } }, HttpStatus.CONFLICT));
+    expect(JSON.parse(JSON.stringify(body))).toMatchObject({ [field]: '1970-01-01T00:00:00.000Z', nested: { at: '1970-01-01T00:00:00.001Z' } });
+  });
+
   describe('ids that a client reads (svc-996-01)', () => {
     const OTHER = '9b2c1f64-0c7e-4b0e-8f52-6a3d1c9e7b10';
     const step = { nodeId: UUID, inputName: 'to' };

@@ -2065,10 +2065,15 @@ describe('ConnectorInstanceService', () => {
         expect(secretRefService.softDelete).not.toHaveBeenCalled();
       });
 
-      it.each([
-        ['a locked vault', new ConflictException('VAULT_LOCKED')],
-        ['a missing secret', new NotFoundException('SecretRef not found')],
-      ])('passes on %s, which a retry does not solve', async (_label, cause) => {
+      it('says what is still to enter when the secret is missing (svc-994-01)', async () => {
+        const adpInstance = buildInstance({ connectorId: CONNECTOR_ID, secretRefId: SECRET_REF_ID, metadata: { clientId: 'old-cid' } });
+        const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+        (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new NotFoundException('SecretRef not found'));
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret' } }, ACTOR)).rejects.toMatchObject({ status: 400 });
+      });
+
+      it('passes on a locked vault, which a retry does not solve', async () => {
+        const cause = new ConflictException('VAULT_LOCKED');
         const adpInstance = buildInstance({ connectorId: CONNECTOR_ID, secretRefId: SECRET_REF_ID, metadata: { clientId: 'old-cid' } });
         const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
         (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(cause);
@@ -3973,6 +3978,14 @@ describe('ConnectorInstanceService', () => {
       (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new VaultOperationError('Vault READ failed (404)', 404));
 
       await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('new credentials can be tried when the stored ones are gone (svc-994-01)', async () => {
+      const { svc, secretRefService, connectorRegistry } = build([buildStripeInstance()], [buildStripeConnector()]);
+      (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new NotFoundException('SecretRef x not found or inactive'));
+      const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+      await svc.testInstance(ORG_A, INSTANCE_ID, { apiKey: 'sk_test_new' });
+      expect(run).toHaveBeenCalledWith('stripe', expect.objectContaining({ apiKey: 'sk_test_new' }));
     });
 
     it('non-404 Vault errors (e.g. 503) propagate as-is — not swallowed', async () => {

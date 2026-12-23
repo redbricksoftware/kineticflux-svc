@@ -72,6 +72,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     if (Array.isArray(value)) {
       return (value as unknown[]).map((v) => this.redact(v, shown, field)) as T;
     }
+    // A Date has no fields of its own: it is what JSON makes of it.
+    if (typeof (value as { toJSON?: unknown } | null | undefined)?.toJSON === 'function') return this.redact((value as unknown as { toJSON(): T }).toJSON(), shown, field);
     if (value !== null && typeof value === 'object') {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {

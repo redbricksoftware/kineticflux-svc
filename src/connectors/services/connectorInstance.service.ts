@@ -721,11 +721,12 @@ export class ConnectorInstanceService {
             const existingVaultJsonRaw = await this.readStoredCredentials(organizationId, instance.secretRefId);
             existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
           } catch (err) {
-            // Vault 404 = secret missing (e.g. dev-vault reset). Treat the stored
+            // Secret missing (e.g. dev-vault reset). Treat the stored
             // vault as empty so the caller's patch can fully repopulate the secret
             // instead of blocking the re-save with an opaque 500.
-            if (isVaultValueMissing(err)) {
-              this.logger.warn(`update: Vault 404 on credsJsonPatch path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
+            if (isSecretMissing(err)) {
+              await this.assertUnchanged(before); // it can be missing because a new one took its place
+              this.logger.warn(`update: secret missing on credsJsonPatch path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
               existingVaultJson = {};
             } else {
               throw err;
@@ -797,10 +798,11 @@ export class ConnectorInstanceService {
           const existingEnvelopeRaw = await this.readStoredCredentials(organizationId, instance.secretRefId);
           existingEnvelope = JSON.parse(existingEnvelopeRaw) as Record<string, unknown>;
         } catch (err) {
-          // Vault 404 = secret missing. Treat stored vault as empty so the
+          // Secret missing. Treat stored vault as empty so the
           // caller can re-save credentials without an opaque 500 blocking them.
-          if (isVaultValueMissing(err)) {
-            this.logger.warn(`update: Vault 404 on credsJson path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
+          if (isSecretMissing(err)) {
+            await this.assertUnchanged(before); // it can be missing because a new one took its place
+            this.logger.warn(`update: secret missing on credsJson path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
             existingEnvelope = {};
           } else {
             throw err;
@@ -1420,15 +1422,15 @@ export class ConnectorInstanceService {
       try {
         vaultRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
       } catch (err) {
-        // A Vault 404 means the SecretRef row exists in Postgres but Vault holds
-        // no value at that path (e.g. dev-vault reset, or a failed create that
-        // wrote the DB row before the Vault write completed). Surface this as a
+        // The secret is missing (e.g. dev-vault reset). Surface this as a
         // 404 NotFoundException so the caller gets a meaningful error instead of
-        // an opaque 500. Any other Vault fault is a genuine error and must propagate.
-        if (isVaultValueMissing(err)) {
+        // an opaque 500, but let new credentials be tried, as update() lets them be saved.
+        // Any other Vault fault is a genuine error and must propagate.
+        if (!isSecretMissing(err)) throw err;
+        if (Object.keys(credsJsonPatch).length === 0) {
           throw new NotFoundException(`Stored credentials for connector instance ${connectorInstanceId} are missing from Vault — re-configure the connector to restore the secret.`);
         }
-        throw err;
+        vaultRaw = '{}';
       }
       const vaultJson = JSON.parse(vaultRaw) as Record<string, unknown>;
       storedVaultJson = vaultJson;
@@ -1743,7 +1745,7 @@ export class ConnectorInstanceService {
     } catch (err) {
       this.logger.warn(`update: could not read the credentials of instance ${instance.connectorInstanceId} to check its authType: ${(err as Error).message}`);
       // A missing secret is an answer, not a failed read: retrying would not help.
-      const missing = err instanceof NotFoundException || isVaultValueMissing(err);
+      const missing = isSecretMissing(err);
       return { authType: current, unreadable: missing ? undefined : (err as Error) };
     }
   }
@@ -1790,7 +1792,7 @@ export class ConnectorInstanceService {
       try {
         vault = JSON.parse(await this.readStoredCredentials(instance.organizationId, secretRefId)) as Record<string, unknown>;
       } catch (err) {
-        if (!isVaultValueMissing(err)) throw err;
+        if (!isSecretMissing(err)) throw err;
         vault = {}; // nothing is stored that could be sent anywhere
       }
     }
@@ -1802,7 +1804,7 @@ export class ConnectorInstanceService {
 
   /**
    * The stored credentials, for an update that builds on them. A refusal by Vault
-   * becomes a retryable 503. A 404 from Vault stays as it is, because the callers
+   * becomes a retryable 503. That it is missing stays as it is, because the callers
    * treat it as "nothing stored", and so does an answer that a retry cannot change.
    */
   private async readStoredCredentials(organizationId: string, secretRefId: string): Promise<string> {
@@ -1816,6 +1818,9 @@ export class ConnectorInstanceService {
     }
   }
 }
+
+/** Whether a connection has no credentials any more: Vault has no value, or the secret itself is gone or not active (svc-994-01). */
+const isSecretMissing = (err: unknown): boolean => err instanceof NotFoundException || isVaultValueMissing(err);
 
 /** The retryable error for a check that needed stored credentials. A locked vault (409) keeps its own answer. */
 function credentialsUnreadable(cause: Error): Error {
