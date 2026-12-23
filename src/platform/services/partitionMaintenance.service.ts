@@ -181,7 +181,8 @@ export class PartitionMaintenanceService implements OnApplicationBootstrap {
       // CREATE. IF NOT EXISTS keeps it idempotent against a racing pod.
       const sql = `CREATE TABLE IF NOT EXISTS "${partitionName}" PARTITION OF "${table}" FOR VALUES FROM ('${w.rangeStart}') TO ('${w.rangeEnd}')`;
       this.logger.log(`Creating partition: ${partitionName} [${w.rangeStart}, ${w.rangeEnd})`);
-      await queryRunner.query(sql);
+      // It locks the parent too, and all runs wait behind a lock that is waited for. (svc-086-04)
+      await this.inTransactionWithShortLockWait(queryRunner, () => queryRunner.query(sql));
       return;
     }
 
@@ -213,13 +214,7 @@ export class PartitionMaintenanceService implements OnApplicationBootstrap {
     }
 
     this.logger.warn(`Healing trapped DEFAULT partition for ${table} ${w.yyyy}-${w.mm} — "${table}_default" holds in-range rows; detaching to create ${partitionName}`);
-    await queryRunner.startTransaction();
-    try {
-      // SVC-PERF-055: bound DETACH's ACCESS EXCLUSIVE lock wait to this txn so a
-      // heal that cannot acquire the lock fails fast (surfaced as this unit's
-      // error via failure isolation; retried next boot/cron) instead of wedging
-      // boot behind live run-table traffic. Reuses the archival job's constant.
-      await queryRunner.query(`SET LOCAL lock_timeout = '${DETACH_LOCK_TIMEOUT}'`);
+    return this.inTransactionWithShortLockWait(queryRunner, async () => {
       // DETACH (non-concurrent) takes ACCESS EXCLUSIVE on the parent, held to
       // commit — concurrent inserts block instead of failing during the window.
       await queryRunner.query(`ALTER TABLE "${table}" DETACH PARTITION "${table}_default"`);
@@ -237,8 +232,23 @@ export class PartitionMaintenanceService implements OnApplicationBootstrap {
           `) SELECT count(*)::int AS moved FROM reinserted`,
       )) as Array<{ moved: number }>;
       await queryRunner.query(`ALTER TABLE "${table}" ATTACH PARTITION "${table}_default" DEFAULT`);
-      await queryRunner.commitTransaction();
       return Number(movedRows?.[0]?.moved ?? 0);
+    });
+  }
+
+  /**
+   * SVC-PERF-055: bound the wait for an ACCESS EXCLUSIVE lock to this txn so a
+   * unit that cannot acquire the lock fails fast (surfaced as this unit's error
+   * via failure isolation; retried next boot/cron) instead of wedging boot and
+   * the live run-table traffic. Reuses the archival job's constant.
+   */
+  private async inTransactionWithShortLockWait<T>(queryRunner: QueryRunner, work: () => Promise<T>): Promise<T> {
+    await queryRunner.startTransaction();
+    try {
+      await queryRunner.query(`SET LOCAL lock_timeout = '${DETACH_LOCK_TIMEOUT}'`);
+      const result = await work();
+      await queryRunner.commitTransaction();
+      return result;
     } catch (err) {
       await queryRunner.rollbackTransaction();
       throw err;

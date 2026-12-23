@@ -188,10 +188,13 @@ describe('PartitionMaintenanceService', () => {
     expect(createStatements().some((sql) => sql.includes('run_artifacts_y'))).toBe(true);
   });
 
-  it('plain-creates (no transaction) when the _default partition has zero in-range rows', async () => {
+  // CREATE … PARTITION OF locks the parent too. While it waited, every insert into the run tables waited behind it.
+  it('plain-creates, with a limit on the wait for the lock, when the _default partition has zero in-range rows (svc-086-04)', async () => {
     await svc.createUpcomingPartitions();
 
-    expect(mockQueryRunner.startTransaction).not.toHaveBeenCalled();
+    const creates = executedSql.flatMap((sql, i) => (sql.startsWith('CREATE TABLE') ? [executedSql.slice(i - 2, i + 2)] : []));
+    expect(creates.length).toBeGreaterThan(0);
+    for (const steps of creates) expect(steps).toEqual(['START TRANSACTION', "SET LOCAL lock_timeout = '5s'", expect.any(String), 'COMMIT']);
     expect(executedSql.some((sql) => sql.startsWith('ALTER TABLE') && sql.includes('DETACH'))).toBe(false);
     for (const sql of createStatements()) {
       expect(sql).toContain('IF NOT EXISTS');
@@ -215,13 +218,15 @@ describe('PartitionMaintenanceService', () => {
     await svc.createUpcomingPartitions();
 
     const idx = (pred: (sql: string) => boolean): number => executedSql.findIndex(pred);
-    const iStart = idx((s) => s === 'START TRANSACTION');
-    const iLockTimeout = idx((s) => s.startsWith('SET LOCAL lock_timeout'));
     const iDetach = idx((s) => s.startsWith('ALTER TABLE "flow_runs" DETACH PARTITION "flow_runs_default"'));
     const iCreate = idx((s) => s.startsWith('CREATE TABLE "flow_runs_y') && s.includes('PARTITION OF "flow_runs"'));
     const iMove = idx((s) => s.startsWith('WITH moved') && s.includes('"flow_runs_default"') && s.includes('INSERT INTO "flow_runs"'));
     const iAttach = idx((s) => s.startsWith('ALTER TABLE "flow_runs" ATTACH PARTITION "flow_runs_default" DEFAULT'));
-    const iCommit = idx((s) => s === 'COMMIT');
+    // Those of the other tables come after it.
+    const iStart = executedSql.lastIndexOf('START TRANSACTION', iDetach);
+    const iLockTimeout = iStart + 1;
+    const iCommit = executedSql.indexOf('COMMIT', iDetach);
+    expect(executedSql[iLockTimeout]).toContain('SET LOCAL lock_timeout');
 
     // every step present …
     for (const [name, i] of Object.entries({ iStart, iLockTimeout, iDetach, iCreate, iMove, iAttach, iCommit })) {
@@ -239,7 +244,6 @@ describe('PartitionMaintenanceService', () => {
     // The heal CREATE is a bare PARTITION OF (default is detached, so IF NOT
     // EXISTS is unnecessary and the recipe is deterministic).
     expect(executedSql.find((s) => s.startsWith('CREATE TABLE "flow_runs_y'))).not.toContain('IF NOT EXISTS');
-    expect(mockQueryRunner.commitTransaction).toHaveBeenCalledTimes(1);
     expect(mockQueryRunner.rollbackTransaction).not.toHaveBeenCalled();
   });
 
@@ -333,7 +337,7 @@ describe('PartitionMaintenanceService', () => {
     await expect(svc.createUpcomingPartitions()).rejects.toThrow(/Partition maintenance failed for 1 unit/);
 
     expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalledTimes(1);
-    expect(mockQueryRunner.commitTransaction).not.toHaveBeenCalled();
+    expect(executedSql[executedSql.findIndex((sql) => sql.startsWith('WITH moved')) + 1]).toBe('ROLLBACK');
     // Isolation: the other two tables were still provisioned.
     expect(createStatements().some((sql) => sql.includes('flow_run_vertex_results_y'))).toBe(true);
     expect(createStatements().some((sql) => sql.includes('run_artifacts_y'))).toBe(true);
