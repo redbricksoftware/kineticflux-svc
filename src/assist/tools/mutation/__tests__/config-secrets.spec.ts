@@ -304,9 +304,13 @@ describe('the names inside a value', () => {
       ['one with a UUID', { url: 'https://shop.example/password/reset/0b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11' }],
       ['a link to sign in', `https://shop.example/magic-link/${SESSION}?lang=en`],
       ['the cookie of express, signed (svc-1008-05)', [{ 'connect.sid': `s%3A${SESSION}.${SESSION}%2Bx%2F` }, { 'connect.sid': `s:${SESSION}.${SESSION}` }]],
+      ['that of koa (svc-1016-06)', [{ 'koa.sess': SESSION }, `koa.sess=${SESSION}; path=/`]],
       ['the same in a text', `connect.sid=s%3A${SESSION}.${SESSION}%2Bx; Path=/`],
       ['other names of a session', [{ sid: SESSION }, { session: SESSION }, { laravel_session: SESSION }, { userSession: SESSION }]],
-      ...['recover', 'invite', 'invitations', 'confirm', 'confirm-email', 'verify', 'account-recovery'].map((word): [string, unknown] => [`a link with /${word}/`, `Go to https://shop.example/${word}/${SESSION} today`]),
+      ...['recover', 'invite', 'accept-invite', 'accept_invitation', 'join', 'invitations', 'confirm', 'confirm-email', 'verify', 'account-recovery'].map((word): [string, unknown] => [
+        `a link with /${word}/`,
+        `Go to https://shop.example/${word}/${SESSION} today`,
+      ]),
     ])('hides %s', (_name, value) => {
       const token = (JSON.stringify(value).match(/[\w-]*\d[\w-]{19,}/g) ?? [SESSION]).at(-1)!;
       for (const text of shown(value)) {
@@ -326,7 +330,10 @@ describe('the names inside a value', () => {
       ],
       ['the id of a thing at Twilio', { sid: 'SM0123456789abcdef0123456789abcdef', account_sid: 'AC0123456789abcdef0123456789abcdef' }],
       ['an input of a manifest that takes the id of a session (svc-1008-07)', { name: 'session_id', displayName: 'Session', value: SESSION }],
-      ['words in such a link', ['https://docs.example/verify/how-to-check-a-webhook-2026', 'https://discord.example/invite/abcDEF12', { session: 'tuesday-10-keynote-room' }]],
+      [
+        'words in such a link',
+        ['https://docs.example/verify/how-to-check-a-webhook-2026', 'https://discord.example/invite/abcDEF12', 'https://docs.example/join/how-to-join-two-tables-2026', 'https://meet.example/join/123-456-789', { session: 'tuesday-10-keynote-room' }],
+      ],
       ['a thing with a short random id', { fileId: SESSION, url: `https://files.example/d/${SESSION}` }],
     ])('leaves %s', (_name, value) => {
       for (const text of shown(value)) expect(text).toBe(JSON.stringify(value));
