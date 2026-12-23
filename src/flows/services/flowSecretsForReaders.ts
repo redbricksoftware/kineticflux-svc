@@ -41,9 +41,9 @@ export function fieldsHiddenFromReaders(nodes: readonly FlowNode[], manifests: M
   });
 }
 
-/** The message of an error stays readable, without the credential in it. */
-const hideInError = (value: unknown): unknown => {
-  if (typeof value === 'string') return redactSecretsFromText(value);
+/** The message of an error, or of a log, stays readable, without the credential in it. */
+export const hideInError = (value: unknown): unknown => {
+  if (typeof value === 'string') return hideSecretsInValue(redactSecretsFromText(value), undefined, true);
   if (Array.isArray(value)) return value.map(hideInError);
   return isRow(value) ? hideSecretsInValue(Object.fromEntries(Object.entries(value).map(([k, v]) => [k, hideInError(v)])), undefined, true) : value;
 };

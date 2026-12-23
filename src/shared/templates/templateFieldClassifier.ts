@@ -9,7 +9,7 @@ import {
   type FlowNode,
   type TemplateFieldKind,
 } from '@kineticflux/shared-dto';
-import { holdsWrittenCredential } from '../../assist/tools/mutation/config-secrets.js';
+import { hideSecretsInValue, holdsWrittenCredential } from '../../assist/tools/mutation/config-secrets.js';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 // ── FLAT node-data secret classification (SVC-SEC-146) ───────────────────────
@@ -33,6 +33,9 @@ import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-dete
 // scanner (`web/src/modals/shared/scanFields.ts`) import — the earlier
 // hand-duplicated copies are gone (SVC-SEC-146 / WEB-SEC-170, closed out by
 // SVC-SEC-171/172).
+
+/** A credential, or a text with one in it: headers as JSON, a form body, a command (svc-955-01). */
+const holdsSecret = (text: string): boolean => looksLikeSecret(text) || hideSecretsInValue(text, undefined, true) !== text;
 
 export type { TemplateFieldKind };
 export { RESERVED_NODE_DATA_KEYS };
@@ -69,12 +72,12 @@ export function classifyTemplateField(manifest: ComponentManifestDTO | undefined
     const { retained, changed } = scrubVertexSamplesForTemplate(value);
     // A hand-authored sample can still have a credential pasted into it; if so
     // the field is a secret, not merely a captured-sample field.
-    if (retained.length > 0 && containsNestedSecret(retained, looksLikeSecret)) return 'SECRET_SUSPECTED';
+    if (retained.length > 0 && containsNestedSecret(retained, holdsSecret)) return 'SECRET_SUSPECTED';
     return changed ? 'CAPTURED_SAMPLE' : 'OPTIONAL';
   }
   // Handles strings AND object/array values (DATA, TABLE, DATA_MAPPER_CONFIG,
-  // JSON_SCHEMA) — for a string this is exactly `looksLikeSecret`.
-  if (containsNestedSecret(value, looksLikeSecret)) return 'SECRET_SUSPECTED';
+  // JSON_SCHEMA) — for a string this is exactly `holdsSecret`.
+  if (containsNestedSecret(value, holdsSecret)) return 'SECRET_SUSPECTED';
   return 'OPTIONAL';
 }
 

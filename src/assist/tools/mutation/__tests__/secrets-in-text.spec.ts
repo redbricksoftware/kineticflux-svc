@@ -1,0 +1,131 @@
+import { type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { applyBlanking } from '../../../../templates/services/templateBlanking.js';
+import { componentInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInValue, holdsSentinel, keepHiddenSecrets, marksWithoutValue } from '../config-secrets.js';
+
+/** svc-955-01, svc-955-02. Every value is made up. `zq7secret` stands for the credential and has no form of its own. */
+const MARK = '[REDACTED]';
+const input = { name: 'headers', type: InputTypeENUM.STRING };
+const shown = (text: string): unknown => hideSecretsInField(input, text).hidden;
+
+describe('a credential in a text that holds names with values', () => {
+  const json = String.raw;
+  it.each([
+    ['a header as JSON', '{"X-Api-Key":"zq7secret"}', `{"X-Api-Key":"${MARK}"}`],
+    ['with the scheme', '{"Authorization": "Token zq7secret"}', `{"Authorization": "${MARK}"}`],
+    ['the rest to the character', '{\n\t"b" : 1.0,  "id": 12345678901234567890, "password" :"zq7secret","c":"\\u00e9\\/"\n}\n', `{\n\t"b" : 1.0,  "id": 12345678901234567890, "password" :"${MARK}","c":"\\u00e9\\/"\n}\n`],
+    ['a number', '{"pin":4,"password":123456}', `{"pin":4,"password":"${MARK}"}`],
+    ['a name twice', '{"token":"zq7secret","token":"zq7secret"}', `{"token":"${MARK}","token":"${MARK}"}`],
+    ['rows', '[{"key":"X-Api-Key","value":"zq7secret"},{"key":"Accept","value":"text/html"}]', `[{"key":"X-Api-Key","value":"${MARK}"},{"key":"Accept","value":"text/html"}]`],
+    ['JSON in JSON', json`{"a":"x","body":"{\"password\":\"zq7secret\",\"n\":1}"}`, json`{"a":"x","body":"{\"password\":\"[REDACTED]\",\"n\":1}"}`],
+    ['several, one per line', '{"token":"zq7secret"}\n{"a":1}\n', `{"token":"${MARK}"}\n{"a":1}\n`],
+    ['a byte order mark', '\uFEFF{"token":"zq7secret"}', `\uFEFF{"token":"${MARK}"}`],
+    ['an expression as a value', '{"n": {{ steps.a.n }}, "token": "zq7secret", "k": {{x}}{{y}}}', `{"n": {{ steps.a.n }}, "token": "${MARK}", "k": {{x}}{{y}}}`],
+    ['an expression with quotes in a string', '{"n":"{{ a["b"] }}","token":"zq7secret"}', `{"n":"{{ a["b"] }}","token":"${MARK}"}`],
+    ['no quotes', '{"token": zq7secret, "n": 1}', `{"token": "${MARK}", "n": 1}`],
+    ['cut off', '{"n":1,"token":"zq7sec', `{"n":1,"token":"${MARK}`],
+    ['single quotes', "{'X-Api-Key': 'zq7secret', 'n': 1}", `{'X-Api-Key': '${MARK}', 'n': 1}`],
+    ['JSON after a word', 'got: {"token":"zq7secret","n":1}', `got: {"token":"${MARK}","n":1}`],
+    ['JSON in quotes', json`body="{\"token\":\"zq7secret\"}" n=1`, json`body="{\"token\":\"[REDACTED]\"}" n=1`],
+    ['headers as lines', 'Accept: text/html\r\nX-Api-Key: zq7secret\r\nAuthorization: Token abcdef\r\nHost: x', `Accept: text/html\r\nX-Api-Key: ${MARK}\r\nAuthorization: ${MARK}\r\nHost: x`],
+    ['one header', 'Authorization: Token abcdef', `Authorization: ${MARK}`],
+    ['a form body', 'a=b&token=c&d=e', `a=b&token=${MARK}&d=e`],
+    ['one field of a form', 'token=c', `token=${MARK}`],
+    ['a form with brackets', 'user[name]=x&user[password]=hunter&user%5Bpassword%5D=hunter', `user[name]=x&user[password]=${MARK}&user%5Bpassword%5D=${MARK}`],
+    ['the query of a URL', 'https://x.example/a?n=1&access_token=c&z=2', `https://x.example/a?n=1&access_token=${MARK}&z=2`],
+    [
+      'a command',
+      `curl -X POST -H 'X-Api-Key: zq7secret' -H "Authorization: Token abc" -u me:pw https://x.example -d '{"password":"zq7secret","n":1}'`,
+      `curl -X POST -H 'X-Api-Key: ${MARK}' -H "Authorization: ${MARK}" -u me:${MARK} https://x.example -d '{"password":"${MARK}","n":1}'`,
+    ],
+    ['a file of variables', 'HOST=x\nAPI_TOKEN=abcdef\nn=1', `HOST=x\nAPI_TOKEN=${MARK}\nn=1`],
+    ['a program', 'const apiKey = "zq7secret"; go(apiKey);', `const apiKey = "${MARK}"; go(apiKey);`],
+    ['a sentence with one', 'refused: Authorization: Token zq7secret is unknown, token=zq7secret too', `refused: Authorization: ${MARK} is unknown, token=${MARK} too`],
+  ])('%s', (_name, text, expected) => {
+    expect(shown(text)).toBe(expected);
+    expect(hideSecretsInField(input, text).found).toBe(true);
+    // The same where no manifest says what it is, and once more over what is hidden already.
+    expect(hideSecretsInValue({ body: text })).toEqual({ body: expected });
+    expect(hideSecretsInValue(expected)).toBe(expected);
+  });
+
+  it.each([
+    '{"X-Api-Key":"{{ secrets.key }}","token":"Bearer {{x}}","password":"KF_VAR_pw_1","n":1}',
+    '{"nextPageToken":"zq7","issue_key":"AB-1","tokens":5,"key":"a/b.txt"}',
+    'token={{ steps.a.token }}&n=1',
+    'X-Api-Key: {{ secrets.key }}\nAccept: x',
+    '{{ steps.a.token == "zq7secret" ? 1 : 2 }}',
+    'const token = input.token; if (token === "") { throw new Error("token: missing") }',
+    'const h = { "Authorization": `Bearer ${token}`, "X-Api-Key": `${key}` };',
+    'fetch(url, { headers: { Authorization: token, password: input.password } })',
+    'def go(token: str, api_key=None):\n    return go(token=token, api_key=api_key)',
+    'Never tell the password: it is secret. The token: ask the user.',
+    '- Authorization: explain how it works\n- Key: value',
+    '[link](https://x.example/a) and [1] {not json}',
+    '{"a":',
+    '',
+  ])('leaves %s', (text) => {
+    expect(hideSecretsInField(input, text)).toEqual({ hidden: text, found: false });
+  });
+
+  it('hides what it cannot look through', () => {
+    expect(shown(`${'['.repeat(100)}1${']'.repeat(100)}`)).toBe(MARK);
+    expect(shown(`${'{"a":'.repeat(100_000)}`)).toBe(MARK);
+    expect(shown(`{"a":"${'x '.repeat(2_100_000)}","token":"zq7secret"}`)).toBe(MARK);
+    const long = 'word '.repeat(900_000);
+    expect(shown(long)).toBe(long);
+    let nested = '{"token":"zq7secret"}';
+    for (let i = 0; i < 12; i++) nested = JSON.stringify({ a: nested });
+    expect(JSON.stringify(shown(nested))).not.toContain('zq7secret');
+  });
+});
+
+describe('2 MB of the worst text take less than two seconds', () => {
+  const fill = (unit: string): string => unit.repeat(Math.ceil(2_000_000 / unit.length));
+  it.each(
+    ['token:', 'token=', 'token: ', 'token="', String.raw`token=\"`, '\\', '"', '{{', '{"a":1}', '{"token":"x"}', '[', '{"a":[', 'a=b&', 'token=c&', 'Token: x\n', 'curl -u a:', "'token: ", '{"', '{ "a": {{', 'x-key: a b c d ', '%5B', '\0'].map((unit) => [
+      unit,
+    ]),
+  )('%j', (unit) => {
+    for (const text of [fill(unit), `{"a":"${fill(unit)}`]) {
+      const start = performance.now();
+      hideSecretsInValue(text);
+      expect(performance.now() - start).toBeLessThan(2_000);
+    }
+  });
+});
+
+describe('a step with such a text', () => {
+  const TOOL = 'kineticflux.http_request_tool';
+  const manifests = [{ componentId: TOOL, inputs: [input, { name: 'note', type: InputTypeENUM.STRING }] }];
+  const step = (headers: unknown, id = 's'): FlowNode => ({ id, type: 'component', position: { x: 0, y: 0 }, data: { componentId: TOOL, headers } });
+  const real = '{"X-Api-Key":"zq7secret","Accept":"text/html"}';
+  const hidden = `{"X-Api-Key":"${MARK}","Accept":"text/html"}`;
+  const stored = { nodes: [step(real)] };
+  const saved = (headers: unknown, id?: string) => {
+    const kept = keepHiddenSecrets({ nodes: [step(headers, id)] }, stored, manifests);
+    return { value: kept.nodes[0].data?.headers, refused: marksWithoutValue(kept, stored, manifests).map((m) => m.inputName) };
+  };
+
+  it('is shown without the credential, and keeps it when it is sent back', () => {
+    expect(hideSecretsInStep(step(real).data as Record<string, unknown>, componentInputs(manifests)).headers).toBe(hidden);
+    expect(saved(hidden)).toEqual({ value: real, refused: [] });
+  });
+
+  it('is refused when a changed copy with the mark is saved', () => {
+    for (const changed of [hidden.replace('html', 'plain'), `X-Api-Key: ${MARK}`, `a=1&token=${MARK}`, `curl -H 'X-Api-Key: ${MARK}'`]) expect(saved(changed).refused).toEqual(['headers']);
+    // A copy of the step.
+    expect(saved(hidden, 'copy').refused).toEqual(['headers']);
+    expect(saved('{"X-Api-Key":"new1"}')).toEqual({ value: '{"X-Api-Key":"new1"}', refused: [] });
+    expect(saved(`Write ${MARK} instead of a name.`).refused).toEqual([]);
+  });
+
+  it('the assistant does not write the mark into a flow', () => {
+    for (const text of [MARK, hidden, `X-Api-Key: ${MARK}`, JSON.stringify({ body: hidden }), `{"note":"${MARK}"}`]) expect(holdsSentinel({ value: text })).toBe(true);
+    for (const text of [`Write ${MARK} instead of a name.`, real, '', null]) expect(holdsSentinel({ value: text })).toBe(false);
+  });
+
+  it('is left out of a template, whoever makes it', () => {
+    const [blanked] = applyBlanking([{ ...step(real), data: { componentId: TOOL, headers: real, note: '{"Accept":"text/html"}' } }], [], new Map());
+    expect(blanked.data).toEqual({ componentId: TOOL, note: '{"Accept":"text/html"}' });
+  });
+});

@@ -23,6 +23,8 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
   const WHATSAPP = 'step-whatsapp';
   const HTTP = 'step-http';
   const GONE = 'step-gone';
+  const TOOL = 'step-tool';
+  const LAST = 'the last event';
   /** Where each one is, and the text that no answer may hold. */
   const CREDENTIALS = {
     'apiKey of the webhook': 'hunter2',
@@ -42,6 +44,20 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     'output of a tool': 'tool-out-62n',
     'error of the run': 'ghp_ReaderSweepRunError0123456789abcdefgh',
     'error of a step': 'ghp_ReaderSweepStepError012345678abcdefgh',
+    // In a text (svc-955-01 to 03).
+    'headers as JSON text': 'json-head-1a',
+    'scheme in headers as JSON text': 'json-auth-2b',
+    'headers as lines': 'line-head-3c',
+    'JSON text in the inputs of the run': 'json-in-4d',
+    'JSON text in the result of the run': 'json-res-5e',
+    'JSON text into a step': 'json-into-6f',
+    'JSON text out of a step': 'json-out-7g',
+    'JSON text in the error of a step': 'json-err-8h',
+    'JSON text out of a tool': 'json-tool-9i',
+    'error event': 'ghp_ReaderSweepEventError0123456789abcdef',
+    'name in an error event': 'event-err-1j',
+    'message of a log': 'ghp_ReaderSweepLogMessage0123456789abcdef',
+    'name in the data of a log': 'log-meta-2k',
   };
   const graph = (): FlowGraph => ({
     nodes: [
@@ -60,6 +76,17 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
           __sampleOutputs: [{ label: 'Captured', source: 'CAPTURED_RUN', data: { access_token: CREDENTIALS['sample of a run'], city: CREDENTIALS['plain value in a sample'] } }],
         },
       },
+      {
+        id: TOOL,
+        type: 'component',
+        position: { x: 180, y: 0 },
+        data: {
+          componentId: 'kineticflux.http_request_tool',
+          url: 'https://zero.example/tool',
+          headers: `{"X-Api-Key": "${CREDENTIALS['headers as JSON text']}", "Authorization": "Token ${CREDENTIALS['scheme in headers as JSON text']}", "Accept": "text/html"}`,
+          toolDescription: `Send\nX-Api-Key: ${CREDENTIALS['headers as lines']}\nwith each call.`,
+        },
+      },
       { id: GONE, type: 'component', position: { x: 90, y: 90 }, data: { componentId: 'old.removed_step', apiKey: CREDENTIALS['step whose component is gone'] } },
     ],
     edges: [{ id: 'e1', source: WEBHOOK, target: HTTP }],
@@ -72,6 +99,7 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
   let orgId: string;
   let ids: Record<string, string>;
   let beforeEvents: string;
+  let wake: () => Promise<unknown>;
   let editor: BootstrappedUser;
   let viewer: BootstrappedUser;
   let nearlyAll: BootstrappedUser;
@@ -123,10 +151,15 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
         status: 'FAILED',
         triggeredBy: 'API',
         priorityTier: 'DEFAULT',
-        inputs: { apiKey: CREDENTIALS['input of the run'], city: 'Bern' },
+        inputs: { apiKey: CREDENTIALS['input of the run'], city: 'Bern', body: JSON.stringify({ token: CREDENTIALS['JSON text in the inputs of the run'] }) },
         flowSnapshot: graph(),
         seedOutputs: { [WEBHOOK]: { payload: { token: CREDENTIALS['seed output'] } } },
-        result: { outputs: { [WEBHOOK]: { payload: { access_token: CREDENTIALS['result of the run'], city: 'Bern' } }, [HTTP]: { body: { access_token: CREDENTIALS['result of the run'], city: 'Bern' } } } },
+        result: {
+          outputs: {
+            [WEBHOOK]: { payload: { access_token: CREDENTIALS['result of the run'], city: 'Bern' } },
+            [HTTP]: { body: { access_token: CREDENTIALS['result of the run'], city: 'Bern' }, text: JSON.stringify({ access_token: CREDENTIALS['JSON text in the result of the run'] }) },
+          },
+        },
         error: { type: 'Error', message: `refused: ${CREDENTIALS['error of the run']}` },
         startedAt: new Date(),
         finishedAt: new Date(),
@@ -141,9 +174,12 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
           componentId: vertexId === HTTP ? 'kineticflux.http_request' : 'generic.webhook_trigger',
           status: 'FAILED',
           eventSeq: String(i + 1),
-          inputPayload: vertexId === HTTP ? { headers: [{ key: 'Authorization', value: CREDENTIALS['payload into a step'] }], url: 'https://zero.example/items' } : { apiKey: CREDENTIALS['payload into a step'] },
-          outputPayload: { access_token: CREDENTIALS['payload out of a step'], city: 'Bern' },
-          error: { errorType: 'Error', code: null, message: `refused: ${CREDENTIALS['error of a step']}`, retryable: false, userMessage: null },
+          inputPayload:
+            vertexId === HTTP
+              ? { headers: [{ key: 'Authorization', value: CREDENTIALS['payload into a step'] }], url: 'https://zero.example/items', body: JSON.stringify({ password: CREDENTIALS['JSON text into a step'] }) }
+              : { apiKey: CREDENTIALS['payload into a step'] },
+          outputPayload: { access_token: CREDENTIALS['payload out of a step'], city: 'Bern', text: JSON.stringify({ access_token: CREDENTIALS['JSON text out of a step'] }) },
+          error: { errorType: 'Error', code: null, message: `refused: ${CREDENTIALS['error of a step']} for {"apiKey":"${CREDENTIALS['JSON text in the error of a step']}"}`, retryable: false, userMessage: null },
           startedAt: new Date(),
           finishedAt: new Date(),
         } as never),
@@ -153,9 +189,16 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     const events = module.get<Redis>(IB_REDIS_CLIENT, { strict: false });
     const block = (b: object) => JSON.stringify({ type: 'vertex-content-block', category: 'content', runId: run.flowRunId, vertexId: HTTP, ts: new Date().toISOString(), block: b });
     const add = (event: string) => events.xadd(RUN_EVENTS_STREAM_KEY, '*', 'event', event);
+    wake = () => add(JSON.stringify({ type: 'log', category: 'content', runId: randomUUID(), vertexId: HTTP, level: 'info', message: 'other', ts: 1 }));
     beforeEvents = (await add(JSON.stringify({ type: 'log', category: 'content', runId: run.flowRunId, vertexId: HTTP, level: 'info', message: 'first', ts: 1 })))!;
     await add(block({ type: 'tool-use', toolCallId: 't1', toolName: 'call', toolInput: { apiKey: CREDENTIALS['input of a tool'], city: 'Bern' } }));
     await add(block({ type: 'tool-result', toolCallId: 't1', output: { access_token: CREDENTIALS['output of a tool'], city: 'Bern' } }));
+    await add(block({ type: 'tool-result', toolCallId: 't2', output: JSON.stringify({ access_token: CREDENTIALS['JSON text out of a tool'] }) }));
+    const from = { runId: run.flowRunId, vertexId: HTTP };
+    const error = { errorType: 'Error', code: null, message: `refused: ${CREDENTIALS['error event']}, token=${CREDENTIALS['name in an error event']}`, retryable: false, userMessage: null };
+    await add(JSON.stringify({ type: 'vertex-failed', category: 'terminal', ...from, ts: new Date().toISOString(), error }));
+    await add(JSON.stringify({ type: 'log', category: 'content', ...from, level: 'info', message: `sent ${CREDENTIALS['message of a log']}`, meta: { apiKey: CREDENTIALS['name in the data of a log'], city: 'Bern' }, ts: 2 }));
+    await add(JSON.stringify({ type: 'log', category: 'content', ...from, level: 'info', message: LAST, ts: 3 }));
     ids = { orgId, flowId, flowRunId: run.flowRunId, versionId: seeded.flow.publishedVersionId! };
   }, 120_000);
 
@@ -166,20 +209,33 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     await app.close();
   });
 
-  /** An answer, or what a stream sent within a moment. */
+  /** An answer, or what a stream sent within a moment. That of the run is read to its last event. */
   async function get(who: BootstrappedUser, path: string): Promise<{ status: number; text: string }> {
+    const isOfRun = path.endsWith(`/runs/${ids.flowRunId}/events`);
     const leave = new AbortController();
-    const res = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${who.accessToken}`, 'Last-Event-ID': beforeEvents }, redirect: 'manual', signal: leave.signal });
-    if (!res.headers.get('content-type')?.includes('event-stream')) return { status: res.status, text: await res.text() };
-    const timer = setTimeout(() => leave.abort(), 300);
+    // A stream sends its head with the first event, which may be a sign of life half a minute later.
+    const timer = setTimeout(() => leave.abort(), 10_000);
+    const isQuiet = /\/(?:events|stream)$/.test(path) && !isOfRun;
+    const quiet = isQuiet ? setTimeout(() => leave.abort(), 1_000) : undefined;
+    let status = 0;
     let text = '';
     try {
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) text += Buffer.from(chunk).toString();
-    } catch {
-      // Left.
+      const res = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${who.accessToken}`, 'Last-Event-ID': beforeEvents }, redirect: 'manual', signal: leave.signal });
+      status = res.status;
+      for await (const chunk of (res.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+        text += Buffer.from(chunk).toString();
+        if (isOfRun && text.includes(LAST)) leave.abort();
+      }
+    } catch (e) {
+      if (!leave.signal.aborted) throw e;
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(quiet);
+      // The read of a stream that was left goes on for half a minute, and the next one waits behind it: an event of another run ends it.
+      if (isOfRun) await wake();
     }
-    clearTimeout(timer);
-    return { status: res.status, text };
+    if (isOfRun ? status === 200 && !text.includes(LAST) : leave.signal.aborted && !isQuiet) throw new Error(`GET ${path} did not end`);
+    return { status, text };
   }
 
   const getRoutes = (): string[] => {
@@ -193,7 +249,7 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     const leaks: string[] = [];
     const answered: string[] = [];
     for (const route of getRoutes()) {
-      for (const vertexId of route.includes(':vertexId') ? [WEBHOOK, WHATSAPP, HTTP, GONE] : ['']) {
+      for (const vertexId of route.includes(':vertexId') ? [WEBHOOK, WHATSAPP, HTTP, TOOL, GONE] : ['']) {
         const { status, text } = await get(who, pathOf(route, vertexId));
         if (status === 200) answered.push(route);
         const found = leaksIn(text);
@@ -235,13 +291,22 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
   it('they are still there for an editor, and the rest of an answer is there for a viewer', async () => {
     const run = `/organizations/${orgId}/runs/${ids.flowRunId}`;
     const inEditorsAnswers = (await Promise.all([`/organizations/${orgId}/flows/${ids.flowId}`, run, `${run}/vertices/${HTTP}/input`, `${run}/vertex-results/${HTTP}/payload`].map((path) => get(editor, path)))).map(({ text }) => leaksIn(text));
-    expect(inEditorsAnswers[0]).toHaveLength(8);
-    expect(inEditorsAnswers[1]).toHaveLength(12);
+    expect(inEditorsAnswers[0]).toHaveLength(11);
+    expect(inEditorsAnswers[1]).toHaveLength(17);
     expect(inEditorsAnswers[2]).toEqual(['Authorization header', 'field that the manifest no longer has', 'plain field that the manifest no longer has', 'sample of a run', 'plain value in a sample']);
-    expect(inEditorsAnswers[3]).toEqual(['payload into a step', 'payload out of a step']);
+    expect(inEditorsAnswers[3]).toEqual(['payload into a step', 'payload out of a step', 'JSON text into a step', 'JSON text out of a step']);
 
     const shown = JSON.parse((await get(viewer, run)).text) as FlowRun & { error: { message: string } };
-    expect(shown.inputs).toEqual({ apiKey: '[REDACTED]', city: 'Bern' });
+    expect(shown.inputs).toEqual({ apiKey: '[REDACTED]', city: 'Bern', body: '{"token":"[REDACTED]"}' });
+    expect(shown.flowSnapshot.nodes[3].data).toEqual({
+      componentId: 'kineticflux.http_request_tool',
+      url: 'https://zero.example/tool',
+      headers: '{"X-Api-Key": "[REDACTED]", "Authorization": "[REDACTED]", "Accept": "text/html"}',
+      toolDescription: 'Send\nX-Api-Key: [REDACTED]\nwith each call.',
+    });
+    const { text } = await get(viewer, `${run}/events`);
+    expect(text).toContain('"message":"refused: [REDACTED], token=[REDACTED]"');
+    expect(text).toContain('"message":"sent [REDACTED]","meta":{"apiKey":"[REDACTED]","city":"Bern"}');
     expect(shown.error.message).toBe('refused: [REDACTED]');
     expect(shown.flowSnapshot.nodes[2]).toEqual({
       ...graph().nodes[2],
@@ -264,7 +329,7 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     expect(leaksIn(again.text)).toEqual([]);
     const { flowRunId } = JSON.parse(again.text) as FlowRun;
     const [stored] = await ds.query<Array<{ inputs: unknown; flowSnapshot: FlowGraph }>>('SELECT inputs, "flowSnapshot" FROM flow_runs WHERE "flowRunId" = $1', [flowRunId]);
-    expect(stored.inputs).toEqual({ apiKey: CREDENTIALS['input of the run'], city: 'Bern' });
+    expect(stored.inputs).toEqual({ apiKey: CREDENTIALS['input of the run'], city: 'Bern', body: JSON.stringify({ token: CREDENTIALS['JSON text in the inputs of the run'] }) });
     expect(stored.flowSnapshot.nodes).toEqual(graph().nodes);
   });
 
@@ -292,6 +357,8 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
       { nodeId: HTTP, fieldName: 'password' },
       { nodeId: HTTP, fieldName: 'formerField' },
       { nodeId: HTTP, fieldName: '__sampleOutputs' },
+      { nodeId: TOOL, fieldName: 'headers' },
+      { nodeId: TOOL, fieldName: 'toolDescription' },
       { nodeId: GONE, fieldName: 'apiKey' },
     ]);
   });

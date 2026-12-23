@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMPLE_OUTPUTS_KEY } from '@kineticflux/shared-dto';
 import type { AssistToolWorkingFlowData } from '../types.js';
 import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
+import { credentialPlacesIn, type JsonPart, jsonPartsOf } from './secrets-in-text.js';
 
 /**
  * Secrets in the configuration of a step, told apart from ordinary values (svc-016-02, svc-023-02).
@@ -14,6 +15,9 @@ import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, looksLikeBea
  * Only the name of an input that a manifest declares is trusted that far. The names inside a value,
  * those of headers or of what a vendor answers, come from anywhere: for them the strict rule of
  * `isSensitiveKey` applies, with the exceptions listed here (svc-926-01, svc-926-03).
+ *
+ * A text can hold names with values itself: JSON, headers, a form body, a command. They are judged as
+ * those of a value, and only the credential in the text is replaced (svc-955-01).
  *
  * What cannot be told apart passes: a credential without any form of its own (32 hex digits, say)
  * in a field that is named like an identifier, and one that is split over two fields.
@@ -170,12 +174,82 @@ function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean)
   return isRandom && !(label && namesIdentifier(label)) && !isMadeOfWords(trimmed);
 }
 
-/** A copy of a value with each secret in it replaced, and whether there was one. */
-function hideKnownSecrets(value: unknown, label: Label | undefined, formsOnly = false, parents: readonly object[] = []): { hidden: unknown; found: boolean } {
-  if (typeof value === 'string' || typeof value === 'number') {
-    const found = typeof value === 'string' ? isSecretText(value, label, formsOnly) : label !== undefined && holdsCredential(label);
-    return { hidden: found ? SECRET_REDACTION_SENTINEL : value, found };
+/** Of a longer text nobody waits for the parts. It is hidden as a whole if a word in it can be the name of a credential. */
+const LONGEST_TEXT = 4_000_000;
+const WORD_OF_CREDENTIAL = /key|token|secret|passw|pwd|authorization|bearer|credential/i;
+
+interface Hidden<T = unknown> {
+  hidden: T;
+  found: boolean;
+}
+const WHOLE: Hidden<string> = { hidden: SECRET_REDACTION_SENTINEL, found: true };
+
+const replaceIn = (text: string, places: ReadonlyArray<readonly [start: number, end: number, by: string]>): string => {
+  let at = 0;
+  const parts = places.map(([start, end, by]) => {
+    const part = text.slice(at, start) + by;
+    at = end;
+    return part;
+  });
+  return parts.join('') + text.slice(at);
+};
+
+/** The name that each value of an object has. */
+function labelsIn(row: Record<string, unknown>): (key: string) => Label | undefined {
+  // A row such as { key: 'X-Api-Key', value: '…' }: the name of the value stands beside it. With a `displayName` it is an input of a manifest.
+  const declared = typeof row.displayName === 'string';
+  const rowName = [row.key, row.name, row.header, row.fieldName].find((n) => typeof n === 'string');
+  const isRow = 'value' in row || 'equals' in row || declared;
+  return (key) => {
+    if (key === 'value' && rowName !== undefined) return { name: rowName, declared };
+    // The `key` of a row is a name itself, and a name is no credential's name.
+    return isRow && (key === 'key' || key === 'fieldKey') ? undefined : { name: key, declared: false };
+  };
+}
+
+/** The secrets in a JSON text, by their place. Null if one stands where a name does. */
+function placesInJson(part: JsonPart, label: Label | undefined, formsOnly: boolean, parents: readonly object[]): Array<readonly [number, number, string]> | null {
+  if (part.kind === 'text' || part.kind === 'number') {
+    const { hidden, found } = hideKnownSecrets(part.value, label, formsOnly, parents);
+    return found ? [[part.start, part.end, JSON.stringify(hidden)]] : [];
   }
+  if (part.kind === 'other') return [];
+  if (part.kind === 'row' && part.entries.some(([name]) => isSecretText(name, undefined, true))) return null;
+  const labelOf = part.kind === 'row' ? labelsIn(Object.fromEntries(part.entries.map(([name, p]) => [name, p.kind === 'text' ? p.value : undefined]))) : undefined;
+  const inside = part.kind === 'row' ? part.entries.map(([name, p]) => placesInJson(p, labelOf?.(name), formsOnly, parents)) : part.items.map((p) => placesInJson(p, label, formsOnly, parents));
+  return inside.some((i) => i === null) ? null : inside.flatMap((i) => i ?? []);
+}
+
+/** A text without the secrets in it. What stands around one stays as it was, if the text says where the secret begins and ends. */
+function hideInText(text: string, label: Label | undefined, formsOnly: boolean, parents: readonly object[]): Hidden<string> {
+  if (label && holdsCredential(label) && isLiteral(text) && !isConnectionId(label, text)) return WHOLE;
+  if (text.length > LONGEST_TEXT && WORD_OF_CREDENTIAL.test(text)) return WHOLE;
+  if (parents.length > 64) return WHOLE;
+  let json: JsonPart[] | null;
+  try {
+    json = jsonPartsOf(text);
+  } catch {
+    return WHOLE; // Nested too deep to be looked through.
+  }
+  if (json) {
+    // The text is one level itself, so that JSON in JSON in JSON comes to an end.
+    const inside = json.map((part) => placesInJson(part, label, formsOnly, [...parents, {}]));
+    if (inside.some((i) => i === null)) return WHOLE;
+    const places = inside.flatMap((i) => i ?? []);
+    return { hidden: replaceIn(text, places), found: places.length > 0 };
+  }
+  const places = credentialPlacesIn(text, (name) => holdsCredential({ name, declared: false }), isLiteral);
+  const rest = replaceIn(
+    text,
+    places.map(([start, end]) => [start, end, SECRET_REDACTION_SENTINEL]),
+  );
+  return isSecretText(rest, label, formsOnly) ? WHOLE : { hidden: rest, found: places.length > 0 };
+}
+
+/** A copy of a value with each secret in it replaced, and whether there was one. */
+function hideKnownSecrets(value: unknown, label: Label | undefined, formsOnly = false, parents: readonly object[] = []): Hidden {
+  if (typeof value === 'string') return hideInText(value, label, formsOnly, parents);
+  if (typeof value === 'number') return label && holdsCredential(label) ? WHOLE : { hidden: value, found: false };
   if (typeof value !== 'object' || value === null || isOpaqueBuiltin(value)) return { hidden: value, found: false };
   if (parents.length > 64 || parents.includes(value)) return { hidden: SECRET_REDACTION_SENTINEL, found: true };
   const path = [...parents, value];
@@ -184,15 +258,7 @@ function hideKnownSecrets(value: unknown, label: Label | undefined, formsOnly = 
     return { hidden: items.map((i) => i.hidden), found: items.some((i) => i.found) };
   }
   const row = value as Record<string, unknown>;
-  // A row such as { key: 'X-Api-Key', value: '…' }: the name of the value stands beside it. With a `displayName` it is an input of a manifest.
-  const declared = typeof row.displayName === 'string';
-  const rowName = [row.key, row.name, row.header, row.fieldName].find((n) => typeof n === 'string');
-  const isRow = 'value' in row || 'equals' in row || declared;
-  const labelOf = (key: string): Label | undefined => {
-    if (key === 'value' && rowName !== undefined) return { name: rowName, declared };
-    // The `key` of a row is a name itself, and a name is no credential's name.
-    return isRow && (key === 'key' || key === 'fieldKey') ? undefined : { name: key, declared: false };
-  };
+  const labelOf = labelsIn(row);
   const entries = Object.entries(row).map(([k, v]) => [k, hideKnownSecrets(v, labelOf(k), formsOnly, path)] as const);
   return { hidden: Object.fromEntries(entries.map(([k, h]) => [k, h.hidden])), found: entries.some(([, h]) => h.found) };
 }
@@ -208,7 +274,7 @@ export function holdsWrittenCredential(name: string, value: unknown): boolean {
 const REFERENCE = /^(?:KF_VAR_[A-Za-z0-9_]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 
 /** The value of one field with every secret replaced by the sentinel, and whether there was one. */
-export function hideSecretsInField(input: ConfigInput | undefined, value: unknown): { hidden: unknown; found: boolean } {
+export function hideSecretsInField(input: ConfigInput | undefined, value: unknown): Hidden {
   if (!input) return broad(value);
   if (holdsConnection(input, value)) return { hidden: value, found: false };
   if (input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE) {
@@ -223,7 +289,7 @@ export function hideSecretsInField(input: ConfigInput | undefined, value: unknow
 }
 
 /** The check for a value of which nothing is known. */
-function broad(value: unknown): { hidden: unknown; found: boolean } {
+function broad(value: unknown): Hidden {
   const hidden = hideKnownSecrets(redactSecretsDeep(value), undefined).hidden;
   return { hidden, found: JSON.stringify(hidden) !== JSON.stringify(value) };
 }
@@ -255,9 +321,20 @@ export function runInputsProblem(mode: 'test' | 'prod', inputs: Record<string, u
   return null;
 }
 
-/** Whether a value stands for one that was hidden. Written into a flow it would replace the real one. */
+/** Stands in for a mark, to see whether the place that it is in is one for a credential. */
+const ORDINARY = 'ordinary1text';
+const withOrdinary = (value: unknown): unknown => JSON.parse(JSON.stringify(value ?? null), (_, v: unknown) => (typeof v === 'string' ? v.replaceAll(SECRET_REDACTION_SENTINEL, ORDINARY) : v)) as unknown;
+const countOf = (value: unknown, text: string): number => (JSON.stringify(value) ?? '').split(text).length - 1;
+const marksIn = (value: unknown): number => countOf(value, SECRET_REDACTION_SENTINEL);
+/** Those that are a whole value, also in a JSON text. */
+const wholeMarksIn = (value: unknown): number => [...(JSON.stringify(value) ?? '').matchAll(/(?:^|[:,[](?:\s|\\{1,99}[nrt]){0,99})\\{0,99}"\[REDACTED\]\\{0,99}"/g)].length;
+
+/** Whether a value, or a part of a text in it, stands for one that was hidden. Written into a flow it would replace the real one. A text that only mentions the mark does not. */
 export function holdsSentinel(value: unknown): boolean {
-  return JSON.stringify(value ?? null).includes(JSON.stringify(SECRET_REDACTION_SENTINEL));
+  if (marksIn(value) === 0) return false;
+  if (wholeMarksIn(value) > 0) return true;
+  const probe = withOrdinary(value);
+  return countOf(hideKnownSecrets(probe, undefined, true).hidden, ORDINARY) < countOf(probe, ORDINARY);
 }
 
 type Manifests = ReadonlyArray<{ componentId: string; inputs?: readonly unknown[] }>;
@@ -331,12 +408,6 @@ export function keepHiddenSecrets<G extends Graph>(next: G, stored: Graph, manif
   return { ...next, nodes };
 }
 
-const countOf = (value: unknown, text: string): number => (JSON.stringify(value) ?? '').split(JSON.stringify(text)).length - 1;
-const marksIn = (value: unknown): number => countOf(value, SECRET_REDACTION_SENTINEL);
-
-/** Stands in for a mark, to see whether the place that it is in is one for a credential. */
-const ORDINARY = 'ordinary text';
-
 /**
  * The values of a graph that still hold the mark after `keepHiddenSecrets`: a table of which another
  * row was changed, a copy of a step. Saved, they would replace the credential (svc-941-03). An ordinary
@@ -349,14 +420,14 @@ export function marksWithoutValue(next: Graph, stored: Graph | null, manifests: 
     const data = configOf(node);
     const same = before.filter((b) => b.real.componentId === data.componentId);
     const isMark = ([name, value]: [string, unknown]): boolean => {
-      if (!holdsSentinel(value)) return false;
+      if (marksIn(value) === 0) return false;
       if (same.some((b) => b.id === node.id && isDeepStrictEqual(value, b.real[name]))) return false;
       // The copy of a step, or of one of its fields.
       if (same.some((b) => isDeepStrictEqual(value, b.shown[name]) && !isDeepStrictEqual(value, b.real[name]))) return true;
       // The field had a hidden value, and has a mark more than was stored.
-      if (same.some((b) => b.id === node.id && marksIn(b.shown[name]) > marksIn(b.real[name]) && marksIn(value) > marksIn(b.real[name]))) return true;
+      if (same.some((b) => b.id === node.id && wholeMarksIn(b.shown[name]) > wholeMarksIn(b.real[name]) && wholeMarksIn(value) > wholeMarksIn(b.real[name]))) return true;
       const inputs = inputsOf.get(data.componentId as string);
-      const probe = JSON.parse(JSON.stringify(value), (_, v: unknown) => (v === SECRET_REDACTION_SENTINEL ? ORDINARY : v)) as unknown;
+      const probe = withOrdinary(value);
       return countOf(hideInStep(name, probe, inputs), ORDINARY) < countOf(probe, ORDINARY);
     };
     return Object.entries(data)
