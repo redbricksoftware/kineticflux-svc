@@ -1,4 +1,4 @@
-import { activeWhenMatches } from '../../../flows/services/activeInputs.js';
+import { activeWhenMatches, wiredInputsOf } from '../../../flows/services/activeInputs.js';
 import { z } from 'zod';
 import type { FlowEdge, FlowNode, ValidationError } from '@kineticflux/shared-dto';
 import { buildSetupChecklist } from './setup-checklist.js';
@@ -160,8 +160,9 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
     const data = (n.data ?? {}) as Record<string, unknown>;
     const manifest = typeof data.componentId === 'string' ? manifestByComponentId.get(data.componentId) : undefined;
     if (!manifest) continue;
+    const wired = wiredInputsOf(graph, n.id);
     for (const input of manifest.inputs) {
-      if (input.required !== true || SKIP_TYPES.has(input.type) || !activeWhenMatches(input.activeWhen, data, manifest.inputs)) continue;
+      if (input.required !== true || SKIP_TYPES.has(input.type) || !activeWhenMatches(input.activeWhen, data, manifest.inputs, wired)) continue;
       if (!isSetButEmpty(data[input.name], input.type)) continue;
       issues.push({
         bucket: 'config',
