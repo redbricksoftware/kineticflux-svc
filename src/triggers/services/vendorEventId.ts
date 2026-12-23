@@ -1,0 +1,67 @@
+import { createHash } from 'node:crypto';
+
+type Json = Record<string, unknown>;
+type EventIdOf = (body: Json, headers: Record<string, string>) => unknown;
+
+const record = (value: unknown): Json => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {});
+const list = (value: unknown): Json[] => (Array.isArray(value) ? value.map(record) : []);
+
+/** One id for several parts. None when a part that the event cannot be told apart without is missing. */
+const joined = (parts: unknown[][]): string | null => (parts.length > 0 && parts.every((part) => part.every((id) => typeof id === 'string' || typeof id === 'number')) ? JSON.stringify(parts.map((part) => part.map(String))) : null);
+
+const inBody =
+  (name: string): EventIdOf =>
+  (body) =>
+    body[name];
+const inHeader =
+  (name: string): EventIdOf =>
+  (_body, headers) =>
+    headers[name];
+
+/**
+ * Where a vendor names the event it sends, so that sending it again is known as that. In the body, the parts
+ * that count the attempts change with each one, so the hash of the body does not do.
+ *
+ * Not here, because their documentation names no such id: Calendly (says so), Airtable, Zoom and ADP.
+ * Slack and Zendesk have an address and a memory of their own.
+ */
+const EVENT_ID_OF: ReadonlyMap<string, EventIdOf> = new Map<string, EventIdOf>([
+  // "Use {{webhook_id}}:{{history_item_id}} as an idempotency key." Two event types can come from one item.
+  ['clickup.clickup_events_trigger', (body) => joined(list(body['history_items']).map((item) => [body['webhook_id'], body['event'], item['id']]))],
+  ['github.github_webhook_trigger', inHeader('x-github-delivery')],
+  ['gitlab.gitlab_webhook_trigger', (_body, headers) => headers['webhook-id'] ?? headers['idempotency-key']],
+  // A batch. `eventId` alone "is not guaranteed to be unique".
+  ['hubspot.hubspot_events_trigger', (body) => joined(list(body['events']).map((event) => [event['eventId'], event['subscriptionId'], event['objectId'], event['occurredAt']]))],
+  ['intercom.intercom_events_trigger', inBody('id')],
+  ['jira.jira_webhook_trigger', inHeader('x-atlassian-webhook-identifier')],
+  ['linear.linear_webhook_trigger', inHeader('linear-delivery')],
+  ['monday.monday_webhook_trigger', (body) => record(body['event'])['triggerUuid']],
+  ['notion.notion_webhook_trigger', inBody('id')],
+  // Not X-Shopify-Event-Id: several topics of one change of a shop have the same.
+  ['shopify.shopify_events_trigger', inHeader('x-shopify-webhook-id')],
+  ['stripe.stripe_events_trigger', inBody('id')],
+  ['typeform.typeform_webhook_trigger', inBody('event_id')],
+  // The status of a message has the id of the message.
+  [
+    'whatsapp.whatsapp_messages_trigger',
+    (body) => {
+      const values = list(body['entry']).flatMap((entry) => list(entry['changes']).map((change) => record(change['value'])));
+      return joined(values.flatMap((value) => [...list(value['messages']).map((message) => ['message', message['id']]), ...list(value['statuses']).map((status) => ['status', status['id'], status['status']])]));
+    },
+  ],
+]);
+
+/** What a text of a sender may look like in a column with an index. */
+const PLAIN = /^[\x21-\x7e]{1,128}$/;
+
+/**
+ * The id that the vendor gives an event, the same each time it is sent. Null when there is none. Only for a
+ * verified request: an id in a header is not signed, but who sends one has a signed body, whose own repeat
+ * the replay guard knows.
+ */
+export function vendorEventIdOf(componentId: unknown, body: unknown, headers: Record<string, string>): string | null {
+  const eventIdOf = typeof componentId === 'string' ? EVENT_ID_OF.get(componentId) : undefined;
+  const id = eventIdOf?.(Array.isArray(body) ? { events: body } : record(body), headers);
+  if (typeof id !== 'string' || id === '') return null;
+  return PLAIN.test(id) ? id : createHash('sha256').update(id).digest('hex');
+}

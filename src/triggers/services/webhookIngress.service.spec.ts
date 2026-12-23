@@ -106,7 +106,7 @@ function makeClaimTable(): {
   const rows = new Map<string, AcceptedClaimRow>();
   const byId = new Map<string, string>();
   let seq = 0;
-  const keyOf = (triggerId: string, bodyHash: string): string => `${triggerId}|${bodyHash}`;
+  const keyOf = (triggerId: string, bodyHash: string | null): string => `${triggerId}|${bodyHash}`;
 
   const delivery = {
     record: jest.fn().mockResolvedValue(undefined),
@@ -120,7 +120,7 @@ function makeClaimTable(): {
       byId.set(webhookDeliveryId, key);
       return Promise.resolve({ won: true, webhookDeliveryId });
     }),
-    findAcceptedClaim: jest.fn((_organizationId: string, triggerId: string, bodyHash: string): Promise<AcceptedClaimRow | null> => {
+    findAcceptedClaim: jest.fn((_organizationId: string, triggerId: string, { bodyHash }: { bodyHash: string | null }): Promise<AcceptedClaimRow | null> => {
       const live = rows.get(keyOf(triggerId, bodyHash));
       return Promise.resolve(live ? { ...live } : null);
     }),

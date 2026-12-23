@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
+import { VENDOR_EVENT_INDEX } from '../../migrations/1781450000000-AddWebhookDeliveryVendorEventId.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 const ERROR_MESSAGE_MAX = 500;
@@ -37,7 +38,12 @@ export interface ClaimAcceptedArgs {
   organizationId: string;
   triggerId: string;
   flowId: string;
-  bodyHash: string;
+  /** Null for an address that knows a repeat only by the id of the event. */
+  bodyHash: string | null;
+  /** The vendor's own id of the event. It suppresses a repeat as long as the row is there. */
+  vendorEventId: string | null;
+  /** What the vendor is answered. */
+  status: number;
   sourceIp: string | null;
   userAgent: string | null;
   sigHeader: string | null;
@@ -148,15 +154,47 @@ export class WebhookDeliveryService {
    * entirely to the swallowed 23505 — and it is what lets the index double as
    * the arbiter without a dedicated claim table.
    *
+   * An event that has an id of its vendor is claimed by that id too, through the unique index of migration
+   * 1781450000000, and for as long as the row is there: vendors send an event again for days, and the body
+   * can differ then (svc-1007-01). Only a claim that never got its run is given up after `dedupWindowMs`.
+   *
    * Written as raw SQL because TypeORM's `upsert()` cannot express a partial
    * index target with a conditional `DO UPDATE`.
    */
   async claimAccepted(args: ClaimAcceptedArgs): Promise<WebhookDeliveryClaim> {
+    const claimed = (await this.insertClaim(args)) ?? ((await this.giveUpAbandonedEvent(args)) ? await this.insertClaim(args) : null);
+    return claimed ? { won: true, webhookDeliveryId: claimed } : { won: false, prior: await this.findAcceptedClaim(args.organizationId, args.triggerId, args) };
+  }
+
+  /** Null when another row has the body or the event. */
+  private async insertClaim(args: ClaimAcceptedArgs): Promise<string | null> {
+    try {
+      return await this.upsertClaim(args);
+    } catch (err) {
+      // The conflict clause can name one index only, that of the body.
+      if (err instanceof QueryFailedError && (err.driverError as { constraint?: string }).constraint === VENDOR_EVENT_INDEX) return null;
+      throw err;
+    }
+  }
+
+  /** A server that stopped between the claim and the run left a row that has neither a run nor a latency. */
+  private async giveUpAbandonedEvent({ organizationId, triggerId, vendorEventId, dedupWindowMs }: ClaimAcceptedArgs): Promise<boolean> {
+    if (vendorEventId === null) return false;
+    const [, count] = await this.repo.query<[unknown[], number]>(
+      `UPDATE "webhook_deliveries" SET result = 'ERROR', status = 500, "errorMessage" = 'The server stopped before the run was started.'
+        WHERE "triggerId" = $1 AND "vendorEventId" = $2 AND "organizationId" = $3 AND result = 'ACCEPTED'
+          AND "flowRunId" IS NULL AND "latencyMs" IS NULL AND "receivedAt" < now() - make_interval(secs => $4::double precision)`,
+      [triggerId, vendorEventId, organizationId, dedupWindowMs / 1000],
+    );
+    return count > 0;
+  }
+
+  private async upsertClaim(args: ClaimAcceptedArgs): Promise<string | null> {
     const claimed = await this.repo.query<Array<{ webhookDeliveryId: string }>>(
       `INSERT INTO "webhook_deliveries"
          ("organizationId", "triggerId", "flowId", "flowRunId", "result", "status",
-          "latencyMs", "sourceIp", "userAgent", "bodyHash", "sigHeader", "errorMessage", "direction", "verified", "eventType")
-       VALUES ($1, $2, $3, NULL, 'ACCEPTED', 202, NULL, $4, $5, $6, $7, NULL, 'inbound', true, $9)
+          "latencyMs", "sourceIp", "userAgent", "bodyHash", "sigHeader", "errorMessage", "direction", "verified", "eventType", "vendorEventId")
+       VALUES ($1, $2, $3, NULL, 'ACCEPTED', $11, NULL, $4, $5, $6, $7, NULL, 'inbound', true, $9, $10)
        ON CONFLICT ("triggerId", "bodyHash")
          WHERE result = 'ACCEPTED' AND "triggerId" IS NOT NULL AND "bodyHash" IS NOT NULL
        DO UPDATE
@@ -164,40 +202,42 @@ export class WebhookDeliveryService {
              "flowRunId"      = NULL,
              "organizationId" = EXCLUDED."organizationId",
              "flowId"         = EXCLUDED."flowId",
-             "status"         = 202,
+             "status"         = EXCLUDED."status",
              "latencyMs"      = NULL,
              "sourceIp"       = EXCLUDED."sourceIp",
              "userAgent"      = EXCLUDED."userAgent",
              "sigHeader"      = EXCLUDED."sigHeader",
              "errorMessage"   = NULL,
              "verified"       = true,
-             "eventType"      = EXCLUDED."eventType"
+             "eventType"      = EXCLUDED."eventType",
+             "vendorEventId"  = EXCLUDED."vendorEventId"
          WHERE "webhook_deliveries"."receivedAt" < now() - make_interval(secs => $8::double precision)
+           AND ("webhook_deliveries"."vendorEventId" IS DISTINCT FROM EXCLUDED."vendorEventId" OR EXCLUDED."vendorEventId" IS NULL
+                OR ("webhook_deliveries"."flowRunId" IS NULL AND "webhook_deliveries"."latencyMs" IS NULL))
        RETURNING "webhookDeliveryId"`,
-      [args.organizationId, args.triggerId, args.flowId, args.sourceIp, args.userAgent, args.bodyHash, args.sigHeader, args.dedupWindowMs / 1000, eventTypeLine(args.eventType)],
+      [args.organizationId, args.triggerId, args.flowId, args.sourceIp, args.userAgent, args.bodyHash, args.sigHeader, args.dedupWindowMs / 1000, eventTypeLine(args.eventType), args.vendorEventId, args.status],
     );
-
-    if (claimed.length > 0) return { won: true, webhookDeliveryId: claimed[0].webhookDeliveryId };
-    return { won: false, prior: await this.findAcceptedClaim(args.organizationId, args.triggerId, args.bodyHash) };
+    return claimed[0]?.webhookDeliveryId ?? null;
   }
 
   /**
-   * Read the live ACCEPTED claim for a (triggerId, bodyHash) — ON THE WRITER.
+   * Read the live ACCEPTED claim for an event of a vendor, or else for a (triggerId, bodyHash) — ON THE WRITER.
    *
    * SVC-BUG-251: the replica is not an option here even though this is a read.
    * It is a read-your-(other-request's)-write against a row that was committed
    * microseconds ago; on a lagging replica it returns `null` and the caller
    * would conclude "no duplicate" for a delivery it just lost the claim to.
    *
-   * The partial unique index guarantees at most one such row.
+   * The partial unique indexes guarantee at most one such row for each.
    */
-  async findAcceptedClaim(organizationId: string, triggerId: string, bodyHash: string): Promise<AcceptedClaimRow | null> {
+  async findAcceptedClaim(organizationId: string, triggerId: string, { bodyHash, vendorEventId }: Pick<ClaimAcceptedArgs, 'bodyHash' | 'vendorEventId'>): Promise<AcceptedClaimRow | null> {
     const rows = await this.repo.query<Array<{ webhookDeliveryId: string; flowRunId: string | null; receivedAt: Date }>>(
       `SELECT "webhookDeliveryId", "flowRunId", "receivedAt"
          FROM "webhook_deliveries"
-        WHERE "triggerId" = $1 AND "bodyHash" = $2 AND "organizationId" = $3 AND result = 'ACCEPTED'
+        WHERE "triggerId" = $1 AND ("bodyHash" = $2 OR "vendorEventId" = $4) AND "organizationId" = $3 AND result = 'ACCEPTED'
+        ORDER BY "vendorEventId" IS NOT DISTINCT FROM $4 DESC
         LIMIT 1`,
-      [triggerId, bodyHash, organizationId],
+      [triggerId, bodyHash, organizationId, vendorEventId],
     );
     if (rows.length === 0) return null;
     return { webhookDeliveryId: rows[0].webhookDeliveryId, flowRunId: rows[0].flowRunId, receivedAt: new Date(rows[0].receivedAt) };

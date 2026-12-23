@@ -622,6 +622,45 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
         expect([newest.result, newest.status, newest.verified, newest.eventType]).toEqual(['TRIGGER_UNPUBLISHED', 404, true, sent]);
       });
 
+      // svc-1007-01
+      it('the same event of GitHub or Stripe starts no second run three days later, and another one does', async () => {
+        const vertexIds = ['gh', 'st'].map((v) => `days-${v}-${Date.now()}`);
+        const data = { [vertexIds[0]]: 'github.github_webhook_trigger', [vertexIds[1]]: 'stripe.stripe_events_trigger' };
+        const nodes = Object.entries(data).map(([id, componentId]) => ({ id, type: 'component', position: { x: 0, y: 0 }, data: { componentId } }));
+        await request(httpServer(app))
+          .patch(flowUrl())
+          .set('Authorization', `Bearer ${publisher.accessToken}`)
+          .send({ data: { nodes, edges: [], viewport: { x: 0, y: 0, zoom: 1 } } })
+          .expect(200);
+        const [githubId, stripeId] = await Promise.all(vertexIds.map(async (vertexId) => (await ds.getRepository(Trigger).findOneByOrFail({ organizationId: org.org.organizationId, vertexId })).triggerId));
+        await secretOfGithub(githubId);
+        await supplySecret(stripeId);
+        await publish();
+        const stripe = (id: string, pending: number): request.Test => {
+          const body = JSON.stringify({ id, object: 'event', type: 'charge.succeeded', pending_webhooks: pending, data: { object: { id: 'ch_1', object: 'charge' } } });
+          const t = Math.floor(Date.now() / 1000);
+          return request(httpServer(app))
+            .post(`/webhooks/${org.flow.flowId}/${stripeId}`)
+            .set('Content-Type', 'application/json')
+            .set('Stripe-Signature', `t=${t},v1=${mac(`${t}.${body}`).digest('hex')}`)
+            .send(body);
+        };
+        const runs = (triggerId: string) => ds.getRepository(FlowRun).countBy({ organizationId: org.org.organizationId, triggerId });
+
+        await github(githubId, 'gh-1').expect(204);
+        const first = await stripe('evt_1', 1).expect(202);
+        await ds.query(`UPDATE "webhook_deliveries" SET "receivedAt" = "receivedAt" - interval '3 days' WHERE "triggerId" = ANY($1)`, [[githubId, stripeId]]);
+
+        await github(githubId, 'gh-1').expect(204);
+        const again = await stripe('evt_1', 0).expect(202);
+        expect(jsonBody<{ flowRunId: string }>(again).flowRunId).toBe(jsonBody<{ flowRunId: string }>(first).flowRunId);
+        expect([await runs(githubId), await runs(stripeId)]).toEqual([1, 1]);
+
+        await github(githubId, 'gh-2').expect(204);
+        await stripe('evt_2', 1).expect(202);
+        expect([await runs(githubId), await runs(stripeId)]).toEqual([2, 2]);
+      });
+
       it('a wrong signature is counted, and a trigger that is switched off says so', async () => {
         const triggerId = await save(`off-${Date.now()}`, { componentId: 'zendesk.zendesk_events_trigger' });
         await publish();

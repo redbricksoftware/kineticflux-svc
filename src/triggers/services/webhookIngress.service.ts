@@ -11,6 +11,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
+import { vendorEventIdOf } from './vendorEventId.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
@@ -750,6 +751,8 @@ export class WebhookIngressService {
     }
 
     const eventType = eventTypeOf(publishedVertexData['componentId'], body, args.headers);
+    // How a repeat is known: by the event for as long as the row of the first is there, by the body for some minutes.
+    const identity = { bodyHash, vendorEventId: verified ? vendorEventIdOf(publishedVertexData['componentId'], body, args.headers) : null };
 
     // Before the claims below: after the author has selected this type, the same
     // delivery sent again must start a run.
@@ -846,7 +849,7 @@ export class WebhookIngressService {
       // gets the customer's subscription auto-disabled at the vendor (Shopify
       // removes a webhook after 8 consecutive failures). Suppressing the run is
       // the control; punishing the sender is not.
-      return await this.duplicateDeliveryResult(trigger, bodyHash, replay.prior ? { flowRunId: replay.prior.flowRunId, receivedAt: replay.prior.enqueuedAt } : null);
+      return await this.duplicateDeliveryResult(trigger, identity, replay.prior ? { flowRunId: replay.prior.flowRunId, receivedAt: replay.prior.enqueuedAt } : null);
     }
     // Present when degraded too: see `WebhookReplayClaim`.
     const replayHandle: WebhookReplayHandle = replay.handle;
@@ -868,7 +871,8 @@ export class WebhookIngressService {
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
-        bodyHash,
+        ...identity,
+        status: 202,
         sourceIp: args.sourceIp,
         userAgent: args.userAgent,
         sigHeader: this.redactSig(sigHeaderRaw),
@@ -912,7 +916,7 @@ export class WebhookIngressService {
       // most likely the earlier delivery that won this claim. Deleting its marker
       // would let a replay through once the database window has passed.
       if (replay.outcome === 'FIRST_SEEN') await this.replayGuard.release(replayHandle);
-      return await this.duplicateDeliveryResult(trigger, bodyHash, claim.prior);
+      return await this.duplicateDeliveryResult(trigger, identity, claim.prior);
     }
 
     // Enqueue.
@@ -1271,11 +1275,12 @@ export class WebhookIngressService {
    * prior sourced from Redis, which has no `webhookDeliveryId` to offer and no
    * reason to fabricate one. `AcceptedClaimRow` satisfies the narrower shape.
    */
-  private async duplicateDeliveryResult(trigger: Trigger, bodyHash: string, prior: Pick<AcceptedClaimRow, 'flowRunId' | 'receivedAt'> | null): Promise<WebhookIngressResult> {
+  private async duplicateDeliveryResult(trigger: Trigger, identity: { bodyHash: string; vendorEventId: string | null }, prior: Pick<AcceptedClaimRow, 'flowRunId' | 'receivedAt'> | null): Promise<WebhookIngressResult> {
+    const { bodyHash } = identity;
     let claimRow: Pick<AcceptedClaimRow, 'flowRunId' | 'receivedAt'> | null = prior;
     for (let attempt = 0; attempt < DUPLICATE_INFLIGHT_POLL_ATTEMPTS && !claimRow?.flowRunId; attempt += 1) {
       await sleep(DUPLICATE_INFLIGHT_POLL_INTERVAL_MS);
-      claimRow = await this.delivery.findAcceptedClaim(trigger.organizationId, trigger.triggerId, bodyHash);
+      claimRow = await this.delivery.findAcceptedClaim(trigger.organizationId, trigger.triggerId, identity);
     }
 
     if (!claimRow?.flowRunId) {

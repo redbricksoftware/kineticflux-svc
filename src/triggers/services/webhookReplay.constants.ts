@@ -41,8 +41,9 @@ export const WEBHOOK_REPLAY_KEY_PREFIX = process.env['KF_WEBHOOK_REPLAY_KEY_PREF
  *    delivery id and the genuine delivery carrying it is dropped. Signed
  *    delivery ids DO exist (Stripe's `evt_…` lives inside the body) but reading
  *    them is per-vendor body parsing, which is the opposite of the chokepoint
- *    this file implements. Left as a possible per-vendor refinement, never as
- *    the base identity.
+ *    this file implements. The database knows an event by that id as well, for as
+ *    long as vendors repeat one (`vendorEventIdOf`); that comes on top of the body
+ *    here and never instead of it, so a replay with a new id gains nothing.
  */
 export function webhookReplayKey(triggerId: string, bodyHash: string): string {
   return `${WEBHOOK_REPLAY_KEY_PREFIX}${triggerId}:${bodyHash}`;
