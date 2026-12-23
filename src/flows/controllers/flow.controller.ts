@@ -65,7 +65,7 @@ export class FlowController {
   @Get(':flowId')
   @ApiOperation({
     summary: 'Get a flow by id',
-    description: 'Fetches a single flow scoped to the organization. Requires FLOW_READ.',
+    description: 'Fetches a single flow scoped to the organization, with the names of who locked it (`lockedByName`) and who saved its versions (`createdByName`). Requires FLOW_READ.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
@@ -73,7 +73,7 @@ export class FlowController {
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   async getOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string) {
-    return this.flowService.findOne(organizationId, flowId);
+    return this.flowService.findForEditor(organizationId, flowId);
   }
 
   @Get(':flowId/interface')
@@ -104,8 +104,8 @@ export class FlowController {
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @ApiConflictResponse({
     description:
-      'Two distinct conflicts, discriminated by the `code` field. `FLOW_LOCKED` — another user holds the advisory edit lock; body carries `lockedByUserId`/`lockedAt`. ' +
-      '`FLOW_VERSION_STALE` — the `expectedVersionId` sent with a graph patch no longer matches the server, i.e. someone else saved in between; body is FlowVersionConflictDTO, whose `currentVersionId` is both the version to display and the token to re-send in order to overwrite. Only raised when `data` is present and a token was supplied.',
+      'Two distinct conflicts, discriminated by the `code` field. `FLOW_LOCKED` — another user holds the advisory edit lock; body carries `lockedByUserId`/`lockedByName`/`lockedAt`. ' +
+      '`FLOW_VERSION_STALE` — the `expectedVersionId` sent with a graph patch no longer matches the server, i.e. someone else saved in between; body is FlowVersionConflictDTO plus `updatedByName`, whose `currentVersionId` is both the version to display and the token to re-send in order to overwrite. Only raised when `data` is present and a token was supplied.',
     type: FlowVersionConflictDTO,
   })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)

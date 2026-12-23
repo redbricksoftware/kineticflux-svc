@@ -1,7 +1,8 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
-import { CreateFlowTodoItemDTO, Flow, FlowTodoItem, FlowTodoItemRead, UpdateFlowTodoItemDTO, User } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
+import { CreateFlowTodoItemDTO, Flow, FlowTodoItem, FlowTodoItemRead, UpdateFlowTodoItemDTO } from '@kineticflux/shared-dto';
+import { namesOfMembers } from '../../shared/db/namesOfMembers.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { sortFlowTodoItems } from './sort-flow-todo-items.js';
 
@@ -27,7 +28,6 @@ export class FlowTodosService {
     @InjectRepository(FlowTodoItem) private readonly writeRepo: Repository<FlowTodoItem>,
     @InjectRepository(FlowTodoItem, 'read') private readonly readRepo: Repository<FlowTodoItem>,
     @InjectRepository(Flow, 'read') private readonly flowReadRepo: Repository<Flow>,
-    @InjectRepository(User, 'read') private readonly userReadRepo: Repository<User>,
     private readonly events: KFEventEmitterV2,
   ) {}
 
@@ -36,8 +36,8 @@ export class FlowTodosService {
     const items = await this.readRepo.find({
       where: { organizationId: args.organizationId, flowId: args.flowId },
     });
-    const names = await this.loadNames(items);
-    return sortFlowTodoItems(items).map((i) => this.toRead(i, names));
+    const nameOf = await this.namesOn(args.organizationId, items);
+    return sortFlowTodoItems(items).map((i) => this.toRead(i, nameOf));
   }
 
   async create(args: ScopeArgs & { actorUserId: string; body: CreateFlowTodoItemDTO }): Promise<FlowTodoItemRead> {
@@ -62,7 +62,7 @@ export class FlowTodosService {
       }),
     );
     this.events.emit('flow_todo_item.created', this.eventPayload(saved, args.actorUserId));
-    return this.toRead(saved, await this.loadNames([saved]));
+    return this.toRead(saved, await this.namesOn(args.organizationId, [saved]));
   }
 
   async update(args: ScopeArgs & { flowTodoItemId: string; actorUserId: string; body: UpdateFlowTodoItemDTO }): Promise<FlowTodoItemRead> {
@@ -99,7 +99,7 @@ export class FlowTodosService {
     const saved = await this.writeRepo.save(item);
     if (completionEvent) this.events.emit(`flow_todo_item.${completionEvent}`, this.eventPayload(saved, args.actorUserId));
     if (fieldsChanged) this.events.emit('flow_todo_item.updated', this.eventPayload(saved, args.actorUserId));
-    return this.toRead(saved, await this.loadNames([saved]));
+    return this.toRead(saved, await this.namesOn(args.organizationId, [saved]));
   }
 
   async remove(args: ScopeArgs & { flowTodoItemId: string; actorUserId: string }): Promise<void> {
@@ -142,11 +142,12 @@ export class FlowTodosService {
     return raw?.max === null || raw?.max === undefined ? 0 : Number(raw.max);
   }
 
-  private async loadNames(items: FlowTodoItem[]): Promise<Map<string, string>> {
-    const ids = [...new Set(items.flatMap((i) => [i.createdByUserId, i.completedByUserId]).filter((v): v is string => v !== null))];
-    if (ids.length === 0) return new Map();
-    const users = await this.userReadRepo.find({ where: { userId: In(ids) } });
-    return new Map(users.map((u) => [u.userId, u.name]));
+  private namesOn(organizationId: string, items: FlowTodoItem[]) {
+    return namesOfMembers(
+      this.readRepo.manager,
+      organizationId,
+      items.flatMap((i) => [i.createdByUserId, i.completedByUserId]),
+    );
   }
 
   private eventPayload(item: FlowTodoItem, actorUserId: string) {
@@ -159,7 +160,7 @@ export class FlowTodosService {
     };
   }
 
-  private toRead(i: FlowTodoItem, names: Map<string, string>): FlowTodoItemRead {
+  private toRead(i: FlowTodoItem, nameOf: (userId: string | null) => string | null): FlowTodoItemRead {
     return {
       flowTodoItemId: i.flowTodoItemId,
       flowId: i.flowId,
@@ -168,9 +169,9 @@ export class FlowTodosService {
       sortOrder: i.sortOrder,
       completedAt: i.completedAt ? i.completedAt.toISOString() : null,
       completedByUserId: i.completedByUserId,
-      completedByName: i.completedByUserId ? (names.get(i.completedByUserId) ?? null) : null,
+      completedByName: nameOf(i.completedByUserId),
       createdByUserId: i.createdByUserId,
-      createdByName: names.get(i.createdByUserId) ?? '',
+      createdByName: nameOf(i.createdByUserId) ?? '',
       createdAt: i.createdAt.toISOString(),
       updatedAt: i.updatedAt.toISOString(),
     };

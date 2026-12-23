@@ -458,8 +458,8 @@ export class AssistConfigService {
       // updatePlatformConfig + AssistUserConfigService via
       // AssistModelRegistryService.assertKnown so the three paths can't drift.
       // An empty id would skip the check below, then leave a row that cannot run.
-      if (body.provider !== undefined && body.provider !== existing?.provider && body.modelId === '' && body.provider !== AssistProviderENUM.OLLAMA) {
-        throw new BadRequestException('modelId required when changing provider');
+      if (body.modelId === '') {
+        throw new BadRequestException('modelId required: pick a model');
       }
       // A provider change re-checks the saved model, which belongs to the old one.
       // A first-time body without a provider is refused further down.

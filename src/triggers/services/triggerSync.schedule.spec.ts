@@ -253,8 +253,15 @@ describe('TriggerSyncService — schedule trigger', () => {
     existingRows.push(makeScheduleRow('sched1', CONFIG_9AM, OLD_FIRE_AT));
     crud.compileAndSeedSchedule.mockImplementation((raw, floor) => TriggerCrudService.prototype.compileAndSeedSchedule.call(null, raw, floor));
     const { invalidSchedules } = await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, makeScheduleGraph([{ id: 'sched1', data }]), ACTOR_ID);
-    expect(invalidSchedules).toEqual([{ vertexId: 'sched1', message: expect.any(String) as string }]);
+    expect(invalidSchedules).toEqual([expect.objectContaining({ vertexId: 'sched1', message: expect.any(String) as string })]);
     expect(savedRows).toEqual([]);
+  });
+
+  it('names the time zone that does not exist, not an error of the parser (web-910-10)', async () => {
+    crud.compileAndSeedSchedule.mockImplementation((raw, floor) => TriggerCrudService.prototype.compileAndSeedSchedule.call(null, raw, floor));
+    const data = { frequency: 'daily', atTime: '09:00', timezone: 'Mars/Olympus' };
+    const { invalidSchedules } = await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, makeScheduleGraph([{ id: 'sched1', data }]), ACTOR_ID);
+    expect(invalidSchedules).toEqual([{ vertexId: 'sched1', message: "'Mars/Olympus' is not a time zone. Use a name such as America/New_York or UTC.", zone: 'Mars/Olympus' }]);
   });
 
   it('does not take a failure of the database for a bad schedule', async () => {

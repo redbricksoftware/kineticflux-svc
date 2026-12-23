@@ -5,6 +5,7 @@ import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
 import { Agent, AgentStatusENUM, Flow } from '@kineticflux/shared-dto';
 import { jest as jestEsm } from '@jest/globals';
+import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AgentAuthService as AgentAuthServiceType } from './agentAuth.service.js';
 import type { AgentsService as AgentsServiceType } from './agents.service.js';
@@ -19,6 +20,7 @@ jestEsm.unstable_mockModule('argon2', () => ({
 
 const { AgentsService } = await import('./agents.service.js');
 const { AgentAuthService, deriveLookupKey } = await import('./agentAuth.service.js');
+const { SseSlotAccountingService } = await import('../../shared/sse/sseSlotAccounting.service.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
 
 /**
@@ -76,6 +78,7 @@ describe('AgentsService', () => {
   let dsManager: jest.Mocked<{ findOne: jest.Mock }>;
   let events: EventsStub;
   let auth: AuthStub;
+  let liveMembers: jest.Mock;
 
   beforeEach(async () => {
     // Provide a test HMAC key so deriveLookupKey (called by rotateSessionToken)
@@ -87,6 +90,7 @@ describe('AgentsService', () => {
     dsManager = { findOne: jest.fn() };
     events = { emit: jest.fn() } as unknown as EventsStub;
     auth = { invalidate: jest.fn() } as unknown as AuthStub;
+    liveMembers = jest.fn().mockResolvedValue(new Set());
 
     const module = await Test.createTestingModule({
       providers: [
@@ -97,6 +101,7 @@ describe('AgentsService', () => {
         { provide: getDataSourceToken(), useValue: { manager: dsManager } },
         { provide: KFEventEmitterV2Cls, useValue: events },
         { provide: AgentAuthService, useValue: auth },
+        { provide: SseSlotAccountingService, useValue: { liveMembers } },
       ],
     }).compile();
 
@@ -221,6 +226,21 @@ describe('AgentsService', () => {
       await svc.list('org-xyz');
       const call = callArg<{ where: { organizationId: string } }>(agentsRead.find);
       expect(call.where).toMatchObject({ organizationId: 'org-xyz' });
+    });
+
+    it('tells who holds a live connection, whatever the timestamps say, and nothing when that is unknown (web-057-05)', async () => {
+      // The pod that held agent-dead was killed: nobody wrote its disconnect.
+      const connectedLongAgo = { status: AgentStatusENUM.ACTIVE, lastConnectedAt: new Date('2026-01-01'), lastDisconnectedAt: null };
+      agentsRead.find.mockResolvedValue([makeAgent({ agentId: 'agent-live', ...connectedLongAgo }), makeAgent({ agentId: 'agent-dead', ...connectedLongAgo })]);
+      liveMembers.mockResolvedValue(new Set(['agent-live']));
+      expect((await svc.list('org-1')).map((a) => a.connected)).toEqual([true, false]);
+      expect(liveMembers).toHaveBeenCalledWith(agentSseSlotsKey('org-1'));
+
+      agentsRead.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-live', ...connectedLongAgo }));
+      expect((await svc.findOne('org-1', 'agent-live')).connected).toBe(true);
+
+      liveMembers.mockResolvedValue(null);
+      expect((await svc.list('org-1')).map((a) => a.connected)).toEqual([undefined, undefined]);
     });
 
     it('returns safe shapes — no token hashes', async () => {
