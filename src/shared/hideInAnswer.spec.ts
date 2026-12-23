@@ -53,6 +53,21 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     'See https://docs.example.com/reset-password and https://git@git.example.com/a.git',
     // Numbers that belong to the answer
     'Commit 4f2d8c1e9b7a6053d2e1f0a9b8c7d6e5f4a3b2c1, order 7f9c24e8-3b12-4a5d-9c41-2f6a7b8c9d0e, file 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms.',
+    'The id of the stored connection, credential: 7f9c24e8-3b12-4a5d-9c41-2f6a7b8c9d0e',
+    'PASSWORD=/etc/app/db_pass1\nTOKEN=./keys/prod.pem\nSECRET="https://vault.example.com/v1/db1"',
+    // About a credential
+    'The `password` is checked first, the `token` - optional - later; `apiKey` – obtained from the settings.',
+    '"password" is checked first.',
+    'Password: userPassword, PostgreSQL, JavaScript, GitHub, macOS.',
+    '{"password":"must have 8 characters","pin":"Enter your PIN","secret":"${DB_PASS1}","token":"{{step1.token}}"}',
+    '{"password":"Neues Kennwort","passwd":"$DB_PASS_1","pwd":"%(password)s"}',
+    'const password: string = process.env.DB_PASSWORD_1;\nfunction f(password: string, n: number) {}',
+    'password: Column(String(128), nullable=False), token: getToken1(user)',
+    'password := os.Getenv("DB_PASSWORD_1")',
+    'os.getenv("DB_PASSWORD", "")',
+    '{"apiKey":"secrets.kind.apiKey","token":"<hex HMAC-SHA256(a, b)>"}',
+    '**Change password:** `POST /auth/change-password` with an empty password: `Basic base64(apiKey:)`.',
+    '{ mintClientCredentials: genericHttpMintFn, password: "a", secret: 1 }',
     'Use sk-ant-xxxxxxxxxxxxxxxxxxxxxxxxxxxx as the key.',
   ])('leaves %j', (text) => {
     expect(hideInAnswer(text)).toBe(text);
@@ -105,10 +120,50 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     [`"${PEM.replaceAll('\n', '\\n')}"`, '"[REDACTED]"'],
     [PEM.slice(0, 100), '[REDACTED]'],
     ['pass\u200bword: hun\u200bter2 ok', 'pass\u200bword: [REDACTED] ok'],
+    ['{"password":"hunter2(Zq"}', '{"password":"[REDACTED]"}'],
+    ['{"password":"abc.def.ghi","token":"user.kXqRz"}', '{"password":"[REDACTED]","token":"[REDACTED]"}'],
+    ['{"password":"correct.horse.battery"}', '{"password":"[REDACTED]"}'],
+    ['{"password":"hunter2\\\\","a":"b"}', '{"password":"[REDACTED]","a":"b"}'],
+    ['Password: hunter2(Zq', 'Password: [REDACTED]'],
+    ['Password: kXqRzTbwMpLa', 'Password: [REDACTED]'],
+    ['{"password":"correct horse battery staple"}', '{"password":"[REDACTED]"}'],
+    ['Password: Sommer.24 and 1234abc', 'Password: [REDACTED] and 1234abc'],
+    ['Password: 1234abc', 'Password: [REDACTED]'],
+    ['const password: string = "swordfish";', 'const password: string = "[REDACTED]";'],
+    ['password: str = "swordfish"', 'password: str = "[REDACTED]"'],
+    ['password: Optional[str] = "swordfish"', 'password: Optional[str] = "[REDACTED]"'],
+    ['val password: String? = "swordfish"', 'val password: String? = "[REDACTED]"'],
+    ['let password: string | undefined = "swordfish"', 'let password: string | undefined = "[REDACTED]"'],
+    ['var password string = "swordfish"', 'var password string = "[REDACTED]"'],
+    ['password := "swordfish"', 'password := "[REDACTED]"'],
+    ['os.getenv("DB_PASSWORD", "swordfish")', 'os.getenv("DB_PASSWORD", "[REDACTED]")'],
+    ['const pin = 1234;', 'const pin = [REDACTED];'],
+    ['password: |\n  swordfish\nuser: ann', 'password: |\n  [REDACTED]\nuser: ann'],
+    ['Ocp-Apim-Subscription-Key: a1b2c3d4e5f6', 'Ocp-Apim-Subscription-Key: [REDACTED]'],
+    [`token: ${'a1b2'.repeat(3_000)} end`, 'token: [REDACTED] end'],
+    [`Cookie: sid=${'a1b2'.repeat(3_000)}; a=b end`, 'Cookie: [REDACTED] end'],
+    [`Cookie: sid=a1b2c3d4${'; a=bc12'.repeat(60)} end`, 'Cookie: [REDACTED] end'],
     ['password: z.string().min(8),\npassword: hunter2', 'password: z.string().min(8),\npassword: [REDACTED]'],
   ])('hides only the credential in %j', (text, shown) => {
     expect(hideInAnswer(text)).toBe(shown);
     expect(hideInAnswer(shown)).toBe(shown);
+  });
+
+  it('hides every generated password in JSON and in quotation marks', () => {
+    // A sequence that is the same each time.
+    let seed = 7;
+    const next = (n: number): number => (seed = (seed * 48_271) % 2_147_483_647) % n;
+    const signs = Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i));
+    const plain = signs.filter((c) => /[A-Za-z0-9]/.test(c));
+    const shown: string[] = [];
+    for (let i = 0; i < 20_000; i++) {
+      const password = Array.from({ length: 12 }, () => (i % 2 ? signs : plain)[next(i % 2 ? 94 : 62)]).join('');
+      for (const text of [JSON.stringify({ password }), `const password = ${JSON.stringify(password)};`]) {
+        const without = hideInAnswer(text);
+        if (without !== text.replace(JSON.stringify(password), () => '"[REDACTED]"')) shown.push(without);
+      }
+    }
+    expect(shown).toEqual([]);
   });
 
   it('stays quick for a long text of any kind', () => {
@@ -135,6 +190,12 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
       'http://a:',
       'jdbc:oracle:thin:a/',
       'パスワード',
+      'token=a1b2',
+      'cookie: a=bbbb;',
+      'password: string',
+      'aB',
+      'password: aB',
+      '"password": "a ',
     ]) {
       const text = part.repeat(256_000 / part.length);
       const started = performance.now();

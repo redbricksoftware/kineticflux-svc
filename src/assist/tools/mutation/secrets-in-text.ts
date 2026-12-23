@@ -147,10 +147,12 @@ export const withoutNamesOfCookie = (name: string, text: string): string => (isC
 /** Where a quoted text ends that `quote` opened: `"`, or `\"` inside another quoted text. The end of a text that was cut off. */
 export function endOfQuoted(text: string, from: number, quote: string): number {
   const mark = quote.slice(-1);
+  const own = quote.length - 1;
   for (let at = text.indexOf(mark, from); at >= 0; at = text.indexOf(mark, at + 1)) {
     let slashes = 0;
     while (at - slashes > from && text[at - slashes - 1] === '\\') slashes++;
-    if (slashes < quote.length) return at - slashes;
+    // Pairs before those of the mark are backslashes of the text: `"it\\"` ends there.
+    if (slashes <= own || slashes % (2 * quote.length) === own) return at - Math.min(slashes, own);
   }
   return text.length;
 }
