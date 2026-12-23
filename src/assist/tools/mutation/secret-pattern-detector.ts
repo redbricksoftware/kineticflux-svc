@@ -286,6 +286,8 @@ export const ADDRESS_CREDENTIALS: ReadonlyArray<[form: RegExp, holds: (value: st
   [GO_DSN_PASSWORD_RX, isAddressPassword],
 ];
 
+export const hideAddressCredentials = (text: string): string => ADDRESS_CREDENTIALS.reduce((rest, [form, holds]) => rest.replace(form, (value: string) => (holds(value) ? SECRET_REDACTION_SENTINEL : value)), text);
+
 /** Trailing sentence/wrapper punctuation to peel off a captured bearer token so the
  *  secret core is tested in isolation and the punctuation is re-attached verbatim
  *  (`Bearer aB3xK9qLmZ2p.` → `Bearer [REDACTED].`). Deliberately EXCLUDES secret-body
@@ -356,9 +358,7 @@ export function looksLikeBearerToken(token: string): boolean {
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
   if (isTooLongToRead(text)) return SECRET_REDACTION_SENTINEL;
-  let withoutPasswords = text;
-  for (const [form, holds] of ADDRESS_CREDENTIALS) withoutPasswords = withoutPasswords.replace(form, (value: string) => (holds(value) ? SECRET_REDACTION_SENTINEL : value));
-  const bearerScrubbed = withoutPasswords.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
+  const bearerScrubbed = hideAddressCredentials(text).replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
     const [core, suffix] = splitTrailing(token, BEARER_TRAILING_PUNCT);
     return looksLikeBearerToken(core) ? prefix + SECRET_REDACTION_SENTINEL + suffix : match;
   });

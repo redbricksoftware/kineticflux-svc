@@ -116,7 +116,7 @@ describe('StepTraceFlushService', () => {
 
   it('stores another line in the place of one that nobody would be shown', async () => {
     setStream([
-      ['1-0', ['event', makeContentEvent('run1', 'v1', 't1', { type: 'text-delta', text: 'x'.repeat(STEP_TRACE_MAX_LINE_CHARS) })]],
+      ['1-0', ['event', makeContentEvent('run1', 'v1', 't1', { type: 'text-delta', text: 'x '.repeat(STEP_TRACE_MAX_LINE_CHARS / 2) })]],
       ['2-0', ['event', makeContentEvent('run1', 'v1', 't2', { type: 'text-delta', text: 'y' })]],
     ]);
     await service.flushIfPresent('run1', 'org1', 'flow1', '9-0');

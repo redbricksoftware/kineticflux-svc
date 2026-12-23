@@ -1,6 +1,6 @@
 import { redactSecrets } from '@kineticflux/runner/engine';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
-import { hideInError } from '../../shared/hideInError.js';
+import { hideInAnswer, hideInError } from '../../shared/hideInError.js';
 import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
 
 type Hide = (value: unknown) => unknown;
@@ -8,7 +8,7 @@ const byName: Hide = (value) => hideSecretsInValue(value);
 
 /** What a step received, gave or said, by its place in an event, or in the block of a content event. The same rules as in the answers of the API (`flowSecretsForReaders.ts`). */
 const IN_EVENT: Record<string, Hide> = { error: hideInError, message: hideInError, meta: byName };
-const IN_BLOCK: Record<string, Hide> = { toolInput: byName, output: byName, payload: byName, message: hideInError };
+const IN_BLOCK: Record<string, Hide> = { toolInput: byName, output: byName, payload: byName, message: hideInError, text: (text) => (typeof text === 'string' ? hideInAnswer(text) : text) };
 
 const hideParts = (from: Record<string, unknown>, rules: Record<string, Hide>): Record<string, unknown> => Object.fromEntries(Object.entries(from).map(([name, value]) => [name, Object.hasOwn(rules, name) ? rules[name](value) : value]));
 
