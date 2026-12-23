@@ -24,6 +24,7 @@ export const TEMPLATE_RATED = 'template.rated';
 export const TEMPLATE_INSTALLED = 'template.installed';
 
 export interface CommunityTemplatePublishedPayload {
+  actorUserId: string;
   templateId: string;
   organizationId: string;
   /** INITIAL = first publish (primary graph); UPDATE = staged pending graph. */

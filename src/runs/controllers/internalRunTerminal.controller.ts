@@ -7,6 +7,7 @@ import type { Redis } from 'ioredis';
 import { FlowRun, PostRunTerminalDTO } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { whoCancelledRun } from '../../shared/runCancelRequest.js';
 import { type RunEndedEventPayload, workerSentRunFinished } from '../runTerminalEvent.js';
 import { mapStatusToEventName } from '../runStatusEvent.util.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
@@ -107,6 +108,7 @@ export class InternalRunTerminalController {
       flowRunId,
       errorType: body.errorType ?? null,
       errorMessage: body.errorMessage ?? null,
+      ...(eventName === 'run.cancelled' ? { actorUserId: await whoCancelledRun(this.redis, flowRunId) } : {}),
       // A runner older than 2026-12 does not say it.
       ...((body.runFinishedSent ?? workerSentRunFinished(body.errorType)) ? { runFinishedSent: true } : {}),
     };

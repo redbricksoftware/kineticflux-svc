@@ -640,7 +640,7 @@ describe('RunsEnqueueService', () => {
       expect(run.targetVertexId).toBe('vertex-A');
       expect(run.flowSnapshot).toEqual(graphData);
       expect(savedFlowRun().autoRetry).toBe(false); // the person in the editor waits
-      expect(events.sendMessage).toHaveBeenCalledWith('run.partial_enqueued', expect.objectContaining({ flowRunId: run.flowRunId }));
+      expect(events.sendMessage).toHaveBeenCalledWith('run.partial_enqueued', expect.objectContaining({ flowRunId: run.flowRunId, actorUserId: 'user-1' }));
     });
 
     it('throws BadRequest when targetVertexId is not in the graph', async () => {
@@ -717,7 +717,7 @@ describe('RunsEnqueueService', () => {
 
       expect(run.kind).toBe(FlowRunKindENUM.SINGLE_VERTEX);
       expect(run.targetVertexId).toBe('vertex-A');
-      expect(events.sendMessage).toHaveBeenCalledWith('run.single_vertex_enqueued', expect.objectContaining({ flowRunId: run.flowRunId, targetVertexId: 'vertex-A' }));
+      expect(events.sendMessage).toHaveBeenCalledWith('run.single_vertex_enqueued', expect.objectContaining({ flowRunId: run.flowRunId, targetVertexId: 'vertex-A', actorUserId: 'user-1' }));
     });
 
     it('persists a snapshot of ONLY the target vertex, with every edge dropped', async () => {
@@ -1435,7 +1435,7 @@ describe('RunsEnqueueService', () => {
 
       expect(run.flowRunId).toBe('fr-1');
       expect(queues['runs-default'].add).toHaveBeenCalledTimes(1);
-      expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowRunId: 'fr-1' }));
+      expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowRunId: 'fr-1', actorUserId: null }));
     });
   });
 

@@ -1,3 +1,4 @@
+import { isUUID } from 'class-validator';
 import type { Redis } from 'ioredis';
 
 /**
@@ -9,6 +10,7 @@ import type { Redis } from 'ioredis';
  * A cloud worker hears of a cancel over Redis pub/sub, which reaches only those who
  * listen already. It reads this record right after it has subscribed, for a Stop that
  * came before. Key and env name are the same in runner src/worker/redisKeys.ts.
+ * Its value is the id of the user; both only look whether it is there.
  */
 const KEY_PREFIX = process.env.KF_RUN_CANCEL_REQUEST_KEY_PREFIX ?? 'kf:run:cancel-requested:';
 
@@ -19,10 +21,16 @@ export function runCancelRequestKey(flowRunId: string): string {
   return `${KEY_PREFIX}${flowRunId}`;
 }
 
-export async function requestRunCancel(redis: Redis, flowRunId: string): Promise<void> {
-  await redis.set(runCancelRequestKey(flowRunId), '1', 'EX', RUN_CANCEL_REQUEST_TTL_SECONDS);
+export async function requestRunCancel(redis: Redis, flowRunId: string, actorUserId: string): Promise<void> {
+  await redis.set(runCancelRequestKey(flowRunId), actorUserId, 'EX', RUN_CANCEL_REQUEST_TTL_SECONDS);
 }
 
 export async function isRunCancelRequested(redis: Redis, flowRunId: string): Promise<boolean> {
   return (await redis.get(runCancelRequestKey(flowRunId))) !== null;
+}
+
+/** For the audit of a run that ended because of it. Null: nobody asked, or Redis does not say. */
+export async function whoCancelledRun(redis: Redis, flowRunId: string): Promise<string | null> {
+  const value = await redis.get(runCancelRequestKey(flowRunId)).catch(() => null);
+  return isUUID(value) ? value : null; // an svc older than 2026-12 wrote '1'
 }

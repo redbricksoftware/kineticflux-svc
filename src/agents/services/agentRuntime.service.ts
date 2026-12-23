@@ -28,7 +28,7 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
-import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
+import { isRunCancelRequested, whoCancelledRun } from '../../shared/runCancelRequest.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { onlyClaimable, ORG_SUSPENDED } from '../../runs/services/runAdmission.js';
@@ -710,7 +710,7 @@ export class AgentRuntimeService {
       flowId: flowRun.flowId,
       organizationId: flowRun.organizationId,
       status: dto.status,
-      actorUserId: flowRun.actorUserId ?? null,
+      actorUserId: dto.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : (flowRun.actorUserId ?? null),
     });
   }
 

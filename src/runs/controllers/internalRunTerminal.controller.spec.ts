@@ -11,7 +11,7 @@ describe('InternalRunTerminalController', () => {
   let emitter: { sendMessage: jest.Mock };
   let runsRepo: { createQueryBuilder: jest.Mock };
   let qb: { comment: jest.Mock; leftJoinAndSelect: jest.Mock; where: jest.Mock; getOne: jest.Mock };
-  let redis: { set: jest.Mock; del: jest.Mock };
+  let redis: { get: jest.Mock; set: jest.Mock; del: jest.Mock };
 
   beforeEach(async () => {
     emitter = { sendMessage: jest.fn().mockResolvedValue(undefined) };
@@ -26,7 +26,7 @@ describe('InternalRunTerminalController', () => {
     };
     runsRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
     // Default: SET NX returns 'OK' (marker newly set — proceed with emit)
-    redis = { set: jest.fn().mockResolvedValue('OK'), del: jest.fn().mockResolvedValue(1) };
+    redis = { get: jest.fn().mockResolvedValue(null), set: jest.fn().mockResolvedValue('OK'), del: jest.fn().mockResolvedValue(1) };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [InternalRunTerminalController],
@@ -122,7 +122,16 @@ describe('InternalRunTerminalController', () => {
   it('emits run.cancelled for status CANCELLED', async () => {
     qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('CANCELLED'));
-    expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.any(Object));
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ actorUserId: null }));
+  });
+
+  it('says who cancelled the run, if somebody did (svc-083-01)', async () => {
+    const userId = '99999999-9999-4999-8999-999999999999';
+    qb.getOne.mockResolvedValueOnce(row());
+    redis.get.mockResolvedValueOnce(userId);
+    await controller.postTerminal(flowRunId, body('CANCELLED'));
+    expect(redis.get).toHaveBeenCalledWith(`kf:run:cancel-requested:${flowRunId}`);
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ actorUserId: userId }));
   });
 
   it('returns 404 when the FlowRun does not exist', async () => {

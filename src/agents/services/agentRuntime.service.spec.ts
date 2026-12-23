@@ -906,7 +906,7 @@ describe('AgentRuntimeService', () => {
         await svc.applyTerminal('run-1', agentCtx, cancelledDto);
         expect(sharedRedis.get).toHaveBeenCalledWith(runCancelRequestKey('run-1'));
         expect(terminalSetPatch()).toMatchObject({ status: RunStatusENUM.CANCELLED });
-        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'run-1', status: RunStatusENUM.CANCELLED }));
+        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'run-1', status: RunStatusENUM.CANCELLED, actorUserId: null }));
       });
 
       it.each([RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT])('does not queue a retry after %s', async (status) => {

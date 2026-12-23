@@ -126,8 +126,8 @@ export class RunsController {
   @ApiResponse({ status: 202, type: CancelResponseDTO, description: 'Cancel request accepted.' })
   @ApiNotFoundResponse({ description: 'Flow run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
-  cancelRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
-    return this.cancel.cancel(orgId, flowRunId);
+  cancelRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string; status: RunStatusENUM }> {
+    return this.cancel.cancel(orgId, flowRunId, user.sub);
   }
 
   @Get('flow-filter-options')

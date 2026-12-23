@@ -287,7 +287,7 @@ export class SecretRefService {
           });
           // secretrefser-1-3: consumers run synchronously on connections of their own, so only after the commit.
           for (const { vaultPath } of created) unused.delete(vaultPath);
-          for (const { secretRefId } of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+          for (const { secretRefId } of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId, actorUserId });
           return result;
         } catch (err) {
           if (err instanceof MoreSecretsWanted) {
@@ -469,7 +469,7 @@ export class SecretRefService {
     // Invalidate BEFORE the event: any listener (and any concurrent resolve
     // racing this return) must already be unable to read the superseded value.
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
-    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
+    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId, actorUserId });
     return saved;
   }
 
@@ -495,7 +495,7 @@ export class SecretRefService {
     }
     const saved = await this.replaceValue(organizationId, secretRefId, { value }, caller.userId, caller.ipAddress, true);
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
-    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
+    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId, actorUserId: caller.userId });
     return saved;
   }
 
@@ -987,6 +987,7 @@ export class SecretRefService {
         secretRefId,
         organizationId,
         hardDeleted: false,
+        actorUserId,
       });
       this.resolvedSecretCache.invalidate(organizationId, secretRefId);
       return { hardDeleted: false };
@@ -1008,6 +1009,7 @@ export class SecretRefService {
       secretRefId,
       organizationId,
       hardDeleted: true,
+      actorUserId,
     });
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
     return { hardDeleted: true };
