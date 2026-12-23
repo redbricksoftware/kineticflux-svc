@@ -31,30 +31,32 @@ export class PartitionMaintenanceService implements OnApplicationBootstrap {
   ) {}
 
   // SVC-BUG-209: on a fresh deploy nothing had ever created the CURRENT month's
-  // partition — only the `@Cron('0 0 25 * *')` below, which creates NEXT month.
+  // partition — only the cron below, which created NEXT month alone.
   // So current-month rows landed in the permanent `<table>_default` partition,
   // where they are invisible to archival forever AND block Postgres from ever
   // creating a dedicated partition for that range (CREATE … PARTITION OF fails
-  // once overlapping rows exist in DEFAULT). Provision current + next month at
+  // once overlapping rows exist in DEFAULT). Provision the months to have at
   // boot, idempotently, reusing the same leader-locked provisioning path.
   // A transient failure (DB/Redis not ready at boot) must NEVER crash startup —
-  // the monthly cron and the permanent DEFAULT partition are the safety nets.
+  // the daily cron and the permanent DEFAULT partition are the safety nets.
   async onApplicationBootstrap(): Promise<void> {
-    const now = new Date();
-    const currentMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     try {
-      await this.provisionPartitions([currentMonth, nextMonth], { checkDefaults: true });
+      await this.provisionPartitions(this.monthsToHave(), { checkDefaults: true });
     } catch (err) {
       this.logger.error('Boot-time partition provisioning failed (continuing startup)', err instanceof Error ? err.stack : String(err));
     }
   }
 
-  @Cron('0 0 25 * *') // 25th of each month at midnight
+  /** Daily, and it costs a lookup for each partition: a run that fails has weeks of others behind it. (svc-086-05) */
+  @Cron('0 0 * * *')
   async createUpcomingPartitions(): Promise<void> {
+    await this.provisionPartitions(this.monthsToHave());
+  }
+
+  /** This month and the next two. */
+  private monthsToHave(): Date[] {
     const now = new Date();
-    const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-    await this.provisionPartitions([nextMonth]);
+    return [0, 1, 2].map((ahead) => new Date(now.getFullYear(), now.getMonth() + ahead, 1));
   }
 
   /**
@@ -76,7 +78,10 @@ export class PartitionMaintenanceService implements OnApplicationBootstrap {
     // Redis error as "skip" (mirror the destructive-cron pattern) — the
     // existence-probe / IF NOT EXISTS path means a missed run is recovered by the
     // next boot/cron.
-    const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
+    const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch((err: Error) => {
+      this.logger.error(`Partition maintenance skipped, its lock did not answer: ${err.message}`);
+      return false;
+    });
     if (!won) return;
 
     const queryRunner = this.dataSource.createQueryRunner();
