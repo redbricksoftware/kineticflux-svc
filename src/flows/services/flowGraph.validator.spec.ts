@@ -261,6 +261,17 @@ describe('FlowGraphValidator — per-node component validation', () => {
     });
   });
 
+  it('misses no required input that has a default, unless it was emptied (svc-059-08)', async () => {
+    const withDefault = (value: unknown) => ({ ...FULL_MANIFEST, inputs: [{ type: InputTypeENUM.STRING, name: 'sReq', displayName: 'sReq', required: true, value }] }) as ComponentManifestDTO;
+    const errors = async (value: unknown, data: object) => {
+      const g = { nodes: [{ id: 'n', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.full', ...data } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } as unknown as FlowGraph;
+      return (await new FlowGraphValidator([withDefault(value)]).validateCompleteness(g, ORG, buildEntityManager([]))).map((e) => e.code);
+    };
+    expect(await errors('main', {})).toEqual([]);
+    expect(await errors('main', { sReq: '' })).toEqual(['MISSING_REQUIRED_INPUT']);
+    expect(await errors('', {})).toEqual(['MISSING_REQUIRED_INPUT']);
+  });
+
   it('reports MISSING_REQUIRED_INPUT for unset required inputs', async () => {
     const g = emptyGraph();
     g.nodes = [node('n', 'test.full')];
@@ -381,6 +392,22 @@ describe('FlowGraphValidator — per-node component validation', () => {
       g.nodes = [node('n', 'test.gated', { provider: 'anthropic', anthropicCredential: 'inst-anth-1' })];
       const errs = await v.validate(g, ORG, buildEntityManager([]));
       expect(errs.find((e) => e.code === 'MISSING_REQUIRED_INPUT' && e.inputName === 'openaiOrganization')).toBeUndefined();
+    });
+
+    it('takes no notice of a template in an inactive input (svc-059-09)', async () => {
+      const manifest = {
+        ...GATED_MANIFEST,
+        inputs: [
+          { type: InputTypeENUM.DROPDOWN, name: 'provider', displayName: 'Provider', options: ['anthropic', 'openai'] },
+          { type: InputTypeENUM.STRING, name: 'baseUrl', displayName: 'Base URL', activeWhen: { provider: 'openai' } },
+        ],
+      } as ComponentManifestDTO;
+      const codes = async (provider: string) => {
+        const g = { nodes: [{ id: 'n', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: manifest.componentId, provider, baseUrl: '{{deleted-step.out}}' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } as unknown as FlowGraph;
+        return (await new FlowGraphValidator([manifest]).validateCompleteness(g, ORG, buildEntityManager([]))).map((e) => e.code);
+      };
+      expect(await codes('anthropic')).toEqual([]);
+      expect(await codes('openai')).toEqual(['TEMPLATE_UNKNOWN_NODE_REF']);
     });
 
     it('treats activeWhen as inactive when the gating input is missing from node.data', async () => {
