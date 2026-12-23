@@ -38,7 +38,7 @@ export const FANOUT_SUBSCRIBE_REDIS_CLIENT = Symbol('FANOUT_SUBSCRIBE_REDIS_CLIE
  * case) it rides the same instance as every other svc Redis client.
  */
 export function fanoutRedisUrl(): string {
-  return process.env.FANOUT_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
+  return process.env.FANOUT_REDIS_URL?.trim() || (process.env.REDIS_URL ?? 'redis://localhost:6379');
 }
 
 /**

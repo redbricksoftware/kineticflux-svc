@@ -138,5 +138,5 @@ export function bullRedisConnection(): RedisOptions & { url: string } {
 
 /** Stream clients prefer a dedicated `STREAM_REDIS_URL` when one is configured. */
 export function streamRedisUrl(): string {
-  return process.env.STREAM_REDIS_URL ?? defaultRedisUrl();
+  return process.env.STREAM_REDIS_URL?.trim() || defaultRedisUrl();
 }
