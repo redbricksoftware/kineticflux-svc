@@ -2,7 +2,20 @@ import { isDeepStrictEqual } from 'node:util';
 import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMPLE_OUTPUTS_KEY } from '@kineticflux/shared-dto';
 import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import type { AssistToolWorkingFlowData } from '../types.js';
-import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, isTooLongToRead, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
+import {
+  ADDRESS_PASSWORD_RX,
+  hasSecretForm,
+  INVISIBLE,
+  isAddressPassword,
+  isOpaqueBuiltin,
+  isSensitiveKey,
+  isTooLongToRead,
+  looksLikeBearerToken,
+  redactSecretsDeep,
+  SECRET_REDACTION_SENTINEL,
+  secretKind,
+  splitTrailing,
+} from './secret-pattern-detector.js';
 import { credentialPlacesIn, type JsonPart, jsonPartsOf, withoutNamesOfCookie } from './secrets-in-text.js';
 
 /**
@@ -115,15 +128,12 @@ const hasLetterAndDigit = (text: string): boolean => /\d/.test(text) && /[a-z]/i
 /** Password, token, API key, secret key and client secret in Japanese and Thai (svc-981-03). */
 const NAMES_WITHOUT_SPACES = 'パスワード|トークン|APIキー|秘密鍵|シークレット|รหัสผ่าน';
 
-/** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
-const PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
-
 /** Credentials that a mark beside or around them gives away. Each has to be linear in the length of the text: it is applied to what a vendor or a webhook sends. */
 const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> = [
   [/-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g],
   [/\b(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{16,}/gi],
   // The password of a URL or connection string.
-  [/[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]{0,200}:([^\s/@]{1,200})@/gi, (password) => !PLACEHOLDER.test(password)],
+  [ADDRESS_PASSWORD_RX, isAddressPassword],
   // Who has the address of a webhook may post there.
   [/\bhooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9]+\/[A-Za-z0-9/]{8,}/gi],
   [/\bdiscord(?:app)?\.com\/api\/(?:v\d{1,2}\/)?webhooks\/\d{10,25}\/[A-Za-z0-9_-]{20,}/gi],

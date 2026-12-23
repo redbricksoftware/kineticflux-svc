@@ -260,6 +260,17 @@ const SECRET_CANDIDATE_RX = /[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g;
  */
 const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
 
+/**
+ * The password of an address or a connection string, in group 1. One that is not encoded can hold an `@`:
+ * the last one before the host counts, but not one of the next value in a list or in JSON. Linear in the
+ * length of the text.
+ */
+export const ADDRESS_PASSWORD_RX = /(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]{0,200}:)([^\s/@]{1,200}(?:@[^\s/@"',;]{1,200}){0,3})(?=@)/gi;
+
+/** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
+const ADDRESS_PASSWORD_PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
+export const isAddressPassword = (password: string): boolean => !ADDRESS_PASSWORD_PLACEHOLDER.test(password);
+
 /** Trailing sentence/wrapper punctuation to peel off a captured bearer token so the
  *  secret core is tested in isolation and the punctuation is re-attached verbatim
  *  (`Bearer aB3xK9qLmZ2p.` → `Bearer [REDACTED].`). Deliberately EXCLUDES secret-body
@@ -330,7 +341,8 @@ export function looksLikeBearerToken(token: string): boolean {
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
   if (isTooLongToRead(text)) return SECRET_REDACTION_SENTINEL;
-  const bearerScrubbed = text.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
+  const withoutPasswords = text.replace(ADDRESS_PASSWORD_RX, (password: string) => (isAddressPassword(password) ? SECRET_REDACTION_SENTINEL : password));
+  const bearerScrubbed = withoutPasswords.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
     const [core, suffix] = splitTrailing(token, BEARER_TRAILING_PUNCT);
     return looksLikeBearerToken(core) ? prefix + SECRET_REDACTION_SENTINEL + suffix : match;
   });

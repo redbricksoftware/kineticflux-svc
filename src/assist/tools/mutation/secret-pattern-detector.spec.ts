@@ -7,6 +7,7 @@
  *   svc-04-F6: deepScanForSecret rejects raw AKIA… / sk_live_… values in credsJson-style objects
  *   Regression: a normal {variableName} / KF_VAR_* reference survives unredacted
  */
+import { hideInMessage } from '../../../shared/hideInError.js';
 import { deepScanForSecret, redactSecretsDeep, redactSecretsFromText, looksLikeSecret, isSensitiveKey, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
 
 // ---------------------------------------------------------------------------
@@ -359,6 +360,27 @@ describe('deepScanForSecret class-instance symmetry', () => {
 // redactSecretsFromText — token-level scrubbing for free-form strings
 // ---------------------------------------------------------------------------
 describe('redactSecretsFromText', () => {
+  it.each([
+    ['connect to postgres://app:pw-1@db.example.com:5432/shop failed', 'connect to postgres://app:[REDACTED]@db.example.com:5432/shop failed'],
+    ['redis://:pw-1@cache.example.com', 'redis://:[REDACTED]@cache.example.com'],
+    ['https://app:p@ss:1@example.com/a', 'https://app:[REDACTED]@example.com/a'],
+    ['{"url":"https://app:pw-1@example.com","mail":"a@example.com"}', '{"url":"https://app:[REDACTED]@example.com","mail":"a@example.com"}'],
+  ])('hides the password inside an address, and only that (svc-997-01): %s', (text, shown) => {
+    expect(redactSecretsFromText(text)).toBe(shown);
+    expect(redactSecretsFromText(shown)).toBe(shown);
+    expect(hideInMessage(text)).not.toMatch(/pw-1|ss:1/);
+  });
+
+  it.each(['mongodb://user:password@host', 'http://localhost:8080/users/a@example.com', 'https://example.com: write to a@example.com', 'mailto:a@example.com'])('leaves %s as it is (svc-997-01)', (text) => {
+    expect(redactSecretsFromText(text)).toBe(text);
+  });
+
+  it('is fast for a text made of beginnings of addresses (svc-997-01)', () => {
+    const started = performance.now();
+    for (const part of ['a://b:', 'a://b:c@d', 'x:', ':@']) redactSecretsFromText(`${part.repeat(200_000)} `);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it('redacts a secret token embedded in a longer sentence (svc-05-F4 / svc-06-F4)', () => {
     const scrubbed = redactSecretsFromText('HTTP 401: invalid token AKIAIOSFODNN7EXAMPLE — check credentials');
     expect(scrubbed).not.toContain('AKIAIOSFODNN7EXAMPLE');
