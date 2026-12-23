@@ -1,3 +1,4 @@
+import { cardName } from '../card-name.js';
 import type { AssistToolContext } from '../types.js';
 
 interface FlowsFindOneLike {
@@ -17,7 +18,7 @@ interface FlowsFindOneLike {
 export async function resolveFlowLabel(ctx: AssistToolContext, flowId: string): Promise<string> {
   try {
     const { name } = await (ctx.services.flows as FlowsFindOneLike).findOne(ctx.organizationId, flowId);
-    return `"${name}" (${flowId})`;
+    return `${cardName(name)} (${flowId})`;
   } catch {
     return flowId;
   }

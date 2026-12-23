@@ -3,7 +3,7 @@ import { AssistToolNameENUM, PermissionENUM, RunTriggerENUM } from '@kineticflux
 import { describeRunInputs, runInputsProblem } from '../mutation/config-secrets.js';
 import type { AssistToolDefinition } from '../types.js';
 import { refusedIfReplaced } from './refused-if-replaced.js';
-import { describeTestRun, testRunConsequence } from './test-run.js';
+import { connectionsOfTestRun, describeTestRun, testRunConsequence } from './test-run.js';
 import { withSavedFlow } from '../with-saved-flow.js';
 
 const inputSchema = z
@@ -26,6 +26,7 @@ export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { fl
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
   consequenceFor: (a, ctx) => (a.mode === 'prod' ? 'confirm' : testRunConsequence(ctx.workingFlowData!, a.inputs, ctx)),
   confirmsVersionOf: (a, ctx) => ({ flowId: ctx.flowId!, ...(a.mode === 'prod' ? { which: 'published' } : { which: 'draft', forTest: true }) }),
+  confirmsConnections: (a, ctx) => (a.mode === 'prod' ? [] : connectionsOfTestRun(ctx.workingFlowData!, ctx)),
   resolveConfirmationSummary: async (a, ctx) =>
     a.mode === 'prod'
       ? { title: 'Run flow', detail: `Run this flow against production.${describeRunInputs(a.inputs)}` }

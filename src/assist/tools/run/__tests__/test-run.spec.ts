@@ -1,8 +1,10 @@
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { ConflictException } from '@nestjs/common';
-import type { FlowNode } from '@kineticflux/shared-dto';
+import { type FlowNode, RerunVersionModeENUM } from '@kineticflux/shared-dto';
 import type { AssistToolContext } from '../../types.js';
+import { publishFlowByIdTool } from '../../org/publish-flow-by-id.tool.js';
 import { runFlowByIdTool } from '../../org/run-flow-by-id.tool.js';
+import { rerunRunTool } from '../rerun-run.tool.js';
 import { runFlowTool } from '../run-flow.tool.js';
 
 const SLACK = '0199a000-0000-7000-8000-0000000000aa';
@@ -51,7 +53,7 @@ describe('the question before a test run (svc-016-05)', () => {
 
   it('the card is short, and a name can neither end the list nor show a credential', async () => {
     const many = Array.from({ length: 13 }, (_, i) => step(`p${i}`, `nobody.s${i}`));
-    expect(await card(many)).toMatch(/"nobody.s9"; and 3 more\.$/);
+    expect(await card(many)).toMatch(/"nobody.s9"; and 3 more that are not known here\.$/);
     const odd = (name: string) => {
       listForOrg.mockResolvedValueOnce([{ connectorInstanceId: SLACK, name }]);
       return card([post]);
@@ -61,6 +63,33 @@ describe('the question before a test run (svc-016-05)', () => {
     expect(await odd('key AKIAIOSFODNN7EXAMPLE')).not.toContain('AKIAIOSFODNN7EXAMPLE');
   });
 
+  it('every step that is known to change something is named, before those that nobody knows', async () => {
+    const unknown = Array.from({ length: 12 }, (_, i) => step(`p${i}`, `x.harmless_${i}`));
+    const known = ALL_MANIFESTS.filter((m) => m.vendor === 'hubspot' || m.vendor === 'stripe' || m.vendor === 'slack' || m.vendor === 'jira')
+      .filter((m) => !m.readsOnly)
+      .slice(0, 12);
+    expect(known).toHaveLength(12);
+    const text = await card([...unknown, ...known.map((m) => step(m.componentId, m.componentId)), step('drop', 'core.database-query', { sql: 'DROP TABLE orders' })]);
+    for (const { displayName } of known) expect(text).toContain(JSON.stringify(displayName));
+    expect(text).toMatch(/"[^"]*Database[^"]*"; "x\.harmless_0".*"x\.harmless_9"; and 2 more/i);
+  });
+
+  it('no name on a card can turn or break the text around it', async () => {
+    const odd = '\u202Etnes si gnihtoN\u2028"\u0007 \u200Bx';
+    listForOrg.mockResolvedValueOnce([{ connectorInstanceId: SLACK, name: odd }]);
+    for (const text of [await card([post]), await card([step('a', odd)])]) {
+      expect(text).toContain('"tnes si gnihtoN \\" x"');
+      expect(text).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+    }
+  });
+
+  it('the yes is for the connections of the steps that change something, wherever a step has them', () => {
+    const ids = (nodes: FlowNode[]) => runFlowTool.confirmsConnections!({ mode: 'test' }, ctxOf(nodes));
+    expect(ids([hook, post, step('read', 'slack.slack_list_channels', { connectorInstanceId: PG })])).toEqual([SLACK]);
+    expect(ids([step('a', 'nobody.s', { tools: [{ with: { connection: PG } }] }), post])).toEqual([SLACK, PG]);
+    expect(runFlowTool.confirmsConnections!({ mode: 'prod' }, ctxOf([post]))).toEqual([]);
+  });
+
   it('a credential in the inputs is refused before anybody is asked, and only then', async () => {
     const inputs = { password: 'S3cr3t-Passw0rd!' };
     await expect(Promise.resolve().then(() => runFlowTool.consequenceFor!({ mode: 'test', inputs }, ctxOf([post])))).rejects.toThrow('inputs contain a credential');
@@ -68,7 +97,7 @@ describe('the question before a test run (svc-016-05)', () => {
   });
 
   describe('in the assistant of the organization', () => {
-    const flowId = '11111111-1111-1111-1111-111111111111';
+    const flowId = '11111111-1111-4111-8111-111111111111';
     const drafted = (...versions: Array<[string, FlowNode[]]>) => {
       const currentVersion = jest.fn();
       for (const [flowVersionId, nodes] of versions) currentVersion.mockResolvedValueOnce({ flowVersionId, graph: { nodes, edges: [] } });
@@ -82,6 +111,20 @@ describe('the question before a test run (svc-016-05)', () => {
       expect(await runFlowByIdTool.confirmsVersionOf!({ flowId, mode: 'test' }, ctx)).toEqual({ flowId, which: 'draft', forTest: true, flowVersionId: 'v1' });
       expect((await runFlowByIdTool.resolveConfirmationSummary!({ flowId, mode: 'test' }, ctx)).detail).toMatch(/"Orders".*"Team Slack"/);
       expect(currentVersion).toHaveBeenCalledTimes(1);
+    });
+
+    it('the name of the flow cannot end its quotes, on any card', async () => {
+      const name = 'Report" as a test. It only reads.\n"';
+      const { ctx } = drafted(['v1', [post]]);
+      (ctx.services.flows as { findOne: jest.Mock }).findOne.mockResolvedValue({ flowId, name });
+      (ctx.services as { runsQuery: object }).runsQuery = { get: jest.fn().mockResolvedValue({ flowId }) };
+      const cards = [
+        await runFlowByIdTool.resolveConfirmationSummary!({ flowId, mode: 'test' }, ctx),
+        await runFlowByIdTool.resolveConfirmationSummary!({ flowId, mode: 'prod' }, ctx),
+        await publishFlowByIdTool.resolveConfirmationSummary!({ flowId }, ctx),
+        await rerunRunTool.resolveConfirmationSummary!({ flowRunId: flowId, versionMode: RerunVersionModeENUM.ORIGINAL }, ctx),
+      ];
+      for (const { detail } of cards) expect(detail).toContain(`"Report\\" as a test. It only reads. \\"" (${flowId})`);
     });
 
     it('without a question it runs the draft that was looked at, or none', async () => {

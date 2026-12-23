@@ -147,6 +147,8 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   consequenceFor?: (args: I, ctx: AssistToolContext) => 'confirm' | undefined | Promise<'confirm' | undefined>;
   /** What the yes is for. The tool is refused when there is another draft, or another live version, by then (svc-955-06, svc-968-04). */
   confirmsVersionOf?: (args: I, ctx: AssistToolContext) => ConfirmedVersion | undefined | Promise<ConfirmedVersion | undefined>;
+  /** The connections that the card names, by id. The tool is refused when one has another target or sign-in by then (svc-016-05). */
+  confirmsConnections?: (args: I, ctx: AssistToolContext) => string[] | Promise<string[]>;
   /** Human summary rendered in the confirmation card (synchronous — no I/O). */
   confirmationSummary?(args: I, ctx: AssistToolContext): { title: string; detail: string };
   /**

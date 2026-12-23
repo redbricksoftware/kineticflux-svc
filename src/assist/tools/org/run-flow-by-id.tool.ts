@@ -4,7 +4,7 @@ import { describeRunInputs, runInputsProblem } from '../mutation/config-secrets.
 import type { AssistToolDefinition } from '../types.js';
 import { refusedIfReplaced } from '../run/refused-if-replaced.js';
 import { resolveFlowLabel } from './flow-label.js';
-import { describeTestRun, draftOfCall, testRunConsequence } from '../run/test-run.js';
+import { connectionsOfTestRun, describeTestRun, draftOfCall, testRunConsequence } from '../run/test-run.js';
 import { flowChangedSinceQuestion, flowNotSeen, isStaleVersion } from '../../services/flow-changed-meanwhile.js';
 
 interface FlowsFindOneLike {
@@ -36,6 +36,10 @@ export const runFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
     return draft ? testRunConsequence(draft.graph, a.inputs, ctx) : undefined; // nothing to run: the run is refused
   },
   confirmsVersionOf: async (a, ctx) => (a.mode === 'prod' ? { flowId: a.flowId, which: 'published' } : { flowId: a.flowId, which: 'draft', forTest: true, flowVersionId: (await draftOfCall(ctx, a.flowId))?.flowVersionId ?? null }),
+  confirmsConnections: async (a, ctx) => {
+    const draft = a.mode === 'prod' ? null : await draftOfCall(ctx, a.flowId);
+    return draft ? connectionsOfTestRun(draft.graph, ctx) : [];
+  },
   // SVC-SEC-172: resolve the flow's real NAME (org-scoped) before the confirmation gate so
   // the card shows a human-recognizable label, not just an opaque model-supplied UUID the
   // user cannot verify. A hallucinated/injected flowId pointing at a DIFFERENT same-org flow

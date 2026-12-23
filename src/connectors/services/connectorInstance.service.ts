@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
@@ -25,7 +26,7 @@ import { ConnectorStatusENUM, SecretMadeForENUM, SecretRef } from '@kineticflux/
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { INSTANCE_SECRET_REF_PREFIX, isForAnyUse } from '../../secretRefs/secretRefNames.js';
+import { INSTANCE_SECRET_REF_PREFIX, VALUE_SET_BY_PERSON, isForAnyUse } from '../../secretRefs/secretRefNames.js';
 import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
@@ -247,6 +248,21 @@ export class ConnectorInstanceService {
       },
       order: { name: 'ASC' },
     });
+  }
+
+  /**
+   * Another one when one of these connections gets another target or sign-in, which can also be a new value
+   * of the secret that it uses. A token that svc renews is still the same sign-in (svc-016-05).
+   */
+  async fingerprintOf(organizationId: string, connectorInstanceIds: string[]): Promise<string> {
+    const instances = await this.instanceWrite.find({ where: { organizationId, connectorInstanceId: In(connectorInstanceIds) }, order: { connectorInstanceId: 'ASC' } });
+    const entered: unknown = await this.dataSource.query(`SELECT "secretRefId", max("createdAt") AS "at" FROM "secret_access_logs" WHERE "organizationId" = $1 AND "secretRefId" = ANY($2::uuid[]) AND "errorReason" = $3 GROUP BY 1 ORDER BY 1`, [
+      organizationId,
+      instances.flatMap((i) => i.secretRefId ?? []),
+      VALUE_SET_BY_PERSON,
+    ]);
+    const state = [instances.map((i) => [i.connectorInstanceId, i.connectorId, i.secretRefId, i.authType, i.metadata]), entered];
+    return createHash('sha256').update(JSON.stringify(state)).digest('hex');
   }
 
   async findById(organizationId: string, connectorInstanceId: string): Promise<ConnectorInstance> {

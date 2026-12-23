@@ -19,7 +19,7 @@ import { currentVaultRunId } from '../../orgVault/vaultRunContext.js';
 import { lockValues } from '../../orgVault/utils/advisoryLock.util.js';
 import { decryptToken, decryptValue, encryptValue, openUnderKey, removeTransitLayer, sealUnderKey, isSameValue, isSameVault } from '../../orgVault/utils/envelope.util.js';
 import { SecretValuePurgeService } from './secretValuePurge.service.js';
-import { isForAnyUse, mayBeReadBy, notForFlows, SecretReservedException } from '../secretRefNames.js';
+import { isForAnyUse, mayBeReadBy, notForFlows, SecretReservedException, VALUE_SET_BY_PERSON } from '../secretRefNames.js';
 
 export interface UpdateSecretRefPayload {
   name?: string;
@@ -688,7 +688,7 @@ export class SecretRefService {
           await this.values.discard(m, organizationId, left, leavesPlaintext);
           // F7: the audit row describes a re-wrap that landed, so it commits with it.
           const audit = this.dekWrapAudit(organizationId, secretRefId, actorUserId);
-          if (person) await m.save(SecretAccessLog, { ...audit, action: encrypted ? audit.action : SecretAccessActionENUM.WRITE, ipAddress, errorReason: 'value-set-by-person' });
+          if (person) await m.save(SecretAccessLog, { ...audit, action: encrypted ? audit.action : SecretAccessActionENUM.WRITE, ipAddress, errorReason: VALUE_SET_BY_PERSON });
           else if (encrypted) await m.save(SecretAccessLog, audit);
           return { ref: Object.assign(ref, changes, { pendingKvDestroyVersion: undefined }) };
         });

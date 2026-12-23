@@ -57,7 +57,19 @@ import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, reachedLi
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
 import { hasEntered } from './entered-here.js';
-import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel, takePositions } from './flow-changed-meanwhile.js';
+import {
+  changesMissing,
+  connectionChangedSinceQuestion,
+  FLOW_CHANGED_MEANWHILE_CODE,
+  flowChangedMeanwhile,
+  flowChangedSinceQuestion,
+  flowNotSeen,
+  isFlowChangedMeanwhile,
+  isSameFlow,
+  isStaleVersion,
+  noteForModel,
+  takePositions,
+} from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
@@ -278,7 +290,7 @@ interface SavedFlow {
 }
 
 /** The question, as it is stored, with the version of the flow that it is about. Older ones have none. */
-type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null; isAboutDraft?: boolean; askedAt: string };
+type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null; isAboutDraft?: boolean; connections?: string; askedAt: string };
 
 type Written = Awaited<ReturnType<FlowsServiceLike['updateData']>> & Pick<SavedFlow, 'moved'>;
 type SavedByPerson = SavedFlow & { byPerson: true };
@@ -308,6 +320,8 @@ interface ConnectorInstanceServiceLike {
   create: (organizationId: string, dto: unknown, actorUserId: string) => Promise<unknown>;
   update: (organizationId: string, connectorInstanceId: string, dto: unknown, actorUserId: string) => Promise<unknown>;
   delete: (organizationId: string, connectorInstanceId: string, actorUserId: string) => Promise<void>;
+  /** Another one when a connection gets another target or sign-in, but not when its token is renewed. */
+  fingerprintOf: (organizationId: string, connectorInstanceIds: string[]) => Promise<string>;
 }
 
 interface ConnectorRegistryServiceLike {
@@ -2158,6 +2172,9 @@ export class AssistService {
         !fixTargetsSecretField(parsed, workingFlowData, ctx.services.components);
       if (consequence === 'confirm' && !autoApplyFix) {
         const confirms = await tool.confirmsVersionOf?.(parsed, ctx);
+        // Before the card reads their names, so a change in between is one after the question.
+        const used = answer === 'declined' ? undefined : await tool.confirmsConnections?.(parsed, ctx);
+        const connections = used?.length ? await this.connectorInstanceService.fingerprintOf(orgId, used) : undefined;
         if (answer === undefined) {
           // First time we see this consequential call this conversation: suspend
           // with a confirmation-required block instead of invoking. Mirrors the
@@ -2170,6 +2187,7 @@ export class AssistService {
           // For the draft of the FLOW surface onSuspendPersist corrects it, after the save.
           if (confirms) question.flowVersionId = confirms.flowVersionId !== undefined ? confirms.flowVersionId : ((await this.flowsService.currentVersion(orgId, confirms.flowId, confirms.which))?.flowVersionId ?? null);
           if (confirms?.which === 'draft') question.isAboutDraft = true;
+          if (connections) question.connections = connections;
           blocks.push(question);
           this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
           return { kind: 'suspend' };
@@ -2185,6 +2203,8 @@ export class AssistService {
         }
         // answer === 'confirmed' → fall through and invoke exactly once below.
         if (confirms) ctx.confirmedVersionId = await this.versionOfYes(orgId, confirms, history, tu.id);
+        const asked = this.questionOf(history, tu.id)?.connections;
+        if (asked !== undefined && asked !== connections) throw connectionChangedSinceQuestion();
       }
 
       let result = await tool.handler(parsed, ctx);
@@ -2300,14 +2320,17 @@ export class AssistService {
     return undefined;
   }
 
+  private questionOf(history: AssistMessage[], callId: string): ConfirmationQuestion | undefined {
+    return history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
+  }
+
   /**
    * The version that a yes is for: the draft or the live version as it is now, if it is still the flow that the question was
    * about. Otherwise it throws, for nobody was asked about the change (svc-955-06). A step that was only moved does not
    * count. Undefined for a question that was stored without a version.
    */
   private async versionOfYes(orgId: string, { flowId, which, forTest }: ConfirmedVersion, history: AssistMessage[], callId: string): Promise<string | undefined> {
-    const question = history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
-    const asked = question?.flowVersionId;
+    const asked = this.questionOf(history, callId)?.flowVersionId;
     if (asked === undefined) return undefined;
     const now = await this.flowsService.currentVersion(orgId, flowId, which);
     if (!now) return undefined;

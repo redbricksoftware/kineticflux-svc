@@ -5,7 +5,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { AssistMessageRoleENUM, Flow, type FlowGraph, FlowRun, PermissionENUM, RoleENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, Connector, ConnectorInstance, ConnectorInstanceUsage, Flow, type FlowGraph, FlowRun, PermissionENUM, RoleENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
@@ -20,6 +20,7 @@ import { AssistUsageRecorder } from '../src/assist/usage/assistUsageRecorder.ser
 import { ComponentAssistService } from '../src/component-assist/services/component-assist.service.js';
 import { FlowService } from '../src/flows/services/flow.service.js';
 import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service.js';
+import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { deleteSeededOrg, seedOrgAndFlow } from './helpers/seedFixtures.js';
@@ -98,6 +99,14 @@ async function until(what: string, done: () => boolean | Promise<boolean>, ms = 
 describe('A client that goes away ends its Assist turn (e2e)', () => {
   const servers: Array<{ app: INestApplication; ds: DataSource; model: SlowModel; billed: AssistUsageInput[] }> = [];
   const users: BootstrappedUser[] = [];
+  const secrets = new Map<string, string>();
+  const vault = {
+    writePolicy: () => Promise.resolve(),
+    write: (path: string, value: string) => Promise.resolve(void secrets.set(path, value)),
+    read: (path: string) => Promise.resolve(secrets.get(path)),
+    kvCurrentVersion: () => Promise.resolve(1),
+    kvDeleteMetadata: (path: string) => Promise.resolve(void secrets.delete(path)),
+  };
   let proxy: http.Server;
   let next = 0;
   let orgId: string;
@@ -109,7 +118,7 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       const billed: AssistUsageInput[] = [];
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(VaultClient)
-        .useValue({ writePolicy: jest.fn().mockResolvedValue(undefined) })
+        .useValue(vault)
         .overrideProvider(AssistUsageRecorder)
         .useValue({ recordAssistUsage: (input: AssistUsageInput) => Promise.resolve(void billed.push(input)) })
         .overrideProvider(AssistConfigService)
@@ -160,6 +169,8 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
   afterEach(async () => {
     const { ds } = servers[0];
     await ds.getRepository(AssistMessage).delete({ organizationId: orgId });
+    await ds.getRepository(ConnectorInstanceUsage).delete({ organizationId: orgId });
+    await ds.getRepository(ConnectorInstance).delete({ organizationId: orgId });
     await deleteSeededOrg(ds, orgId);
     await deleteBootstrappedUser(ds, users.pop()!);
   });
@@ -1045,6 +1056,24 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
           await answer(conversationId);
           expect(await resultOf('toolu_test')).toEqual(refused());
           expect(await runs()).toBe(0);
+        });
+
+        it.each<[string, (c: ConnectorInstance) => Promise<unknown>, boolean]>([
+          ['has another target', (c) => servers[0].app.get(ConnectorInstanceService).update(orgId, c.connectorInstanceId, { credsJson: { baseUrl: 'https://two.invalid', accessToken: 'second-token-000000000' } }, users.at(-1)!.user.userId), true],
+          ['has another value of its secret', (c) => servers[0].app.get(SecretRefService).setValue(orgId, c.secretRefId!, 'third-token-0000000000', { userId: users.at(-1)!.user.userId, may: () => true }), true],
+          ['got a renewed token', (c) => servers[0].app.get(SecretRefService).update(orgId, c.secretRefId!, { value: 'renewed-token-0000000000' }, 'system-oauth-refresh'), false],
+        ])('a connection that %s after the question', async (_name, change, isRefused) => {
+          const { ds, app } = servers[0];
+          const { connectorId } = await ds.getRepository(Connector).findOneByOrFail({ vendor: 'gitlab' });
+          const instance = await app.get(ConnectorInstanceService).create(orgId, { connectorId, name: `lab ${randomUUID()}`, credsJson: { baseUrl: 'https://one.invalid', accessToken: 'first-token-0000000000' } } as never, users.at(-1)!.user.userId);
+          await personSaves({ method: 'POST', connectorInstanceId: instance.connectorInstanceId });
+          const { text, conversationId } = await ask();
+          expect(text).toContain('with the connection');
+          await change(instance);
+          await answer(conversationId);
+          if (isRefused) expect(await resultOf('toolu_test')).toMatchObject({ isError: true, result: { error: { message: expect.stringMatching(/connection of the flow was changed after you asked.*Nothing was run/) as string } } });
+          else expect(await resultOf('toolu_test')).not.toMatchObject({ isError: true });
+          expect(await runs()).toBe(isRefused ? 0 : 1);
         });
 
         it('nor one that was changed while the card was made', async () => {

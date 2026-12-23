@@ -121,5 +121,9 @@ export const flowChangedSinceQuestion = ({ which, forTest }: Pick<ConfirmedVersi
       : `The flow was changed after you asked the user, so the yes was for another version. Nothing was ${forTest ? 'run' : 'published'}. Tell the user that the flow was changed, and ask again if they still want to ${forTest ? 'test' : 'publish'} it.`,
   );
 
+/** For a yes to a run that would now send to another target, or as somebody else. */
+export const connectionChangedSinceQuestion = (): ConflictException =>
+  refusal('A connection of the flow was changed after you asked the user, so the yes was for another target or sign-in. Nothing was run. Tell the user that the connection was changed, and ask again if they still want to test it.');
+
 /** Tells the model, whose own calls all say that they were applied. */
 export const noteForModel = (message: string): string => `System note: ${message} Do not say that these changes are in the flow.`;
