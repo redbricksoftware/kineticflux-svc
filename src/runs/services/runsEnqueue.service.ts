@@ -174,6 +174,10 @@ export interface EnqueueRunInput {
   rerunOnce?: boolean;
   /** Which version to run. Defaults to 'prod'. */
   mode?: 'test' | 'prod';
+  /** The caller has just saved the draft: read it from the primary, for a replica may not have it yet. */
+  draftJustSaved?: boolean;
+  /** For a test run: run this version of the draft or none (FLOW_VERSION_STALE), for somebody may have saved since the caller read it. */
+  expectedDraftVersionId?: string | null;
   /** Conversation session key — set by the Slack/chat ingress; null otherwise. */
   sessionId?: string | null;
   /** The principal (Slack user/bot) that initiated the run; null otherwise. */
@@ -333,7 +337,9 @@ export class RunsEnqueueService {
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
     assertNotSuspended(org);
 
-    const flow = await this.flowReadRepo.findOne({
+    const flowRepo = input.draftJustSaved ? this.dataSource.getRepository(Flow) : this.flowReadRepo;
+    const flowVersionRepo = input.draftJustSaved ? this.dataSource.getRepository(FlowVersion) : this.flowVersionReadRepo;
+    const flow = await flowRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
@@ -377,9 +383,12 @@ export class RunsEnqueueService {
           message: mode === 'test' ? 'Flow has no draft version to test-run.' : 'Flow has no published version. Publish before running.',
         });
       }
+      if (mode === 'test' && input.expectedDraftVersionId !== undefined && input.expectedDraftVersionId !== resolvedVersionId) {
+        throw new ConflictException({ code: 'FLOW_VERSION_STALE', message: 'The flow was changed in the meantime.', currentVersionId: resolvedVersionId });
+      }
       targetVersionId = resolvedVersionId;
 
-      const found = await this.flowVersionReadRepo.findOne({
+      const found = await flowVersionRepo.findOne({
         where: { flowVersionId: targetVersionId, organizationId: input.organizationId },
       });
       if (!found) {

@@ -235,7 +235,7 @@ export class PlatformFlowsService {
       // @xyflow/react) without an index signature, so it is not directly
       // assignable to the DTO's Record<string, unknown>. The persisted graph
       // is a plain JSON object at runtime; widen via unknown.
-      data: (version?.data as unknown as Record<string, unknown> | null) ?? null,
+      data: version?.data ? (version.data as unknown as Record<string, unknown>) : null,
       updatedAt: updatedDate instanceof Date ? updatedDate.toISOString() : new Date(0).toISOString(),
     };
   }

@@ -1,7 +1,7 @@
 import { createConnectorInstanceTool } from '../mutation/create-connector-instance.tool.js';
 import { AssistToolContext } from '../types.js';
-import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
-import { ConflictException } from '@nestjs/common';
+import { AssistToolNameENUM, ConnectorAuthTypeENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 
 function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1', opts?: { resolveConnectorIdByVendor?: jest.Mock; resolveByVariableName?: jest.Mock }): AssistToolContext {
   return {
@@ -288,6 +288,20 @@ describe('create_connector_instance', () => {
       ),
     ).rejects.toThrow(/metadata contains a raw secret/i);
     expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it('passes the authType on (svc-926-07)', async () => {
+    const createMock = jest.fn().mockResolvedValue({ connectorInstanceId: 'ci-1', name: 'n', connector: { vendor: 'monday' } });
+    const args = createConnectorInstanceTool.inputSchema.parse({ connectorId: CONNECTOR_ID, name: 'n', authType: ConnectorAuthTypeENUM.API_KEY });
+    await createConnectorInstanceTool.handler(args, buildCtx(createMock));
+    expect(createMock).toHaveBeenCalledWith('org-abc', expect.objectContaining({ authType: ConnectorAuthTypeENUM.API_KEY }), 'user-1');
+  });
+
+  it.each(['AUTHTYPE_REQUIRED', 'AUTHTYPE_NOT_ALLOWED', 'AUTHTYPE_MISMATCH', 'AUTHTYPE_AUTHMODE_MISMATCH'])('tells the model what to do about %s, without what the service said (svc-926-07)', async (code) => {
+    const createMock = jest.fn().mockRejectedValue(new BadRequestException({ code, message: 'internal hunter2' }));
+    const out = await createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'n' }, buildCtx(createMock));
+    expect(out).toEqual({ error: true, code, message: expect.stringContaining('authType') as string });
+    expect(JSON.stringify(out)).not.toContain('hunter2');
   });
 
   it('SVC-SEC-153: allows benign non-secret metadata', async () => {

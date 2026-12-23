@@ -10,7 +10,8 @@ import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 // ── Fake HTTP helpers ──────────────────────────────────────────────────────────
 
-function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeader' | 'flushHeaders' | 'write'>> & { _statusCode: number } {
+function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeader' | 'flushHeaders' | 'write'>> & { _statusCode: number; on: jest.Mock; _fireClose: () => void } {
+  let closeListener: (() => void) | undefined;
   const res = {
     _statusCode: 200,
     status: jest.fn().mockReturnThis(),
@@ -18,6 +19,10 @@ function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeade
     setHeader: jest.fn().mockReturnThis(),
     flushHeaders: jest.fn().mockReturnThis(),
     write: jest.fn().mockReturnThis(),
+    on: jest.fn((event: string, cb: () => void) => {
+      if (event === 'close') closeListener = cb;
+    }),
+    _fireClose: () => closeListener?.(),
   };
   // Capture the status code set by res.status(n).
   res.status.mockImplementation((code: number) => {
@@ -27,18 +32,8 @@ function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeade
   return res;
 }
 
-type CloseListener = () => void;
-function fakeRequest(): { on: jest.Mock; _fireClose: () => void; user: { sub: string }; platformRole: string } {
-  let closeListener: CloseListener | undefined;
-  const req = {
-    user: { sub: 'user-1' },
-    platformRole: 'PLATFORM_ADMIN',
-    on: jest.fn((event: string, cb: CloseListener) => {
-      if (event === 'close') closeListener = cb;
-    }),
-    _fireClose: () => closeListener?.(),
-  };
-  return req;
+function fakeRequest(): { user: { sub: string }; platformRole: string } {
+  return { user: { sub: 'user-1' }, platformRole: 'PLATFORM_ADMIN' };
 }
 
 function fakeConn(onLog?: (fn: (row: unknown) => void) => void, onGap?: (fn: (g: unknown) => void) => void): { onLog: jest.Mock; onGap: jest.Mock; unsubscribe: jest.Mock } {
@@ -132,7 +127,7 @@ describe('PlatformEventLogController', () => {
 
       const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
 
-      req._fireClose();
+      res._fireClose();
 
       expect(conn.unsubscribe).toHaveBeenCalled();
       expect(clearIntervalSpy).toHaveBeenCalled();
@@ -218,7 +213,7 @@ describe('PlatformEventLogController', () => {
       const req = fakeRequest();
 
       await ctrl.streamEvents({}, req as unknown as PlatformRequest, res as unknown as Response);
-      req._fireClose();
+      res._fireClose();
       await jest.advanceTimersByTimeAsync(25_000 * 3);
 
       // A heartbeat that outlived the connection would hold the slot open

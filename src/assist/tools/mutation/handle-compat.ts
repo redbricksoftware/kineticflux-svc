@@ -19,6 +19,9 @@ export interface ManifestForHandleCheck {
   outputs: ManifestOutputForHandle[];
 }
 
+const notConnectable = (componentId: string | undefined, input: string, type: string | undefined): Error =>
+  new Error(`input handle "${input}" on component "${componentId}" is not connectable by an edge — it is a "${type}" field configured directly (e.g. via its modal / set_field_value), not wired. Remove this edge and set the value with set_field_value.`);
+
 /**
  * Validate that `sourceOutput` exists on the source component, `targetInput` on
  * the target, and the handle types are compatible. Throws a model-actionable
@@ -76,9 +79,14 @@ export function validateHandleConnection(
     }
   }
 
-  // Either end dynamic → both ends are 'json' data; skip detailed type compat
-  // (mirrors validator :741-743). Runtime Zod enforces the declared field types.
-  if (isDynamicSource || isDynamicTarget) return;
+  // Either end dynamic → both ends are 'json' data; skip detailed type compat, but not
+  // for an input that takes no edge at all, such as a connection (mirrors the validator).
+  // Runtime Zod enforces the declared field types.
+  if (isDynamicSource || isDynamicTarget) {
+    const type = targetInputDef?.type as InputTypeENUM | undefined;
+    if (type !== undefined && type !== InputTypeENUM.HANDLE && effectiveAcceptsForNonHandleInput(type).length === 0) throw notConnectable(targetComponentId, targetInput, type);
+    return;
+  }
 
   if (sourceOutputDef && targetInputDef) {
     // Mirror flowGraph.validator.ts source-type resolution: HANDLE outputs use
@@ -105,9 +113,7 @@ export function validateHandleConnection(
     // (TABLE / TAB / DATA_MAPPER_CONFIG / JSON_SCHEMA / CONNECTOR_INSTANCE, or a
     // HANDLE input that declares no accepts). Reject any edge into it.
     if (accepts.length === 0) {
-      throw new Error(
-        `input handle "${targetInput}" on component "${targetComponentId}" is not connectable by an edge — it is a "${inputType}" field configured directly (e.g. via its modal / set_field_value), not wired. Remove this edge and set the value with set_field_value.`,
-      );
+      throw notConnectable(targetComponentId, targetInput, inputType);
     }
 
     // SVC-BUG-195 fix (folded): call wireTypeSatisfies UNGUARDED to mirror persist

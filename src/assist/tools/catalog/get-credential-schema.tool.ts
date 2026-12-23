@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { NotFoundException } from '@nestjs/common';
+import type { ConnectorInstanceService } from '../../../connectors/services/connectorInstance.service.js';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { CredentialFieldOptionDTO, CredentialFieldRequiredWhenDTO, CredentialFieldType } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
@@ -38,6 +39,8 @@ const Schema = z.object({
   vendor: z.string(),
   testable: z.boolean(),
   helpUrl: z.string().optional(),
+  /** Only for a vendor with more than one way to sign in. */
+  authTypes: z.array(z.string()).optional(),
   fields: z.array(Field),
 });
 
@@ -71,7 +74,7 @@ interface ConnectorRegistryServiceLike {
 export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.GET_CREDENTIAL_SCHEMA,
   description:
-    'Return the credential field schema (which keys, which types, which are required) the named vendor expects. Call this BEFORE asking the user for credentials via request_user_input so you know exactly which fields to collect, then pass the collected values to test_credentials and finally to create_connector_instance. The response may include a helpUrl — a setup guide the user can open; see the credential→connection flow rules.',
+    'Return the credential field schema (which keys, which types, which are required) the named vendor expects. Call this BEFORE asking the user for credentials via request_user_input so you know exactly which fields to collect, then pass the collected values to test_credentials and finally to create_connector_instance. The response may include a helpUrl — a setup guide the user can open; see the credential→connection flow rules. When the response has `authTypes`, the vendor has more than one way to sign in: pass the one that the collected fields belong to as `authType` to create_connector_instance.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,
@@ -79,37 +82,36 @@ export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_READ,
-  // Synchronous body wrapped so the rethrow surfaces as a rejected Promise
-  // (handler contract) without a no-op async (require-await).
-  handler: (args, ctx) =>
-    Promise.resolve().then(() => {
-      const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
-      try {
-        const schema = registry.getSchema(args.vendor);
+  handler: async (args, ctx) => {
+    const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
+    try {
+      const schema = registry.getSchema(args.vendor);
+      const authTypes = await (ctx.services.connectorInstances as Pick<ConnectorInstanceService, 'authTypeChoicesByVendor'>).authTypeChoicesByVendor(args.vendor);
+      return {
+        vendor: schema.vendor,
+        testable: schema.testable,
+        helpUrl: schema.helpUrl,
+        ...(authTypes.length > 0 ? { authTypes } : {}),
+        fields: schema.fields.map((f) => ({
+          key: f.key,
+          displayName: f.displayName,
+          info: f.info,
+          type: f.type,
+          required: f.required,
+          accept: f.accept,
+          options: f.options,
+          requiredWhen: f.requiredWhen,
+        })),
+      };
+    } catch (err) {
+      if (err instanceof NotFoundException) {
         return {
-          vendor: schema.vendor,
-          testable: schema.testable,
-          helpUrl: schema.helpUrl,
-          fields: schema.fields.map((f) => ({
-            key: f.key,
-            displayName: f.displayName,
-            info: f.info,
-            type: f.type,
-            required: f.required,
-            accept: f.accept,
-            options: f.options,
-            requiredWhen: f.requiredWhen,
-          })),
+          error: true as const,
+          code: 'UNKNOWN_VENDOR',
+          message: `Vendor "${args.vendor}" has no credential schema registered.`,
         };
-      } catch (err) {
-        if (err instanceof NotFoundException) {
-          return {
-            error: true as const,
-            code: 'UNKNOWN_VENDOR',
-            message: `Vendor "${args.vendor}" has no credential schema registered.`,
-          };
-        }
-        throw err;
       }
-    }),
+      throw err;
+    }
+  },
 };

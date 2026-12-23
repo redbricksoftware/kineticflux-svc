@@ -26,8 +26,10 @@ import { SecretsFromFormController } from './controllers/secrets-from-form.contr
 import { AssistOrgConfig } from '@kineticflux/shared-dto';
 import { AssistConversation } from './entities/assist-conversation.entity.js';
 import { AssistMessage } from './entities/assist-message.entity.js';
+import { AssistTurnLease } from './entities/assist-turn-lease.entity.js';
 import { AssistUndoSnapshot } from './entities/assist-undo-snapshot.entity.js';
 import { AssistService } from './services/assist.service.js';
+import { AssistTurnLock } from './services/assist-turn-lock.service.js';
 import { AssistUndoService } from './services/assist-undo.service.js';
 import { AssistStreamService } from './services/assist-stream.service.js';
 import { CanvasSummaryService } from './services/canvas-summary.service.js';
@@ -46,7 +48,7 @@ import { OrgConversationTitleService } from './services/org-conversation-title.s
     FlowsModule,
     TemplatesModule,
     SecretRefsModule,
-    TypeOrmModule.forFeature([AssistConversation, AssistMessage, AssistUndoSnapshot]),
+    TypeOrmModule.forFeature([AssistConversation, AssistMessage, AssistTurnLease, AssistUndoSnapshot]),
     TypeOrmModule.forFeature([AssistConversation, AssistMessage, AssistUndoSnapshot, AssistOrgConfig], 'read'),
     forwardRef(() => AssistConfigModule),
     ConnectorsModule,
@@ -72,6 +74,7 @@ import { OrgConversationTitleService } from './services/org-conversation-title.s
     FlowTemplateContextService,
     AssistStreamService,
     AssistService,
+    AssistTurnLock,
     AssistUndoService,
     AssistCompactionService,
     OrgConversationTitleService,

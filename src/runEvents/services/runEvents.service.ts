@@ -11,16 +11,12 @@ import { FlowRun } from '@kineticflux/shared-dto';
 // read from env, so using it here would cause the SSE endpoint to read from
 // the production stream even when tests isolate to ':e2e-test'.
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
-import { redactSecrets } from '@kineticflux/runner/engine';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { xrange } from './redisStreamHelpers.js';
 import { isLaterStreamId, RunEventsTailService, toRunEventFrame, type RunEventFrame, type RunEventsViewer } from './runEventsTail.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { runEventsSseSlotsKey, SSE_SLOT_HEARTBEAT_MS } from '../../shared/sse/sseSlots.constants.js';
-// Re-export so streamToPubSubBridge can share the already-loaded runner module
-// rather than importing runner a second time (avoids duplicate module load cost).
-export { redactSecrets };
 
 /** Validates a Redis Stream ID shape: <ms>-<seq> (e.g. 1748392847123-42). */
 const STREAM_ID_RE = /^\d+-\d+$/;

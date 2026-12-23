@@ -14,6 +14,8 @@
  *   4. GET /admin/eval-svc/runs/abc-123/events → Content-Type: text/event-stream,
  *      Connection: keep-alive, downstream SSE stream piped through.
  */
+import type http from 'node:http';
+import { type AddressInfo, connect as openSocket } from 'node:net';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -23,6 +25,8 @@ import nock from 'nock';
 import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { EVAL_SVC_REDIS_CLIENT, EVAL_SVC_SSE_ACTIVE_KEY } from '../src/eval-svc/eval-svc.constants.js';
+import { EvalSvcProxyService } from '../src/eval-svc/eval-svc-proxy.service.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -215,6 +219,60 @@ describe('Eval-svc proxy (e2e)', () => {
       const body = jsonBody<Buffer>(res).toString('utf8');
       expect(body).toContain('event: cell.status');
       expect(body).toContain('event: run.completed');
+    });
+
+    describe('a client that leaves during the setup (svc-933-06)', () => {
+      const active = async () => Number((await app.get<{ get: (key: string) => Promise<string | null> }>(EVAL_SVC_REDIS_CLIENT, { strict: false }).get(EVAL_SVC_SSE_ACTIVE_KEY)) ?? 0);
+      const connect = () => {
+        const { port } = httpServer(app).address() as AddressInfo;
+        // A plain socket: nock stands between `http` and the server.
+        const req = openSocket(port, '127.0.0.1');
+        req.write(`GET /admin/eval-svc/runs/run-abc/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${platformAdmin.accessToken}\r\n\r\n`);
+        req.on('error', () => undefined);
+        return req;
+      };
+      const until = async (what: () => boolean | Promise<boolean>) => {
+        const end = Date.now() + 4_000;
+        while (!(await what())) {
+          if (Date.now() > end) throw new Error('not within 4 s');
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      };
+      beforeAll(async () => {
+        if (!httpServer(app).listening) await app.listen(0, '127.0.0.1');
+      });
+
+      it('while eval-svc has not answered: the slot is given back and the upstream request ends', async () => {
+        const before = await active();
+        evalSvcNock()
+          .get('/runs/run-abc/events')
+          .delay(8_000)
+          .reply(200, () => Readable.from('x'));
+        const forward = jest.spyOn(app.get(EvalSvcProxyService, { strict: false }), 'forwardStream');
+        const req = connect();
+        await until(() => forward.mock.calls.length > 0);
+        req.destroy();
+        await until(async () => (await active()) === before);
+        await expect(forward.mock.results[0].value).rejects.toThrow();
+        forward.mockRestore();
+        nock.abortPendingRequests();
+      });
+
+      it('at the moment eval-svc answers: the stream is closed and the slot is given back', async () => {
+        const before = await active();
+        const closed = new Promise((resolve) => httpServer(app).once('request', (_q, res: http.ServerResponse) => res.once('close', resolve)));
+        const upstream = new Readable({ read: () => undefined });
+        const service = app.get(EvalSvcProxyService, { strict: false });
+        const forward = jest.spyOn(service, 'forwardStream').mockImplementation(async () => {
+          await closed;
+          return { status: 200, data: upstream, headers: {} } as never;
+        });
+        const req = connect();
+        await until(() => forward.mock.calls.length > 0);
+        req.destroy();
+        await until(async () => upstream.destroyed && (await active()) === before);
+        forward.mockRestore();
+      });
     });
   });
 

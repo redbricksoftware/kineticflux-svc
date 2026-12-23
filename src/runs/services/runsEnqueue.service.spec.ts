@@ -533,6 +533,20 @@ describe('RunsEnqueueService', () => {
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
 
+  it('runs the draft that was just saved, although the replica still has the old one (svc-013-02)', async () => {
+    const newer = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const primary = {
+      findOne: jest
+        .fn()
+        .mockResolvedValueOnce(buildFlow({ draftVersionId: newer }))
+        .mockResolvedValueOnce(buildVersion({ flowVersionId: newer })),
+    };
+    Object.assign(mockDataSource, { getRepository: () => primary });
+    const run = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.ASSIST, mode: 'test', draftJustSaved: true });
+    expect(run.flowVersionId).toBe(newer);
+    expect(primary.findOne).toHaveBeenLastCalledWith({ where: { flowVersionId: newer, organizationId: 'org-1' } });
+  });
+
   it('throws 409 FLOW_HAS_NO_DRAFT when no draftVersionId (mode=test)', async () => {
     flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ draftVersionId: null }));
 

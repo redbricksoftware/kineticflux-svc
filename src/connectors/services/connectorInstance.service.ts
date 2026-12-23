@@ -224,6 +224,12 @@ export class ConnectorInstanceService {
     return connectors[0].connectorId;
   }
 
+  /** The auth types between which a caller of `create` has to choose for this vendor; empty when there is no choice, or no single connector. */
+  async authTypeChoicesByVendor(vendor: string): Promise<ConnectorAuthTypeENUM[]> {
+    const connectors = await this.connectorRead.find({ where: { vendor }, select: { connectorId: true, allowedAuthTypes: true } });
+    return connectors.length === 1 && connectors[0].allowedAuthTypes.length > 1 ? connectors[0].allowedAuthTypes : [];
+  }
+
   async create(organizationId: string, dto: CreateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
     if (StringUtil.isUndefinedOrBlank(dto.name)) {
       throw new BadRequestException('name is required');

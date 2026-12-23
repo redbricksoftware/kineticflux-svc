@@ -136,9 +136,7 @@ function readRunErrorType(error: unknown): string | null {
  */
 function hasMeaningfulRunError(error: RunErrorJson | null): boolean {
   if (!error) return false;
-  return [error.type, error.errorType, error.code, error.errorCode, error.message, error.errorMessage].some(
-    (field) => field != null && (typeof field !== 'string' || field.trim().length > 0),
-  );
+  return [error.type, error.errorType, error.code, error.errorCode, error.message, error.errorMessage].some((field) => field != null && (typeof field !== 'string' || field.trim().length > 0));
 }
 
 /**
@@ -427,7 +425,7 @@ export class DiagnosisEligibilityService {
   /**
    * Upper-bound cost of one diagnosis in integer cents, for the pre-flight
    * reservation only. `'0'` for an uncatalogued model — the same posture
-   * `AssistService.estimateTurnCostCents` takes: we do not block a diagnosis because
+   * `AssistService.holdCreditsFor` takes: we do not block a diagnosis because
    * we cannot price its model, and the real spend is metered after the fact.
    */
   private estimateDiagnosisCostCents(modelId: string): string {

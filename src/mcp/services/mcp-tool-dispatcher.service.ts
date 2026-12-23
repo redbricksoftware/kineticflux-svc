@@ -2,15 +2,26 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { z, ZodObject, ZodType } from 'zod';
 import type { Request } from 'express';
-import { PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { McpAuditService } from './mcp-audit.service.js';
-import { deepScanForbiddenKeys } from '../shared/outputSecretScan.js';
+import { redactForbiddenValues } from '../shared/outputSecretScan.js';
+import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 
 export const MCP_TOOLS_TOKEN = 'MCP_TOOLS';
 export const MCP_TOOL_SERVICES_TOKEN = 'MCP_TOOL_SERVICES';
+
+/** What the tools that are offered over MCP use. A service that is missing here fails the build. */
+export type McpToolServices = Pick<AssistToolServices, 'components' | 'flows' | 'templates' | 'secretRefs' | 'componentAiMetadata' | 'connectorInstances' | 'connectorRegistry' | 'runsQuery' | 'runInspector'>;
+
+/**
+ * Tools whose keys come from a manifest or from the data of a run. There `value` is an ordinary word,
+ * as in the default of an input, so a value is judged by all the names around it. In every other
+ * result our code picks the keys, and one named `value` or `secret` is a mistake.
+ */
+const KEYS_FROM_ELSEWHERE: ReadonlySet<AssistToolNameENUM> = new Set([AssistToolNameENUM.GET_COMPONENT_SCHEMA, AssistToolNameENUM.GET_CREDENTIAL_SCHEMA, AssistToolNameENUM.GET_VERTEX_OUTPUT, AssistToolNameENUM.GET_RUN_ERROR]);
 
 interface MembershipServiceLike {
   isMember(userId: string, organizationId: string): Promise<boolean>;
@@ -52,7 +63,7 @@ export class McpToolDispatcher {
   constructor(
     private readonly audit: McpAuditService,
     @Inject(MCP_TOOLS_TOKEN) private readonly tools: ReadonlyArray<AssistToolDefinition>,
-    @Inject(MCP_TOOL_SERVICES_TOKEN) private readonly toolServices: AssistToolServices,
+    @Inject(MCP_TOOL_SERVICES_TOKEN) private readonly toolServices: McpToolServices,
     @Inject('MembershipService') private readonly membership: MembershipServiceLike,
     @Inject('FlowsService') private readonly flows: FlowsServiceLike,
   ) {}
@@ -93,7 +104,7 @@ export class McpToolDispatcher {
     return t.inputSchema.and(t.mcpExtraInputSchema);
   }
 
-  async dispatch(req: Pick<Request, 'user'>, params: { name: string; arguments?: Record<string, unknown> }): Promise<McpCallResult> {
+  async dispatch(req: Pick<Request, 'user'>, params: { name: string; arguments?: Record<string, unknown> }, signal?: AbortSignal): Promise<McpCallResult> {
     const started = Date.now();
     const user = (req as { user?: RequestUser }).user;
     const args = params.arguments ?? {};
@@ -136,26 +147,30 @@ export class McpToolDispatcher {
       messageId: '',
       workingFlowData: { nodes: [], edges: [] },
       emit: () => undefined,
-      services: this.toolServices,
+      services: this.toolServices as AssistToolServices,
+      signal,
     };
 
     try {
       const result = await tool.handler(parsed.data, ctx);
-      const leaked = deepScanForbiddenKeys(result);
-      if (leaked) {
-        const errorId = randomUUID();
-        this.logger.error(`MCP tool '${tool.name}' output contained forbidden key '${leaked}'. errorId=${errorId}`);
-        this.audit.record({ userId: user.sub, organizationId: orgId, toolName: tool.name, outcome: 'internal_error', durationMs: Date.now() - started, errorId });
-        return serverError('internal error', { kind: 'internal', errorId });
-      }
+      const output = this.withoutSecrets(tool.name, result);
       this.audit.record({ userId: user.sub, organizationId: orgId, toolName: tool.name, outcome: 'success', durationMs: Date.now() - started });
-      return { isError: false, content: [{ type: 'text', text: JSON.stringify(result) }] };
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(output) }] };
     } catch (err) {
       const errorId = randomUUID();
       this.logger.error(`MCP tool '${tool.name}' threw. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
       this.audit.record({ userId: user.sub, organizationId: orgId, toolName: tool.name, outcome: 'internal_error', durationMs: Date.now() - started, errorId });
       return serverError('internal error', { kind: 'internal', errorId });
     }
+  }
+
+  private withoutSecrets(toolName: AssistToolNameENUM, result: unknown): unknown {
+    // As the client gets it: dates as text, and an object that contains itself refused.
+    const hidden = hideSecretsInValue(JSON.parse(JSON.stringify(result ?? null)));
+    if (KEYS_FROM_ELSEWHERE.has(toolName)) return hidden;
+    const { sanitized, redactions } = redactForbiddenValues(hidden);
+    for (const { path, detector } of redactions) this.logger.warn(`MCP tool '${toolName}': value at '${path}' withheld (detector=${detector})`);
+    return sanitized;
   }
 
   private deny(toolName: string, orgId: string | null, started: number, userId = ''): McpCallResult {

@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events';
+import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { AssistController } from './assist.controller.js';
 import { AssistService } from '../services/assist.service.js';
 import { AssistUndoService } from '../services/assist-undo.service.js';
@@ -73,7 +76,10 @@ describe('AssistController — messages client-disconnect', () => {
   function makeFakeRes() {
     const written: string[] = [];
     let endCalled = 0;
+    const events = new EventEmitter();
     return {
+      on: (event: string, handler: () => void) => events.on(event, handler),
+      emit: (event: string) => events.emit(event),
       setHeader: jest.fn(),
       flushHeaders: jest.fn(),
       write: (s: string) => {
@@ -91,7 +97,7 @@ describe('AssistController — messages client-disconnect', () => {
     };
   }
 
-  it('closes the sink when the request emits "close" (client disconnect)', () => {
+  it('closes the sink when the response emits "close" (client disconnect)', () => {
     // sendUserMessage never resolves — simulates a slow in-flight Anthropic call
     assistService.sendUserMessage.mockReturnValue(
       new Promise(() => {
@@ -99,16 +105,15 @@ describe('AssistController — messages client-disconnect', () => {
       }),
     );
 
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
     // Don't await — the promise never resolves; we just want to check the
-    // close side-effect of the req 'close' event.
-    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    // close side-effect of the res 'close' event.
+    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     // Simulate client disconnect
-    fakeReq.emit('close');
+    fakeRes.emit('close');
 
     // After close, writing to the sink must be a no-op
     // (end should have been called once by sink.close())
@@ -120,18 +125,17 @@ describe('AssistController — messages client-disconnect', () => {
     });
   });
 
-  it('close() via req "close" is idempotent when dispatch also calls sink.close()', async () => {
+  it('close() via res "close" is idempotent when dispatch also calls sink.close()', async () => {
     // sendUserMessage resolves immediately (normal completion)
     assistService.sendUserMessage.mockResolvedValue(undefined);
 
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    const pending = controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     // Fire client-close after the dispatch already ran
-    fakeReq.emit('close');
+    fakeRes.emit('close');
     await pending;
 
     // res.end() should be called at most once regardless of two close() calls
@@ -144,11 +148,10 @@ describe('AssistController — messages client-disconnect', () => {
     const sensitiveMessage = 'Anthropic API key invalid: sk-ant-api01-super-secret-token-abc';
     assistService.sendUserMessage.mockRejectedValue(new Error(sensitiveMessage));
 
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    await controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     const writtenPayload = fakeRes.written.join('');
     // Must emit an error event.
@@ -162,14 +165,32 @@ describe('AssistController — messages client-disconnect', () => {
     expect(fakeRes.endCalled).toBe(1);
   });
 
+  it.each([
+    [new ForbiddenException({ code: 'assist_disabled', message: 'internal' }), 'assist_disabled', 'switched off'],
+    [new ServiceUnavailableException({ code: 'assist_org_not_configured', message: 'internal' }), 'assist_org_not_configured', 'not set up for this organization'],
+    [new ServiceUnavailableException({ code: 'assist_platform_not_configured', message: 'internal' }), 'assist_platform_not_configured', 'not available'],
+    [new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: 'CREDITS', message: 'Credit balance exhausted' } as never), 'BUDGET_EXCEEDED', 'Credit balance exhausted'],
+    [new BudgetGateUnavailableException('credit_check'), 'BUDGET_CHECK_UNAVAILABLE', 'temporarily unavailable'],
+  ])('says what is wrong: %s (svc-929-05)', async (error, code, text) => {
+    assistService.sendUserMessage.mockRejectedValue(error);
+    const fakeRes = makeFakeRes();
+
+    await controller.messages('org-id', 'flow-id', { text: 'hi' }, { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser, fakeRes as unknown as Response);
+
+    const written = fakeRes.written.join('');
+    expect(written).toContain(`"code":"${code}"`);
+    expect(written).toContain(text);
+    expect(written).not.toContain('An error occurred');
+    expect(written).not.toContain('internal');
+  });
+
   it('emits a known-safe code (dispatch_error) when the exception has no specific code', async () => {
     assistService.sendUserMessage.mockRejectedValue(new Error('some internal detail'));
 
-    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
     const fakeRes = makeFakeRes();
     const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-    await controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+    await controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeRes as unknown as Response);
 
     const writtenPayload = fakeRes.written.join('');
     expect(writtenPayload).toContain('"code":"dispatch_error"');

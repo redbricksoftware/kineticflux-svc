@@ -1,12 +1,13 @@
 import { Body, Controller, DefaultValuePipe, Get, HttpCode, HttpStatus, Param, ParseIntPipe, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { IsBoolean, IsOptional } from 'class-validator';
-import { Flow, FlowVersionDetailDTO, PermissionENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowVersionConflictDTO, FlowVersionDetailDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
+import { PublishFlowDTO } from '../dto/publishFlow.dto.js';
 import { FlowVersionService } from '../services/flowVersion.service.js';
 import { FlowService } from '../services/flow.service.js';
 import { FlowLockService } from '../services/flowLock.service.js';
@@ -67,7 +68,7 @@ export class FlowVersionController {
   @Get('versions/:versionId')
   @ApiOperation({
     summary: 'Get a single flow version with its graph payload',
-    description: 'Returns the version row plus the immutable graph snapshot (data). Used by the editor to load a prior version. Requires FLOW_READ.',
+    description: 'Returns the version row plus the immutable graph snapshot (data). Used by the editor to load a prior version. Requires FLOW_READ. Without FLOW_EDIT the credentials written into the graph are shown as `[REDACTED]`.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
@@ -92,10 +93,13 @@ export class FlowVersionController {
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
   @ApiOkResponse({ type: Flow, description: 'The flow with the updated publishedVersionId pointer.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
-  @ApiConflictResponse({ description: 'No draft to publish or flow is in a state that disallows publishing.' })
+  @ApiConflictResponse({
+    description: '`FLOW_VERSION_STALE`: the draft is not the version named by `expectedVersionId`, because somebody saved in between. Nothing was published. The body is FlowVersionConflictDTO plus `updatedByName`.',
+    type: FlowVersionConflictDTO,
+  })
   @RequirePermissions(PermissionENUM.FLOW_PUBLISH)
-  async publish(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
-    const { triggerSecrets, ...result } = await this.flowService.publish(organizationId, flowId, user.sub);
+  async publish(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser, @Body() body?: PublishFlowDTO) {
+    const { triggerSecrets, ...result } = await this.flowService.publish(organizationId, flowId, user.sub, body?.expectedVersionId);
     return withTriggerSecrets(result, triggerSecrets);
   }
 

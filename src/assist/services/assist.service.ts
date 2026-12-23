@@ -4,6 +4,8 @@ import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../llm/provider.factory.js';
 import { stopReasonError } from '../llm/stop-reason-message.js';
+import { emptyUsage } from '../llm/types.js';
+import { unreportedUsageOf } from '../llm/usage.js';
 import type { LlmProvider, LlmMessage, LlmBlock, LlmReplay, LlmStopReason, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
@@ -35,10 +37,11 @@ import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
-import { looksLikeSecret, redactSecretsDeep, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
+import { hideSecretsInGraph, hideSecretsInToolArgs, hideSecretsInValue, holdsSentinel } from '../tools/mutation/config-secrets.js';
+import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
-import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetGate, type DegradedPosture } from '../../budget/services/budgetGate.service.js';
 import { CreditHoldHeartbeat, type CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BUDGET_CHECK_UNAVAILABLE_CODE, BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
@@ -52,8 +55,10 @@ import { RunInspectorService } from '../../runs/services/runInspector.service.js
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
+import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
+import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
 import { AssistUsageRecorder } from '../usage/assistUsageRecorder.service.js';
@@ -116,7 +121,9 @@ function isVariableNameRef(v: unknown): boolean {
  * so this turn's failure is self-correcting rather than a guess (FLOWIO-TYPES review).
  */
 export function describeFlowPersistError(e: unknown): string {
-  const errors = (e as { response?: { errors?: Array<{ code?: string; componentId?: string }> } })?.response?.errors;
+  const { code, errors } = (e as { response?: { code?: string; errors?: Array<{ code?: string; componentId?: string }> } })?.response ?? {};
+  if (code === TURN_TAKEN_OVER_CODE) return TURN_TAKEN_OVER_MESSAGE;
+  if (isFlowChangedMeanwhile(e)) return e.message;
   if (Array.isArray(errors) && errors.length > 0) {
     const summary = errors
       .slice(0, 3)
@@ -172,11 +179,10 @@ function buildFlowSaveRepairNote(e: unknown): string {
 const TURN_MAX_OUTPUT_TOKENS = 25_000;
 
 /**
- * Output tokens assumed for all but one request when sizing the credit hold; the
- * one is assumed to reach the cap above. An expected upper range: a hold sized on
- * the cap for all 16 iterations would refuse organizations that can easily afford
- * the turn.
+ * What one response is expected to use at most, for the size of the credit hold. Not the
+ * cap above: a hold of that size refuses organizations that can easily afford the turn.
  */
+const HOLD_INPUT_TOKENS_PER_REQUEST = 8192;
 const HOLD_OUTPUT_TOKENS_PER_REQUEST = 4096;
 
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
@@ -246,12 +252,29 @@ export function endsInterrogative(text: string): boolean {
 // ─── Cross-module service contracts (string-token DI to avoid circular imports)
 
 interface FlowsServiceLike {
-  getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
-  /** Persists mutated flow graph. Returns any freshly-minted trigger signing secrets. */
-  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string) => Promise<TriggerSecretReveal[]>;
+  getById: (orgId: string, flowId: string, options?: { fromWriter?: boolean }) => Promise<{ id: string; data: unknown; flowVersionId: string | null; basedOnTemplateId?: string | null }>;
+  /** What was saved after a version, the oldest first. */
+  graphsSavedSince: (orgId: string, flowId: string, sinceVersionId: string | null) => Promise<FlowGraph[]>;
+  /** Persists mutated flow graph. Returns the new version and any freshly-minted trigger signing secrets. */
+  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: TurnLease['guard'], expectedVersionId?: string | null) => Promise<{ flowVersionId: string; triggerSecrets: TriggerSecretReveal[] }>;
   /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
-  publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+  publish: (orgId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+  /** The graph of one version, null if it is gone. */
+  graphOfVersion: (orgId: string, flowId: string, flowVersionId: string) => Promise<FlowGraph | null>;
 }
+
+/** The draft as this turn read it, or saved it last. */
+interface SavedFlow {
+  versionId: string | null;
+  graph: FlowGraph;
+  /** Saved by a person while the turn ran, with all that the turn had changed in it. */
+  byPerson?: true;
+}
+
+/** The question, as it is stored, with the version of the flow that it is about. Older ones have none. */
+type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null };
+
+type SavedByPerson = SavedFlow & { byPerson: true };
 
 interface TemplatesServiceLike {
   listForOrg: (orgId: string) => Promise<Array<{ id: string; name: string; aiSummary?: string | null; aiUsageNotes?: string | null }>>;
@@ -304,6 +327,12 @@ interface DispatchContext {
   history: AssistMessage[];
   /** Per-org autonomy-cap overrides for this turn (loaded once per turn). */
   autonomyOverrides: AssistAutonomyOverrides;
+  /** Aborted when the client is gone (Stop, or the page was left). */
+  stopped: AbortSignal;
+  /** See RunTurnParams.onSaveForTool. */
+  saveWorkingFlow?: AssistToolContext['saveWorkingFlow'];
+  /** See RunTurnParams.onFlowShown. */
+  onFlowShown?: (graph: FlowGraph) => void;
 }
 
 // Outcome of dispatching a single tool call.
@@ -350,9 +379,16 @@ interface RunTurnParams {
   onConfirmResumePersist?: (suspended: { id: string; name: string; input: unknown }) => Promise<void>;
   /** FLOW only — persist the working graph before a form-prompt/confirmation suspend. */
   onSuspendPersist?: () => Promise<void>;
+  /** FLOW only — save the working graph before a tool that runs the draft. */
+  onSaveForTool?: AssistToolContext['saveWorkingFlow'];
+  /** FLOW only — a tool changed the working graph, and the canvas got it. */
+  onFlowShown?: (graph: FlowGraph) => void;
+  endLease: TurnLease['end'];
   /** FLOW only — end-of-turn tail (unwired-flow lint + persist + undo snapshot). */
   onEndOfTurn?: (blocks: AssistMessageBlock[]) => Promise<void>;
 }
+
+type LlmUsageTotals = { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
 
 /**
  * The pre-authorisation every turn holds while it runs, regardless of funding
@@ -363,10 +399,10 @@ interface RunTurnParams {
  * taken, no matter which branch took it or where the turn ended.
  */
 interface TurnSpendHolds {
-  /** Flux credits, sized from the turn's cost estimate at the credit peg. */
-  creditReservationId: string | null;
-  /** Keeps the credit hold alive past token-svc's max-hold TTL; null when there is no hold. */
-  creditHold: CreditHoldHandle | null;
+  /** Each keeps its credit hold alive past token-svc's max-hold TTL. The first is taken before the turn, the others as it spends. */
+  credits: CreditHoldHandle[];
+  /** What they cover together. */
+  heldCents: number;
 }
 
 @Injectable()
@@ -411,6 +447,7 @@ export class AssistService {
     private readonly orgTitle: OrgConversationTitleService,
     private readonly usageRecorder: AssistUsageRecorder,
     private readonly creditHeartbeat: CreditHoldHeartbeat,
+    private readonly turnLock: AssistTurnLock,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -629,22 +666,22 @@ export class AssistService {
    */
   private async loadMessagesForTurn(conv: AssistConversation, orgId: string): Promise<AssistMessage[]> {
     if (!conv.summarizedThroughMessageId) {
-      return this.msgRepoRead.find({
+      return this.msgRepo.find({
         where: { conversationId: conv.id, organizationId: orgId },
         order: { createdAt: 'ASC' },
       });
     }
-    const pointer = await this.msgRepoRead.findOne({
+    const pointer = await this.msgRepo.findOne({
       where: { id: conv.summarizedThroughMessageId, conversationId: conv.id, organizationId: orgId },
       select: { createdAt: true },
     });
     if (!pointer) {
-      return this.msgRepoRead.find({
+      return this.msgRepo.find({
         where: { conversationId: conv.id, organizationId: orgId },
         order: { createdAt: 'ASC' },
       });
     }
-    return this.msgRepoRead.find({
+    return this.msgRepo.find({
       where: { conversationId: conv.id, organizationId: orgId, createdAt: MoreThanOrEqual(pointer.createdAt) },
       order: { createdAt: 'ASC' },
     });
@@ -680,11 +717,7 @@ export class AssistService {
     let conv: AssistConversation;
     let isNewConversation = false;
     if (body.conversationId) {
-      const existing = await this.convRepo.findOne({
-        where: { id: body.conversationId, organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false, deletedAt: IsNull() },
-      });
-      if (!existing) throw new NotFoundException('Conversation not found.');
-      conv = existing;
+      conv = await this.ownOrgConversation(orgId, actorUserId, body.conversationId);
     } else {
       // Lazy create — the ONLY creation path; empty chats never hit the DB.
       // A form submission always resumes an existing conversation, so it must carry the id.
@@ -695,7 +728,39 @@ export class AssistService {
     // First frame: lets the client claim the lazily created conversation id.
     sink.emit({ type: 'conversation-meta', messageId: '', conversationId: conv.id });
     this.logger.log(`sendOrgUserMessage: conversation=${conv.id}`);
+    await this.turnLock.run(
+      orgId,
+      conv.id,
+      abortCtrl.signal,
+      () => this.endTakenOverTurn(sink),
+      async (lease) => {
+        // While this one waited, the turn before may have moved the summary, and the conversation may have been deleted.
+        const current = isNewConversation ? conv : await this.ownOrgConversation(orgId, actorUserId, conv.id);
+        await this.runOrgTurn(orgId, actorUserId, body, sink, abortCtrl, current, isNewConversation, resolved, provider, lease);
+      },
+    );
+  }
 
+  private async ownOrgConversation(orgId: string, actorUserId: string, id: string): Promise<AssistConversation> {
+    const conv = await this.convRepo.findOne({
+      where: { id, organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false, deletedAt: IsNull() },
+    });
+    if (!conv) throw new NotFoundException('Conversation not found.');
+    return conv;
+  }
+
+  private async runOrgTurn(
+    orgId: string,
+    actorUserId: string,
+    body: StartAssistMessageDTO,
+    sink: SseSink,
+    abortCtrl: AbortController,
+    conv: AssistConversation,
+    isNewConversation: boolean,
+    resolved: Awaited<ReturnType<AssistService['resolveOrThrow']>>,
+    provider: LlmProvider,
+    lease: TurnLease,
+  ): Promise<void> {
     // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
     const turnPerms = await this.userService.computeUserPermissions(actorUserId);
 
@@ -730,6 +795,7 @@ export class AssistService {
       holds,
       orgId,
       actorUserId,
+      endLease: lease.end,
       // No flowId, no workingFlowData, no flow-only persistence callbacks.
       buildSystemPromptFor: (priorSummary) => buildOrgSystemPrompt({ priorConversationSummary: priorSummary }),
     });
@@ -765,20 +831,51 @@ export class AssistService {
     };
 
     this.logger.log(`sendUserMessage: orgId=${orgId} flowId=${flowId} kind=${body.text ? 'text' : 'formSubmission'} textLen=${body.text?.length ?? 0}`);
+    // By flow, not by conversation: a reset starts a new conversation on the same draft.
+    await this.turnLock.run(
+      orgId,
+      flowId,
+      abortCtrl.signal,
+      () => this.endTakenOverTurn(sink),
+      (lease) => this.runFlowTurn(orgId, flowId, actorUserId, body, sink, abortCtrl, lease),
+    );
+  }
+
+  /** Closing the sink ends the turn as Stop does. */
+  private endTakenOverTurn(sink: SseSink): void {
+    sink.emit({ type: 'error', messageId: sink.answerId ?? '', code: TURN_TAKEN_OVER_CODE, message: TURN_TAKEN_OVER_MESSAGE });
+    sink.close();
+  }
+
+  private async runFlowTurn(orgId: string, flowId: string, actorUserId: string, body: StartAssistMessageDTO, sink: SseSink, abortCtrl: AbortController, lease: TurnLease): Promise<void> {
     const conv = await this.getOrCreateActive(orgId, flowId, actorUserId);
     this.logger.log(`sendUserMessage: conversation=${conv.id}`);
-    const flow = await this.flowsService.getById(orgId, flowId);
+    // From the writer: the turn before may have saved just now, and this one writes the whole graph back.
+    const flow = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
     const workingFlowData = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as AssistToolWorkingFlowData;
     // T2: untouched pre-turn graph for the undo snapshot (mutation tools never touch this clone).
     const preTurnGraph = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as FlowGraph;
-    // FU-8: tracks the stable hash of what is CURRENTLY persisted to the draft, so
-    // the end-of-turn persist can skip a redundant updateData (no throwaway
-    // flow_versions row, no spurious FLOW_MUTATED) when the turn left the graph
-    // unchanged. Seeded from the pre-turn draft; advanced by every persist that
-    // actually writes (suspend persists below). A confirm-resume turn writes via
-    // the suspend path AND reaches the end-of-turn persist, so this must reflect
-    // the latest write — not just the pre-turn baseline.
-    let lastPersistedHash = stableGraphHash(preTurnGraph);
+    // FU-8: what this turn read or wrote last. A save is skipped when nothing changed
+    // since (no throwaway flow_versions row, no spurious FLOW_MUTATED), and refused when
+    // somebody else saved since (svc-947-01).
+    let saved: SavedFlow = { versionId: flow.flowVersionId, graph: preTurnGraph };
+    /** What the canvas has shown of this turn since then. */
+    let shown: FlowGraph[] = [];
+    // The flow as this turn alone made it. An undo to the graph before would take back what a person did since.
+    let undoFrom = preTurnGraph;
+    let isShared = false;
+    /** Gives whether the turn has seen all that is saved now. */
+    const save = async (into: AssistMessageBlock[], options?: { always?: boolean; toStart?: boolean }): Promise<boolean> => {
+      saved = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, saved, shown, options?.always);
+      const isSeen = !saved.byPerson || isSameFlow(saved.graph, workingFlowData);
+      isShared ||= !isSeen;
+      if (!isShared) undoFrom = saved.graph;
+      shown = [];
+      if (!saved.byPerson) return true;
+      Object.assign(workingFlowData, structuredClone(saved.graph));
+      if (options?.toStart && !isSeen) throw flowNotSeen();
+      return isSeen;
+    };
 
     // Compute the actor's permissions ONCE per turn (not per tool call). This is
     // the RBAC spine: tool handlers call svc services directly, bypassing the
@@ -813,7 +910,7 @@ export class AssistService {
     // Hand the resolved turn to the surface-agnostic core. The FLOW path threads
     // its working-graph persistence (confirm-resume persist, suspend persist,
     // end-of-turn persist + undo snapshot) back as callbacks that close over the
-    // mutable lastPersistedHash so the FU-8 content-aware skip behaves exactly as
+    // mutable `saved` so the FU-8 content-aware skip behaves exactly as
     // before. The ORG path passes none of these (no working graph).
     await this.runTurn({
       surface: 'flow',
@@ -835,7 +932,7 @@ export class AssistService {
       workingFlowData,
       buildSystemPromptFor: (priorSummary) =>
         buildSystemPrompt({
-          canvasSummary: this.canvasSummary.summarize(workingFlowData),
+          canvasSummary: this.canvasSummary.summarize(hideSecretsInGraph(workingFlowData, this.componentsService.listManifests())),
           flowTemplateContext: tplCtx,
           availableTemplates,
           priorConversationSummary: priorSummary,
@@ -845,17 +942,27 @@ export class AssistService {
         // workingFlowData; persist it so the loop's end-of-turn save and the
         // canvas reflect it. (No-op for non-mutating run tools.)
         if (MUTATION_TOOL_NAMES.has(suspended.name as AssistToolNameENUM)) {
-          // Suspend persist: always write (preserve the confirmed mutation), but
-          // advance the tracker so the end-of-turn persist below can skip a
-          // redundant write if nothing changed after this point (FU-8).
-          lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks);
+          await save(blocks);
         }
       },
       onSuspendPersist: async () => {
-        // Suspend persist before a form-prompt pause: always write so the resumed
-        // turn re-reads any mid-turn mutations (FU-8: no baseline → unconditional).
-        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks);
+        // The question is about the flow as this turn knows it: what a person changed meanwhile is not in the yes.
+        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && 'flowVersionId' in b);
+        if (question) question.flowVersionId = saved.versionId;
+        // Before a form-prompt pause, so the resumed turn re-reads any mid-turn mutations.
+        const isSeen = await save(blocks);
+        if (question && isSeen) question.flowVersionId = saved.versionId;
       },
+      onSaveForTool: async (options) => {
+        try {
+          await save(blocks, { ...options, toStart: true });
+          return saved.versionId;
+        } catch (e) {
+          throw new Error(describeFlowPersistError(e), { cause: e });
+        }
+      },
+      onFlowShown: (graph) => shown.push(graph),
+      endLease: lease.end,
       onEndOfTurn: async (finalBlocks) => {
         // End-of-turn lint: if this turn called add_node AND the resulting flow
         // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
@@ -873,14 +980,18 @@ export class AssistService {
         }
 
         // Loop ended without deferral. Persist mutated flow ONLY if changed
-        // (FU-8): pass the last-persisted hash as the baseline so a no-op turn
+        // (FU-8), so a no-op turn
         // (pure Q&A, or a publish that didn't touch the graph) skips the write —
         // no throwaway flow_versions row, no spurious FLOW_MUTATED, draft stays at
         // parity with published.
-        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, finalBlocks, lastPersistedHash);
-        // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
-        // didn't change the graph — captureIfChanged hash-compares pre vs post).
-        await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData);
+        try {
+          await save(finalBlocks);
+        } finally {
+          // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
+          // didn't change the graph — captureIfChanged hash-compares pre vs post).
+          // Also when this save fails: a test run may have saved earlier in the turn.
+          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, undoFrom);
+        }
       },
     });
   }
@@ -896,8 +1007,31 @@ export class AssistService {
    * source of truth for the dispatch loop — keep both entries calling it.
    */
   private async runTurn(params: RunTurnParams): Promise<void> {
-    const { surface, conv, assistantMsg, blocks, provider, resolved, body, sink, abortCtrl, turnPerms, autonomyOverrides, holds, orgId, actorUserId, flowId, workingFlowData, buildSystemPromptFor, onConfirmResumePersist, onSuspendPersist, onEndOfTurn } =
-      params;
+    const {
+      surface,
+      conv,
+      assistantMsg,
+      blocks,
+      provider,
+      resolved,
+      body,
+      sink,
+      abortCtrl,
+      turnPerms,
+      autonomyOverrides,
+      holds,
+      orgId,
+      actorUserId,
+      flowId,
+      workingFlowData,
+      buildSystemPromptFor,
+      onConfirmResumePersist,
+      onSuspendPersist,
+      onSaveForTool,
+      onFlowShown,
+      endLease,
+      onEndOfTurn,
+    } = params;
     // RES-SVC-15: the signal threaded into every provider call for this turn —
     // the caller's client-disconnect controller COMPOSED with a server-side
     // wall-clock deadline, so whichever fires first ends the turn. `abortCtrl`
@@ -910,6 +1044,7 @@ export class AssistService {
     let totalCacheReadTokens = 0;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
+    let notCharged: ReturnType<typeof unreportedUsageOf> = null;
 
     // ASMISC-2-GAP2 + R4b: release the hold on EVERY terminal path below —
     // success, form-prompt suspend, abort, error, and the budget-block early
@@ -950,8 +1085,9 @@ export class AssistService {
       // an over-budget org never pays a summary-call cost. maybeCompact's flowId
       // arg is purely diagnostic (a log line); the ORG surface passes conv.id so
       // the log still ties to a concrete entity.
-      const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, provider, resolved.modelId, orgId, flowId ?? conv.id);
-      allMsgs = verbatimMessages;
+      // Not for a client that is gone: the loop below ends such a turn before its first request.
+      const compaction = abortCtrl.signal.aborted ? null : await this.assistCompaction.maybeCompact(conv, allMsgs, provider, resolved.modelId, orgId, flowId ?? conv.id);
+      allMsgs = compaction?.verbatimMessages ?? allMsgs;
 
       // Seed the token totals with the compaction summary call's usage so both
       // the finalizeAssistantMessage cost/usage event AND the token-svc usage
@@ -962,13 +1098,15 @@ export class AssistService {
       // All FOUR counters, not just input/output: the summarizer sees the same
       // cached system prompt the dispatch loop does, and dropping its cache
       // counters under-reported every compacting turn's spend.
-      totalInputTokens = summaryUsage.inputTokens;
-      totalOutputTokens = summaryUsage.outputTokens;
-      totalCacheCreationTokens = summaryUsage.cacheCreationTokens;
-      totalCacheReadTokens = summaryUsage.cacheReadTokens;
+      if (compaction) {
+        totalInputTokens = compaction.summaryUsage.inputTokens;
+        totalOutputTokens = compaction.summaryUsage.outputTokens;
+        totalCacheCreationTokens = compaction.summaryUsage.cacheCreationTokens;
+        totalCacheReadTokens = compaction.summaryUsage.cacheReadTokens;
+      }
 
       // Build the system prompt AFTER compaction so the summary is available.
-      const systemPrompt = buildSystemPromptFor(priorSummary ?? undefined);
+      const systemPrompt = buildSystemPromptFor(compaction?.summary ?? undefined);
 
       // Tool dispatch loop
       let pendingMessages: LlmMessage[] = this.toNeutralMessages(allMsgs);
@@ -1000,7 +1138,7 @@ export class AssistService {
         const suspended = this.findSuspendedToolCall(allMsgs, body.formSubmission.callId);
         // SVC-BUG-164: the suspended call is reconstructed from the PERSISTED (redacted)
         // tool-call block — the original in-memory input is gone (resume is a NEW request).
-        // redactSecretsDeep redacts by VALUE, and run_flow inputs / propose_flow_fix set_field
+        // The arguments are redacted by VALUE, and run_flow inputs / propose_flow_fix set_field
         // values can legitimately carry a high-entropy NON-secret (40-char hex, base64 blob,
         // token-shaped external id) that was replaced with the sentinel. The confirmation card
         // showed the REAL value (the user approved THAT), but replaying the sentinel would
@@ -1009,14 +1147,29 @@ export class AssistService {
         // intact (or via request_user_input for a genuine secret), never corrupting a confirmed
         // action. { variableName } refs are exempt from redaction, so the blessed secret path
         // is unaffected.
-        if (suspended && this.inputContainsRedactionSentinel(suspended.input)) {
+        if (suspended && holdsSentinel(suspended.input)) {
           const message = `The confirmed ${suspended.name} call can't be safely re-run: one of its argument values was redacted when persisted, so replaying it would apply the literal placeholder "${SECRET_REDACTION_SENTINEL}" instead of the value you approved. Re-issue the call with the value inline; if it is a secret, capture it via request_user_input and pass the { variableName } reference.`;
           const err = toToolFailure('redacted_arg_replay', message);
           blocks.push({ kind: 'tool-result', callId: suspended.id, result: err, isError: true });
           this.stream.emitToolResult(sink, assistantMsg.id, suspended.id, err, true);
           pendingMessages = [...pendingMessages, { role: 'user', content: [{ kind: 'tool_result', toolUseId: suspended.id, content: JSON.stringify(err), isError: true }] }];
         } else if (suspended) {
-          const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
+          const dctx: DispatchContext = {
+            turnPerms,
+            orgId,
+            actorUserId,
+            flowId,
+            conversationId: conv.id,
+            assistantMessageId: assistantMsg.id,
+            workingFlowData,
+            sink,
+            blocks,
+            history: allMsgs,
+            autonomyOverrides,
+            stopped: abortCtrl.signal,
+            saveWorkingFlow: onSaveForTool,
+            onFlowShown,
+          };
           const outcome = await this.dispatchOneTool(suspended, dctx);
           // outcome.kind is always 'result' here: confirmationStatus is
           // confirmed/declined (never undefined) so the gate can't re-suspend.
@@ -1052,6 +1205,21 @@ export class AssistService {
 
       let endedEarly = false;
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
+        // The hold covers one response, and grows only when a turn spends more: with few
+        // credits an organization can still ask. Billable work is under way, so an
+        // unreachable token-svc does not end it.
+        if (loop > 0 && holds.credits.length > 0 && !abortCtrl.signal.aborted) {
+          try {
+            await this.holdCreditsFor(orgId, resolved.modelId, holds, { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens }, 'allow');
+          } catch (e) {
+            const denial = this.budgetDenialFor(e);
+            if (!denial) throw e;
+            blocks.push({ kind: 'error', code: denial.code, message: denial.message });
+            this.stream.emitError(sink, assistantMsg.id, denial.code, denial.message);
+            endedEarly = true;
+            break;
+          }
+        }
         this.logger.log(`runTurn[${surface}]: provider stream iter=${loop} pendingMessages=${pendingMessages.length}`);
         // The provider adapter owns wire serialization, tool_use/tool_result
         // pairing repair, and (Anthropic-only) the ephemeral cache_control system
@@ -1074,6 +1242,10 @@ export class AssistService {
         // the next iteration. Lives only in `pendingMessages`: never in `blocks`
         // (persisted) or on the sink (sent to the browser).
         let replay: LlmReplay | undefined;
+        // For a response that breaks off: how far it had come, and what the vendor said it used.
+        let requestSent = false;
+        let responseBegan = false;
+        let reported = emptyUsage();
 
         // Idle-gap watchdog. `turnSignal` bounds a turn that is progressing;
         // this bounds one that has stopped. Re-armed after every event, so it
@@ -1114,8 +1286,10 @@ export class AssistService {
           armIdle();
 
           try {
+            requestSent = true;
             for await (const ev of provider.streamTurn(req, AbortSignal.any([turnSignal, idleCtrl.signal]))) {
               clearIdle();
+              responseBegan = true;
               if (ev.type === 'text-delta') {
                 currentText += ev.text;
                 this.stream.emitTextDelta(sink, assistantMsg.id, ev.text);
@@ -1125,8 +1299,9 @@ export class AssistService {
                 // secret-shaped string in a tool argument. Scrub those leaves before
                 // the value reaches the browser SSE channel; the REAL `input` stays
                 // in toolUsesThisLoop for dispatch.
-                this.stream.emitToolCall(sink, assistantMsg.id, ev.id, ev.name as AssistToolNameENUM, redactSecretsDeep(ev.input));
+                this.stream.emitToolCall(sink, assistantMsg.id, ev.id, ev.name as AssistToolNameENUM, hideSecretsInToolArgs(ev.name, ev.input, workingFlowData, this.componentsService));
               } else if (ev.type === 'usage') {
+                reported = ev.usage;
                 totalInputTokens += ev.usage.inputTokens;
                 totalOutputTokens += ev.usage.outputTokens;
                 totalCacheCreationTokens += ev.usage.cacheCreationTokens;
@@ -1151,6 +1326,7 @@ export class AssistService {
               : e instanceof Error
                 ? e
                 : new Error(String(e));
+          if (responseBegan || (requestSent && (abortCtrl.signal.aborted || idleCtrl.signal.aborted))) notCharged = unreportedUsageOf(req, currentText, reported);
           if (abortCtrl.signal.aborted) {
             // Client disconnected mid-stream (W15 abort): sink.close fired
             // abortCtrl.abort, so the Anthropic stream rejected here. Without this
@@ -1183,7 +1359,7 @@ export class AssistService {
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
             blocks.push({ kind: 'error', code: 'provider_stream_error', message: redactSecretsFromText(err.message) });
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, actorUserId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, actorUserId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink, true);
           } catch (finalizeErr) {
             this.logger.error(`runTurn[${surface}]: failed to finalize after provider stream error: ${finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr)}`);
           }
@@ -1213,7 +1389,7 @@ export class AssistService {
             // Persist a redacted copy of the args (P0.1) so a raw secret-shaped
             // value can never land in the conversation DB. Dispatch below still
             // uses the real `tu.input`.
-            args: redactSecretsDeep(tu.input),
+            args: hideSecretsInToolArgs(tu.name, tu.input, workingFlowData, this.componentsService),
           });
         }
 
@@ -1253,7 +1429,22 @@ export class AssistService {
         }
 
         // Dispatch each tool call.
-        const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
+        const dctx: DispatchContext = {
+          turnPerms,
+          orgId,
+          actorUserId,
+          flowId,
+          conversationId: conv.id,
+          assistantMessageId: assistantMsg.id,
+          workingFlowData,
+          sink,
+          blocks,
+          history: allMsgs,
+          autonomyOverrides,
+          stopped: abortCtrl.signal,
+          saveWorkingFlow: onSaveForTool,
+          onFlowShown,
+        };
         const toolResults: Array<{ tool_use_id: string; content: string; isError?: boolean }> = [];
         for (const tu of toolUsesThisLoop) {
           const outcome = await this.dispatchOneTool(tu, dctx);
@@ -1333,6 +1524,8 @@ export class AssistService {
       }
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, actorUserId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
     } finally {
+      // All is saved. The next turn need not wait for the billing.
+      await endLease();
       // The one place that meters, so every way out of the turn (settle, suspend,
       // refusal, stream error, stall, disconnect, failed save) meters once. The
       // totals hold what the vendor reported for each response, finished or not.
@@ -1345,6 +1538,7 @@ export class AssistService {
         resolved,
         holds,
         usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
+        notCharged,
       });
       // ASMISC-2-GAP2 + R4b: free the pre-turn holds now that the turn has
       // reached a terminal state. Naming the hold on the POST above already
@@ -1369,10 +1563,10 @@ export class AssistService {
 
   private async releaseTurnCredits(surface: AssistSurface, orgId: string, holds: TurnSpendHolds): Promise<void> {
     try {
-      holds.creditHold?.stop();
-      await this.budgetGate.releaseCredits(orgId, holds.creditReservationId);
+      for (const hold of holds.credits) hold.stop();
+      await Promise.all(holds.credits.map((hold) => this.budgetGate.releaseCredits(orgId, hold.reservationId)));
     } catch (releaseErr) {
-      this.logger.warn(`runTurn[${surface}]: hold release failed orgId=${orgId} creditReservationId=${holds.creditReservationId ?? 'null'} err=${String(releaseErr)} — the reservation will expire via TTL`);
+      this.logger.warn(`runTurn[${surface}]: hold release failed orgId=${orgId} err=${String(releaseErr)} — the reservation will expire via TTL`);
     }
   }
 
@@ -1408,19 +1602,8 @@ export class AssistService {
       // and before the first provider stream, so no tokens have been burned:
       // the turn has not started costing money yet. The ruling's accepted
       // cost is explicit here — a token-svc outage is an Assist outage.
-      const estimatedCostCents = this.estimateTurnCostCents(modelId);
-      const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents, 'deny');
-      holds.creditReservationId = credit.reservationId;
-      if (credit.reservationId) {
-        // The hold outlives a single request only as long as this process
-        // does, which is exactly right: if the pod dies the turn died with
-        // it, and token-svc's max-hold TTL reclaims the orphan. `start` is
-        // used rather than `withHeartbeat` because the drain point is the
-        // turn-wide `finally` of runTurn — wrapping the whole dispatch
-        // loop in a closure to get the same guarantee would restructure this
-        // method for no additional safety.
-        holds.creditHold = this.creditHeartbeat.start(orgId, credit.reservationId);
-      } else {
+      await this.holdCreditsFor(orgId, modelId, holds, null, 'deny');
+      if (holds.credits.length === 0) {
         // No hold, for a reason that is OUR fault (unpriceable model, missing
         // or unreadable peg, a replayed key) — never the org's. Fall back to
         // the read-only gate so the credits CHECK does not silently disappear
@@ -1455,7 +1638,7 @@ export class AssistService {
     modelId: string,
     sink: SseSink,
   ): Promise<{ persistedUserMessage: AssistMessage; assistantMsg: AssistMessage; holds: TurnSpendHolds } | null> {
-    const holds: TurnSpendHolds = { creditReservationId: null, creditHold: null };
+    const holds: TurnSpendHolds = { credits: [], heldCents: 0 };
     try {
       if (body.formSubmission) {
         const denial = await this.reserveTurnCredits(orgId, modelId, holds);
@@ -1467,6 +1650,7 @@ export class AssistService {
       }
       const persistedUserMessage = await this.persistInboundUserMessage(conversationId, orgId, actorUserId, body, sink);
       const assistantMsg = await this.persistMessage(conversationId, orgId, actorUserId, AssistMessageRoleENUM.ASSISTANT, []);
+      sink.answerId = assistantMsg.id;
       return { persistedUserMessage, assistantMsg, holds };
     } catch (e) {
       await this.releaseTurnCredits(surface, orgId, holds);
@@ -1480,7 +1664,8 @@ export class AssistService {
    *
    * It meters what the vendor reported. A response that broke off counts with
    * what was known by then: Anthropic reports the input at the start, OpenAI
-   * reports nothing until the end.
+   * reports nothing until the end. The rest is not charged; an estimate of it goes
+   * into the metadata, also when the vendor reported nothing at all.
    *
    * `assistantMessageId` is the idempotency key, so a replay of the same turn can
    * never double-charge. The row itself may be gone (a turn that disconnected
@@ -1497,12 +1682,13 @@ export class AssistService {
     resolved: RunTurnParams['resolved'];
     holds: TurnSpendHolds;
     usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+    notCharged: ReturnType<typeof unreportedUsageOf>;
   }): Promise<void> {
-    const { orgId, surface, conv, flowId, assistantMessageId, resolved, holds, usage } = params;
+    const { orgId, surface, conv, flowId, assistantMessageId, resolved, holds, usage, notCharged } = params;
     // A turn that never reached the provider (budget block, an empty resume)
     // burned nothing. Posting a zero-token event would put a meaningless row in
     // the org's ledger for every blocked attempt.
-    if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
+    if (!notCharged && usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
 
     try {
       await this.usageRecorder.recordAssistUsage({
@@ -1515,7 +1701,7 @@ export class AssistService {
         usage,
         occurredAt: new Date(),
         creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
-        metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}) },
+        metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}), ...(notCharged ? { estimatedNotCharged: notCharged } : {}) },
       });
     } catch (e) {
       this.logger.warn(`runTurn[${surface}]: usage metering threw for message=${assistantMessageId}: ${(e as Error).message} — the turn stands, the spend is unbilled`);
@@ -1543,14 +1729,11 @@ export class AssistService {
    * racing the heartbeat, and both are worth seeing.
    */
   private liveCreditHoldId(orgId: string, surface: AssistSurface, holds: TurnSpendHolds): string | null {
-    if (!holds.creditReservationId) return null;
-    if (holds.creditHold && !holds.creditHold.isAlive()) {
-      this.logger.warn(
-        `runTurn[${surface}]: credit hold ${holds.creditReservationId} for org=${orgId} died mid-turn — posting usage WITHOUT it. The charge still lands (token-svc prices PLATFORM credits from actual cost, not from the hold); only the netting is lost.`,
-      );
-      return null;
+    const live = holds.credits.find((hold) => hold.isAlive());
+    if (!live && holds.credits.length > 0) {
+      this.logger.warn(`runTurn[${surface}]: every credit hold for org=${orgId} died mid-turn — posting usage WITHOUT one. The charge still lands (token-svc prices PLATFORM credits from actual cost, not from the hold); only the netting is lost.`);
     }
-    return holds.creditReservationId;
+    return live?.reservationId ?? null;
   }
 
   /**
@@ -1577,11 +1760,19 @@ export class AssistService {
     try {
       await persist();
     } catch (e) {
-      const message = describeFlowPersistError(e);
-      this.logger.error(`persistFlowSafely: working-flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
-      blocks.push({ kind: 'error', code: 'flow_persist_failed', message });
-      this.stream.emitError(sink, messageId, 'flow_persist_failed', message);
+      this.reportPersistFailure(e, blocks, sink, messageId);
     }
+  }
+
+  private reportPersistFailure(e: unknown, blocks: AssistMessageBlock[], sink: SseSink, messageId: string): void {
+    const message = describeFlowPersistError(e);
+    this.logger.error(`flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
+    const code = isFlowChangedMeanwhile(e) ? FLOW_CHANGED_MEANWHILE_CODE : 'flow_persist_failed';
+    // Every later save of the turn is refused too. The last one names all that was not saved.
+    const earlier = code === FLOW_CHANGED_MEANWHILE_CODE ? blocks.findIndex((b) => b.kind === 'error' && b.code === code) : -1;
+    if (earlier >= 0) blocks.splice(earlier, 1);
+    blocks.push({ kind: 'error', code, message });
+    this.stream.emitError(sink, messageId, code, message);
   }
 
   /**
@@ -1611,10 +1802,7 @@ export class AssistService {
         this.logger.log(`attemptPersistWithOptionalRepair: flow save failed validation (422) — issuing an in-band repair note, turn continues: ${(e as Error)?.message}`);
         return buildFlowSaveRepairNote(e);
       }
-      const message = describeFlowPersistError(e);
-      this.logger.error(`attemptPersistWithOptionalRepair: flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
-      blocks.push({ kind: 'error', code: 'flow_persist_failed', message });
-      this.stream.emitError(sink, messageId, 'flow_persist_failed', message);
+      this.reportPersistFailure(e, blocks, sink, messageId);
       return undefined;
     }
   }
@@ -1654,7 +1842,14 @@ export class AssistService {
    */
   private async persistConfirmResumeWithRepair(persist: (() => Promise<unknown>) | undefined, blocks: AssistMessageBlock[], sink: SseSink, messageId: string): Promise<string | undefined> {
     if (!persist) return undefined;
-    return this.attemptPersistWithOptionalRepair(persist, blocks, sink, messageId, true);
+    const note = await this.attemptPersistWithOptionalRepair(persist, blocks, sink, messageId, true);
+    return note ?? this.notSavedNote(blocks);
+  }
+
+  /** For the model, when a change of its turn was not saved because the flow had changed. */
+  private notSavedNote(blocks: AssistMessageBlock[]): string | undefined {
+    const refused = blocks.find((b) => b.kind === 'error' && b.code === FLOW_CHANGED_MEANWHILE_CODE);
+    return refused?.kind === 'error' ? noteForModel(refused.message) : undefined;
   }
 
   /**
@@ -1725,22 +1920,22 @@ export class AssistService {
     actorUserId: string,
     conversationId: string,
     sink: SseSink,
+    left: AbortSignal,
     messageId: string,
     blocks: AssistMessageBlock[],
-    baselineHash?: string,
-  ): Promise<string> {
-    // FU-8: content-aware skip. When the caller passes the hash of what is
-    // already persisted (baselineHash) and the working graph is byte-identical
-    // (stable hash, viewport-excluded), do nothing — no new flow_versions row,
+    guard: TurnLease['guard'],
+    saved: SavedFlow,
+    shown: FlowGraph[],
+    always = false,
+  ): Promise<SavedFlow> {
+    // FU-8: content-aware skip. When the working graph is the one that is already
+    // persisted (stable hash, viewport-excluded), do nothing — no new flow_versions row,
     // no FLOW_MUTATED. This kills the version bloat from every no-op assist turn
     // (incl. pure Q&A) and the one-version draft/published drift after a publish.
-    // Callers without a baseline (the suspend persists, which preserve mid-turn
-    // mutations before pausing) always write. Returns the now-persisted hash so
-    // the caller can advance its lastPersistedHash tracker.
-    const nextHash = stableGraphHash(workingFlowData);
-    if (baselineHash !== undefined && nextHash === baselineHash) {
+    // Returns what is persisted now.
+    if (!always && stableGraphHash(workingFlowData) === stableGraphHash(saved.graph)) {
       this.logger.log(`sendUserMessage: persistWorkingFlow skipped — working graph unchanged vs persisted draft (no new version, no FLOW_MUTATED)`);
-      return baselineHash;
+      return saved;
     }
     this.logger.log(
       `sendUserMessage: persisting workingFlowData nodes=${workingFlowData.nodes.length} edges=${workingFlowData.edges.length}` +
@@ -1752,9 +1947,10 @@ export class AssistService {
           })
           .join(',')}]`,
     );
-    let revealed: TriggerSecretReveal[];
+    const graph = structuredClone<FlowGraph>(workingFlowData);
+    let written: Awaited<ReturnType<FlowsServiceLike['updateData']>> | SavedByPerson;
     try {
-      revealed = await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId);
+      written = await this.saveOver(saved, orgId, flowId, graph, shown, actorUserId, guard);
     } catch (e) {
       // Log node/edge digest (ids + componentIds only) to keep validation failures
       // diagnosable without serializing input values or {variableName} refs into
@@ -1764,6 +1960,7 @@ export class AssistService {
       this.logger.error(`sendUserMessage: updateData failed errors=${JSON.stringify(response?.errors)} nodeCount=${workingFlowData.nodes.length} edgeCount=${workingFlowData.edges.length} nodes=${JSON.stringify(nodeDigest)}`);
       throw e;
     }
+    if ('byPerson' in written) return written;
     this.events.emit(ASSIST_EVENTS.FLOW_MUTATED, {
       conversationId,
       flowId,
@@ -1778,15 +1975,46 @@ export class AssistService {
     // Deliver any freshly-minted signing secret out-of-band: plaintext goes only
     // to the browser via SSE; conversation history records a plaintext-free
     // marker. The LLM context never contains the signing secret.
-    for (const s of revealed) {
+    for (const s of written.triggerSecrets) {
       if (!s.signingSecret) continue;
       const node = workingFlowData.nodes.find((n) => n.id === s.vertexId);
       const cidRaw = (node?.data as { componentId?: unknown } | undefined)?.componentId;
       const componentId = typeof cidRaw === 'string' ? cidRaw : '';
+      if (left.aborted) {
+        // Nobody saw it, and it is shown only once (svc-933-07).
+        blocks.push({
+          kind: 'error',
+          code: 'trigger_secret_not_delivered',
+          message: 'A new trigger got a signing secret, but it could not be shown, because the connection was closed before. Rotate the secret of the trigger on the canvas to get a new one.',
+        });
+        continue;
+      }
       sink.emit({ type: 'trigger-secret', messageId, vertexId: s.vertexId, componentId, signingSecret: s.signingSecret });
       blocks.push({ kind: 'trigger-secret-delivered', vertexId: s.vertexId, componentId });
     }
-    return nextHash;
+    return { versionId: written.flowVersionId, graph };
+  }
+
+  /**
+   * Saves a graph that started from `saved`. When somebody else has changed the flow since, theirs stays
+   * (svc-947-01). It is the answer if it holds all that the turn changed, because the person saved what the
+   * canvas showed of the turn (svc-956-01).
+   */
+  private async saveOver(saved: SavedFlow, orgId: string, flowId: string, graph: FlowGraph, shown: FlowGraph[], actorUserId: string, guard: TurnLease['guard']): Promise<Awaited<ReturnType<FlowsServiceLike['updateData']>> | SavedByPerson> {
+    try {
+      return await this.flowsService.updateData(orgId, flowId, graph, actorUserId, guard, saved.versionId);
+    } catch (e) {
+      if (!isStaleVersion(e)) throw e;
+      const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
+      const current = (now.data ?? { nodes: [], edges: [] }) as FlowGraph;
+      // A new version with the same content: there is nothing to lose.
+      if (stableGraphHash(current) === stableGraphHash(saved.graph)) return this.saveOver({ ...saved, versionId: now.flowVersionId }, orgId, flowId, graph, shown, actorUserId, guard);
+      const versions = await this.flowsService.graphsSavedSince(orgId, flowId, saved.versionId);
+      const missing = changesMissing({ from: saved.graph, shown: [...shown, graph], saved: [...versions, current] });
+      if (missing) throw flowChangedMeanwhile(missing);
+      this.logger.log(`sendUserMessage: a person saved the changes of this turn already (version ${now.flowVersionId})`);
+      return { versionId: now.flowVersionId, graph: current, byPerson: true };
+    }
   }
 
   /**
@@ -1802,7 +2030,13 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, onFlowShown, stopped, saveWorkingFlow } = dctx;
+    // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
+    if (stopped.aborted) {
+      const err = toToolFailure('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
+      return { kind: 'result', content: JSON.stringify(err), isError: true };
+    }
     // tu.name is an LLM-provided string; compare against the enum's string value.
     const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
     if (!tool) {
@@ -1845,7 +2079,7 @@ export class AssistService {
       // quotes the org-resolved cap, not the platform default. Reused by the
       // self-driven-run backstop below.
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow);
 
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
@@ -1884,7 +2118,10 @@ export class AssistService {
           // target's real name server-side before the card is built); fall back to the sync
           // summary, then to a bare title.
           const summary = tool.resolveConfirmationSummary ? await tool.resolveConfirmationSummary(parsed, ctx) : tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
-          blocks.push({ kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary });
+          const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary };
+          // On the FLOW surface onSuspendPersist puts it in, after the save.
+          if (tool.confirmsDraftOf) question.flowVersionId = workingFlowData ? null : (await this.flowsService.getById(orgId, tool.confirmsDraftOf(parsed, ctx), { fromWriter: true })).flowVersionId;
+          blocks.push(question);
           this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
           return { kind: 'suspend' };
         }
@@ -1898,6 +2135,7 @@ export class AssistService {
           return { kind: 'result', content: JSON.stringify(declined) };
         }
         // status === 'confirmed' → fall through and invoke exactly once below.
+        if (tool.confirmsDraftOf) ctx.confirmedVersionId = await this.versionOfYes(orgId, tool.confirmsDraftOf(parsed, ctx), history, tu.id);
       }
 
       // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
@@ -1976,7 +2214,7 @@ export class AssistService {
       // CredentialFieldDTO's identifier property is literally named `key`, which
       // collides with SENSITIVE_KEY_SEGMENTS. Scoped by tool name — never add a
       // tool here whose result can echo user-supplied or vault-derived VALUES.
-      const redactedResult = REDACTION_EXEMPT_TOOL_RESULTS.has(tu.name as AssistToolNameENUM) ? result : redactSecretsDeep(result);
+      const redactedResult = REDACTION_EXEMPT_TOOL_RESULTS.has(tu.name as AssistToolNameENUM) ? result : hideSecretsInValue(result);
       blocks.push({ kind: 'tool-result', callId: tu.id, result: redactedResult });
       this.stream.emitToolResult(sink, assistantMessageId, tu.id, redactedResult);
       // Mutation tools changed `workingFlowData` — push the new graph to
@@ -1990,6 +2228,7 @@ export class AssistService {
       if (workingFlowData && MUTATION_TOOL_NAMES.has(tu.name as AssistToolNameENUM)) {
         const snapshot = JSON.parse(JSON.stringify(workingFlowData)) as FlowGraph;
         this.stream.emitFlowSnapshot(sink, assistantMessageId, snapshot);
+        onFlowShown?.(snapshot);
       }
       return { kind: 'result', content: JSON.stringify(result) };
     } catch (e) {
@@ -2039,6 +2278,24 @@ export class AssistService {
   }
 
   /**
+   * The version that a yes is for: the draft as it is now, if it is still the flow that the question was
+   * about. Otherwise it throws, for nobody was asked about the change (svc-955-06). A step that was only moved does not
+   * count. Undefined for a question that was stored without a version.
+   */
+  private async versionOfYes(orgId: string, flowId: string, history: AssistMessage[], callId: string): Promise<string | undefined> {
+    const question = history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
+    const asked = question?.flowVersionId;
+    if (asked === undefined) return undefined;
+    const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
+    if (now.flowVersionId === null) return undefined;
+    if (now.flowVersionId !== asked) {
+      const before = asked && (await this.flowsService.graphOfVersion(orgId, flowId, asked));
+      if (!before || !isSameFlow(before, now.data as FlowGraph)) throw flowChangedSinceQuestion();
+    }
+    return now.flowVersionId;
+  }
+
+  /**
    * Reconstruct a suspended consequential tool call from the persisted
    * `tool-call` block matching `callId`. Used on confirmation resume to
    * re-dispatch the originally-requested tool. `args` is the persisted (possibly
@@ -2056,24 +2313,6 @@ export class AssistService {
       }
     }
     return undefined;
-  }
-
-  /**
-   * SVC-BUG-164: deep-scan a reconstructed confirm-resume input for the redaction sentinel.
-   * `redactSecretsDeep` replaces each secret-shaped LEAF with exactly `SECRET_REDACTION_SENTINEL`
-   * (and a depth-cap subtree with the same), so an EXACT leaf match — never a substring — flags
-   * a value that was redacted before persistence. Its presence means a non-secret value the user
-   * actually confirmed can no longer be replayed faithfully, so the resume path refuses rather
-   * than silently applying the placeholder. Depth-capped, failing closed on pathological nesting.
-   */
-  private inputContainsRedactionSentinel(value: unknown, depth = 0): boolean {
-    if (depth > 64) return true;
-    if (typeof value === 'string') return value === SECRET_REDACTION_SENTINEL;
-    if (Array.isArray(value)) return value.some((v) => this.inputContainsRedactionSentinel(v, depth + 1));
-    if (value !== null && typeof value === 'object') {
-      return Object.values(value as Record<string, unknown>).some((v) => this.inputContainsRedactionSentinel(v, depth + 1));
-    }
-    return false;
   }
 
   // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -2094,15 +2333,23 @@ export class AssistService {
   }
 
   private async createConversation(orgId: string, flowId: string, actorUserId: string): Promise<AssistConversation> {
-    const saved = await this.convRepo.save({
-      id: uuidv7(),
-      organizationId: orgId,
-      flowId,
-      createdByUserId: actorUserId,
-      greeted: false,
-      archived: false,
-    } as Partial<AssistConversation>);
-    const created = saved;
+    let created: AssistConversation;
+    try {
+      created = await this.convRepo.save({
+        id: uuidv7(),
+        organizationId: orgId,
+        flowId,
+        createdByUserId: actorUserId,
+        greeted: false,
+        archived: false,
+      } as AssistConversation);
+    } catch (e) {
+      // Another request created the active conversation at the same moment: that one is ours too.
+      if ((e as { code?: string }).code !== '23505') throw e;
+      const other = await this.convRepo.findOne({ where: { organizationId: orgId, flowId, archived: false } });
+      if (!other) throw e;
+      return other;
+    }
     this.events.emit(ASSIST_EVENTS.CONVERSATION_CREATED, {
       conversationId: created.id,
       organizationId: orgId,
@@ -2201,6 +2448,7 @@ export class AssistService {
     modelId: string,
     source: 'user' | 'org' | 'platform',
     sink: SseSink,
+    failed = false,
   ): Promise<void> {
     let cost: { costUsd: string };
     if (this.cost.isKnownModel(modelId)) {
@@ -2210,7 +2458,7 @@ export class AssistService {
       cost = { costUsd: '0.000000' };
     }
     this.logger.log(`finalizeAssistantMessage: messageId=${messageId} source=${source} inputTokens=${inputTokens} outputTokens=${outputTokens} costUsd=${cost.costUsd}`);
-    // SVC-SEC-136: the dispatch loop redacts tool-call args (redactSecretsDeep) and tool
+    // SVC-SEC-136: the dispatch loop redacts tool-call args (hideSecretsInToolArgs) and tool
     // results, but the model's OWN free-text blocks had no backstop — a model that read a
     // raw tool result (e.g. get_vertex_output on a run whose output echoed an OAuth token)
     // could restate that secret in its prose, which was then persisted verbatim to
@@ -2245,7 +2493,8 @@ export class AssistService {
       modelId,
       source,
     });
-    this.stream.emitDone(sink, messageId);
+    // A turn that failed ends with the error, which the controller sends: `done` closes the stream before it (svc-939-01).
+    if (!failed) this.stream.emitDone(sink, messageId);
   }
 
   /**
@@ -2268,7 +2517,10 @@ export class AssistService {
       return { code: BUDGET_CHECK_UNAVAILABLE_CODE, message: 'Billing service is temporarily unavailable — assistant paused. Please try again in a moment.' };
     }
     if (e instanceof BudgetExceededException) {
-      const errBody = e.getResponse() as { blockedBy?: string; message?: string };
+      const errBody = e.getResponse() as { blockedBy?: string; message?: string; requiredCredits?: string };
+      if (errBody.requiredCredits) {
+        return { code: 'BUDGET_EXCEEDED', message: `${errBody.message ?? 'Not enough credits'} — assistant paused. A smaller model needs fewer credits: choose one in the assistant settings, or add credits.` };
+      }
       // F2 review: the raw blockedBy enum reads poorly for BILLING
       // ("BILLING cap reached — assistant paused."). Prefer the richer human
       // message BudgetGate already built (e.g. "Subscription inactive — billing
@@ -2280,37 +2532,28 @@ export class AssistService {
   }
 
   /**
-   * ASMISC-2 — conservative pre-turn cost estimate (integer cents), used to size
-   * every turn's credit hold (every funding source, bryced ruling 2026-08-06)
-   * after `BudgetGate.reserveCreditsForPlatformCost` converts it at the credit
-   * peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch iterations: one is
-   * assumed to use the whole output cap, the others 4096 tokens on average; we
-   * bound input per iteration at ~8K tokens (system prompt + history).
+   * Holds credits for what the turn has spent so far and for one more response, as far as
+   * the holds it has do not cover that. Takes none when the model has no price: the
+   * read-only credits gate still runs, and token-svc prices the event.
    *
-   * Over-estimating only reserves headroom for the length of the turn — it never
-   * over-CHARGES, because the charge is a separate thing: token-svc prices the
-   * real spend from the token counts on the usage POST at settle time (zero for
-   * a BYO event, which token-svc always waives), and the hold is consumed
-   * rather than billed. For an unknown/unpriced model the estimate is 0, which
-   * takes no credit hold at all (the read-only credits gate still runs) and
-   * which token-svc treats as a no-cost reservation.
+   * A hold is headroom, never the charge: token-svc prices the real spend from the token
+   * counts on the usage POST (zero for a BYO event, which it always waives). Each hold is
+   * an addition, so nobody can take the credits between an old one and a larger new one.
    */
-  private estimateTurnCostCents(modelId: string): string {
+  private async holdCreditsFor(orgId: string, modelId: string, holds: TurnSpendHolds, spent: LlmUsageTotals | null, onDegraded: DegradedPosture): Promise<void> {
     if (!this.cost.isKnownModel(modelId)) {
-      recordPricingMiss(this.logger, 'assist_turn_estimate', modelId);
-      return '0';
+      if (!spent) recordPricingMiss(this.logger, 'assist_turn_estimate', modelId);
+      return;
     }
-    const PER_TURN_OUTPUT_TOKENS = TURN_MAX_OUTPUT_TOKENS + (MAX_DISPATCH_LOOPS - 1) * HOLD_OUTPUT_TOKENS_PER_REQUEST;
-    const PER_TURN_INPUT_TOKENS = MAX_DISPATCH_LOOPS * 8192;
-    const { costUsd } = this.cost.calculate({
-      modelId,
-      inputTokens: PER_TURN_INPUT_TOKENS,
-      outputTokens: PER_TURN_OUTPUT_TOKENS,
-      cacheCreationTokens: 0,
-      cacheReadTokens: 0,
-    });
-    // costUsd is a numeric(12,6) string in dollars → integer cents, rounded up.
-    return String(Math.ceil(Number(costUsd) * 100));
+    const cents = (usage: LlmUsageTotals) => Number(this.cost.calculate({ modelId, ...usage }).costUsd) * 100;
+    const next = cents({ inputTokens: HOLD_INPUT_TOKENS_PER_REQUEST, outputTokens: HOLD_OUTPUT_TOKENS_PER_REQUEST, cacheCreationTokens: 0, cacheReadTokens: 0 });
+    const missing = Math.ceil((spent ? cents(spent) : 0) + next - holds.heldCents);
+    if (missing <= 0) return;
+    const { reservationId } = await this.budgetGate.reserveCreditsForPlatformCost(orgId, String(missing), onDegraded);
+    if (!reservationId) return;
+    holds.heldCents += missing;
+    // If this server dies, so does the turn, and token-svc's max-hold TTL reclaims the hold.
+    holds.credits.push(this.creditHeartbeat.start(orgId, reservationId));
   }
 
   private async persistMessage(conversationId: string, orgId: string, actorUserId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): Promise<AssistMessage> {
@@ -2392,6 +2635,13 @@ export class AssistService {
       }
     }
 
+    // What the turn before did not save. It goes with the next user message, behind the results of its tools.
+    let notSaved: string | undefined;
+    const takeNote = (): LlmBlock[] => {
+      const note: LlmBlock[] = notSaved ? [{ kind: 'text', text: notSaved }] : [];
+      notSaved = undefined;
+      return note;
+    };
     for (const r of rows) {
       if (r.role === AssistMessageRoleENUM.USER) {
         // svc-04-F8: concatenate ALL text blocks (future multi-block user messages).
@@ -2399,10 +2649,11 @@ export class AssistService {
           .filter((b) => b.kind === 'text')
           .map((b) => (b as { text: string }).text)
           .join('\n');
-        out.push({ role: 'user', content: [{ kind: 'text', text: textContent }] });
+        out.push({ role: 'user', content: [...takeNote(), { kind: 'text', text: textContent }] });
         continue;
       }
       if (r.role === AssistMessageRoleENUM.ASSISTANT) {
+        notSaved = this.notSavedNote(r.blocks) ?? notSaved;
         let assistantBuf: LlmBlock[] = [];
         let toolResultBuf: LlmBlock[] = [];
         const flushAssistant = (): void => {
@@ -2464,7 +2715,7 @@ export class AssistService {
         }
         // ASMISC-14: skip a TOOL row that yields empty content (else an empty user
         // message 400s and wedges the conversation until reset).
-        if (content.length > 0) out.push({ role: 'user', content });
+        if (content.length > 0) out.push({ role: 'user', content: [...content, ...takeNote()] });
         continue;
       }
       out.push({ role: 'user', content: [{ kind: 'text', text: '' }] });
@@ -2506,6 +2757,8 @@ export class AssistService {
     workingFlowData: AssistToolWorkingFlowData | undefined,
     sink: SseSink,
     autonomyCaps: AssistAutonomyCaps,
+    signal: AbortSignal,
+    saveWorkingFlow: AssistToolContext['saveWorkingFlow'],
   ): AssistToolContext {
     return {
       organizationId: orgId,
@@ -2515,6 +2768,8 @@ export class AssistService {
       messageId,
       workingFlowData,
       autonomyCaps,
+      signal,
+      saveWorkingFlow,
       emit: (e: AssistStreamEvent) => sink.emit(e),
       services: {
         components: this.componentsService,
@@ -2543,7 +2798,8 @@ export class AssistService {
    * A value is redacted when EITHER:
    *   - the form descriptor declares the field `kind: 'secret'` (regardless of
    *     length) — the authoritative signal that this is a credential field, OR
-   *   - the raw string matches a known secret pattern (`looksLikeSecret`) — a
+   *   - the value looks like a credential, judged with the name of the field
+   *     (`hideSecretsInValue`) — a
    *     defense-in-depth backstop for a misbehaving client that submits a
    *     secret-shaped value for a non-secret field.
    * Long-but-non-secret free-text answers (e.g. a 40-char Slack channel name)
@@ -2568,7 +2824,7 @@ export class AssistService {
         } else if (typeof v === 'object' && v !== null) {
           // Non-variableName-ref object under a secret key: deep-scan and redact.
           // An out-of-spec client submitting `{raw:'sk_live_...'}` lands here.
-          // redactSecretsDeep returns unknown; the result is a redacted structure
+          // The result is a redacted structure
           // but we unconditionally sentinel the whole thing for safety since
           // AssistFormSubmissionValue only allows string | number | boolean | {variableName}.
           out[k] = SECRET_REDACTION_SENTINEL;
@@ -2576,10 +2832,8 @@ export class AssistService {
           // String or other primitive under a secret key: always redact.
           out[k] = SECRET_REDACTION_SENTINEL;
         }
-      } else if (typeof v === 'string' && looksLikeSecret(v)) {
-        out[k] = SECRET_REDACTION_SENTINEL;
       } else {
-        out[k] = v;
+        out[k] = hideSecretsInValue(v, k) as typeof v;
       }
     }
     return out;

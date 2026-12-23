@@ -289,13 +289,15 @@ describe('ComponentAssistService', () => {
       { name: 'key', type: InputTypeENUM.STRING },
       { name: 'pageToken', type: InputTypeENUM.STRING },
       { name: 'note', type: InputTypeENUM.STRING },
+      { name: 'spreadsheetId', type: InputTypeENUM.STRING },
       { name: 'headers', type: InputTypeENUM.DATA },
       { name: 'signing', type: InputTypeENUM.SECRET },
       { name: 'certificate', type: InputTypeENUM.SECRET_FILE },
     ];
     const components = { listManifests: () => [{ ...enabledManifest, inputs }] };
     const svc = new ComponentAssistService(new AssistStreamService(), flows, components, ai, okConfig, passingBudget, recorder, cost, heartbeat);
-    const patch = { key: 'exports/report.csv', pageToken: 'p2', note: 'AKIAIOSFODNN7EXAMPLE', headers: { Accept: 'text/csv', authorization: 'x' }, signing: 'hunter2', certificate: 'hunter3' };
+    const spreadsheetId = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+    const patch = { key: 'invoices/2026/quarterly-report-archive', pageToken: 'p2', spreadsheetId, note: 'AKIAIOSFODNN7EXAMPLE', headers: { Accept: 'text/csv', authorization: 'x' }, signing: 'hunter2', certificate: 'hunter3' };
     const input = { patch, rationale: 'r' };
     svc.setProviderForTest(new AnthropicProvider({ messages: { stream: () => asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input } }]) } } as never));
 
@@ -304,7 +306,7 @@ describe('ComponentAssistService', () => {
 
     const hidden = SECRET_REDACTION_SENTINEL;
     expect(sink.events.find((e) => e.type === 'tool-result')).toMatchObject({
-      result: { patch: { key: 'exports/report.csv', pageToken: 'p2', note: hidden, headers: { Accept: 'text/csv', authorization: hidden }, signing: hidden, certificate: hidden } },
+      result: { patch: { key: 'invoices/2026/quarterly-report-archive', pageToken: 'p2', spreadsheetId, note: hidden, headers: { Accept: 'text/csv', authorization: hidden }, signing: hidden, certificate: hidden } },
     });
   });
 
@@ -730,6 +732,34 @@ describe('ComponentAssistService', () => {
   // bryced ruling 2026-08-06: the popover now settles its pre-flight hold on
   // the usage POST too, same as the panel — this is true for a BYO source
   // ('org' here) same as a platform one, since the reserve is unconditional.
+  it.each([
+    ['what the vendor reported', { inputTokens: 100, outputTokens: 1, cacheCreationTokens: 0, cacheReadTokens: 0 }],
+    ['nothing when the vendor reported nothing, and leaves a record with an estimate', null],
+  ])('a request that the client stops charges %s (svc-926-07)', async (_name, reported) => {
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    const sink = fakeSink();
+    svc.setProviderForTest({
+      async *streamTurn(_req: unknown, signal: AbortSignal) {
+        await Promise.resolve();
+        yield { type: 'text-delta', text: 'x'.repeat(400) };
+        sink.close();
+        expect(signal.aborted).toBe(true);
+        if (reported) yield { type: 'usage', usage: { ...reported, reasoningTokens: 0 } };
+        throw new Error('Request was aborted.');
+      },
+      complete: () => Promise.reject(new Error('not used')),
+    } as never);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink).catch(() => undefined);
+
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    const posted = firstUsageCall();
+    expect(posted['usage']).toEqual(reported ?? { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 });
+    // The step assistant reads tool calls only, so its estimate is of the input.
+    const { estimatedNotCharged } = posted['metadata'] as { estimatedNotCharged?: { inputTokens: number } };
+    if (reported) expect(estimatedNotCharged).toBeUndefined();
+    else expect(estimatedNotCharged!.inputTokens).toBeGreaterThan(10);
+  });
+
   it('settles its credit hold by naming it on the usage POST, then releases it', async () => {
     const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-popover-1' });
     const releaseCredits = jest.fn().mockResolvedValue(undefined);

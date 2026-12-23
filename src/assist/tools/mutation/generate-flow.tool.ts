@@ -80,6 +80,20 @@ async function resolveComponentNotes(componentAiMetadata: unknown, componentIds:
   }
 }
 
+/** The fields of a config, each after the fields that decide which values it can have (`model` after `provider`). */
+function dependenciesFirst(config: Record<string, unknown>, inputs: ReadonlyArray<{ name: string; dependsOn?: readonly string[] }>): Array<[string, unknown]> {
+  const ordered = new Set<string>();
+  const seen = new Set<string>();
+  const add = (name: string): void => {
+    if (seen.has(name) || !Object.hasOwn(config, name)) return;
+    seen.add(name);
+    inputs.find((i) => i.name === name)?.dependsOn?.forEach(add);
+    ordered.add(name);
+  };
+  Object.keys(config).forEach(add);
+  return [...ordered].map((name) => [name, config[name]]);
+}
+
 export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
   name: AssistToolNameENUM.GENERATE_FLOW,
   description:
@@ -158,7 +172,7 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
     for (const n of args.nodes) {
       if (!knownRefs.has(n.ref)) continue;
       const id = refToId.get(n.ref)!;
-      for (const [fieldName, value] of Object.entries(n.config ?? {})) {
+      for (const [fieldName, value] of dependenciesFirst(n.config ?? {}, manifestById.get(n.componentId)!.inputs)) {
         try {
           // Rewrite plan `ref` aliases inside {{…}} templates to the minted
           // UUIDs (same refToId map used for edges) so inline templates resolve
@@ -207,7 +221,7 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
     workingFlowData.edges.push(...scratchEdges);
 
     // 7. Setup checklist for the guided credential pass.
-    const setupChecklist = buildSetupChecklist(scratchNodes, components);
+    const setupChecklist = buildSetupChecklist({ nodes: scratchNodes, edges: scratchEdges }, components);
     // 8. Notes delivery (ASSIST-NOTES-1): resolve DB-merged aiSystemPromptNotes
     // for the placed components AFTER the atomic commit, via a non-throwing
     // helper — the flow is already applied, so this read is strictly additive.

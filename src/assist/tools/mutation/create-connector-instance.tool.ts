@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import { ConflictException } from '@nestjs/common';
+import { AssistToolNameENUM, ConnectorAuthTypeENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { ConnectorInstanceService } from '../../../connectors/services/connectorInstance.service.js';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
@@ -16,6 +16,7 @@ const Input = z
     connectorId: z.string().uuid().optional(),
     vendor: z.string().min(1).optional(),
     name: z.string().min(1),
+    authType: z.nativeEnum(ConnectorAuthTypeENUM).optional(),
     credsJson: z.record(z.string(), z.unknown()).optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
     secretRefId: z.string().uuid().optional(),
@@ -42,6 +43,25 @@ interface ConnectorInstancesServiceLike extends Pick<ConnectorInstanceService, '
   create(organizationId: string, dto: Omit<z.infer<typeof Input>, 'vendor'> & { connectorId: string }, actorUserId: string): ReturnType<ConnectorInstanceService['create']>;
 }
 
+/**
+ * What the model has to correct when the service refuses the way to sign in. The texts are our own:
+ * the service's text can repeat a value out of credsJson, which holds the real secrets by then.
+ */
+const AUTH_TYPE_ERRORS: Record<string, string> = {
+  AUTHTYPE_REQUIRED: 'This connector has more than one way to sign in. Pass authType: one of the authTypes of get_credential_schema, the one that the collected credentials belong to. The collected credentials stay valid, do not ask for them again.',
+  AUTHTYPE_NOT_ALLOWED: 'This connector does not have this authType. Pass one of the authTypes of get_credential_schema, or none when it lists none.',
+  AUTHTYPE_MISMATCH: 'credsJson.authType and authType differ. Pass only authType.',
+  AUTHTYPE_AUTHMODE_MISMATCH: 'authType and credsJson.authMode do not belong together. Pass only credsJson.authMode.',
+  AUTHMODE_NOT_ALLOWED: 'credsJson.authMode is not one of the options that get_credential_schema lists for it.',
+  CREDENTIALS_AUTHMODE_MISMATCH: 'credsJson holds a credential of another authMode. Pass only the fields that belong to the chosen authMode, see requiredWhen in get_credential_schema.',
+};
+
+function authTypeErrorCode(err: unknown): string | undefined {
+  if (!(err instanceof BadRequestException)) return undefined;
+  const code = (err.getResponse() as { code?: unknown }).code;
+  return typeof code === 'string' && Object.hasOwn(AUTH_TYPE_ERRORS, code) ? code : undefined;
+}
+
 function extractConflictCode(err: unknown): string | undefined {
   if (err instanceof ConflictException) {
     const body = err.getResponse();
@@ -60,6 +80,7 @@ export const createConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
     "Pass `vendor` (the slug, e.g. 'adp', 's3' — same one you used for get_credential_schema / list_connector_instances); the connectorId is resolved server-side. " +
     'Provide `credsJson` keyed by the EXACT field `key`s from get_credential_schema (do NOT rename or remap them), each value being the `{ variableName }` reference returned by request_user_input(kind:secret) for that field. The references are dereferenced to the real secret values on the server before storage — you never handle the raw secrets. ' +
     'NEVER pass a raw secret (API key, token, password, PEM block) inside credsJson — raw secret-shaped strings are rejected; collect credentials via request_user_input(kind:secret) and reference them by { variableName }. ' +
+    'When get_credential_schema returned `authTypes`, pass the one that the collected credentials belong to as `authType`. ' +
     'Optionally supply environment (defaults to PRODUCTION) and lastTestStatus/lastTestedAt if you separately called test_credentials.',
   inputSchema: Input,
   outputSchema: Output,
@@ -136,6 +157,8 @@ export const createConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
           message: typeof body.message === 'string' ? body.message : 'Name conflict — choose a different name.',
         };
       }
+      const authTypeCode = authTypeErrorCode(err);
+      if (authTypeCode) return { error: true as const, code: authTypeCode, message: AUTH_TYPE_ERRORS[authTypeCode] };
       throw err;
     }
   },

@@ -27,6 +27,7 @@ import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
+import { AssistTurnLock, type TurnLease } from '../src/assist/services/assist-turn-lock.service.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -273,6 +274,9 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
     await send({ text: 'fix the url' });
     for (let i = 0; i < 3; i++) anthropic.enqueue([textDelta('Done.'), stop(50, 10)]);
 
+    // One turn runs at a time (svc-926-05), so answers no longer overlap here. The lock of the row still has to hold without that.
+    const lease: TurnLease = { guard: () => Promise.resolve(), isLost: () => false, end: () => Promise.resolve() };
+    const oneAtATime = jest.spyOn(app.get(AssistTurnLock), 'run').mockImplementation((_org, _subject, _left, _onLost, turn) => turn(lease));
     const holder = ds.createQueryRunner();
     let answers: request.Response[];
     try {
@@ -292,6 +296,7 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
     } finally {
       if (holder.isTransactionActive) await holder.rollbackTransaction();
       await holder.release();
+      oneAtATime.mockRestore();
     }
 
     expect(answers.filter((a) => a.text.includes('"code":"already_answered"'))).toHaveLength(2);

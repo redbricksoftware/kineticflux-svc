@@ -175,13 +175,13 @@ describe('serializeForSummary', () => {
         role: A,
         blocks: [
           { kind: 'tool-call', callId: 'c1', toolName: 'create_connector_instance', args: {} },
-          { kind: 'tool-result', callId: 'c1', result: { key: 'sk-live-abc' } },
+          { kind: 'tool-result', callId: 'c1', result: { key: 'sk-ant-api03-MadeUpForThisTest00000' } },
         ],
       },
     ] as unknown as AssistMessage[];
     const out = serializeForSummary(rows);
     expect(out).toContain('[REDACTED]');
-    expect(out).not.toContain('sk-live-abc');
+    expect(out).not.toContain('sk-ant-api03-MadeUpForThisTest00000');
   });
 });
 

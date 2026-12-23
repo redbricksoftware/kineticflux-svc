@@ -73,7 +73,7 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
 
   // 1. Seed setupNeeded from buildSetupChecklist (secrets + connectors).
   const setupByVertex = new Map<string, ReadinessSetupItem>();
-  for (const item of buildSetupChecklist(graph.nodes, components)) {
+  for (const item of buildSetupChecklist(graph, components)) {
     setupByVertex.set(item.vertexId, {
       vertexId: item.vertexId,
       componentId: item.componentId,

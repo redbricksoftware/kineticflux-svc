@@ -17,8 +17,10 @@ describe('cleanAndCut (svc-954-01)', () => {
     expect(shown.length).toBeLessThanOrEqual(100);
   });
 
-  it('leaves out the word that is split, for forms that only later rules know', () => {
-    expect(cleanAndCut('cannot reach postgres://app:hunter2pw9@db.invalid:5432/orders', 30)).toBe('cannot reach ');
+  it('leaves out the word that is split, a mark as well', () => {
+    expect(cleanAndCut('cannot reach postgres://app:hunter2pw9@db.invalid:5432/orders', 30)).toBe('cannot reach [REDACTED]');
+    expect(cleanAndCut('cannot reach postgres://app:hunter2pw9@db.invalid:5432/orders', 20)).toBe('cannot reach ');
+    expect(cleanAndCut('cannot reach db.invalid:5432/orders', 30)).toBe('cannot reach ');
     expect(cleanAndCut('{"error":"invalid_grant","hint":"password=hunter2pw9"}', 45)).toBe('{"error":"invalid_grant","hint":"');
   });
 
@@ -40,6 +42,28 @@ describe('cleanAndCut (svc-954-01)', () => {
     it('shows none when only `readLengthFor` characters come from the database', () => {
       for (const inside of everyPart) expect(cleanAndCut(crossing(inside).slice(0, readLengthFor(max)), max)).toBe(`[REDACTED] ${words}`);
     });
+  });
+
+  // Credentials that only the name beside them gives away. `part` is the shortest piece that must not be seen.
+  const NAMED = ['token=hunter2pw9', '{"password":"hunter2pw9","n":1}', 'X-Api-Key: hunter2pw9', 'curl -u app:hunter2pw9 https://a.invalid', 'postgres://app:hunter2pw9@db.invalid/orders', 'Authorization: Token hunter2pw9'];
+  const part = /hun|r2pw|pw9/;
+
+  it.each(NAMED)('shows no part of %s, wherever the cut is', (named) => {
+    for (let at = 0; at <= 110; at++) {
+      const lead = 'word '.repeat(30).slice(0, Math.max(0, at - 1)) + (at > 0 ? '\n' : '');
+      expect(cleanAndCut(`${lead}${named}\n${'more '.repeat(30)}`, 100)).not.toMatch(part);
+    }
+  });
+
+  it.each(NAMED)('shows no part of %s, wherever the reading ends', (named) => {
+    // What is hidden before it makes the text so short that the end of what is read is shown.
+    const long = `sk_live_${'aB3dE6gH9k'.repeat(792)}`;
+    const end = readLengthFor(100) - 1;
+    for (let from = end - named.length - 1; from <= end; from++) {
+      const lead = `${long} `.padEnd(from - 1, ' ').slice(0, from - 1) + '\n';
+      expect(lead).toHaveLength(from);
+      expect(cleanAndCut(`${lead}${named}\n${'more '.repeat(30)}`, 100)).not.toMatch(part);
+    }
   });
 
   it('says that there was a text when it is one long word', () => {

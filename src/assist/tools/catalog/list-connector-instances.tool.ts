@@ -38,7 +38,7 @@ export const listConnectorInstancesTool: AssistToolDefinition<z.infer<typeof Inp
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,
-  mcpPermissions: PermissionENUM.ORGANIZATION_READ,
+  mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surfaces: ['flow', 'org'],
   requiredPermissions: PermissionENUM.FLOW_READ,

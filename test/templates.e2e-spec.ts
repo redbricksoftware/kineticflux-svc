@@ -85,7 +85,16 @@ async function bootstrapPlatformAdmin(ds: DataSource, jwt: JwtService): Promise<
   });
   const grantedPermIds = new Set(grantedRolePerms.map((rp) => rp.permission?.permissionId).filter((id): id is string => !!id));
 
-  const platformPerms = [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.TEMPLATE_CREATE_PLATFORM, PermissionENUM.TEMPLATE_CREATE_ORG, PermissionENUM.TEMPLATE_EDIT, PermissionENUM.TEMPLATE_DELETE, PermissionENUM.CATEGORY_MANAGE].filter((p) => {
+  // FLOW_EDIT as the seeded role has it: without it svc keeps every hidden value out of a template (svc-948-01).
+  const platformPerms = [
+    PermissionENUM.PLATFORM_ADMIN,
+    PermissionENUM.FLOW_EDIT,
+    PermissionENUM.TEMPLATE_CREATE_PLATFORM,
+    PermissionENUM.TEMPLATE_CREATE_ORG,
+    PermissionENUM.TEMPLATE_EDIT,
+    PermissionENUM.TEMPLATE_DELETE,
+    PermissionENUM.CATEGORY_MANAGE,
+  ].filter((p) => {
     const row = permByEnum.get(p);
     return row !== undefined && grantedPermIds.has(row.permissionId);
   });

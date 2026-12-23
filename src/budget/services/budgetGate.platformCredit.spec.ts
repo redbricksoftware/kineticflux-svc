@@ -68,6 +68,13 @@ describe('BudgetGate.reserveCreditsForPlatformCost', () => {
     await expect(gate.reserveCreditsForPlatformCost(ORG, '25', 'allow')).rejects.toBeInstanceOf(BudgetExceededException);
   });
 
+  it('says how much is needed and how much there is when credits are left (svc-909-01)', async () => {
+    const { gate, tokenSvc } = makeGate();
+    tokenSvc.reserveCredits.mockResolvedValue({ ...GRANTED, canProceed: false, reservationId: null, blockedBy: CreditReserveBlockerENUM.CREDITS, remainingCredits: '7' });
+
+    await expect(gate.reserveCreditsForPlatformCost(ORG, '25', 'allow')).rejects.toMatchObject({ response: { blockedBy: 'CREDITS', requiredCredits: '25', message: 'Not enough credits: up to 25 are set aside while this runs, and 7 are available' } });
+  });
+
   it('passes a non-financial refusal through unchanged (no hold, no block)', async () => {
     const { gate, tokenSvc } = makeGate();
     tokenSvc.reserveCredits.mockResolvedValue({ ...GRANTED, canProceed: false, reservationId: null, blockedBy: CreditReserveBlockerENUM.STALE_PERIOD });
