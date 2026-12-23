@@ -183,7 +183,7 @@ describe('RunEventsConsumerService.processEntry — the end of a run', () => {
     const { redis, upsertFromEvent, stepTraceFlush, process } = make();
     await process();
     expect(upsertFromEvent).toHaveBeenCalled();
-    expect(stepTraceFlush.hasContent).toHaveBeenCalledWith('r1', '5000000000000-0');
+    expect(stepTraceFlush.hasContent).toHaveBeenCalledWith({ runId: 'r1', organizationId: 'org-1', entryId: '5000000000000-0' });
     expect(stepTraceFlush.storeLater).toHaveBeenCalledWith({ runId: 'r1', organizationId: 'org-1', entryId: '5000000000000-0' });
     expect(redis.xack).not.toHaveBeenCalled();
   });

@@ -2,10 +2,11 @@ import { Injectable, Inject, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
 import type { Redis } from 'ioredis';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { isRedisReady } from '../../shared/redisShutdownGuard.js';
+import { withTimeout } from '../../shared/withTimeout.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { omittedTraceLine, STEP_TRACE_MAX_LINE_CHARS, stepTraceKey, stepTraceKeyOfRow } from '../../artifacts/artifact.constants.js';
 import { vertexPayloadRetentionDays } from '../../flowRunVertexResults/services/vertexPayloadPurge.schedule.js';
@@ -32,12 +33,26 @@ export const STORED_AT_ONCE = 4;
 export const STORED_AT_ONCE_FOR_ONE = STORED_AT_ONCE - 1;
 /** While those that are being stored take more, no further one is read. */
 const MEMORY_BYTES = 32 * 1024 * 1024;
+/** What one organization takes beyond this keeps nobody else waiting, and it reads no further one unless it is alone. */
+const MEMORY_BYTES_FOR_ONE = MEMORY_BYTES / 2;
 const UPLOAD_WITHIN_MS = REAPER_IDLE_THRESHOLD_MS / 2;
+/** On a connection that is away a command waits, and on one that has fallen silent for ever. */
+export const READ_WITHIN_MS = REAPER_IDLE_THRESHOLD_MS / 5;
+/** With the upload in it. */
+export const STORE_WITHIN_MS = UPLOAD_WITHIN_MS + REAPER_IDLE_THRESHOLD_MS / 5;
 /** Often enough that some may fail before the reaper takes an entry for abandoned. */
 export const RENEW_EVERY_MS = REAPER_IDLE_THRESHOLD_MS / 5;
 /** After the bucket failed, and then twice as long each time until the most. */
 export const FIRST_PAUSE_MS = 5_000;
 export const LONGEST_PAUSE_MS = 2 * 60 * 1000;
+/** A server that stores nothing for so long leaves its traces to the others, if they can store. */
+export const HAND_OVER_AFTER_MS = 5 * 60 * 1000;
+/** The servers that can store, as far as they know, and when they last said so. */
+const ABLE_KEY = `${RUN_EVENTS_STREAM_KEY}:trace-servers`;
+/** Each says so once a minute. */
+const ABLE_FOR_MS = 3 * 60 * 1000;
+/** The clocks of the database and of Redis may differ. */
+const CLOCK_SKEW_MS = 10 * 60 * 1000;
 
 /** The end of a run whose content is to be stored. `entryId` is its id in the stream. */
 export interface FinishedRun {
@@ -52,8 +67,10 @@ interface Trace {
   ids: string[];
 }
 
-/** The bucket takes nothing at present. */
+/** Nothing can be stored at present. */
 interface Outage {
+  /** What failed last: the bucket, or the database or Redis. */
+  of: 'bucket' | 'svc';
   since: number;
   pauseMs: number;
   /** Runs while nothing is tried. */
@@ -65,6 +82,29 @@ interface Outage {
 interface ContentEntry {
   id: string;
   ev: Record<string, unknown>;
+}
+
+/** The bucket answers, and does not want this object. */
+class TraceRefusedError extends Error {}
+
+/** Whether another trace could be stored all the same. Everything else is taken for a failure that all of them meet. */
+function isOfTheTrace(err: unknown): boolean {
+  // The text is longer than Node takes, or the content is not what the code expects.
+  if (err instanceof TraceRefusedError || err instanceof RangeError || err instanceof TypeError || (err as NodeJS.ErrnoException)?.code === 'ERR_STRING_TOO_LONG') return true;
+  // Classes 22 and 23 of Postgres: a value that it does not take, a run or an organization that is gone.
+  return err instanceof QueryFailedError && /^2[23]/.test((err.driverError as { code?: string } | undefined)?.code ?? '');
+}
+
+const LATE = Symbol('late');
+
+/** `signal` tells the work that nobody waits for it any more. */
+async function within<T>(ms: number, what: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  const done = await withTimeout<T | typeof LATE>(work(stop.signal), ms, () => LATE);
+  if (done !== LATE) return done;
+  const late = new Error(`${what} did not end in ${ms / 1000} s`);
+  stop.abort(late);
+  throw late;
 }
 
 /** The ids of the content entries of a run. */
@@ -95,15 +135,16 @@ function byStreamId(a: string, b: string): number {
  * Waiting is no failed attempt: this server renews its claim on what it holds, which does not
  * count as a delivery. The ends that wait need no limit of their own, the stream has one.
  *
- * Nor is a failure of the bucket itself. All uploads pause then, and one is tried now and then,
- * each time another one, until the bucket takes it. A trace that fails while others are stored has a
+ * Nor is a failure of the bucket, the database or Redis. All traces wait then, and one is tried now and
+ * then, each time another one, until one is stored. A trace that fails while others are stored has a
  * problem of its own and does use up its attempts: it must not stop the others again and again.
+ * A server that can store nothing for minutes, while others can, gives them what waits (`shareHealth`).
  * A bucket that never answers piles up no more than the stream holds (RUN_EVENTS_STREAM_MAXLEN):
  * what is trimmed there is forgotten here with the next renewal, and its trace is lost. So is one
  * that waits longer than its index lives (CONTENT_INDEX_TTL_S). `kf_step_trace_bucket_up` tells.
  *
  * The organizations take turns. One trace is read at a time, and none while the ones being
- * stored take too much memory.
+ * stored take too much memory. One organization alone never takes so much of it that others wait.
  *
  * What was stored already is not stored again: `findStepTraceKey`, and `createInternal` for two
  * servers at the same moment. Of the traces of one run, each server stores one at a time, and
@@ -118,18 +159,19 @@ export class StepTraceFlushService {
   private readonly waiting = new Map<string, FinishedRun[]>();
   /** What waits or is being stored, by the id of its entry. */
   private readonly held = new Map<string, FinishedRun>();
-  /** What is read or stored now. */
-  private readonly active = new Set<FinishedRun>();
+  /** What is read or stored now, with its size, and with `stored` as it was at the beginning. */
+  private readonly active = new Map<FinishedRun, { bytes: number; before: number }>();
   private readonly consumerName = runEventsConsumerName();
   private renewTimer: NodeJS.Timeout | null = null;
   private renewing = false;
   private reading: Promise<void> | null = null;
   private readonly storing = new Set<Promise<void>>();
-  private bytes = 0;
   private outage: Outage | null = null;
-  /** How many traces the bucket took. */
-  private uploaded = 0;
-  /** What the bucket failed to take, with `uploaded` as it was then. By the id of the entry. */
+  /** Others can store, and this server cannot. */
+  private handsOver = false;
+  /** How many traces were stored here. */
+  private stored = 0;
+  /** What could not be stored in an outage, with `stored` as it was then. By the id of the entry. */
   private readonly suspects = new Map<string, number>();
   private stopped = false;
 
@@ -158,48 +200,84 @@ export class StepTraceFlushService {
   }
 
   /** Is there something to store? Most runs have no content, and are done with this. */
-  async hasContent(runId: string, entryId: string): Promise<boolean> {
-    const { pending, noted } = await this.contentIds(this.consumerRedis, runId, entryId);
-    return noted.length > 0 || (await this.readEntries(this.consumerRedis, runId, pending)).length > 0;
+  async hasContent({ runId, organizationId, entryId }: FinishedRun): Promise<boolean> {
+    const redis = this.consumerRedis;
+    const isNoted = async () => (await redis.scard(contentIndexKey(runId))) > 0;
+    if (await isNoted()) return true;
+    const pending = await this.pendingIds(redis, organizationId, runId, entryId);
+    // What another server was still at work on may have been noted meanwhile.
+    return (await this.readEntries(redis, runId, pending)).length > 0 || (await isNoted());
   }
 
   /** Stores the trace in its turn and then acknowledges the entry. Never throws. */
   storeLater(run: FinishedRun): void {
     // Not acknowledged, so it comes again. One that is held here may come again too, after Redis was away for long.
     if (this.stopped || this.held.has(run.entryId)) return;
+    if (this.handsOver && (this.outage?.timer || this.outage?.probe)) return void this.giveBack([run.entryId]);
     this.held.set(run.entryId, run);
     this.queue(run.organizationId).push(run);
     this.renewTimer ??= setInterval(() => void this.renew(), RENEW_EVERY_MS).unref();
     this.next();
   }
 
-  /** For the gauges. */
+  /** For the gauges. Without anything to store nobody knows whether the bucket answers. */
   state(): { bucketUp: boolean; waiting: number } {
-    return { bucketUp: this.outage === null, waiting: this.held.size };
+    return { bucketUp: this.outage?.of !== 'bucket' || this.held.size === 0, waiting: this.held.size };
+  }
+
+  /**
+   * Once a minute. A fault of this server alone, such as a way to the bucket that is closed for it, must not
+   * keep the traces from the others: it leaves them what waits, and tries one now and then. While no other
+   * server can store either, each keeps what it holds.
+   */
+  async shareHealth(): Promise<void> {
+    if (this.stopped || !isRedisReady(this.redis)) return;
+    try {
+      await within(READ_WITHIN_MS, 'the look for other servers', async () => {
+        const now = Date.now();
+        if (!this.outage) {
+          await this.redis.zadd(ABLE_KEY, now, this.consumerName);
+          return;
+        }
+        await this.redis.zrem(ABLE_KEY, this.consumerName);
+        const others = await this.redis.zcount(ABLE_KEY, now - ABLE_FOR_MS, '+inf');
+        const handsOver = this.outage !== null && now - this.outage.since >= HAND_OVER_AFTER_MS && others > 0;
+        if (handsOver && !this.handsOver) this.logger.error('this server cannot store step traces, and others can: it leaves them to those');
+        this.handsOver = handsOver;
+        if (handsOver) await this.giveBackWaiting();
+      });
+    } catch (err) {
+      this.logger.warn(`could not tell the other servers whether step traces are stored here: ${(err as Error).message}`);
+    }
   }
 
   /** For the shutdown: finishes what has begun. What waits is left to another server, at once. */
   async drain(): Promise<void> {
     this.stopped = true;
     if (this.outage?.timer) clearTimeout(this.outage.timer);
+    if (isRedisReady(this.redis)) void this.redis.zrem(ABLE_KEY, this.consumerName).catch(() => undefined);
     await this.giveBackWaiting();
     await this.reading;
     await Promise.all(this.storing);
-    // What the bucket did not take in the meantime.
+    // What could not be stored in the meantime.
     await this.giveBackWaiting();
     this.stopRenewing();
   }
 
   private async giveBackWaiting(): Promise<void> {
-    const waiting = [...this.waiting.values()].flat().map(({ entryId }) => entryId);
+    // On a connection that is away the command would wait for it. After a shutdown the reaper has them later then.
+    if (!this.stopped && !isRedisReady(this.redis)) return;
+    const waiting = [...this.waiting.values()].flat();
     this.waiting.clear();
-    for (const id of waiting) this.held.delete(id);
-    // On a connection that is away the command would wait for it. The reaper has them later then.
-    if (waiting.length > 0 && isRedisReady(this.redis)) {
-      await giveBackClaims(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, REAPER_IDLE_THRESHOLD_MS, waiting).catch((err: unknown) =>
-        this.logger.warn(`waiting step traces could not be given back, tried again later: ${(err as Error).message}`),
-      );
-    }
+    for (const run of waiting) this.release(run);
+    await this.giveBack(waiting.map(({ entryId }) => entryId));
+  }
+
+  private async giveBack(ids: string[]): Promise<void> {
+    if (ids.length === 0 || !isRedisReady(this.redis)) return;
+    await giveBackClaims(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, REAPER_IDLE_THRESHOLD_MS, ids).catch((err: unknown) =>
+      this.logger.warn(`waiting step traces could not be given back, tried again later: ${(err as Error).message}`),
+    );
   }
 
   private queue(organizationId: string): FinishedRun[] {
@@ -229,7 +307,8 @@ export class StepTraceFlushService {
     this.renewing = true;
     try {
       const ids = [...this.held.keys()];
-      const mine = new Set(await renewClaims(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, ids));
+      const mine = new Set(await within(RENEW_EVERY_MS, 'the renewal', () => renewClaims(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, ids)));
+      const gone: FinishedRun[] = [];
       for (const id of ids) {
         const run = this.held.get(id);
         if (mine.has(id) || !run || this.active.has(run)) continue;
@@ -237,11 +316,21 @@ export class StepTraceFlushService {
         queue.splice(queue.indexOf(run), 1);
         if (queue.length === 0) this.waiting.delete(run.organizationId);
         this.release(run);
+        gone.push(run);
       }
+      await this.tellTrimmed(gone);
     } catch (err) {
       this.logger.warn(`the claims on waiting step traces could not be renewed, tried again shortly: ${(err as Error).message}`);
     } finally {
       this.renewing = false;
+    }
+  }
+
+  /** Of those that are no longer held here, the ones that no other server has either. */
+  private async tellTrimmed(gone: FinishedRun[]): Promise<void> {
+    for (const { runId, entryId } of gone) {
+      const entry = await within(RENEW_EVERY_MS, 'the look for a trimmed entry', () => this.redis.xrange(RUN_EVENTS_STREAM_KEY, entryId, entryId));
+      if (entry.length === 0) this.logger.warn(`the step trace of run ${runId} is lost: the stream was full, and trimmed the end of the run while it waited`);
     }
   }
 
@@ -259,77 +348,95 @@ export class StepTraceFlushService {
   /** The next one of the organization whose turn it is, if there is room for it. */
   private take(): FinishedRun | null {
     if (this.stopped || this.outage?.timer || this.outage?.probe) return null;
-    if (this.active.size >= STORED_AT_ONCE || this.bytes >= MEMORY_BYTES) return null;
-    // Whether the bucket answers again is best seen with one that has not failed yet.
+    if (this.active.size >= STORED_AT_ONCE) return null;
+    // Whether it works again is best seen with one that has not failed yet.
     const run = (this.outage && this.takeWhere(({ entryId }) => !this.suspects.has(entryId))) ?? this.takeWhere(() => true);
     if (run && this.outage) this.outage.probe = run;
     return run;
   }
 
   private takeWhere(isWanted: (run: FinishedRun) => boolean): FinishedRun | null {
-    const active = [...this.active];
+    const active = [...this.active.keys()];
     for (const [organizationId, queue] of this.waiting) {
-      if (active.filter((run) => run.organizationId === organizationId).length >= STORED_AT_ONCE_FOR_ONE) continue;
+      if (active.filter((run) => run.organizationId === organizationId).length >= STORED_AT_ONCE_FOR_ONE || !this.hasMemoryFor(organizationId)) continue;
       // The second end of a run waits for the first: then its trace is there already.
       const at = queue.findIndex((run) => isWanted(run) && !active.some(({ runId }) => run.runId === runId));
       if (at < 0) continue;
       const [run] = queue.splice(at, 1);
       this.waiting.delete(organizationId);
       if (queue.length > 0) this.waiting.set(organizationId, queue);
-      this.active.add(run);
+      this.active.set(run, { bytes: 0, before: this.stored });
       return run;
     }
     return null;
   }
 
+  private hasMemoryFor(organizationId: string): boolean {
+    const taken = new Map<string, number>();
+    for (const [run, { bytes }] of this.active) taken.set(run.organizationId, (taken.get(run.organizationId) ?? 0) + bytes);
+    let all = 0;
+    for (const bytes of taken.values()) all += Math.min(bytes, MEMORY_BYTES_FOR_ONE);
+    const own = taken.get(organizationId) ?? 0;
+    const isAlone = [...taken.keys(), ...this.waiting.keys()].every((id) => id === organizationId);
+    return all < MEMORY_BYTES && own < (isAlone ? MEMORY_BYTES : MEMORY_BYTES_FOR_ONE);
+  }
+
   private async readWaiting(first: FinishedRun): Promise<void> {
     for (let run: FinishedRun | null = first; run; run = this.take()) {
+      const one = run;
       try {
-        const trace = await this.read(run);
-        if (trace) {
-          this.begin(run, trace);
-          continue;
-        }
-        await this.ack(run);
+        const trace = await within(READ_WITHIN_MS, 'the reading', async (signal) => {
+          const read = await this.read(one, signal);
+          if (!read) await this.ack(one);
+          return read;
+        });
+        if (trace) this.begin(one, trace);
+        else this.release(one);
       } catch (err) {
-        this.failed(run, err);
+        this.settleFailure(one, err);
       }
-      this.release(run);
     }
   }
 
   private begin(run: FinishedRun, trace: Trace): void {
-    const size = trace.body.byteLength;
-    this.bytes += size;
-    const before = this.uploaded;
-    const storing = this.store(run, trace)
-      .then(() => this.ack(run))
+    this.active.get(run)!.bytes = trace.body.byteLength;
+    const storing = within(STORE_WITHIN_MS, 'the storing', async (signal) => {
+      await this.store(run, trace, signal);
+      await this.ack(run);
+    })
       .then(
-        () => this.release(run),
-        (err: unknown) => {
-          const others = this.uploaded > (this.suspects.get(run.entryId) ?? before);
-          if (err instanceof BucketUnavailableError && (this.outage || !others)) return this.bucketFailed(run, err);
-          this.failed(run, err);
+        () => {
+          this.stored++;
+          this.recovered();
           this.release(run);
         },
+        (err: unknown) => this.settleFailure(run, err),
       )
       .finally(() => {
-        this.bytes -= size;
         this.storing.delete(storing);
         this.next();
       });
     this.storing.add(storing);
   }
 
+  private settleFailure(run: FinishedRun, err: unknown): void {
+    const others = this.stored > (this.suspects.get(run.entryId) ?? this.active.get(run)!.before);
+    if (!isOfTheTrace(err) && (this.outage || !others)) return this.waitForRecovery(run, err as Error);
+    this.logger.warn(`step-trace flush failed for run ${run.runId}, tried again later: ${(err as Error).message}`);
+    this.release(run);
+  }
+
   /** The run waits again, behind the others, so that the next try is with another one. */
-  private bucketFailed(run: FinishedRun, err: BucketUnavailableError): void {
+  private waitForRecovery(run: FinishedRun, err: Error): void {
     this.active.delete(run);
-    this.suspects.set(run.entryId, this.uploaded);
+    this.suspects.set(run.entryId, this.stored);
     this.queue(run.organizationId).push(run);
+    const of = err instanceof BucketUnavailableError ? 'bucket' : 'svc';
     if (!this.outage) {
-      this.outage = { since: Date.now(), pauseMs: FIRST_PAUSE_MS, timer: null, probe: null };
-      this.logger.error(`the bucket for step traces takes nothing (${err.message}). They wait, and it is tried again until it does`);
+      this.outage = { of, since: Date.now(), pauseMs: FIRST_PAUSE_MS, timer: null, probe: null };
+      this.logger.error(`${of === 'bucket' ? 'the bucket for step traces takes nothing' : 'step traces cannot be stored'} (${err.message}). They wait, and it is tried again until it works`);
     } else if (this.outage.probe === run) {
+      this.outage.of = of;
       this.outage.pauseMs = Math.min(2 * this.outage.pauseMs, LONGEST_PAUSE_MS);
       this.outage.probe = null;
     } else return; // Had begun before the pause.
@@ -339,33 +446,35 @@ export class StepTraceFlushService {
       outage.timer = null;
       this.next();
     }, outage.pauseMs).unref();
+    if (this.handsOver) void this.giveBackWaiting();
   }
 
-  private bucketAnswers(): void {
+  private recovered(): void {
     if (!this.outage) return;
     if (this.outage.timer) clearTimeout(this.outage.timer);
-    this.logger.log(`the bucket for step traces answers again after ${Math.round((Date.now() - this.outage.since) / 1000)} s; ${this.held.size} wait`);
+    this.logger.log(`step traces can be stored again after ${Math.round((Date.now() - this.outage.since) / 1000)} s; ${this.held.size} wait`);
     this.outage = null;
+    this.handsOver = false;
   }
 
   private async ack({ entryId }: FinishedRun): Promise<void> {
     await xack(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, entryId);
   }
 
-  private failed({ runId }: FinishedRun, err: unknown): void {
-    this.logger.warn(`step-trace flush failed for run ${runId}, tried again later: ${(err as Error).message}`);
-  }
-
   /** Null when there is nothing to store, or no more. */
-  private async read({ runId, organizationId, entryId }: FinishedRun): Promise<Trace | null> {
+  private async read({ runId, organizationId, entryId }: FinishedRun, signal: AbortSignal): Promise<Trace | null> {
     const stored = await this.runArtifactService.findStepTraceKey(organizationId, runId);
     if (stored) {
       await this.deleteUnnamedObjects(runId, stored);
       this.logger.log(`step-trace already flushed for run runId=${runId} org=${organizationId}; skipping`);
       return null;
     }
-    const { pending, noted } = await this.contentIds(this.redis, runId, entryId);
-    const contentEntries = await this.readEntries(this.redis, runId, [...pending, ...noted]);
+    // Another replica may still be at work on an entry of this run. The group delivers in
+    // order, so it is then pending; and what is no longer pending is in the index. So the
+    // pending ones first, then the index.
+    const pending = await this.pendingIds(this.redis, organizationId, runId, entryId, signal);
+    const noted = await this.redis.smembers(contentIndexKey(runId));
+    const contentEntries = await this.readEntries(this.redis, runId, [...pending, ...noted], signal);
     if (contentEntries.length === 0) {
       // There was some when the run was handed over.
       this.logger.warn(`the step trace of run ${runId} is lost: its content is no longer in the stream`);
@@ -397,7 +506,7 @@ export class StepTraceFlushService {
     return { body: Buffer.from(jsonl, 'utf8'), ids: contentEntries.map(({ id }) => id) };
   }
 
-  private async store({ runId, organizationId }: FinishedRun, { body, ids }: Trace): Promise<void> {
+  private async store({ runId, organizationId }: FinishedRun, { body, ids }: Trace, signal: AbortSignal): Promise<void> {
     const flowId = await this.resolveFlowId(organizationId, runId);
     const checksum = createHash('sha256').update(body).digest('hex');
 
@@ -421,12 +530,14 @@ export class StepTraceFlushService {
         withinMs: UPLOAD_WITHIN_MS,
       })
       .catch((err: unknown) => {
-        // It refused this object, so it does answer.
-        if (!(err instanceof BucketUnavailableError)) this.bucketAnswers();
-        throw err;
+        if (err instanceof BucketUnavailableError) throw err;
+        // So it does answer.
+        this.recovered();
+        throw new TraceRefusedError((err as Error).message, { cause: err });
       });
-    this.uploaded++;
-    this.bucketAnswers();
+    // The bucket answers. When the rest fails, that is another outage.
+    if (this.outage?.of === 'bucket') this.recovered();
+    signal.throwIfAborted();
 
     // vertexId='run' is the sentinel for run-scoped artifacts (spec §7.3).
     const row = await this.runArtifactService.createInternal({
@@ -461,38 +572,44 @@ export class StepTraceFlushService {
     });
   }
 
-  /** `own` is the key of an upload that has ended. Others may still be under way: they stay in the list. */
+  /** `own` is the key of an upload that has ended. Others may still be under way: they stay in the list, and so does what could not be deleted. */
   private async deleteUnnamedObjects(runId: string, named: string, own = named): Promise<void> {
     const list = objectsKey(runId);
     const unnamed = (await this.redis.smembers(list)).filter((key) => key !== named);
+    const deleted = new Set([named]);
     for (const key of unnamed) {
       // The trace is stored, so this is no reason to store it again.
-      await this.artifactStore.delete(key).catch((err: unknown) => this.logger.warn(`the unused object ${key} could not be deleted: ${(err as Error).message}`));
+      await this.artifactStore.delete(key).then(
+        () => deleted.add(key),
+        (err: unknown) => this.logger.warn(`the unused object ${key} could not be deleted: ${(err as Error).message}`),
+      );
     }
-    await this.redis.srem(list, named, own);
+    const settled = [named, own].filter((key) => deleted.has(key));
+    await this.redis.srem(list, ...settled);
   }
 
-  private async contentIds(redis: Redis, runId: string, finishedId: string): Promise<{ pending: string[]; noted: string[] }> {
-    // Another replica may still be at work on an entry of this run. The group delivers in
-    // order, so it is then pending; and what is no longer pending is in the index. So the
-    // pending ones first, then the index.
+  /** What was delivered since the run came to be (or ever, if that is not known), up to its end, and is not acknowledged. Of any run: the content tells. */
+  private async pendingIds(redis: Redis, organizationId: string, runId: string, finishedId: string, signal?: AbortSignal): Promise<string[]> {
+    const run = await this.flowRunRead.findOne({ where: { flowRunId: runId, organizationId }, select: { enqueuedAt: true } }).catch(() => null);
     const pending: string[] = [];
-    let start = '-';
+    let start = run?.enqueuedAt ? `${Math.max(0, run.enqueuedAt.getTime() - CLOCK_SKEW_MS)}-0` : '-';
     for (;;) {
+      signal?.throwIfAborted();
       const page = await xpending(redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, start, finishedId, FETCH_CHUNK);
       // Those held here are ends of runs. There can be many.
       pending.push(...page.map(([id]) => id).filter((id) => !this.held.has(id)));
       if (page.length < FETCH_CHUNK) break;
       start = `(${page[page.length - 1][0]}`;
     }
-    return { pending, noted: await redis.smembers(contentIndexKey(runId)) };
+    return pending;
   }
 
   /** Those of these entries that are content of the run. */
-  private async readEntries(redis: Redis, runId: string, ids: string[]): Promise<ContentEntry[]> {
+  private async readEntries(redis: Redis, runId: string, ids: string[], signal?: AbortSignal): Promise<ContentEntry[]> {
     const sorted = [...new Set(ids)].sort(byStreamId);
     const content: ContentEntry[] = [];
     for (let i = 0; i < sorted.length; i += FETCH_CHUNK) {
+      signal?.throwIfAborted();
       const pipeline = redis.pipeline();
       for (const id of sorted.slice(i, i + FETCH_CHUNK)) pipeline.xrange(RUN_EVENTS_STREAM_KEY, id, id);
       for (const [err, reply] of (await pipeline.exec()) ?? []) {

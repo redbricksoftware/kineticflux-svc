@@ -255,7 +255,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     this.readLoop = this.runReadLoop().catch((err) => {
       this.logger.error(`read loop crashed: ${(err as Error).message}`);
     });
-    this.reaperTimer = setInterval(() => this.startReaperSweep(), REAPER_INTERVAL_MS);
+    this.reaperTimer = setInterval(() => {
+      this.startReaperSweep();
+      void this.stepTraceFlush.shareHealth();
+    }, REAPER_INTERVAL_MS);
     // Don't keep the event loop alive for the cron — process should exit
     // cleanly on SIGTERM regardless of timer state.
     this.reaperTimer.unref?.();
@@ -529,8 +532,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         if (event.type === 'run-finished') {
           try {
             const organizationId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
-            if (organizationId && (await this.stepTraceFlush.hasContent(event.runId, id))) {
-              this.stepTraceFlush.storeLater({ runId: event.runId, organizationId, entryId: id });
+            const run = organizationId && { runId: event.runId, organizationId, entryId: id };
+            if (run && (await this.stepTraceFlush.hasContent(run))) {
+              this.stepTraceFlush.storeLater(run);
               outcome = 'ok';
               return;
             }

@@ -13,6 +13,8 @@ import { AWS_CLIENT_BOUNDS, uploadBounds } from '../../shared/aws/awsClientBound
  *   KF_S3_REGION     — AWS region (default: us-east-1)
  *   KF_S3_ACCESS_KEY_ID     — AWS access key (optional if using instance role)
  *   KF_S3_SECRET_ACCESS_KEY — AWS secret key (optional if using instance role)
+ * The role or key needs s3:PutObject, s3:GetObject and s3:DeleteObject on the objects of the bucket. Without the last,
+ * objects that nothing names any more stay. A bucket with a KMS key of its own needs kms:GenerateDataKey and kms:Decrypt.
  *   KF_S3_ENDPOINT   — optional; set to http://localhost:4566 for LocalStack
  *
  * Returns a `destinationRef` shaped for storage in run_artifacts.destinationRef
@@ -61,6 +63,8 @@ const NOT_OF_THE_OBJECT = new Set(['AuthorizationHeaderMalformed', 'ExpiredToken
 
 function isOfTheObject(err: Error): boolean {
   const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode ?? 0;
+  // `KMS.DisabledException` and the like: the key that the bucket encrypts with. AWS does not list these codes.
+  if (/^kms/i.test(err.name)) return false;
   return status >= 400 && status < 500 && ![401, 403, 404, 408, 429].includes(status) && !NOT_OF_THE_OBJECT.has(err.name);
 }
 

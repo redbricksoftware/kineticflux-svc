@@ -80,7 +80,7 @@ beforeEach(async () => {
 });
 
 /** A consumer wearing `podName`, whose upsert behaviour the test chooses. */
-function makePod(podName: string, upsert: jest.Mock, stepTraces: unknown = { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn() }) {
+function makePod(podName: string, upsert: jest.Mock, stepTraces: unknown = { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn(), shareHealth: jest.fn() }) {
   const prev = process.env.POD_NAME;
   process.env.POD_NAME = podName;
   const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };

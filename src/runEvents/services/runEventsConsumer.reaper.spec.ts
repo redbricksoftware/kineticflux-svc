@@ -143,7 +143,7 @@ function makeService(redis: { xack: jest.Mock }, upsert: jest.Mock, addBulk = je
     redis as unknown as Redis,
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) } as unknown as FlowRunVertexResultService,
     { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
-    { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn() } as unknown as StepTraceFlushService,
+    { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn(), shareHealth: jest.fn() } as unknown as StepTraceFlushService,
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) } as unknown as DroppedLlmUsageService,
     { addBulk } as unknown as Queue,
   );

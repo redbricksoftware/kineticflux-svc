@@ -78,6 +78,7 @@ describe('S3ArtifactStore.upload against a server', () => {
       [404, 'NoSuchBucket', 'the bucket'],
       [301, 'PermanentRedirect', 'the bucket'],
       [400, 'ExpiredToken', 'the bucket'],
+      [400, 'KMS.DisabledException', 'the bucket'],
       [400, 'EntityTooLarge', 'the object'],
       [413, 'EntityTooLarge', 'the object'],
       [400, 'KeyTooLongError', 'the object'],
