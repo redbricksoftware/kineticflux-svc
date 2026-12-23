@@ -131,6 +131,27 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
     }
   });
 
+  it('a request with an id that is no UUID is audited, and one for a route that does not exist is not (svc-961-02)', async () => {
+    const as = (method: 'get' | 'post', path: string) => request(httpServer(app))[method](path).set('Authorization', `Bearer ${admin.accessToken}`);
+    const start = await as('post', '/platform/impersonate').send({ targetUserId: target.user.userId, targetOrgId: seeded.orgs[0].organizationId, reason: 'support-ticket-malformed' }).expect(201);
+    const sessionId = jsonBody<{ id: string }>(start).id;
+    const rows = (): Promise<unknown[]> =>
+      ds.query(`SELECT action, "targetOrgId", metadata->>'method' AS method FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action IN ('platform.impersonation.refused', 'platform.impersonation.viewed') ORDER BY "createdAt"`, [sessionId]);
+    try {
+      await as('get', '/organizations/no-such-route/at-all/anywhere').expect(404);
+      await as('get', '/organizations/not-a-uuid/flows').expect(403);
+      await pollUntilTrue(async () => (await rows()).length >= 1);
+      await as('get', `/organizations/${seeded.orgs[0].organizationId}/flows/not-a-uuid`).expect(400);
+      await pollUntilTrue(async () => (await rows()).length >= 2);
+      expect(await rows()).toEqual([
+        { action: 'platform.impersonation.refused', targetOrgId: null, method: 'GET' },
+        { action: 'platform.impersonation.viewed', targetOrgId: seeded.orgs[0].organizationId, method: 'GET' },
+      ]);
+    } finally {
+      await as('post', '/platform/impersonate/end').expect(204);
+    }
+  });
+
   it('bucket 2: non-impersonated GET /platform/flows writes NO audit row', async () => {
     const before = await ds.query<{ c: number }[]>(`SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     await request(httpServer(app)).get('/platform/flows').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);

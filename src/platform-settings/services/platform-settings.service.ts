@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformSetting, SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY } from '@kineticflux/shared-dto';
+import { type AuditActor, auditActorFields } from '../../auth/helpers/auditActor.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { isSensitiveKey, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
@@ -51,19 +52,25 @@ export class PlatformSettingsService {
     return raw === null ? fallback : (wholeNumber(key, raw) ?? fallback);
   }
 
-  async set(key: string, value: string, updatedBy: string | null): Promise<void> {
+  async set(key: string, value: string, actor?: AuditActor): Promise<void> {
     const least = LEAST_NUMBER.get(key);
     // The route does not validate its body, so `value` can be anything.
     if (least !== undefined && (!['string', 'number'].includes(typeof value) || !Number.isInteger(Number(value)) || wholeNumber(key, String(value)) === null)) {
       throw new BadRequestException(`${key} must be a whole number of at least ${least}.`);
     }
     const before = await this.repo.findOne({ where: { key } });
-    await this.repo.createQueryBuilder().insert().into(PlatformSetting).values({ key, value, updatedBy }).orUpdate(['value', 'updatedBy', 'updatedAt'], ['key']).execute();
+    await this.repo
+      .createQueryBuilder()
+      .insert()
+      .into(PlatformSetting)
+      .values({ key, value, updatedBy: actor?.userId ?? null })
+      .orUpdate(['value', 'updatedBy', 'updatedAt'], ['key'])
+      .execute();
     // Log the key NAME only — never the value (may be a secret / API key).
     // NestJS Logger's second arg is the context string, not structured metadata,
     // so embed the key name in the message string directly.
     this.logger.log(`platform_settings.${key} updated`);
-    this.events.emit('platform_setting.updated', { key, oldValue: before && shown(key, before.value), newValue: shown(key, value), actorUserId: updatedBy });
+    this.events.emit('platform_setting.updated', { key, oldValue: before && shown(key, before.value), newValue: shown(key, value), ...auditActorFields(actor) });
   }
 
   async list(): Promise<PlatformSetting[]> {

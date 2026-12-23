@@ -8,6 +8,7 @@ import { RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 import { AUDIT_PLATFORM_ACCESS_KEY, AuditPlatformAccessOptions } from '../decorators/auditPlatformAccess.decorator.js';
 import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware.js';
+import { auditedOrgId } from '../helpers/auditedOrgId.js';
 
 @Injectable()
 export class AuditPlatformAccessInterceptor implements NestInterceptor {
@@ -62,7 +63,7 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
       const action = hasDecorator ? opts.action : 'platform.impersonation.viewed';
       const targetResourceType = hasDecorator ? (opts.targetResourceType ?? null) : null;
       const targetResourceId = hasDecorator && opts.targetResourceIdParam ? (req.params?.[opts.targetResourceIdParam] ?? null) : null;
-      const targetOrgId = req.params?.orgId ?? req.impersonation?.effectiveOrgId ?? null;
+      const targetOrgId = auditedOrgId(req, req.impersonation?.effectiveOrgId ?? null);
       // Express 5 types req.route as `any`; narrow its path to a string.
       const rawRoutePath = (req.route as { path?: unknown } | undefined)?.path;
       const routePath = typeof rawRoutePath === 'string' ? rawRoutePath : undefined;

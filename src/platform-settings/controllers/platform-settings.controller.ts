@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Put, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
+import { auditActorOf } from '../../auth/helpers/auditActor.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -27,6 +28,6 @@ export class PlatformSettingsController {
   @ApiOperation({ summary: 'Update a platform setting' })
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   update(@Param('key') key: string, @Body('value') value: string, @CurrentUser() user: RequestUser) {
-    return this.svc.set(key, value, user.sub);
+    return this.svc.set(key, value, auditActorOf(user));
   }
 }

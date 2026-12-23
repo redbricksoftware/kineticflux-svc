@@ -106,8 +106,8 @@ describe('PlatformSettingsService', () => {
     });
 
     it.each(['', '  ', '0', '0.5', '30.9', '-1', 'banana', null, undefined, []])('%j is not saved', async (value) => {
-      await expect(svc.set(DAYS, value as string, null)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(DAYS) as unknown });
-      await expect(svc.set('schema_validate_timeout_ms', value as string, null)).rejects.toMatchObject({ status: 400 });
+      await expect(svc.set(DAYS, value as string)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(DAYS) as unknown });
+      await expect(svc.set('schema_validate_timeout_ms', value as string)).rejects.toMatchObject({ status: 400 });
       expect(writeRepo.createQueryBuilder).not.toHaveBeenCalled();
     });
   });
@@ -116,12 +116,12 @@ describe('PlatformSettingsService', () => {
     const save = async (key: string, old: string | null, value: string): Promise<unknown> => {
       writeRepo.createQueryBuilder.mockReturnValue(buildQueryBuilderChain({ raw: [] }) as unknown as ReturnType<Repository<PlatformSetting>['createQueryBuilder']>);
       writeRepo.findOne.mockResolvedValue(old === null ? null : ({ key, value: old } as PlatformSetting));
-      await svc.set(key, value, 'admin-1');
+      await svc.set(key, value, { userId: 'admin-1', role: 'SUPER_ADMIN' });
       return events.emit.mock.calls.at(-1);
     };
 
     it('tells who changed what from what to what', async () => {
-      expect(await save('vertex_payload_retention_days', '30', '60')).toEqual(['platform_setting.updated', { key: 'vertex_payload_retention_days', oldValue: '30', newValue: '60', actorUserId: 'admin-1' }]);
+      expect(await save('vertex_payload_retention_days', '30', '60')).toEqual(['platform_setting.updated', { key: 'vertex_payload_retention_days', oldValue: '30', newValue: '60', actorUserId: 'admin-1', actorRole: 'SUPER_ADMIN' }]);
       expect(await save('maintenance_mode', null, 'true')).toEqual(['platform_setting.updated', expect.objectContaining({ oldValue: null, newValue: 'true' })]);
     });
 
@@ -137,7 +137,7 @@ describe('PlatformSettingsService', () => {
       const qb = buildQueryBuilderChain({ raw: [] });
       (writeRepo.createQueryBuilder as jest.Mock).mockReturnValue(qb);
 
-      await svc.set('vertex_payload_retention_days', '60', 'user-123');
+      await svc.set('vertex_payload_retention_days', '60', { userId: 'user-123' });
 
       expect(writeRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
       expect(qb.insert).toHaveBeenCalled();
@@ -147,11 +147,11 @@ describe('PlatformSettingsService', () => {
       expect(qb.execute).toHaveBeenCalled();
     });
 
-    it('passes null updatedBy when actor is null', async () => {
+    it('passes null updatedBy when there is no actor', async () => {
       const qb = buildQueryBuilderChain({ raw: [] });
       (writeRepo.createQueryBuilder as jest.Mock).mockReturnValue(qb);
 
-      await svc.set('some_key', 'value', null);
+      await svc.set('some_key', 'value');
 
       expect(qb.values).toHaveBeenCalledWith(expect.objectContaining({ updatedBy: null }));
     });
@@ -160,7 +160,7 @@ describe('PlatformSettingsService', () => {
       const qb = buildQueryBuilderChain({ raw: [] });
       (writeRepo.createQueryBuilder as jest.Mock).mockReturnValue(qb);
 
-      await svc.set('k', 'v', null);
+      await svc.set('k', 'v');
 
       expect(writeRepo.createQueryBuilder).toHaveBeenCalled();
       expect(readRepo.findOne).not.toHaveBeenCalled();

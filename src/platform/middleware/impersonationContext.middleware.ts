@@ -11,6 +11,7 @@ import { verifyAccessToken } from '../../auth/utils/verifyAccessToken.js';
 import { derivePlatformActorRole } from '../../auth/helpers/auditActor.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import { auditedOrgId } from '../helpers/auditedOrgId.js';
 import { runWithImpersonationContext } from '../helpers/impersonationContext.als.js';
 import { parseImpersonationEnvInt } from '../helpers/impersonationEnv.js';
 
@@ -90,7 +91,7 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
         actorUserId: session.adminUserId,
         actorRole,
         action: 'platform.impersonation.refused',
-        targetOrgId: typeof req.params?.orgId === 'string' ? req.params.orgId : session.effectiveOrgId,
+        targetOrgId: auditedOrgId(req, session.effectiveOrgId),
         impersonationSessionId: session.sessionId,
         metadata: { route: typeof route === 'string' ? route : req.path, method: req.method, status: res.statusCode },
       })
@@ -162,7 +163,11 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
     };
     req.impersonation = session;
     const actorRole = derivePlatformActorRole(verified) ?? 'PLATFORM_ADMIN';
-    res.once('finish', () => this.auditIfRefused(req, res, session, actorRole));
+    // Express puts the route on the request once it finds it. Without one nothing was refused.
+    const before: unknown = req.route;
+    res.once('finish', () => {
+      if (req.route !== before) this.auditIfRefused(req, res, session, actorRole);
+    });
 
     // Enter the ALS scope and continue the chain inside it. The platform
     // audit/event listeners read the impersonation context from ALS (they fire
