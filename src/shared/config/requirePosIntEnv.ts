@@ -31,13 +31,14 @@
  * @param raw     the raw string value (e.g. `process.env.X` / `config.get('X')`)
  * @param fallback value to use when `raw` is `undefined` (unset)
  * @param min     minimum accepted integer (default 1 — positive)
+ * @param max     maximum accepted integer, for a value that a larger one would break
  */
-export function requirePosIntEnv(name: string, raw: string | undefined, fallback: number, min = 1): number {
+export function requirePosIntEnv(name: string, raw: string | undefined, fallback: number, min = 1, max = Number.MAX_SAFE_INTEGER): number {
   if (raw === undefined) return fallback;
   // Number('') is 0, which a caller with `min: 0` would take for a real value (svc-925-03).
   const n = raw.trim() === '' ? NaN : Number(raw);
-  if (!Number.isInteger(n) || n < min) {
-    throw new Error(`Invalid ${name}="${raw}": expected an integer >= ${min}. ` + `Refusing to start rather than run with a silently-wrong value.`);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new Error(`Invalid ${name}="${raw}": expected an integer >= ${min}${max < Number.MAX_SAFE_INTEGER ? ` and <= ${max}` : ''}. ` + `Refusing to start rather than run with a silently-wrong value.`);
   }
   return n;
 }

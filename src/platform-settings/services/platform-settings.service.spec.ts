@@ -105,7 +105,7 @@ describe('PlatformSettingsService', () => {
       expect(await svc.getInt(DAYS, 30)).toBe(30);
     });
 
-    it.each(['', '  ', '0', '0.5', '-1', 'banana', null, undefined, []])('%j is not saved', async (value) => {
+    it.each(['', '  ', '0', '0.5', '30.9', '-1', 'banana', null, undefined, []])('%j is not saved', async (value) => {
       await expect(svc.set(DAYS, value as string, null)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(DAYS) as unknown });
       await expect(svc.set('schema_validate_timeout_ms', value as string, null)).rejects.toMatchObject({ status: 400 });
       expect(writeRepo.createQueryBuilder).not.toHaveBeenCalled();

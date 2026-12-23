@@ -9,7 +9,7 @@ describe('SECRET_AUDIT_RETENTION_DAYS (svc-102-02)', () => {
     else process.env.SECRET_AUDIT_RETENTION_DAYS = before;
   });
 
-  it.each(['', '  ', '0', '-1', '1 year'])('refuses to start with %j', (value) => {
+  it.each(['', '  ', '0', '-1', '1 year', '30.9', '36501', '1e9'])('refuses to start with %j', (value) => {
     process.env.SECRET_AUDIT_RETENTION_DAYS = value;
     expect(() => secretAuditRetentionDays()).toThrow('SECRET_AUDIT_RETENTION_DAYS');
   });
@@ -19,6 +19,8 @@ describe('SECRET_AUDIT_RETENTION_DAYS (svc-102-02)', () => {
     expect(secretAuditRetentionDays()).toBe(365);
     process.env.SECRET_AUDIT_RETENTION_DAYS = '30';
     expect(secretAuditRetentionDays()).toBe(30);
+    process.env.SECRET_AUDIT_RETENTION_DAYS = '36500';
+    expect(secretAuditRetentionDays()).toBe(36_500);
   });
 });
 

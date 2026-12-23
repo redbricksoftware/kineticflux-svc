@@ -54,7 +54,7 @@ export class PlatformSettingsService {
   async set(key: string, value: string, updatedBy: string | null): Promise<void> {
     const least = LEAST_NUMBER.get(key);
     // The route does not validate its body, so `value` can be anything.
-    if (least !== undefined && (!['string', 'number'].includes(typeof value) || wholeNumber(key, String(value)) === null)) {
+    if (least !== undefined && (!['string', 'number'].includes(typeof value) || !Number.isInteger(Number(value)) || wholeNumber(key, String(value)) === null)) {
       throw new BadRequestException(`${key} must be a whole number of at least ${least}.`);
     }
     const before = await this.repo.findOne({ where: { key } });

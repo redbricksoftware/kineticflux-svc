@@ -5,7 +5,10 @@ import { SecretAccessLogService } from './secretAccessLog.service.js';
 
 export const SECRET_AUDIT_RETENTION_DAYS_TOKEN = 'SECRET_AUDIT_RETENTION_DAYS';
 
-export const secretAuditRetentionDays = (): number => requirePosIntEnv('SECRET_AUDIT_RETENTION_DAYS', process.env.SECRET_AUDIT_RETENTION_DAYS, 365);
+/** A century. Some millions of days before today is no valid date, and every prune failed. (svc-952-02) */
+const MAX_RETENTION_DAYS = 36_500;
+
+export const secretAuditRetentionDays = (): number => requirePosIntEnv('SECRET_AUDIT_RETENTION_DAYS', process.env.SECRET_AUDIT_RETENTION_DAYS, 365, 1, MAX_RETENTION_DAYS);
 
 @Injectable()
 export class SecretAccessLogPruneSchedule {
