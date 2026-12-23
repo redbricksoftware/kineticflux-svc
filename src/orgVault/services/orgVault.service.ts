@@ -14,6 +14,7 @@ import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { vaultOperationError, VaultOperationService } from './vaultOperation.service.js';
+import { OldSecretPathService } from './oldSecretPath.service.js';
 import { KekRetirementService } from './kekRetirement.service.js';
 import { type ReturnTo, returnToShares, type VaultHandover, VaultHandoverService } from './vaultHandover.service.js';
 import { VaultLockService } from './vaultLock.service.js';
@@ -352,6 +353,7 @@ export class OrgVaultService {
     private readonly values: SecretValuePurgeService,
     private readonly keks: KekRetirementService,
     private readonly operations: VaultOperationService,
+    private readonly oldPaths: OldSecretPathService,
   ) {}
 
   /**
@@ -1014,13 +1016,16 @@ export class OrgVaultService {
    * Vault fails or there is too much: that is due, and the sweep does it.
    */
   async destroyOldData(orgId: string, userId: string): Promise<OldDataStatus> {
+    // What an earlier svc left is not on the list yet.
+    const deadline = Date.now() + DESTROY_NOW_MS;
+    await this.oldPaths.sweep(orgId, deadline);
     await this.dataSource.transaction(async (em) => {
       await this.values.stopKeeping(em, orgId);
       await this.keks.stopKeeping(em, orgId);
       await em.save(SecretAccessLog, this.vaultAudit(orgId, userId, SecretAccessActionENUM.DELETE, { errorReason: 'destroy-old-data' }));
     });
     await this.keks.sweep(orgId);
-    await this.values.sweep(orgId, Date.now() + DESTROY_NOW_MS);
+    await this.values.sweep(orgId, deadline);
     return this.oldData(orgId);
   }
 

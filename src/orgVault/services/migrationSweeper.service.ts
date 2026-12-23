@@ -7,6 +7,7 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceEN
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { OldSecretPathService } from './oldSecretPath.service.js';
 import { KekRetirementService } from './kekRetirement.service.js';
 import { VaultHandoverService } from './vaultHandover.service.js';
 import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
@@ -50,6 +51,7 @@ type SweepLoop = 'rollback' | 'destroy';
  * vault left behind when Vault or this process failed:
  *  - values in Vault KV that no secret uses (SecretValuePurgeService);
  *  - KEK versions that no secret uses (KekRetirementService);
+ *  - encrypted secrets at the paths of earlier versions, with plaintext below them (OldSecretPathService);
  *  - the two leftovers of the migration of EARLIER versions of svc, below. It
  *    overwrote the plaintext in place, so it had states in between; the present
  *    one has none.
@@ -115,6 +117,7 @@ export class MigrationSweeperService {
     private readonly handovers: VaultHandoverService,
     private readonly values: SecretValuePurgeService,
     private readonly keks: KekRetirementService,
+    private readonly oldPaths: OldSecretPathService,
   ) {}
 
   @Cron('*/5 * * * *')
@@ -138,6 +141,7 @@ export class MigrationSweeperService {
     await this.retryPendingPlaintextDestroys(cutoff, now);
     await this.handovers.sweep();
     await this.keks.sweep();
+    await this.oldPaths.sweep();
     await this.values.sweep();
   }
 

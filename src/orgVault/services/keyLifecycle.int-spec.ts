@@ -1657,6 +1657,96 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     });
   });
 
+  describe('plaintext below the current version at the paths of before the upgrade (svc-075-04)', () => {
+    /** As an earlier version leaves it: everything at one path that ends in the id of the secret, the last version encrypted. */
+    async function inPlace(versions: string[], n = 1) {
+      const o = await org(n);
+      const paths: string[] = [];
+      for (const [secretRefId] of o.values) {
+        const { vaultPath } = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId, organizationId: o.orgId });
+        const oldPath = `orgs/${o.orgId}/${secretRefId}`;
+        for (const v of versions) await a.client.kvWriteVersion(oldPath, v);
+        await a.client.kvWriteVersion(oldPath, (await a.client.kvReadVersion(vaultPath)).value);
+        await ds.transaction(async (em) => {
+          await em.query(`SELECT set_config('kf.secret_value_move', $1, true)`, [o.orgId]);
+          await em.query(`UPDATE "secret_refs" SET "vaultPath" = $1 WHERE "secretRefId" = $2`, [oldPath, secretRefId]);
+        });
+        paths.push(oldPath);
+      }
+      return { ...o, paths };
+    }
+    const pathOf = async (o: { orgId: string }, secretRefId: string) => (await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId, organizationId: o.orgId })).vaultPath;
+    const gone = async (path: string, versions: number[]) => {
+      for (const v of versions) await expect(a.client.kvReadVersion(path, v)).rejects.toThrow();
+    };
+
+    it('the secret leaves the path, which is destroyed when its time has come; a second sweep does nothing', async () => {
+      const o = await inPlace(['PLAIN1', 'PLAIN2'], 2);
+      const [id] = [...o.values.keys()];
+      await b.sweeper.sweep();
+      const moved = await pathOf(o, id);
+      expect(o.paths).not.toContain(moved);
+      // A backup of before still opens it.
+      expect((await a.client.kvReadVersion(o.paths[0], 2)).value).toBe('PLAIN2');
+      await expect(b.vault.getStatus(o.orgId)).resolves.toMatchObject({ oldData: { plaintextValues: 2 } });
+      await b.sweeper.sweep();
+      expect(await pathOf(o, id)).toBe(moved);
+      await a.vault.destroyOldData(o.orgId, o.userId);
+      for (const path of o.paths) await gone(path, [1, 2, 3]);
+      await expectAllReadable(o, OLD);
+      expect(await ds.query(`SELECT 1 FROM "secret_value_purges" WHERE "organizationId" = $1`, [o.orgId])).toEqual([]);
+    });
+
+    it('to destroy all old data on demand does not need the sweep before it', async () => {
+      const o = await inPlace(['PLAIN1']);
+      await expect(b.vault.destroyOldData(o.orgId, o.userId)).resolves.toMatchObject({ values: 0, plaintextValues: 0 });
+      await gone(o.paths[0], [1, 2]);
+      await expectAllReadable(o, OLD);
+    });
+
+    it('stays where it is when the current version cannot be decrypted: one below it may be the last copy', async () => {
+      const o = await inPlace(['PLAIN1']);
+      const [id] = [...o.values.keys()];
+      await a.client.kvWriteVersion(o.paths[0], Buffer.alloc(60, 3).toString('base64')); // written, but the process died before the row
+      await b.sweeper.sweep();
+      expect(await pathOf(o, id)).toBe(o.paths[0]);
+      expect(await ds.query(`SELECT 1 FROM "secret_value_purges" WHERE "organizationId" = $1`, [o.orgId])).toEqual([]);
+    });
+
+    it('stays while the vault is locked, and when it gets a new value meanwhile that one counts', async () => {
+      const o = await inPlace(['PLAIN1']);
+      const [id] = [...o.values.keys()];
+      await a.vault.adminLock(o.orgId, o.userId);
+      await b.sweeper.sweep();
+      expect(await pathOf(o, id)).toBe(o.paths[0]);
+      await a.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId);
+      let done = false;
+      b.setHook(async ({ kind, what }, when) => {
+        if (kind !== 'vault' || what !== 'kvWriteVersion' || when !== 'after' || done) return;
+        done = true;
+        await a.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
+      });
+      await b.sweeper.sweep();
+      b.setHook(undefined);
+      expect(done).toBe(true);
+      o.values.set(id, 'newer');
+      await expectAllReadable(o, OLD);
+      await a.vault.destroyOldData(o.orgId, o.userId);
+      await gone(o.paths[0], [1, 2]);
+      await expectAllReadable(o, OLD);
+    });
+
+    it('also when the key is changed at the same time', async () => {
+      const o = await inPlace(['PLAIN1'], 6);
+      await Promise.all([b.sweeper.sweep(), a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)]);
+      await expectAllReadable(o, NEW);
+      await b.sweeper.sweep();
+      await a.vault.destroyOldData(o.orgId, o.userId);
+      for (const path of o.paths) await gone(path, [1, 2]);
+      await expectAllReadable(o, NEW);
+    });
+  });
+
   describe('an earlier version of svc stores a plaintext at the path the secret has (svc-925-07)', () => {
     /** It happens right after `pod` has written the value to the new path, before the database knows of that. */
     const meanwhile = (pod: VaultPod, during: () => Promise<unknown>) => {

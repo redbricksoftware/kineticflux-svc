@@ -12,6 +12,7 @@ import { OrgVaultUnsealService } from '../../src/orgVault/services/orgVaultUnsea
 import { ResolvedSecretCacheService } from '../../src/orgVault/services/resolvedSecretCache.service.js';
 import type { VaultEventBusService } from '../../src/orgVault/services/vaultEventBus.service.js';
 import { MigrationSweeperService } from '../../src/orgVault/services/migrationSweeper.service.js';
+import { OldSecretPathService } from '../../src/orgVault/services/oldSecretPath.service.js';
 import { VaultOperationService } from '../../src/orgVault/services/vaultOperation.service.js';
 import { KekRetirementService } from '../../src/orgVault/services/kekRetirement.service.js';
 import { VaultHandoverService } from '../../src/orgVault/services/vaultHandover.service.js';
@@ -170,6 +171,7 @@ export async function startVaultPod({ root, withoutLock, audit }: VaultPodOption
   const attempts = new VaultUnlockAttemptTrackerService();
   const unseal = new OrgVaultUnsealService(w(OrganizationVault), w(SecretAccessLog), client, keys, handovers);
   const lock = new VaultLockService(ds, client, keys, values, fanout, handovers);
+  const oldPaths = new OldSecretPathService(ds, client, unseal, purges);
   const vault = new OrgVaultService(
     w(OrganizationVault),
     r(OrganizationVault),
@@ -192,8 +194,9 @@ export async function startVaultPod({ root, withoutLock, audit }: VaultPodOption
     purges,
     keks,
     operations,
+    oldPaths,
   );
-  const sweeper = new MigrationSweeperService(r(SecretRef), w(SecretRef), w(SecretAccessLog), client, { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService, handovers, purges, keks);
+  const sweeper = new MigrationSweeperService(r(SecretRef), w(SecretRef), w(SecretAccessLog), client, { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService, handovers, purges, keks, oldPaths);
   const secrets = new SecretRefService(r(SecretRef), w(SecretRef), w(OrganizationVault), w(SecretAccessLog), client, emitter, keys, values, ds, unseal, lock, purges);
 
   const forget = (): void => {
