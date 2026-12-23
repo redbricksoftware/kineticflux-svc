@@ -19,7 +19,8 @@ export interface FirstOwner {
  * This is the one exception to SVC-SEC-002, which stops platform staff from
  * granting a role with vault authority: see MembershipService. Without it nobody
  * could ever administer a new organization. It stays narrow:
- *  - It works once. A claim row per organization, unique and never removed, is
+ *  - It works once, except in place of an administrator whose account a super
+ *    admin closes (`appoint`, D43). A claim row per organization, unique and never removed, is
  *    written in the same transaction, so two requests at once cannot both win and
  *    staff cannot remove or demote an owner to name another.
  *  - The person must have an account now. A name kept for later would hand the
@@ -46,14 +47,7 @@ export class FirstOwnerService {
   async nameIn(em: EntityManager, organizationId: string, email: string, actor: AuditActor): Promise<FirstOwner> {
     if (!(await em.existsBy(Organization, { organizationId }))) throw new NotFoundException(`Organization not found: ${organizationId}`);
     await this.claim(em, organizationId);
-    const user = await this.eligible(em, email, actor);
-    const owner = await em.findOneByOrFail(Role, { roleENUM: RoleENUM.OWNER });
-
-    const current = await em.findOneBy(RoleMembership, { organizationId, userId: user.userId, isActive: true });
-    const membership = await em.save(RoleMembership, { ...current, organizationId, userId: user.userId, roleId: owner.roleId, isActive: true });
-    // As in MembershipService.update: tokens that carry the old role stop working.
-    if (current) await em.increment(User, { userId: user.userId }, 'tokenVersion', 1);
-
+    const owner = await this.appoint(em, organizationId, email, actor);
     await this.platformAuditLog.auditPlatformAction(
       {
         actorUserId: actor.userId,
@@ -61,11 +55,23 @@ export class FirstOwnerService {
         action: 'organization.first_owner.named',
         targetOrgId: organizationId,
         targetResourceType: 'role_membership',
-        targetResourceId: membership.roleMembershipId,
-        metadata: { userId: user.userId },
+        targetResourceId: owner.membership.roleMembershipId,
+        metadata: { userId: owner.membership.userId },
       },
       em,
     );
+    return owner;
+  }
+
+  /** Without the claim and the audit entry: the caller must know why this organization may get an owner from staff, and record it. */
+  async appoint(em: EntityManager, organizationId: string, email: string, actor: AuditActor): Promise<FirstOwner> {
+    const user = await this.eligible(em, email, actor);
+    const owner = await em.findOneByOrFail(Role, { roleENUM: RoleENUM.OWNER });
+
+    const current = await em.findOneBy(RoleMembership, { organizationId, userId: user.userId, isActive: true });
+    const membership = await em.save(RoleMembership, { ...current, organizationId, userId: user.userId, roleId: owner.roleId, isActive: true });
+    // As in MembershipService.update: tokens that carry the old role stop working.
+    if (current) await em.increment(User, { userId: user.userId }, 'tokenVersion', 1);
     return { membership, wasMember: current !== null };
   }
 

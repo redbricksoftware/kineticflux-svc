@@ -5,6 +5,7 @@ import { DataSource, type EntityManager } from 'typeorm';
 import request from 'supertest';
 import { Organization, PermissionENUM, PlatformAuditLog, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { MailService, type SendMailParams } from '../src/mail/mail.service.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow } from './helpers/seedFixtures.js';
@@ -76,7 +77,7 @@ describe('The last administrator of an organization (e2e)', () => {
       const last = await person(role);
       await person(RoleENUM.MEMBER);
       const refused = await attempt(how, last, last).expect(409);
-      expect(refused.body).toMatchObject({ code: 'LAST_ADMINISTRATOR' });
+      expect(refused.body).toMatchObject({ code: role === RoleENUM.OWNER ? 'LAST_OWNER' : 'LAST_ADMINISTRATOR', organizationIds: [orgId] });
       // Staff can never touch the membership of an owner, the last one or not (svc-073-04).
       await attempt(how, last, staff).expect(role === RoleENUM.OWNER && how !== 'account closed' ? 403 : 409);
       expect(await administrators()).toBe(1);
@@ -84,22 +85,24 @@ describe('The last administrator of an organization (e2e)', () => {
     });
   });
 
-  it.each(WAYS)('an owner can be %s while an admin is left, and the other way round', async (how) => {
-    const other = await newOrg();
-    for (const [organizationId, leaves, stays] of [
-      [orgId, RoleENUM.OWNER, RoleENUM.ADMIN],
-      [other, RoleENUM.ADMIN, RoleENUM.OWNER],
-    ] as const) {
-      const [first, last] = [await person(leaves, organizationId), await person(stays, organizationId)];
-      await attempt(how, first, first, organizationId).expect(how === 'removed' ? 204 : 200);
-      await attempt(how, last, last, organizationId).expect(409);
-    }
+  it.each(WAYS)('an admin can be %s while an owner is left', async (how) => {
+    const [first, last] = [await person(RoleENUM.ADMIN), await person(RoleENUM.OWNER)];
+    await attempt(how, first, first).expect(how === 'removed' ? 204 : 200);
+    await attempt(how, last, last).expect(409);
   });
 
-  it('may change between owner and admin, and members come and go', async () => {
+  // An admin cannot appoint an owner, so the organization would never have one again.
+  it.each(WAYS)('the last owner cannot be %s while only an admin is left, but after appointing another owner (D82)', async (how) => {
+    const [owner, admin] = [await person(RoleENUM.OWNER), await person(RoleENUM.ADMIN)];
+    expect((await attempt(how, owner, owner).expect(409)).body).toMatchObject({ code: 'LAST_OWNER', organizationIds: [orgId] });
+    await request(httpServer(app)).patch(`/organizations/${orgId}/memberships/${admin.roleMembershipId}`).set('Authorization', `Bearer ${owner.accessToken}`).send({ roleENUM: RoleENUM.OWNER }).expect(200);
+    await attempt(how, owner, owner).expect(how === 'removed' ? 204 : 200);
+  });
+
+  it('may not become an admin as the last owner, and members come and go', async () => {
     const last = await person(RoleENUM.OWNER);
     const member = await person(RoleENUM.MEMBER);
-    await request(httpServer(app)).patch(`/organizations/${orgId}/memberships/${last.roleMembershipId}`).set('Authorization', `Bearer ${last.accessToken}`).send({ roleENUM: RoleENUM.ADMIN }).expect(200);
+    await request(httpServer(app)).patch(`/organizations/${orgId}/memberships/${last.roleMembershipId}`).set('Authorization', `Bearer ${last.accessToken}`).send({ roleENUM: RoleENUM.ADMIN }).expect(409);
     await attempt('removed', member, staff).expect(204);
     await attempt('account closed', member, staff).expect(200);
   });
@@ -115,14 +118,103 @@ describe('The last administrator of an organization (e2e)', () => {
   it('an account is closed only if none of its organizations would be left alone, deleted ones aside', async () => {
     const other = await newOrg();
     const last = await person(RoleENUM.OWNER);
-    await person(RoleENUM.ADMIN);
+    await person(RoleENUM.OWNER);
     const role = (await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId: last.roleMembershipId, organizationId: orgId })).roleId;
     await ds.getRepository(RoleMembership).save({ userId: last.user.userId, organizationId: other, roleId: role, isActive: true });
 
     const refused = await attempt('account closed', last, staff).expect(409);
-    expect(refused.body).toMatchObject({ code: 'LAST_ADMINISTRATOR', organizationIds: [other] });
+    expect(refused.body).toMatchObject({ code: 'LAST_OWNER', organizationIds: [other] });
     await ds.getRepository(Organization).softDelete({ organizationId: other });
     await attempt('account closed', last, staff).expect(200);
+  });
+
+  describe('whose account a super admin closes, naming a new owner (D43, svc-907-01)', () => {
+    const mails: SendMailParams[] = [];
+    const reason = 'The account was taken over by somebody else.';
+    const close = (target: BootstrappedUser, newOwners: object[], by = staff, body: object = {}) =>
+      request(httpServer(app))
+        .post(`/admin/users/${target.user.userId}/close-administrator`)
+        .set('Authorization', `Bearer ${by.accessToken}`)
+        .send({ reason, newOwners, ...body });
+    const active = async (p: BootstrappedUser): Promise<boolean> => (await ds.getRepository(User).findOneByOrFail({ userId: p.user.userId })).isAccountActive;
+    const owners = async (organizationId = orgId): Promise<string[]> => (await ds.getRepository(RoleMembership).find({ where: { organizationId, isActive: true, role: { roleENUM: RoleENUM.OWNER } }, relations: { role: true } })).map((m) => m.userId);
+
+    beforeEach(() => {
+      mails.length = 0;
+      jest.spyOn(app.get(MailService, { strict: false }), 'send').mockImplementation((mail) => {
+        mails.push(mail);
+        return Promise.resolve();
+      });
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each([RoleENUM.OWNER, RoleENUM.ADMIN])('works for the last %s, is audited with the reason, and the members are told', async (role) => {
+      const last = await person(role);
+      const [heir, member] = [await person(RoleENUM.MEMBER), await person(RoleENUM.VIEWER)];
+      const done = await close(last, [{ organizationId: orgId, email: heir.user.emailOrUserName.toUpperCase() }]).expect(200);
+
+      expect(done.body).toEqual({ userId: last.user.userId, told: 2, notTold: 0 });
+      expect(await active(last)).toBe(false);
+      expect(await owners()).toEqual([heir.user.userId]);
+      // Reopening the account does not bring the old administrator back.
+      expect(await ds.getRepository(RoleMembership).countBy({ organizationId: orgId, userId: last.user.userId, isActive: true })).toBe(0);
+      expect(await ds.getRepository(PlatformAuditLog).findOneByOrFail({ action: 'organization.administrator.replaced', targetOrgId: orgId })).toMatchObject({
+        actorUserId: staff.user.userId,
+        targetResourceId: last.user.userId,
+        metadata: { closedUserId: last.user.userId, newOwnerUserId: heir.user.userId, reason },
+      });
+      expect(mails.map((m) => m.to).sort()).toEqual([heir.user.emailOrUserName, member.user.emailOrUserName].sort());
+      expect(mails[0].body).toContain(last.user.emailOrUserName);
+      expect(mails[0].body).not.toContain(reason);
+    });
+
+    it('works when an admin is left who becomes the owner, and for all organizations of the person at once', async () => {
+      const last = await person(RoleENUM.OWNER);
+      const admin = await person(RoleENUM.ADMIN);
+      const other = await newOrg();
+      const { roleId } = await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId: last.roleMembershipId, organizationId: orgId });
+      await ds.getRepository(RoleMembership).save({ userId: last.user.userId, organizationId: other, roleId, isActive: true });
+      const email = admin.user.emailOrUserName;
+
+      const refused = await close(last, [{ organizationId: orgId, email }]).expect(409);
+      expect(refused.body).toMatchObject({ code: 'LAST_OWNER', organizationIds: [other] });
+      expect([await active(last), await owners(), mails.length]).toEqual([true, [last.user.userId], 0]);
+
+      await close(last, [
+        { organizationId: orgId, email },
+        { organizationId: other, email },
+      ]).expect(200);
+      expect([await active(last), await owners(), await owners(other)]).toEqual([false, [admin.user.userId], [admin.user.userId]]);
+    });
+
+    it('is no way to name an owner where the account is not the last one', async () => {
+      const [one, two, heir] = [await person(RoleENUM.OWNER), await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER)];
+      const refused = await close(one, [{ organizationId: orgId, email: heir.user.emailOrUserName }]).expect(409);
+      expect(refused.body).toMatchObject({ code: 'ADMINISTRATOR_NOT_LOST', organizationIds: [orgId] });
+      expect([await active(one), (await owners()).sort()]).toEqual([true, [one.user.userId, two.user.userId].sort()]);
+      await close(heir, [{ organizationId: orgId, email: one.user.emailOrUserName }]).expect(409);
+    });
+
+    it('needs a reason, a usable new owner who is not staff nor the person, and a super admin', async () => {
+      const [last, heir] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER)];
+      const newOwners = [{ organizationId: orgId, email: heir.user.emailOrUserName }];
+      await close(last, newOwners, staff, { reason: '            ' }).expect(400);
+      await close(last, []).expect(400);
+      expect((await close(last, [{ organizationId: orgId, email: last.user.emailOrUserName }]).expect(422)).body).toMatchObject({ code: 'FIRST_OWNER_NO_ACCOUNT' });
+      expect((await close(last, [{ organizationId: orgId, email: staff.user.emailOrUserName }]).expect(403)).body).toMatchObject({ code: 'FIRST_OWNER_IS_STAFF' });
+      const platformAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
+      people.push(platformAdmin);
+      await close(last, newOwners, platformAdmin).expect(403);
+      await close(last, newOwners, last).expect(403);
+      expect([await active(last), await owners()]).toEqual([true, [last.user.userId]]);
+    });
+
+    it('stands when a mail cannot be sent, and says so', async () => {
+      const [last, heir] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER)];
+      jest.spyOn(app.get(MailService, { strict: false }), 'send').mockRejectedValue(new Error('no mail today'));
+      expect((await close(last, [{ organizationId: orgId, email: heir.user.emailOrUserName }]).expect(200)).body).toMatchObject({ told: 0, notTold: 1 });
+      expect(await active(last)).toBe(false);
+    });
   });
 
   /** Until another query waits for a lock that this transaction holds; false if none ever does. */

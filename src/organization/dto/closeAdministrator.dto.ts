@@ -1,0 +1,42 @@
+import { ApiProperty } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsEmail, IsString, IsUUID, MaxLength, MinLength, ValidateNested } from 'class-validator';
+
+export class NewOwnerDTO {
+  @ApiProperty({ description: 'An organization that loses its last administrator or owner with this account.', type: String, format: 'uuid' })
+  @IsUUID()
+  organizationId!: string;
+
+  @ApiProperty({ description: 'Email address of an existing, active account that is not platform staff. The person becomes OWNER.', example: 'jane@acme.com', type: String, format: 'email' })
+  @IsEmail()
+  @MaxLength(254)
+  email!: string;
+}
+
+export class CloseAdministratorDTO {
+  @ApiProperty({ description: 'Why the account is closed. Kept in the audit log; the members do not see it.', type: String, minLength: 10, maxLength: 1000 })
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(10)
+  @MaxLength(1000)
+  reason!: string;
+
+  @ApiProperty({ description: 'One for each organization that would be left without an administrator, or without an owner if it has one.', type: [NewOwnerDTO] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => NewOwnerDTO)
+  newOwners!: NewOwnerDTO[];
+}
+
+export class ClosedAdministratorDTO {
+  @ApiProperty({ type: String, format: 'uuid' })
+  userId!: string;
+
+  @ApiProperty({ description: 'The people who were told by mail.', type: Number })
+  told!: number;
+
+  @ApiProperty({ description: 'The people whose mail could not be sent.', type: Number })
+  notTold!: number;
+}

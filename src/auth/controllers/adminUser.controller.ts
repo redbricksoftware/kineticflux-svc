@@ -90,7 +90,7 @@ export class AdminUserController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission. NEEDS_SUPER_ADMIN: the user is a platform administrator.' })
   @ApiNotFoundResponse({ description: 'No user with the given ID.' })
-  @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: the user is the last active owner or admin of the organizations in organizationIds. LAST_SUPER_ADMIN: the user is the last active super admin.' })
+  @ApiConflictResponse({ description: 'LAST_OWNER or LAST_ADMINISTRATOR: the user is the last active owner, or the last admin where there is no owner, of the organizations in organizationIds. LAST_SUPER_ADMIN: the user is the last active super admin.' })
   update(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: UpdateUserDTO, @CurrentUser() user: RequestUser): Promise<UserSummaryDTO> {
     return this.service.update(userId, dto, auditActorOf(user));
   }

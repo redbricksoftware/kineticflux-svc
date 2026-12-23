@@ -1,4 +1,5 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { RefreshTokenSession, User } from '@kineticflux/shared-dto';
 import type { EntityManager } from 'typeorm';
 import type { AuditActor } from './auditActor.js';
 
@@ -12,6 +13,16 @@ import type { AuditActor } from './auditActor.js';
 export async function assertMayClosePlatformAccount(em: EntityManager, userId: string, actor: AuditActor | undefined): Promise<void> {
   const held = await platformRolesNeedingSuperAdmin(em, userId, actor);
   if (held.includes('SUPER_ADMIN')) await assertAnotherSuperAdmin(em, userId);
+}
+
+/** Close an account, with `changes` made at the same time. Call it inside `keepAnAdministrator`. */
+export async function closeAccount(em: EntityManager, userId: string, actor: AuditActor | undefined, changes: { name?: string } = {}): Promise<void> {
+  await assertMayClosePlatformAccount(em, userId, actor);
+  await em.update(User, { userId }, { ...changes, isAccountActive: false });
+  // Invalidates the access tokens that are out (H1).
+  await em.increment(User, { userId }, 'tokenVersion', 1);
+  // Or an old refresh cookie would work again once the account is reopened (svc-914-03).
+  await em.delete(RefreshTokenSession, { user: { userId } });
 }
 
 /** The same for opening it again, which gives the role back: a super admin may have closed it. (svc-962-01) */
