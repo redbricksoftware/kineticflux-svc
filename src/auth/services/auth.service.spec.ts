@@ -1,3 +1,4 @@
+import { ThrottlerStorageService } from '@nestjs/throttler';
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PermissionENUM, RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
@@ -188,6 +189,7 @@ describe('AuthService.login', () => {
       repoStub<RoleMembership>([]),
       mailer, // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
     return { sut, userSvc, sessionRepo, userRepo, jwt, mailer };
   }
@@ -353,6 +355,7 @@ describe('AuthService.refresh', () => {
       repoStub<RoleMembership>([]),
       mailer, // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
     return { sut, sessionRepo, mailer };
   }
@@ -424,6 +427,7 @@ describe('AuthService.refresh', () => {
       repoStub<RoleMembership>([]),
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
     await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
@@ -444,7 +448,7 @@ describe('AuthService: a refresh whose answer comes after the end of the session
       verifyAsync: jest.fn((token: string) => Promise.resolve().then(() => JSON.parse(token) as object)),
     };
     const users = repoStub<User>([person('anna'), person('ben')]);
-    const sut = new AuthService(userSvc as unknown as UserService, users, sessionRepo, jwt as unknown as JwtService, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
+    const sut = new AuthService(userSvc as unknown as UserService, users, sessionRepo, jwt as unknown as JwtService, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local', new ThrottlerStorageService());
     const as = (userId: string) => (userSvc.user = person(userId));
     const read = (token: string) => JSON.parse(token) as { sub: string; jti: string; sid: string; auth_time?: number };
     const signIn = (userId: string, cookie?: string) => {
@@ -526,6 +530,7 @@ describe('AuthService.logout', () => {
       repoStub<RoleMembership>([]),
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
 
     await sut.logout({ sub: 'u1', jti: 'theJti' });
@@ -554,6 +559,7 @@ describe('AuthService.logout', () => {
       repoStub<RoleMembership>([]),
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
 
     await expect(sut.logout({ sub: 'u1', jti: 'theJti' })).resolves.toBeUndefined();
@@ -600,6 +606,7 @@ describe('AuthService.changePassword', () => {
       repoStub<RoleMembership>([]),
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
 
     const session = await sut.changePassword('u1', {
@@ -625,7 +632,7 @@ describe('AuthService.changePassword', () => {
     const userRepo = repoStub<User>([{ ...u, hashedPassword: 'bc(another)', tokenVersion: 4 }]);
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const jwt = { signAsync: jest.fn() } as unknown as JwtService;
-    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
+    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local', new ThrottlerStorageService());
     await expect(sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'correct-horse-battery-staple-92' })).rejects.toBeInstanceOf(UnauthorizedException);
     expect(userRepo.update).not.toHaveBeenCalled();
     expect(sessionRepo.deleteQueryBuilder.execute).not.toHaveBeenCalled();
@@ -648,6 +655,7 @@ describe('AuthService.changePassword', () => {
       repoStub<RoleMembership>([]),
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
     // Correct old password, but the new password is trivially guessable: the
     // gate must reject it AFTER the old-password check and BEFORE any write.
@@ -670,6 +678,7 @@ describe('AuthService.changePassword', () => {
       repoStub<RoleMembership>([]),
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
     await expect(sut.changePassword('u1', { oldPassword: 'wrong', newPassword: 'new-pw' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
@@ -689,6 +698,7 @@ describe('AuthService.changePassword', () => {
       repoStub<RoleMembership>([]),
       fakeMailer(), // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
     await expect(sut.changePassword('u1', { oldPassword: 'x', newPassword: 'new-pw' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
@@ -709,7 +719,7 @@ describe('AuthService.requestPasswordReset', () => {
       signAsync: jest.fn(() => Promise.resolve('tok')),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
+    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local', new ThrottlerStorageService());
     return { sut, userSvc, userRepo, mailer };
   }
 
@@ -768,6 +778,23 @@ describe('AuthService.requestPasswordReset', () => {
 
     // mailer called exactly once
     expect(mailer.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops after a few in an hour, per account, and leaves the last code as it was (svc-018-06)', async () => {
+    const { sut, userSvc, userRepo, mailer } = build();
+    const ask = async (userId: string): Promise<void> => {
+      userSvc.user = { userId, emailOrUserName: `${userId}@b.invalid`, isAccountActive: true } as User;
+      await sut.requestPasswordReset({ emailOrUserName: 'whatever the case or the spelling' });
+      await flushAsyncDispatch();
+    };
+    for (let i = 0; i < 8; i++) await ask('flooded');
+    expect(mailer.send).toHaveBeenCalledTimes(5);
+    expect(userRepo.update).toHaveBeenCalledTimes(5);
+    // The same work and the same answer as before, or the caller could tell that the account exists.
+    expect(fakeBcrypt.hash).toHaveBeenCalledTimes(8);
+
+    await ask('other');
+    expect(mailer.send).toHaveBeenLastCalledWith(expect.objectContaining({ to: 'other@b.invalid' }));
   });
 
   it('supersedes any previous outstanding token via a single userRepo.update (no insert)', async () => {
@@ -871,7 +898,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
       signAsync: jest.fn(() => Promise.resolve('tok')),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
+    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local', new ThrottlerStorageService());
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
@@ -979,7 +1006,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
       signAsync: jest.fn(() => Promise.resolve('tok')),
     } as unknown as JwtService;
     const mailer = fakeMailer();
-    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local');
+    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local', new ThrottlerStorageService());
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
@@ -1053,6 +1080,7 @@ describe('AuthService.toSummary', () => {
       repoStub<RoleMembership>([]),
       fakeMailer(),
       'http://test.local',
+      new ThrottlerStorageService(),
     );
     return { sut };
   }
@@ -1103,6 +1131,7 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
       repoStub<RoleMembership>([]),
       mailer, // 10th: mailer
       'http://test.local', // 11th: webBaseUrl
+      new ThrottlerStorageService(),
     );
     return { sut, userSvc, userRepo, mailer };
   }
@@ -1221,6 +1250,7 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
       membershipRepo,
       fakeMailer(),
       'http://test.local',
+      new ThrottlerStorageService(),
     );
 
     const privateSut = sut as unknown as { loadMembershipsForProfile: (userId: string) => Promise<RoleMembership[]> };

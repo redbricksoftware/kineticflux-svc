@@ -15,6 +15,7 @@ import {
   UserAccessResponseDTO,
   UserSummaryDTO,
 } from '@kineticflux/shared-dto';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import * as bcrypt from 'bcrypt';
 import { isUUID } from 'class-validator';
 import { createHash, randomUUID } from 'node:crypto';
@@ -22,6 +23,7 @@ import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy.js';
 import { REFRESH_TOKEN_SECRET_INJECT, type RefreshTokenPayload } from '../strategies/refreshToken.strategy.js';
+import { keyCountedLocallyWithoutRedis } from '../../shared/throttlerRedisStorage.js';
 import { MailService } from '../../mail/mail.service.js';
 import { UserService } from './user.service.js';
 import { newPasswordLinkCode, type PasswordLinkCode, passwordLinkUrl } from '../utils/passwordLink.util.js';
@@ -45,6 +47,8 @@ function hashJti(jti: string): string {
 const REFRESH_BCRYPT_ROUNDS = 12;
 const PASSWORD_HASH_TARGET_ROUNDS = 12;
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
+/** Per account. The route has a limit per address of the caller as well. */
+const PASSWORD_RESETS_PER_HOUR = 5;
 // Pre-computed dummy hash used to keep the password-reset-request branch
 // where the email is unknown wall-clock-equivalent to the branch where it
 // matches a real user. SECURITY (audit svc-M5).
@@ -99,6 +103,7 @@ export class AuthService {
     private readonly membershipReadRepo: Repository<RoleMembership>,
     private readonly mailer: MailService,
     @Inject(WEB_BASE_URL_INJECT) private readonly webBaseUrl: string,
+    @Inject(ThrottlerStorage) private readonly counts: ThrottlerStorage,
   ) {}
 
   /** `replacedToken`: the refresh token that the browser holds, if any. The new one takes its place. */
@@ -234,6 +239,11 @@ export class AuthService {
 
   private async dispatchPasswordResetEmail(userId: string, emailOrUserName: string, code: PasswordLinkCode): Promise<void> {
     try {
+      // Whoever knows the address could fill the mailbox, from ever new addresses of their
+      // own. Beyond the limit nothing is stored either: the last code we sent is good for
+      // an hour, so for at least as long as this lasts. (svc-018-06)
+      const { isBlocked } = await this.counts.increment(keyCountedLocallyWithoutRedis(`password-reset-${userId}`), PASSWORD_RESET_TTL_MS, PASSWORD_RESETS_PER_HOUR, 0, 'password-reset');
+      if (isBlocked) return;
       await this.userRepo.update({ userId }, code.stored);
       await this.mailer.send({
         to: emailOrUserName,

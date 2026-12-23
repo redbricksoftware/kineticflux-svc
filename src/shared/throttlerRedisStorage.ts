@@ -16,14 +16,16 @@ const DEFAULT_LIMIT = 'default-limit:';
 /** While Redis is down, one request in this time asks it again. The others do not wait for its timeout. */
 export const REDIS_RETRY_INTERVAL_MS = 5_000;
 
+/** The key of a count that each server keeps by itself while Redis is down. */
+export const keyCountedLocallyWithoutRedis = (what: string): string => COUNTED_LOCALLY_WITHOUT_REDIS + createHash('sha256').update(what).digest('hex');
+
 /**
  * `generateKey` for `@Throttle` on a route that has to keep working while Redis
  * is down and still needs a limit (D42): each server then counts by itself, so
  * the limit is per server. Every guard of the route takes the key from here, the
  * one per address and the one per account.
  */
-export const countLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) =>
-  COUNTED_LOCALLY_WITHOUT_REDIS + createHash('sha256').update(`${context.getClass().name}-${context.getHandler().name}-${throttlerName}-${tracker}`).digest('hex');
+export const countLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) => keyCountedLocallyWithoutRedis(`${context.getClass().name}-${context.getHandler().name}-${throttlerName}-${tracker}`);
 
 /** The same for the default limit of all routes, counted apart: a flood of ordinary requests must not push out the counts of sign-in attempts. */
 export const countDefaultLimitLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) =>
