@@ -559,12 +559,28 @@ describe('TriggerCrudService', () => {
         await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.API_KEY, signatureHeader: 'X-Gitlab-Token', timestampHeader: null, vendor: 'gitlab' } }, ACTOR_ID)).resolves.toBeDefined();
       });
 
-      it('ALLOWS non-signature config fields (eventTypes, maxBodyBytes, captureBody) on a connector row', async () => {
+      it('refuses event types that the step of the flow decides, and takes the stored ones again (svc-1006-01)', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow({ eventTypes: ['push'] }));
+
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { eventTypes: ['issue'] } }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'event_types_follow_the_flow' } });
+        expect(em.save).not.toHaveBeenCalled();
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { eventTypes: ['push'] } }, ACTOR_ID)).resolves.toBeDefined();
+      });
+
+      it('takes event types for Slack, whose step offers none', async () => {
+        triggers.findOne.mockResolvedValue(makeRow({ config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, componentId: 'slack.slack_events_trigger' } as unknown as Record<string, unknown> }));
+
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { eventTypes: ['message'] } }, ACTOR_ID);
+
+        expect(result.config['eventTypes']).toEqual(['message']);
+      });
+
+      it('ALLOWS non-signature config fields (maxBodyBytes, captureBody) on a connector row', async () => {
         triggers.findOne.mockResolvedValue(connectorRow());
 
-        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { eventTypes: ['push'], maxBodyBytes: 2048, captureBody: true } }, ACTOR_ID);
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { maxBodyBytes: 2048, captureBody: true } }, ACTOR_ID);
 
-        expect(result.config['eventTypes']).toEqual(['push']);
+        expect(result.config['maxBodyBytes']).toBe(2048);
         expect(result.config['signatureStrategy']).toBe(SignatureStrategyENUM.API_KEY);
       });
 
