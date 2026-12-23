@@ -232,7 +232,8 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
     it('a write is sent again only once, also when each new connection takes long (runner-263-06)', async () => {
       const slow = ended(client.duplicate({ retryStrategy: () => LEAVE_REPLICA_EVERY_MS + 100 }));
       await new Promise((resolve) => slow.once('ready', resolve));
-      server.isReplica = () => true;
+      // Its third connection leads to a primary, so that a client that goes on fails here instead of never ending.
+      server.isReplica = (connection) => connection <= 3;
       await expect(slow.set('k', '1')).rejects.toThrow('READONLY');
       expect(server.times('set')).toBe(2);
     });
