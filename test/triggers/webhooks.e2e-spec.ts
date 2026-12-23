@@ -3,7 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { FlowRun, PermissionENUM, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerKindENUM, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowVersion, PermissionENUM, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerKindENUM, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { signHmacSha256 } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import express from 'express';
@@ -142,6 +142,36 @@ describe('Webhook ingress (e2e)', () => {
     expect(accepted!.flowRunId).toBe(resBody.flowRunId);
     expect(accepted!.status).toBe(202);
     expect(accepted!.bodyHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('an event of a type that is not selected starts no run, however often it is sent; once it is selected, it does (runner-130-02)', async () => {
+    const t = await createTrigger();
+    const publish = async (eventTypes: string[]): Promise<void> => {
+      const versions = ds.getRepository(FlowVersion);
+      const { data } = await versions.findOneByOrFail({ flowVersionId: org.flow.publishedVersionId! });
+      data.nodes.find((n) => n.id === t.vertexId)!.data = { componentId: 'stripe.stripe_events_trigger', eventTypes };
+      await versions.update({ flowVersionId: org.flow.publishedVersionId! }, { data: data as never });
+    };
+    const body = JSON.stringify({ type: 'charge.succeeded' });
+    const send = (signature = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body) })) =>
+      request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signature).send(body);
+    const runs = () => ds.getRepository(FlowRun).countBy({ organizationId: org.org.organizationId, triggerId: t.triggerId });
+
+    await publish(['invoice.paid']);
+    for (let i = 0; i < 2; i++) expect((await send().expect(200)).body).toEqual({ status: 'ignored' });
+    await send('sha256=deadbeef').expect(401);
+    expect(await runs()).toBe(0);
+    const logged = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId }, order: { receivedAt: 'ASC' } });
+    expect(logged.map((d) => [d.result, d.status, d.flowRunId])).toEqual([
+      ['EVENT_NOT_SELECTED', 200, null],
+      ['EVENT_NOT_SELECTED', 200, null],
+      ['SIGNATURE_INVALID', 401, null],
+    ]);
+
+    await publish(['invoice.paid', 'charge.succeeded']);
+    const { flowRunId } = jsonBody<{ flowRunId: string }>(await send().expect(202));
+    expect(jsonBody<{ flowRunId: string }>(await send().expect(202)).flowRunId).toBe(flowRunId);
+    expect(await runs()).toBe(1);
   });
 
   it('empty {} body is valid and produces 202', async () => {

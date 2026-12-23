@@ -1,4 +1,6 @@
+import { withDefaultInputs } from '../../cost/default-inputs.js';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SessionKeyStrategyENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { eventFilterFor, filterHeaders } from '@kineticflux/runner/challenges';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
 
@@ -674,6 +676,25 @@ export function matchesEventTypeFilter(config: Record<string, unknown> | null | 
 
   // No filter authored at all → accept every verified delivery.
   return true;
+}
+
+const MANIFEST_BY_ID = Object.fromEntries(ALL_MANIFESTS.map((m) => [m.componentId, m]));
+
+/**
+ * Whether the trigger accepts this verified event, by the filter that the runner asks as well
+ * (D56, runner-130-02). `step` is the trigger's `data` in the version that would run: what its
+ * author chose, not the copy in `Trigger.config`, which follows the draft. A filter that throws accepts.
+ */
+export function triggerAcceptsEvent(step: Record<string, unknown>, raw: unknown, headers: Record<string, string>): boolean {
+  const accepts = eventFilterFor(typeof step['componentId'] === 'string' ? step['componentId'] : null);
+  if (!accepts) return true;
+  const graph = { nodes: [{ id: '', type: 'component', position: { x: 0, y: 0 }, data: step }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+  const settings = withDefaultInputs(graph, MANIFEST_BY_ID).nodes[0]?.data ?? step;
+  try {
+    return accepts({ settings, raw, headers: filterHeaders(headers) });
+  } catch {
+    return true;
+  }
 }
 
 /**
