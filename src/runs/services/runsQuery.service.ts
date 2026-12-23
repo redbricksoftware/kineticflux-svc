@@ -9,6 +9,20 @@ import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface
 import { hasRequiredInterfaceInputs, hasStoredInputs } from './rerunGates.js';
 import { TERMINAL_STATUSES_ALL } from './runsRerun.service.js';
 
+/** `details` is the step that failed, or a list of what is wrong with the flow. Of that the first three. */
+export const LIST_ERRORS_SQL = `
+  SELECT "flowRunId", jsonb_strip_nulls(jsonb_build_object(
+    'type', "error"->'type',
+    'code', "error"->'code',
+    'message', left("error"->>'message', 300),
+    'userMessage', left("error"->>'userMessage', 300),
+    'details', CASE jsonb_typeof("error"->'details')
+      WHEN 'array' THEN jsonb_path_query_array("error"->'details', '$[0 to 2]')
+      WHEN 'object' THEN jsonb_build_object('vertexId', "error"->'details'->'vertexId') END
+  )) AS "error"
+  FROM "flow_runs"
+  WHERE "organizationId" = $1 AND "flowRunId" = ANY($2::uuid[]) AND jsonb_typeof("error") = 'object'`;
+
 @Injectable()
 export class RunsQueryService {
   constructor(
@@ -116,7 +130,7 @@ export class RunsQueryService {
   /**
    * Scalar columns the Logs list view needs. We deliberately project AWAY the
    * heavy jsonb columns (`inputs`, `flowSnapshot`, `result`, `vertexConfigHashes`,
-   * `seedOutputs`, `error`) — a flowSnapshot alone can be hundreds of KB, and a
+   * `seedOutputs`; of `error` a short form, see `attachErrors`) — a flowSnapshot alone can be hundreds of KB, and a
    * 50-row page would otherwise ship megabytes of graph JSON nobody renders.
    * Full payloads are available via `get(orgId, flowRunId)`.
    */
@@ -172,6 +186,7 @@ export class RunsQueryService {
 
     await this.attachChainCounts(organizationId, rows);
     await this.attachHasDiagnosis(organizationId, rows);
+    await this.attachErrors(organizationId, rows);
     return rows;
   }
 
@@ -195,6 +210,15 @@ export class RunsQueryService {
     for (const r of rows) {
       r.chainCount = countByRoot.get(r.rootFlowRunId ?? r.flowRunId) ?? 1;
     }
+  }
+
+  /** Why each run of the page failed, for the list: without a stack, and no more than one line and a few details (web-914-01). */
+  private async attachErrors(organizationId: string, rows: FlowRun[]): Promise<void> {
+    const failed = rows.filter((r) => r.status === RunStatusENUM.FAILED || r.status === RunStatusENUM.TIMED_OUT);
+    if (failed.length === 0) return;
+    const errors = await this.runsReadRepo.query<Array<{ flowRunId: string; error: object | null }>>(LIST_ERRORS_SQL, [organizationId, failed.map((r) => r.flowRunId)]);
+    const errorByRun = new Map(errors.map((e) => [e.flowRunId, e.error]));
+    for (const r of failed) r.error = errorByRun.get(r.flowRunId) ?? null;
   }
 
   /**
