@@ -234,6 +234,77 @@ describe('GlobalExceptionFilter — message UUID redaction', () => {
     expect(JSON.stringify(body)).not.toContain(UUID);
   });
 
+  describe('ids that a client reads (svc-996-01)', () => {
+    const OTHER = '9b2c1f64-0c7e-4b0e-8f52-6a3d1c9e7b10';
+    const step = { nodeId: UUID, inputName: 'to' };
+    // As each error is thrown. The message and `other` name an id that nobody is meant to see.
+    it.each<[string, Record<string, unknown>]>([
+      ['LAST_ADMINISTRATOR', { organizationIds: [UUID] }],
+      ['LAST_OWNER', { organizationIds: [UUID] }],
+      ['ADMINISTRATOR_NOT_LOST', { organizationIds: [UUID] }],
+      ['FIRST_OWNER_NO_ACCOUNT', { organizationId: UUID }],
+      ['FIRST_OWNER_HAS_STAFF_PASSWORD', { organizationId: UUID }],
+      ['FIRST_OWNER_IS_STAFF', { organizationId: UUID }],
+      ['FLOW_VERSION_STALE', { currentVersionId: UUID, currentVersionNumber: 3, updatedByUserId: UUID }],
+      ['TEMPLATE_STALE', { currentLockVersion: 2, lastUpdatedByUserId: UUID }],
+      ['DEPENDENT_FLOWS_EXIST', { dependentFlows: [{ flowId: UUID, vertexId: UUID, componentName: 'Slack', inputName: 'connection' }] }],
+      ['RUN_INPUT_NOT_A_TRIGGER', { vertexIds: [UUID] }],
+      ['PARTIAL_RUN_NEEDS_MASKED_OUTPUT', { vertexIds: [UUID] }],
+      ['TEMPLATE_STEP_WITHOUT_POSITION', { nodeIds: [UUID] }],
+      ['VERTEX_RUN_TIMEOUT', { flowRunId: UUID }],
+      ['no code: a cost estimate', { missingSampleVertexIds: [UUID] }],
+      ['no code: a secret that is not for flows', { invalidSecretRefIds: [UUID] }],
+      ['no code: a template that is used', { referencingFlowIds: [UUID] }],
+      ['HIDDEN_VALUE', { errors: [{ code: 'HIDDEN_VALUE', ...step }] }],
+      [
+        'no code: a graph that is not valid',
+        {
+          errors: [
+            { code: 'MISSING_REQUIRED_INPUT', ...step },
+            { code: 'INVALID_SCHEDULE', nodeId: UUID },
+            { code: 'CYCLE_DETECTED', nodeIds: [UUID] },
+          ],
+        },
+      ],
+      [
+        'no code: edges',
+        {
+          errors: [
+            { code: 'UNKNOWN_INPUT_HANDLE', edgeId: `e-${UUID}`, targetNodeId: UUID },
+            { code: 'UNKNOWN_OUTPUT_HANDLE', edgeId: UUID, sourceNodeId: UUID },
+          ],
+        },
+      ],
+      [
+        'no code: references',
+        {
+          errors: [
+            { code: 'TEMPLATE_UNKNOWN_NODE_REF', nodeId: UUID, referencedNodeId: UUID },
+            { code: 'SECRET_REF_INACTIVE', nodeId: UUID, secretRefId: UUID },
+          ],
+        },
+      ],
+      ['destination_capability_missing', { errors: [{ type: 'destination_capability_missing', vertexId: UUID, kind: 'LOCAL_FS' }] }],
+    ])('[prod] %s keeps them, and only them', (code, fields) => {
+      const named = code.startsWith('no code') ? {} : { code };
+      const body = runCatch(mkFilter('production'), new HttpException({ ...named, message: `about ${OTHER}`, ...fields, other: OTHER }, HttpStatus.CONFLICT));
+      expect(body).toMatchObject({ ...named, message: 'about [id]', ...fields, other: '[id]' });
+    });
+
+    it('[prod] removes them from a field that is not named for this code, and from texts inside `errors`', () => {
+      const body = runCatch(
+        mkFilter('production'),
+        new HttpException({ code: 'SOMETHING_ELSE', organizationIds: [UUID], organizationId: UUID, nodeId: UUID, errors: [`step ${UUID}`, { message: `step ${UUID}`, organizationId: UUID }] }, HttpStatus.CONFLICT),
+      );
+      expect(body).toMatchObject({ organizationIds: ['[id]'], organizationId: '[id]', nodeId: '[id]', errors: ['step [id]', { message: 'step [id]', organizationId: '[id]' }] });
+      expect(JSON.stringify(body)).not.toContain(UUID);
+    });
+
+    it('[prod] a code that is the name of something every object has is no code of the list', () => {
+      expect(runCatch(mkFilter('production'), new HttpException({ code: 'constructor', organizationId: UUID }, HttpStatus.CONFLICT))).toMatchObject({ organizationId: '[id]' });
+    });
+  });
+
   it('[dev] leaves the UUID in the message (verbose)', () => {
     const body = runCatch(mkFilter('development'), new HttpException(`ConnectorInstance ${UUID} not found`, HttpStatus.NOT_FOUND));
     expect(body.message).toContain(UUID);

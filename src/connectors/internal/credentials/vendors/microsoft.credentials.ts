@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import { validDataverseUrl } from '../../../utils/dataverseUrl.util.js';
 import { parseEpochMs } from '../helpers.js';
 
 /**
@@ -65,9 +66,10 @@ async function materialiseMicrosoftOAuth2(connectorInstanceId: string, instance:
   // metadata field). m365 and power-bi instances leave it unset.
   const dataverseUrl = typeof merged.dataverseUrl === 'string' && merged.dataverseUrl ? merged.dataverseUrl : undefined;
 
+  // Before the stored token below is handed out: this checks the address it goes to.
   // Vendor-aware refresh scope — matches the per-vendor runner scopes:
   //   m365 → Graph, dynamics365 → Dataverse, power-bi → Power BI.
-  const scope = microsoftRefreshScope(connectorInstanceId, vendor, dataverseUrl);
+  const scope = microsoftRefreshScope(vendor, dataverseUrl);
 
   // Q1 (expiry-aware): if a previously-refreshed accessToken is stored AND is
   // still comfortably valid, hand it back unchanged — no token round-trip, no
@@ -116,31 +118,9 @@ async function materialiseMicrosoftOAuth2(connectorInstanceId: string, instance:
 }
 
 /** Vendor-specific Azure AD refresh scope. */
-function microsoftRefreshScope(connectorInstanceId: string, vendor: string | undefined, dataverseUrl: string | undefined): string {
+function microsoftRefreshScope(vendor: string | undefined, dataverseUrl: string | undefined): string {
   if (vendor === 'dynamics365') {
-    if (!dataverseUrl) {
-      throw new BadRequestException(`dynamics365 ConnectorInstance ${connectorInstanceId} is missing dataverseUrl metadata`);
-    }
-    // dataverseUrl is customer-supplied and forms the OAuth scope resource;
-    // require a well-formed HTTPS URL so a malformed value can't produce a
-    // garbage scope (secrev SEV-M). The runner separately SSRF-guards it as
-    // the API base URL via assertPublicUrl.
-    let parsedDataverse: URL;
-    try {
-      parsedDataverse = new URL(dataverseUrl);
-    } catch {
-      throw new BadRequestException(`dynamics365 ConnectorInstance ${connectorInstanceId} has a malformed dataverseUrl`);
-    }
-    if (parsedDataverse.protocol !== 'https:') {
-      throw new BadRequestException(`dynamics365 ConnectorInstance ${connectorInstanceId} dataverseUrl must be an https URL`);
-    }
-    // Mirror the runner's normaliseDataverseUrl: strip trailing slash +
-    // trailing /api/data/vX so we derive the resource scope from one input.
-    const base = dataverseUrl
-      .trim()
-      .replace(/\/+$/, '')
-      .replace(/\/api\/data\/v[0-9.]+$/, '');
-    return `${base}/.default`;
+    return `${validDataverseUrl(dataverseUrl)}/.default`;
   }
   if (vendor === 'power-bi') {
     return 'https://analysis.windows.net/powerbi/api/.default';

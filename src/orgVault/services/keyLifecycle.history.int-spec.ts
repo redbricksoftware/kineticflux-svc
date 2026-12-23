@@ -8,6 +8,7 @@ import { startControl, startVaultPod, type VaultPod } from '../../../test/helper
 import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
 import { verifyCanary } from '../utils/canary.util.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
+import { withNewToken } from '../../../test/helpers/vaultToken.js';
 
 /**
  * Random histories on three instances of svc, checked against a model.
@@ -101,12 +102,6 @@ describeVault('random histories of an organization vault', () => {
   }
 
   type Op = (pod: VaultPod, m: Model, rnd: () => number) => Promise<void>;
-  const newToken = (m: Model, rnd: () => number): string | undefined => {
-    if (rnd() < 0.5) return undefined;
-    const token = `given-token-${randomUUID()}-${randomUUID()}`;
-    m.tokens.add(token);
-    return token;
-  };
   const learn = (m: Model, r: { generatedToken?: string; newShares?: string[] }) => {
     if (r.generatedToken) m.tokens.add(r.generatedToken);
     if (r.newShares) m.shares.unshift(r.newShares);
@@ -118,9 +113,9 @@ describeVault('random histories of an organization vault', () => {
   };
 
   const OPS: Record<string, Op> = {
-    rotate: async (pod, m, rnd) => learn(m, await pod.vault.rotate(m.orgId, { currentToken: await current(m), newToken: newToken(m, rnd) }, m.userId)),
-    preview: async (pod, m, rnd) => {
-      const p = await pod.vault.rotatePreview(m.orgId, { currentToken: await current(m), newToken: newToken(m, rnd) }, m.userId);
+    rotate: async (pod, m) => learn(m, await pod.vault.rotate(m.orgId, { currentToken: await current(m) }, m.userId)),
+    preview: async (pod, m) => {
+      const p = await pod.vault.rotatePreview(m.orgId, { currentToken: await current(m) }, m.userId);
       learn(m, { generatedToken: p.newToken, newShares: p.newShares.length ? p.newShares : undefined });
     },
     commit: async (pod, m) => {
@@ -145,7 +140,7 @@ describeVault('random histories of an organization vault', () => {
       const vault = await row(m);
       const set = (rnd() < 0.5 ? await sharesFor(m, vault, vault.pendingCanaryCiphertext) : undefined) ?? (await sharesFor(m, vault, vault.canaryCiphertext));
       if (!set) return;
-      learn(m, await pod.vault.recover(m.orgId, { shares: set.slice(1, 3), newToken: newToken(m, rnd) }, m.userId));
+      learn(m, await pod.vault.recover(m.orgId, { shares: set.slice(1, 3) }, m.userId));
     },
     addShares: async (pod, m) => {
       m.shares.unshift((await pod.vault.addRecoveryShares(m.orgId, { orgToken: await current(m), totalShares: 3, threshold: 2 }, m.userId)).shares);
@@ -191,9 +186,10 @@ describeVault('random histories of an organization vault', () => {
         if (!values.has(value)) throw new Error(`WRONG VALUE read for ${id}: got ${value.slice(0, 30)}, may be ${[...values].join(' | ')}`);
       }
     },
-    sweep: async (pod) => {
-      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour'`);
-      await ds.query(`UPDATE "organization_vault_kek_retirements" SET "destroyAfter" = now() - interval '1 hour'`);
+    sweep: async (pod, m) => {
+      // Only its own: other specs run against this database at the same time.
+      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [m.orgId]);
+      await ds.query(`UPDATE "organization_vault_kek_retirements" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [m.orgId]);
       await pod.sweeper.sweep();
     },
     destroyOldData: async (pod, m) => {
@@ -250,7 +246,7 @@ describeVault('random histories of an organization vault', () => {
       m.values.set(ref.secretRefId, new Set([`created-${name}`]));
     };
     for (let i = 0; i < 2; i++) await add();
-    m.shares.push((await pods[0].vault.initialize(m.orgId, { orgToken: first, recovery: { totalShares: 3, threshold: 2 } }, m.userId)).recoveryShares!);
+    m.shares.push((await withNewToken(pods[0].vault, first).initialize(m.orgId, { recovery: { totalShares: 3, threshold: 2 } }, m.userId)).recoveryShares!);
     for (let i = 0; i < 3; i++) await add();
 
     const log: string[] = [];

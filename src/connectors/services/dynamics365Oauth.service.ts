@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector } from '@kineticflux/shared-dto';
@@ -6,6 +6,7 @@ import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
 import { MicrosoftOauthBaseService, type MicrosoftOauthResourceConfig, type MicrosoftOauthStatePayload } from './microsoftOauthBase.service.js';
 
 /**
@@ -26,22 +27,6 @@ const DYNAMICS365_RESOURCE: MicrosoftOauthResourceConfig = {
   notSeededErrorCode: 'DYNAMICS365_CONNECTOR_NOT_SEEDED',
   notConfiguredErrorCode: 'DYNAMICS365_OAUTH_NOT_CONFIGURED',
 };
-
-/**
- * Not all of dynamics.com: names under cloud.dynamics.com are virtual machines of
- * customers, and this host gets the token. The runner has the same rule. (runner-226-04)
- */
-const DATAVERSE_URL_REGEX = /^https:\/\/[a-z0-9_-]+(\.api)?\.crm\d*\.dynamics\.com$/i;
-
-/**
- * Normalise a user-supplied Dataverse URL: drop trailing slashes and any
- * /api/data/v9.x suffix the user might have pasted.
- */
-function normaliseDataverseUrl(input: string): string {
-  let url = input.trim().replace(/\/+$/, '');
-  url = url.replace(/\/api\/data\/v[0-9.]+$/, '');
-  return url;
-}
 
 /**
  * Handles Dynamics 365 (Dataverse) OAuth2 authorization-code grant.
@@ -75,7 +60,7 @@ export class Dynamics365OauthService extends MicrosoftOauthBaseService<Dynamics3
    * Microsoft redirect.
    */
   buildAuthorizeUrl(organizationId: string, userId: string, dataverseUrl: string): string {
-    const normalised = this.validateAndNormaliseDataverseUrl(dataverseUrl);
+    const normalised = validDataverseUrl(dataverseUrl);
 
     const base = this.makeBaseStatePayload(organizationId, userId);
     const state: Dynamics365StatePayload = { ...base, dataverseUrl: normalised };
@@ -101,19 +86,5 @@ export class Dynamics365OauthService extends MicrosoftOauthBaseService<Dynamics3
 
   protected getExtraMetadata(state: Dynamics365StatePayload): Record<string, unknown> {
     return { dataverseUrl: state.dataverseUrl };
-  }
-
-  private validateAndNormaliseDataverseUrl(input: string | undefined): string {
-    if (typeof input !== 'string' || !input.trim()) {
-      throw new BadRequestException({ code: 'DYNAMICS365_DATAVERSE_URL_REQUIRED', message: 'dataverseUrl is required' });
-    }
-    const normalised = normaliseDataverseUrl(input);
-    if (!DATAVERSE_URL_REGEX.test(normalised)) {
-      throw new BadRequestException({
-        code: 'DYNAMICS365_DATAVERSE_URL_INVALID',
-        message: 'dataverseUrl must be the https URL of a Dataverse environment, such as https://yourorg.crm.dynamics.com',
-      });
-    }
-    return normalised;
   }
 }

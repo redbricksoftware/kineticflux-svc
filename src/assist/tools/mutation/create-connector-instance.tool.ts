@@ -19,7 +19,6 @@ const Input = z
     authType: z.nativeEnum(ConnectorAuthTypeENUM).optional(),
     credsJson: z.record(z.string(), z.unknown()).optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
-    secretRefId: z.string().uuid().optional(),
     environment: z.nativeEnum(ConnectorEnvironmentENUM).optional(),
     lastTestStatus: z.nativeEnum(CredentialTestStatusENUM).optional(),
     lastTestedAt: z.string().datetime().optional(),

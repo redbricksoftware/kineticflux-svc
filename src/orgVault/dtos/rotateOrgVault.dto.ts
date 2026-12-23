@@ -1,5 +1,5 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty } from '@nestjs/swagger';
+import { IsString, MaxLength, MinLength } from 'class-validator';
 
 export class RotateOrgVaultDTO {
   @ApiProperty({
@@ -11,15 +11,4 @@ export class RotateOrgVaultDTO {
   @MinLength(32)
   @MaxLength(512)
   currentToken!: string;
-
-  @ApiPropertyOptional({
-    description: 'New org token to replace the current one. If omitted, a cryptographically random token is generated and returned once.',
-    minLength: 32,
-    maxLength: 512,
-  })
-  @IsOptional()
-  @IsString()
-  @MinLength(32)
-  @MaxLength(512)
-  newToken?: string;
 }

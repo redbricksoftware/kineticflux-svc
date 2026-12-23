@@ -5,6 +5,7 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { type SeededFixture, deleteSeededOrg, seedOrgAndFlow } from '../../../test/helpers/seedFixtures.js';
 import { type PodEffect, startControl, startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
 import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
+import { withNewToken } from '../../../test/helpers/vaultToken.js';
 
 /**
  * Every operation on an organization's vault is stopped at each request it sends
@@ -63,9 +64,11 @@ const OPERATIONS: Record<string, Operation> = {
   },
   'rotate to a given token': {
     run: async (pod, o) => {
-      await pod.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId).catch((err: unknown) => {
-        if (status(err) !== 422) throw err; // done already: the old token is no longer valid
-      });
+      await withNewToken(pod.vault, NEW)
+        .rotate(o.orgId, { currentToken: OLD }, o.userId)
+        .catch((err: unknown) => {
+          if (status(err) !== 422) throw err; // done already: the old token is no longer valid
+        });
       o.learned.token = NEW;
     },
   },
@@ -209,7 +212,7 @@ describeVault('an operation on the vault is stopped at every step', () => {
     fixtures.push(f);
     const o: Org = { orgId: f.org.organizationId, userId: f.seedUserId, shares: [], values: new Map(), learned: {} };
     const init = async () => {
-      o.shares = (await helper.vault.initialize(o.orgId, { orgToken: OLD, recovery: { totalShares: 3, threshold: 2 } }, o.userId)).recoveryShares!;
+      o.shares = (await withNewToken(helper.vault, OLD).initialize(o.orgId, { recovery: { totalShares: 3, threshold: 2 } }, o.userId)).recoveryShares!;
     };
     if (!op.plaintext) await init();
     for (let i = 0; i < 3; i++) {

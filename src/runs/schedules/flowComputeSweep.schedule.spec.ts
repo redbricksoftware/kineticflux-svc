@@ -67,7 +67,7 @@ describe('FlowComputeSweepSchedule', () => {
       expect(sql).toContain('"finishedAt" IS NOT NULL');
       expect(sql).toMatch(/ORDER BY "finishedAt" ASC/);
       expect(sql).toContain('LIMIT $1');
-      expect(queryCall(h.query)[1]).toEqual([200, 120]);
+      expect(queryCall(h.query)[1]).toEqual([200, 120, null, null, []]);
     });
 
     it('covers every terminal status and no non-terminal one — a missing status is compute nobody ever bills', async () => {
@@ -139,6 +139,39 @@ describe('FlowComputeSweepSchedule', () => {
     await h.sweep.runOnce();
 
     expect(h.chargeForRun).toHaveBeenCalledTimes(3);
+  });
+
+  describe('a full batch of rejected runs (token-svc-011-03)', () => {
+    const batch = (organizationId: string, minute: number): Array<{ flowRunId: string; organizationId: string; finishedAt: string }> =>
+      Array.from({ length: 200 }, (_, i) => ({ flowRunId: `${organizationId}-${minute}-${i}`, organizationId, finishedAt: `2026-08-01 00:0${minute}:00.123456+00` }));
+
+    it('of one unknown organization is asked for once, and the sweep goes on behind it without that organization', async () => {
+      const h = harness();
+      h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce([{ flowRunId: RUN_1, organizationId: ORG_B, finishedAt: '2026-08-01 00:01:00+00' }]);
+      h.chargeForRun.mockImplementation((_run: string, org: string) => Promise.resolve(org === ORG_A ? 'failed_unknown_org' : 'charged'));
+      await h.sweep.runOnce();
+      expect(h.chargeForRun.mock.calls).toEqual([
+        [`${ORG_A}-0-0`, ORG_A],
+        [RUN_1, ORG_B],
+      ]);
+      expect((h.query.mock.calls[1] as [string, unknown[]])[1]).toEqual([200, 120, '2026-08-01 00:00:00.123456+00', `${ORG_A}-0-199`, [ORG_A]]);
+    });
+
+    it('that are wrong each for itself is passed too', async () => {
+      const h = harness();
+      h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce([{ flowRunId: RUN_1, organizationId: ORG_A, finishedAt: '2026-08-01 00:01:00+00' }]);
+      h.chargeForRun.mockImplementation((run: string) => Promise.resolve(run === RUN_1 ? 'charged' : 'failed_permanent'));
+      await h.sweep.runOnce();
+      expect(h.chargeForRun).toHaveBeenLastCalledWith(RUN_1, ORG_A);
+    });
+
+    it('but a pass still ends after 200 runs that went through', async () => {
+      const h = harness();
+      h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce(batch(ORG_A, 1));
+      h.chargeForRun.mockResolvedValueOnce('failed_permanent');
+      await h.sweep.runOnce();
+      expect(h.chargeForRun).toHaveBeenCalledTimes(201);
+    });
   });
 
   it.each(['skipped_already_charged', 'skipped_not_started', 'skipped_not_terminal', 'skipped_not_found'])('keeps going past a %s row', async (outcome) => {

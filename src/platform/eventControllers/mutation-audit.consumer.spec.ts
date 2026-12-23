@@ -1427,6 +1427,12 @@ describe('MutationAuditConsumer', () => {
       expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
     });
 
+    it('token_svc.enterprise_plan.ended names the organization and the acting admin', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcEnterprisePlanEnded({ orgId: ORG_A, actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      expect(saved(auditWrite)).toMatchObject({ action: 'token_svc.enterprise_plan.ended', targetOrgId: ORG_A, targetResourceId: ORG_A, actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+    });
+
     it('token_svc.enterprise_terms.updated falls back to SYSTEM when no actorUserId is threaded', async () => {
       const { consumer, auditWrite } = build();
       await consumer.onTokenSvcEnterpriseTermsUpdated({ orgId: ORG_A });

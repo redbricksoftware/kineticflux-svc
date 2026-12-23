@@ -1,7 +1,7 @@
 import type { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, SecretMadeForENUM } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { numberedName, SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /** Dependencies every OAuth callback service already injects. */
@@ -56,12 +56,20 @@ export async function chooseAccount<T>(instanceWrite: Repository<ConnectorInstan
   return candidates.reduce((best, candidate) => (since(candidate) < since(best) ? candidate : best));
 }
 
-function isOfAccount(instance: ConnectorInstance, { account, secretName }: ReissueOAuthInstanceParams): boolean {
-  const stored = instance.metadata ?? {};
-  if (stored[OAUTH_ACCOUNT_ID_KEY] !== undefined) return stored[OAUTH_ACCOUNT_ID_KEY] === account.id;
-  // Made before the id was stored. Its other metadata counts only while it still has a secret of the OAuth callback.
-  if (!account.storedAs || !instance.secretRef?.name.startsWith(secretName.slice(0, secretName.indexOf(' — ') + 3))) return false;
-  return Object.entries(account.storedAs).every(([key, value]) => stored[key] === value);
+/**
+ * Whether a connection of this connector is one of the account. Only one whose secret an
+ * OAuth sign-in made can be: anybody can give a secret of their own such a name, or write
+ * such metadata beside it (svc-994-01).
+ */
+function isOfAccount({ metadata, secretRef }: ConnectorInstance, { account, secretName }: ReissueOAuthInstanceParams): boolean {
+  if (secretRef?.madeFor !== SecretMadeForENUM.OAUTH) return false;
+  const stored = metadata ?? {};
+  const id = stored[OAUTH_ACCOUNT_ID_KEY];
+  if (typeof id === 'string') return id === account.id;
+  // A field was changed by hand, but it still has the secret of this account.
+  if (secretRef.name === secretName || secretRef.name === numberedName(secretName, secretRef.secretRefId)) return true;
+  // Made before the id was stored.
+  return id === undefined && account.storedAs !== undefined && Object.entries(account.storedAs).every(([key, value]) => stored[key] === value);
 }
 
 function freeName(name: string, instances: ConnectorInstance[]): string {
@@ -88,9 +96,11 @@ function freeName(name: string, instances: ConnectorInstance[]): string {
  * The connection to update is the one of the same account at the vendor, whatever the
  * user calls it now (svc-040-02). Names do not identify an account: two workspaces can
  * have the same name. A connection whose account is not known is left alone, and the
- * account gets a new connection. Everything else on the secret of this account moves to
- * the new one too, also instances of another connector, because the old secret stops
- * working for each of them.
+ * account gets a new connection.
+ *
+ * The new token goes to nothing else, whatever the old secret was linked to (svc-994-01):
+ * a connection of another connector would send it to an address that nobody signed in to.
+ * Those of the account get the address of this sign-in along with it.
  *
  * The `connector_instance.created/updated` event is emitted AFTER commit so a
  * rolled-back reconnect never emits a phantom event.
@@ -103,11 +113,8 @@ export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInst
 
     // reissueActive holds the lock on the reconnects of this organization, so this list is current.
     const all = await em.find(ConnectorInstance, { where: { organizationId }, relations: { secretRef: true }, order: { connectorInstanceId: 'ASC' } });
-    const ofAccount = all.filter((i) => i.connectorId === connectorId && isOfAccount(i, params));
-    const retired = new Set(ofAccount.flatMap((i) => i.secretRefId ?? []));
-    const onSecret = all.filter((i) => i.secretRefId && (retired.has(i.secretRefId) || i.secretRef?.name === params.secretName));
-    const own = all.filter((i) => i.connectorId === connectorId && (ofAccount.includes(i) || onSecret.includes(i)));
-    const stillActive = new Set(ofAccount.flatMap((i) => (i.secretRef?.isActive ? i.secretRef.secretRefId : [])));
+    const own = all.filter((i) => i.connectorId === connectorId && isOfAccount(i, params));
+    const stillActive = new Set(own.flatMap((i) => (i.secretRef?.isActive ? i.secretRef.secretRefId : [])));
     const metadata = { ...params.metadata, [OAUTH_ACCOUNT_ID_KEY]: params.account.id };
 
     // The loaded `secretRef` is replaced along with its id: TypeORM saves the object, not the id, when they differ.
@@ -119,10 +126,6 @@ export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInst
     const isNew = own.length === 0;
     if (isNew) {
       saved.push(await em.save(em.create(ConnectorInstance, { organizationId, connectorId, name: freeName(params.instanceName, all), secretRefId, authType: params.authType, enabled: true, metadata })));
-    }
-    for (const instance of onSecret.filter((i) => i.connectorId !== connectorId)) {
-      Object.assign(instance, { secretRef: secret, secretRefId });
-      saved.push(await em.save(instance));
     }
     // The name can have changed with the label of the account; reissueActive retired only its own name.
     for (const oldRefId of stillActive) await deps.secretRefService.markInactive(em, organizationId, oldRefId, userId);
