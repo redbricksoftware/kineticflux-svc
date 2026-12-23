@@ -96,3 +96,12 @@ export const CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS = requirePosIntEnv('CONNECT
  * poll interval.
  */
 export const CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS = requirePosIntEnv('CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS', process.env['CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS'], 500);
+
+/**
+ * How long the edit of a person waits, which goes before the runs that come later: until a holder that hangs has lost
+ * the lease (svc-1016-05). A browser is more patient than a runner.
+ */
+export const CONNECTOR_REFRESH_LEASE_EDIT_WAIT_MS = CONNECTOR_REFRESH_LEASE_HOLD_LIMIT_MS + CONNECTOR_REFRESH_LEASE_TTL_MS;
+
+/** For how long an edit keeps its place, which it takes again at each attempt. Of an edit that is gone nobody waits longer. */
+export const CONNECTOR_REFRESH_LEASE_EDIT_MARK_MS = CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS * 4;

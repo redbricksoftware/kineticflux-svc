@@ -528,7 +528,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // services are needed here (live verification runs at Test-Connection).
   const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth);
 
-  const refreshLease = { runExclusive: (_secretRefId: string, work: () => unknown) => work() } as unknown as ConnectorRefreshLeaseService;
+  const refreshLease = { runEdit: (_secretRefId: string, work: () => unknown) => work() } as unknown as ConnectorRefreshLeaseService;
   const rotatedSecrets = { newest: (_secretRefId: string, stored: string) => Promise.resolve(stored) } as unknown as RotatedSecretStore;
   const renewStoredToken = jest.fn<Promise<void>, Parameters<ConnectorInstanceInternalService['renewStoredToken']>>().mockResolvedValue(undefined);
   const internal = { renewStoredToken } as unknown as ConnectorInstanceInternalService;

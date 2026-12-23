@@ -5,6 +5,8 @@ import { IB_REDIS_CLIENT } from '../../../runEvents/services/runEvents.service.j
 import { KFMetrics } from '../../../shared/metrics/kfMetrics.js';
 import {
   CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS,
+  CONNECTOR_REFRESH_LEASE_EDIT_MARK_MS,
+  CONNECTOR_REFRESH_LEASE_EDIT_WAIT_MS,
   CONNECTOR_REFRESH_LEASE_HOLD_LIMIT_MS,
   CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS,
   CONNECTOR_REFRESH_LEASE_TTL_MS,
@@ -23,6 +25,14 @@ import {
  * release a no-op in that case.
  */
 const RELEASE_IF_OWNED_LUA = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0`;
+
+/**
+ * Take the lease if nobody has it. While an edit waits, only an edit gets it: the runs that keep coming would
+ * otherwise take it each time (svc-1016-05).
+ */
+const ACQUIRE_LUA = `if ARGV[3] ~= '' then redis.call('SET', KEYS[2], '1', 'PX', ARGV[3]) elseif redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+if redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2], 'NX') then redis.call('DEL', KEYS[2]) return 1 end
 return 0`;
 
 /** Extend the lease ONLY if we still hold it. */
@@ -92,11 +102,20 @@ export class ConnectorRefreshLeaseService {
    * the first has done the work for all (svc-1009-01).
    */
   async runExclusive<T>(secretRefId: string, work: (stillLeased: StillLeased, isAlone: boolean) => Promise<T>, whileWaiting?: () => Promise<T | undefined>): Promise<T> {
+    return this.runWithLease(secretRefId, work, { isEdit: false, whileWaiting });
+  }
+
+  /** For somebody who changes the stored credentials: goes before the runs that wait, and waits longer. */
+  async runEdit<T>(secretRefId: string, work: () => Promise<T>): Promise<T> {
+    return this.runWithLease(secretRefId, work, { isEdit: true });
+  }
+
+  private async runWithLease<T>(secretRefId: string, work: (stillLeased: StillLeased, isAlone: boolean) => Promise<T>, how: { isEdit: boolean; whileWaiting?: () => Promise<T | undefined> }): Promise<T> {
     const key = connectorRefreshLeaseKey(secretRefId);
     // Fencing token: proves at release time that the lease we are dropping is
     // still the one we took, and not a successor's after an overrun expiry.
     const token = randomUUID();
-    const got = await this.acquire(key, token, secretRefId, whileWaiting);
+    const got = await this.acquire(key, token, secretRefId, how);
     if (typeof got === 'object') return got.answer;
     const acquired = got;
     const stopRenewing = acquired ? this.keepRenewing(key, token) : undefined;
@@ -129,8 +148,8 @@ export class ConnectorRefreshLeaseService {
    * Returns false when we are proceeding WITHOUT the lease, because Redis is unavailable,
    * and an answer when `whileWaiting` has given one.
    */
-  private async acquire<T>(key: string, token: string, secretRefId: string, whileWaiting?: () => Promise<T | undefined>): Promise<boolean | { answer: T }> {
-    const deadline = Date.now() + CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS;
+  private async acquire<T>(key: string, token: string, secretRefId: string, { isEdit, whileWaiting }: { isEdit: boolean; whileWaiting?: () => Promise<T | undefined> }): Promise<boolean | { answer: T }> {
+    const deadline = Date.now() + (isEdit ? CONNECTOR_REFRESH_LEASE_EDIT_WAIT_MS : CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS);
     let backoff = CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS;
     let contended = false;
     let holder: string | null | undefined;
@@ -142,8 +161,8 @@ export class ConnectorRefreshLeaseService {
     for (;;) {
       let isOver: boolean;
       try {
-        const set = await this.redis.set(key, token, 'PX', CONNECTOR_REFRESH_LEASE_TTL_MS, 'NX');
-        if (set === 'OK') {
+        const got = await this.redis.eval(ACQUIRE_LUA, 2, key, `${key}:edit`, token, CONNECTOR_REFRESH_LEASE_TTL_MS, isEdit ? CONNECTOR_REFRESH_LEASE_EDIT_MARK_MS : '');
+        if (got === 1) {
           if (contended) KFMetrics.connectorRefreshLeaseContended.add(1);
           return true;
         }

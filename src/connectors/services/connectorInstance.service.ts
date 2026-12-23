@@ -533,7 +533,7 @@ export class ConnectorInstanceService {
         const credentials = dto.credsJson ?? dto.credsJsonPatch;
         const stored = credentials && (await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId } }));
         const update = () => this.updateFromStored(organizationId, connectorInstanceId, dto, actorUserId, caller, stored);
-        return await (stored?.secretRefId ? this.refreshLease.runExclusive(stored.secretRefId, update) : update());
+        return await (stored?.secretRefId ? this.refreshLease.runEdit(stored.secretRefId, update) : update());
       } catch (err) {
         if (!(err instanceof ConnectionChangedMeanwhile)) throw err;
       }
