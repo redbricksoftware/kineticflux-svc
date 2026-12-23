@@ -16,10 +16,11 @@ loadEnv();
  *
  * The guard is installed here exactly as `main.ts` installs it in the app.
  */
+import { randomUUID } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { ENTITIES } from '../../app.module.js';
@@ -231,8 +232,19 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
     /** The next sweep, `days` later: the waiting times shrink instead of the clock moving. */
     const letDaysPass = (days: number, organizationId: string) => ds.query(`UPDATE "run_artifacts" SET "sweepRetryAt" = "sweepRetryAt" - $1 * interval '1 day' WHERE "organizationId" = $2`, [days, organizationId]);
 
-    afterEach(() => {
+    let connectorId: string;
+    beforeAll(async () => {
+      // Of our own: a database that no svc has started on yet has none.
+      const vendor = `sweep-${randomUUID()}`;
+      ({ connectorId } = await ds.getRepository(Connector).save({ vendor, displayName: vendor, category: Object.values(ConnectorCategoryENUM)[0], authType: ConnectorAuthTypeENUM.API_KEY, allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY] }));
+    });
+    afterAll(() => ds.getRepository(Connector).delete({ connectorId }));
+
+    afterEach(async () => {
       deleteObject.mockReset().mockResolvedValue('deleted');
+      // Also when a test fails, or every later run on this database fails at CREATE TABLE.
+      for (const i of [1, 2, 3]) await ds.query(`DROP TABLE IF EXISTS "run_artifacts_y1901m0${i}"`);
+      await ds.query(`DELETE FROM "connector_instances" WHERE "connectorId" = $1`, [connectorId]);
     });
 
     it('reaches the rows of another organization behind 1,600 that fail', async () => {
@@ -314,10 +326,9 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
       ];
       for (const [i, [from, to]] of months.entries()) await ds.query(`CREATE TABLE "run_artifacts_y1901m0${i + 1}" PARTITION OF "run_artifacts" FOR VALUES FROM ('${from}') TO ('${to}')`);
       const partitions = async () => (await ds.query<Array<{ relname: string }>>(`SELECT relname FROM pg_class WHERE relkind = 'r' AND relname LIKE 'run_artifacts_y1901m%' ORDER BY 1`)).map((r) => r.relname);
-      const connector: Array<{ connectorId: string }> = await ds.query(`SELECT "connectorId" FROM "connectors" LIMIT 1`);
       const [{ connectorInstanceId }]: Array<{ connectorInstanceId: string }> = await ds.query(`INSERT INTO "connector_instances" ("organizationId", "connectorId", "name") VALUES ($1, $2, 'bucket') RETURNING "connectorInstanceId"`, [
         org.organizationId,
-        connector[0].connectorId,
+        connectorId,
       ]);
       const at = (month: number) => new Date(Date.UTC(1901, month - 1, 15));
       const ref = (id: string, bucketKey: string) => ({ bucket: 'b', bucketKey, region: 'us-east-1', connectorInstanceId: id });
@@ -355,8 +366,6 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
       } finally {
         if (before === undefined) delete process.env.PARTITION_RETENTION_MONTHS;
         else process.env.PARTITION_RETENTION_MONTHS = before;
-        for (const i of [1, 2, 3]) await ds.query(`DROP TABLE IF EXISTS "run_artifacts_y1901m0${i}"`);
-        await ds.query(`DELETE FROM "connector_instances" WHERE "organizationId" = $1`, [org.organizationId]);
       }
     });
 
@@ -383,7 +392,6 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
       } finally {
         if (before === undefined) delete process.env.PARTITION_RETENTION_MONTHS;
         else process.env.PARTITION_RETENTION_MONTHS = before;
-        await ds.query(`DROP TABLE IF EXISTS "run_artifacts_y1901m01"`);
       }
     });
   });
