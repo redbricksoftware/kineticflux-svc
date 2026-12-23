@@ -203,6 +203,10 @@ export class GuardedRedis extends Redis {
   /** Commands whose callers have been told that they failed; `noted`: those we watch for it. */
   private readonly rejected = new WeakSet<Command>();
   private readonly noted = new WeakSet<Command>();
+  /** Sent again after a replica refused it. */
+  private readonly refusedOnce = new WeakSet<object>();
+  /** Whose error `reconnectOnError` is asked about; ioredis tells it only the name. */
+  private refused: object | undefined;
   /** SHA1 of a script → the name it was defined with, without BullMQ's version. */
   private readonly scriptNames = new Map<string, string>();
 
@@ -247,6 +251,11 @@ export class GuardedRedis extends Redis {
     return result;
   }
 
+  override handleReconnection(...[err, item]: Parameters<Redis['handleReconnection']>): void {
+    this.refused = item.command;
+    super.handleReconnection(err, item);
+  }
+
   /** 1: connect anew, and tell the caller of the refusal. 2: connect anew, and send the command again. */
   private leaveReplica(): (err: Error) => boolean | 1 | 2 {
     let leaving = false;
@@ -259,7 +268,10 @@ export class GuardedRedis extends Redis {
       if (!leaving) leftAt = Date.now();
       leaving = true;
       const { command } = err as Error & { command?: CommandText };
-      return command && isRepeatable(command, this.scriptNames) ? 2 : 1;
+      // Only once: the address can lead to a replica for as long as it likes (runner-263-06).
+      if (!command || !this.refused || this.refusedOnce.has(this.refused) || !isRepeatable(command, this.scriptNames)) return 1;
+      this.refusedOnce.add(this.refused);
+      return 2;
     };
   }
 

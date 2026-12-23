@@ -2,7 +2,7 @@ import net, { type AddressInfo } from 'node:net';
 import { Queue, Worker } from 'bullmq';
 import { AbstractConnector, type Redis, type RedisOptions } from 'ioredis';
 import { ForgetfulRedis } from '../../test-support/forgetfulRedis.js';
-import { UnclearOutcomeError } from './guardedRedis.js';
+import { LEAVE_REPLICA_EVERY_MS, UnclearOutcomeError } from './guardedRedis.js';
 import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS, WITHOUT_COMMAND_TIMEOUT } from './redisClientFactory.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -227,6 +227,14 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
       while (Date.now() < until) await expect(client.set('k', '1')).rejects.toThrow('READONLY');
       expect(server.connections).toBeGreaterThan(1);
       expect(server.connections).toBeLessThanOrEqual(3);
+    });
+
+    it('a write is sent again only once, also when each new connection takes long (runner-263-06)', async () => {
+      const slow = ended(client.duplicate({ retryStrategy: () => LEAVE_REPLICA_EVERY_MS + 100 }));
+      await new Promise((resolve) => slow.once('ready', resolve));
+      server.isReplica = () => true;
+      await expect(slow.set('k', '1')).rejects.toThrow('READONLY');
+      expect(server.times('set')).toBe(2);
     });
 
     it('a duplicate counts for itself', async () => {
