@@ -1,15 +1,35 @@
 // svc/src/agents/services/agents.service.ts
 import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, IsNull, QueryFailedError, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import * as argon2 from 'argon2';
-import { Agent, AgentStatusENUM, Flow, CreateAgentDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
+import {
+  Agent,
+  AgentStatusENUM,
+  Flow,
+  CreateAgentDto,
+  AgentDeliveredSecretDto,
+  AgentEnrolmentCodeResponseDto,
+  AgentEnrolRequestDto,
+  AgentEnrolResponseDto,
+  AgentRegistrationResponseDto,
+  AgentRegisterRequestDto,
+  AgentRegisterResponseDto,
+  Organization,
+  SecretAccessLog,
+  SecretRef,
+} from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import { AgentDetailDTO } from '../dto/agentDetail.dto.js';
-import { AgentAuthService, deriveLookupKey } from './agentAuth.service.js';
+import { agentEnrolmentText } from '@kineticflux/shared-dto/agents/agentSecrets';
+import { SecretAccessActorTypeENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
+import { isSignedWith, keyFingerprint } from '../agentKeys.js';
+import type { AgentSecretDeliveryDTO } from '../dto/agentSecretDelivery.dto.js';
+import { type AgentContext, AgentAuthService, deriveLookupKey } from './agentAuth.service.js';
+import { AgentReplySealer } from './agentReplySealer.service.js';
 
 const SSE_BASE_URL = process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000';
 const OTT_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
@@ -39,6 +59,8 @@ export class AgentsService {
     private readonly events: KFEventEmitterV2,
     private readonly auth: AgentAuthService,
     private readonly sseSlots: SseSlotAccountingService,
+    @InjectRepository(SecretAccessLog, 'read') private readonly accessLogsRead: Repository<SecretAccessLog>,
+    private readonly sealer: AgentReplySealer,
   ) {}
 
   // -----------------------------------------------------------------------
@@ -158,13 +180,9 @@ export class AgentsService {
     const hash = await argon2.hash(ott, { type: argon2.argon2id });
     const expiry = new Date(Date.now() + OTT_EXPIRY_MS);
 
-    await this.agents.update(
-      { agentId, organizationId: orgId },
-      {
-        registrationTokenHash: hash,
-        registrationTokenExpiresAt: expiry,
-      },
-    );
+    // Not after a registration that came in between: it has used the old token already.
+    const { affected } = await this.agents.update({ agentId, organizationId: orgId, status: AgentStatusENUM.PENDING_REGISTRATION }, { registrationTokenHash: hash, registrationTokenExpiresAt: expiry });
+    if (affected === 0) throw new ConflictException('The agent has been registered in the meantime.');
 
     this.events.emit('agent.registration_token_regenerated', {
       agentId,
@@ -193,6 +211,11 @@ export class AgentsService {
         status: AgentStatusENUM.REVOKED,
         sessionTokenHash: null,
         tokenLookupKey: null,
+        enrolmentCodeHash: null,
+        enrolmentCodeExpiresAt: null,
+        // A registration that is still running must not bring the agent back.
+        registrationTokenHash: null,
+        registrationTokenExpiresAt: null,
       },
     );
     this.auth.invalidate(agentId);
@@ -236,7 +259,7 @@ export class AgentsService {
   // Registration (unauthenticated — cross-org by design)
   // -----------------------------------------------------------------------
 
-  async register(dto: AgentRegisterRequestDto, sourceIp: string): Promise<AgentRegisterResponseDto> {
+  async register(dto: AgentRegisterRequestDto, sourceIp: string, publicKey?: string): Promise<AgentRegisterResponseDto> {
     // Cross-org PK lookup — caller is unauthenticated, org not yet known
     const OPAQUE_401 = new UnauthorizedException('Invalid agent or registration token');
 
@@ -271,10 +294,13 @@ export class AgentsService {
     const sessionToken = generateToken();
     const sessionHash = await argon2.hash(sessionToken, { type: argon2.argon2id });
 
-    await this.agents.update(
-      { agentId: dto.agentId, organizationId: agent.organizationId },
+    // The token is used up in the statement that registers the agent. Of two requests with
+    // the same token only one gets a session, and none after a revoke. (svc-004-07)
+    const { affected } = await this.agents.update(
+      { agentId: dto.agentId, organizationId: agent.organizationId, status: AgentStatusENUM.PENDING_REGISTRATION, registrationTokenHash: agent.registrationTokenHash },
       {
         status: AgentStatusENUM.ACTIVE,
+        ...(publicKey === undefined ? {} : { publicKey, publicKeyEnrolledAt: new Date() }),
         registrationTokenHash: null,
         registrationTokenExpiresAt: null,
         sessionTokenHash: sessionHash,
@@ -283,6 +309,7 @@ export class AgentsService {
         lastConnectedAt: new Date(),
       },
     );
+    if (affected === 0) throw OPAQUE_401;
 
     this.events.emit('agent.registered', {
       agentId: agent.agentId,
@@ -298,7 +325,83 @@ export class AgentsService {
       // session token, not a path segment; the old /agents/:agentId/stream URL
       // did not exist and every agent that trusted it got a 404 on connect.
       sseUrl: `${SSE_BASE_URL}/agent/stream`,
+      ...(publicKey === undefined ? {} : { keyFingerprint: keyFingerprint(publicKey) }),
     };
+  }
+
+  // -----------------------------------------------------------------------
+  // Saved secrets for agents (D16)
+  // -----------------------------------------------------------------------
+
+  /** A one-time code with which an agent that is registered already enrols its key, or a new one in place of it. */
+  async createEnrolmentCode(orgId: string, agentId: string, actorUserId: string): Promise<AgentEnrolmentCodeResponseDto> {
+    const enrolmentCode = generateToken();
+    const enrolmentCodeHash = await argon2.hash(enrolmentCode, { type: argon2.argon2id });
+    const enrolmentCodeExpiresAt = new Date(Date.now() + OTT_EXPIRY_MS);
+    const { affected } = await this.agents.update({ agentId, organizationId: orgId, status: AgentStatusENUM.ACTIVE }, { enrolmentCodeHash, enrolmentCodeExpiresAt });
+    if (affected === 0) {
+      if (!(await this.agents.existsBy({ agentId, organizationId: orgId }))) throw new NotFoundException(`Agent ${agentId} not found`);
+      throw new ConflictException('Only an active agent can be enrolled. A new agent sends its key when it registers.');
+    }
+    this.events.emit('agent.enrolment_code_created', { agentId, organizationId: orgId, actor: { userId: actorUserId } });
+    return { agentId, enrolmentCode, enrolmentCodeExpiresAt, cliCommand: 'runner agent enrol --code <ENROLMENT_CODE>' };
+  }
+
+  /** Takes the session of the agent and the code of an administrator: neither alone changes the key. */
+  async enrol({ agentId, organizationId }: AgentContext, dto: AgentEnrolRequestDto): Promise<AgentEnrolResponseDto> {
+    const invalid = new ConflictException({ code: 'ENROLMENT_CODE_INVALID', message: 'The code is wrong, used or older than an hour. Ask an administrator for a new one.' });
+    const agent = await this.agents.findOne({ where: { agentId, organizationId, status: AgentStatusENUM.ACTIVE } });
+    if (!agent?.enrolmentCodeHash || !agent.enrolmentCodeExpiresAt || agent.enrolmentCodeExpiresAt < new Date()) throw invalid;
+    if (!isSignedWith(dto.publicKey, agentEnrolmentText(agentId, dto.enrolmentCode, dto.publicKey), dto.signature)) {
+      throw new ConflictException({ code: 'ENROLMENT_KEY_INVALID', message: 'The key does not fit the signature.' });
+    }
+    if (!(await argon2.verify(agent.enrolmentCodeHash, dto.enrolmentCode).catch(() => false))) throw invalid;
+    const { affected } = await this.agents.update(
+      { agentId, organizationId, status: AgentStatusENUM.ACTIVE, enrolmentCodeHash: agent.enrolmentCodeHash },
+      { publicKey: dto.publicKey, publicKeyEnrolledAt: new Date(), enrolmentCodeHash: null, enrolmentCodeExpiresAt: null },
+    );
+    if (affected === 0) throw invalid;
+    const fingerprint = keyFingerprint(dto.publicKey);
+    this.events.emit('agent.key_enrolled', { agentId, organizationId, keyFingerprint: fingerprint });
+    return { keyFingerprint: fingerprint };
+  }
+
+  /** From the primary: whoever has just changed it sees the change. */
+  async secretDelivery(orgId: string): Promise<AgentSecretDeliveryDTO> {
+    const organization = await this.ds.manager.findOne(Organization, { where: { organizationId: orgId }, select: { organizationId: true, agentSecretsEnabled: true } });
+    if (!organization) throw new NotFoundException(`Organization ${orgId} not found`);
+    const agentsWithoutKey = await this.agents.find({ where: { organizationId: orgId, status: AgentStatusENUM.ACTIVE, publicKey: IsNull() }, select: { agentId: true, name: true } });
+    return { enabled: organization.agentSecretsEnabled === true, available: this.sealer.available, agentsWithoutKey: agentsWithoutKey.map(({ agentId, name }) => ({ agentId, name })) };
+  }
+
+  async setSecretDelivery(orgId: string, enabled: boolean, actorUserId: string): Promise<AgentSecretDeliveryDTO> {
+    if (enabled && !this.sealer.available) throw new ConflictException({ code: 'AGENT_SECRETS_UNAVAILABLE', message: 'Secrets cannot be sent to agents yet.' });
+    const { affected } = await this.ds.manager.update(Organization, { organizationId: orgId }, { agentSecretsEnabled: enabled });
+    if (affected === 0) throw new NotFoundException(`Organization ${orgId} not found`);
+    this.events.emit('agent.secret_delivery_changed', { organizationId: orgId, enabled, actor: { userId: actorUserId } });
+    return this.secretDelivery(orgId);
+  }
+
+  /** What this agent has received, also of connections: what to change when it was revoked. Kept when the agent or a secret is deleted. */
+  async deliveredSecrets(orgId: string, agentId: string): Promise<AgentDeliveredSecretDto[]> {
+    const rows = await this.accessLogsRead
+      .createQueryBuilder('log')
+      .leftJoin(SecretRef, 'secret', 'secret."secretRefId" = log."secretRefId" AND secret."organizationId" = log."organizationId"')
+      .select('log."secretRefId"', 'secretRefId')
+      .addSelect('max(secret."name")', 'name')
+      .addSelect('min(log."createdAt")', 'firstDeliveredAt')
+      .addSelect('max(log."createdAt")', 'lastDeliveredAt')
+      .addSelect('count(*)::int', 'deliveries')
+      .addSelect('(array_agg(log."flowRunId" ORDER BY log."createdAt" DESC))[1]', 'lastFlowRunId')
+      .where('log."organizationId" = :orgId AND log."actorId" = :agentId AND log."actorType" = :agent AND log."flowRunId" IS NOT NULL AND log."succeeded" AND log."secretRefId" IS NOT NULL', {
+        orgId,
+        agentId,
+        agent: SecretAccessActorTypeENUM.AGENT,
+      })
+      .groupBy('log."secretRefId"')
+      .orderBy('max(log."createdAt")', 'DESC')
+      .getRawMany<AgentDeliveredSecretDto>();
+    return rows;
   }
 
   // -----------------------------------------------------------------------
@@ -318,6 +421,8 @@ export class AgentsService {
       lastDisconnectedAt: a.lastDisconnectedAt ?? undefined,
       runsMaxConcurrent: a.runsMaxConcurrent,
       egressIpAllowlist: a.egressIpAllowlist ?? undefined,
+      keyFingerprint: a.publicKey ? keyFingerprint(a.publicKey) : null,
+      keyEnrolledAt: a.publicKeyEnrolledAt ?? null,
       createdDate: a.standardFields.createdDate!,
       updatedDate: a.standardFields.updatedDate!,
     };

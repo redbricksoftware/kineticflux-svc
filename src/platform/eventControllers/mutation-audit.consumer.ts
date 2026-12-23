@@ -1719,6 +1719,62 @@ export class MutationAuditConsumer {
     });
   }
 
+  @OnEvent('agent.enrolment_code_created')
+  async onAgentEnrolmentCodeCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.enrolment_code_created',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('agent.key_enrolled')
+  async onAgentKeyEnrolled(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.key_enrolled',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: { keyFingerprint: p['keyFingerprint'] ?? null },
+    });
+  }
+
+  @OnEvent('agent.secret_delivery_changed')
+  async onAgentSecretDeliveryChanged(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.secret_delivery_changed',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'organization',
+      targetResourceId: asStringOrNull(p['organizationId']),
+      metadata: { enabled: p['enabled'] === true },
+    });
+  }
+
+  @OnEvent('agent.secrets_refused')
+  async onAgentSecretsRefused(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.secrets_refused',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: { count: p['count'] ?? null, code: p['code'] ?? null },
+    });
+  }
+
   @OnEvent('agent.sessionrotated')
   async onAgentSessionRotated(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);

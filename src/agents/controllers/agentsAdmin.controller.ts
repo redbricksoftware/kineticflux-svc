@@ -1,13 +1,14 @@
 // svc/src/agents/controllers/agentsAdmin.controller.ts
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiParam, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { AgentRegistrationResponseDto, CreateAgentDto, PermissionENUM } from '@kineticflux/shared-dto';
+import { AgentDeliveredSecretDto, AgentEnrolmentCodeResponseDto, AgentRegistrationResponseDto, CreateAgentDto, PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { RequireAllPermissions, RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AgentDetailDTO } from '../dto/agentDetail.dto.js';
+import { AgentSecretDeliveryDTO, SetAgentSecretDeliveryDTO } from '../dto/agentSecretDelivery.dto.js';
 import { AgentsService } from '../services/agents.service.js';
 
 @ApiTags('Agents')
@@ -36,6 +37,46 @@ export class AgentsAdminController {
   @RequirePermissions(PermissionENUM.AGENT_READ)
   list(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<AgentDetailDTO[]> {
     return this.agents.list(orgId);
+  }
+
+  // Before ':agentId', which would take the word for an id.
+  @Get('secret-delivery')
+  @ApiOperation({ summary: 'Whether saved secrets are sent to the agents of the organization, and which agents have no key yet' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiOkResponse({ type: AgentSecretDeliveryDTO })
+  @RequirePermissions(PermissionENUM.AGENT_READ)
+  secretDelivery(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<AgentSecretDeliveryDTO> {
+    return this.agents.secretDelivery(orgId);
+  }
+
+  @Put('secret-delivery')
+  @ApiOperation({ summary: 'Turn the sending of saved secrets to agents on or off', description: 'Off by default. Requires AGENT_UPDATE and SECRET_MANAGE. Each secret must also be allowed on agents.' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiOkResponse({ type: AgentSecretDeliveryDTO })
+  @RequireAllPermissions([PermissionENUM.AGENT_UPDATE, PermissionENUM.SECRET_MANAGE])
+  setSecretDelivery(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: SetAgentSecretDeliveryDTO, @CurrentUser() user: RequestUser): Promise<AgentSecretDeliveryDTO> {
+    return this.agents.setSecretDelivery(orgId, body.enabled, user.sub);
+  }
+
+  @Post(':agentId/enrolment-code')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Make a one-time code with which a registered agent enrols its key, or a new key' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
+  @ApiOkResponse({ type: AgentEnrolmentCodeResponseDto, description: 'The code, shown once.' })
+  @RequirePermissions(PermissionENUM.AGENT_UPDATE)
+  createEnrolmentCode(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string, @CurrentUser() user: RequestUser): Promise<AgentEnrolmentCodeResponseDto> {
+    return this.agents.createEnrolmentCode(orgId, agentId, user.sub);
+  }
+
+  @Get(':agentId/delivered-secrets')
+  @ApiOperation({ summary: 'Which secrets an agent has received, also of connections', description: 'A revoke does not take them back: change their values. Names only, never values.' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'agentId', type: String, format: 'uuid', description: 'Agent id' })
+  @ApiOkResponse({ type: [AgentDeliveredSecretDto] })
+  @RequirePermissions(PermissionENUM.AGENT_UPDATE)
+  deliveredSecrets(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('agentId', ParseUUIDPipe) agentId: string): Promise<AgentDeliveredSecretDto[]> {
+    return this.agents.deliveredSecrets(orgId, agentId);
   }
 
   @Get(':agentId')

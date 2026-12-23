@@ -506,10 +506,7 @@ describe('AgentDispatcherService', () => {
 
         // Fire both WITHOUT awaiting the first — the interleaving IS the race
         // window (read org count → await admit → write agentOrg).
-        const [okA, okB] = await Promise.all([
-          svc.registerConnection('agent-a', 'org-race', 5, rA as unknown as Response),
-          svc.registerConnection('agent-b', 'org-race', 5, rB as unknown as Response),
-        ]);
+        const [okA, okB] = await Promise.all([svc.registerConnection('agent-a', 'org-race', 5, rA as unknown as Response), svc.registerConnection('agent-b', 'org-race', 5, rB as unknown as Response)]);
 
         // Exactly one admitted — the floor of 1 must survive the concurrency.
         expect([okA, okB].filter(Boolean)).toHaveLength(1);

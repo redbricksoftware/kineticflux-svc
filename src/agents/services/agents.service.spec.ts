@@ -3,8 +3,9 @@ import { Test } from '@nestjs/testing';
 import { ConflictException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
-import { Agent, AgentStatusENUM, Flow } from '@kineticflux/shared-dto';
+import { Agent, AgentStatusENUM, Flow, SecretAccessLog } from '@kineticflux/shared-dto';
 import { jest as jestEsm } from '@jest/globals';
+import { AgentReplySealer, NoAgentReplySealer } from './agentReplySealer.service.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AgentAuthService as AgentAuthServiceType } from './agentAuth.service.js';
@@ -102,6 +103,8 @@ describe('AgentsService', () => {
         { provide: KFEventEmitterV2Cls, useValue: events },
         { provide: AgentAuthService, useValue: auth },
         { provide: SseSlotAccountingService, useValue: { liveMembers } },
+        { provide: getRepositoryToken(SecretAccessLog, 'read'), useValue: {} },
+        { provide: AgentReplySealer, useClass: NoAgentReplySealer },
       ],
     }).compile();
 
@@ -319,6 +322,16 @@ describe('AgentsService', () => {
       expect(result.sseUrl).not.toContain('/agents/');
     });
 
+    it('gives no session when another request has used the token, or a revoke came in between (svc-004-07)', async () => {
+      dsManager.findOne.mockResolvedValue(makeAgent({ registrationTokenHash: validHash, registrationTokenExpiresAt: futureExpiry }));
+      agentsWrite.update.mockResolvedValue({ affected: 0 });
+
+      await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1')).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(callArg(agentsWrite.update)).toEqual({ agentId: 'agent-1', organizationId: 'org-1', status: AgentStatusENUM.PENDING_REGISTRATION, registrationTokenHash: validHash });
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
     it('stores a hash of the session token, not plaintext', async () => {
       const agent = makeAgent({
         status: AgentStatusENUM.PENDING_REGISTRATION,
@@ -453,6 +466,13 @@ describe('AgentsService', () => {
 
       const updateArg = callArg<Partial<Agent>>(agentsWrite.update, 1);
       expect(updateArg.registrationTokenHash).toMatch(/^hashed:/);
+    });
+
+    it('leaves an agent alone that has registered in between (svc-004-07)', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent());
+      agentsWrite.update.mockResolvedValue({ affected: 0 });
+      await expect(svc.regenerateRegistrationToken('org-1', 'agent-1', 'u-1')).rejects.toBeInstanceOf(ConflictException);
+      expect(callArg(agentsWrite.update)).toMatchObject({ status: AgentStatusENUM.PENDING_REGISTRATION });
     });
 
     it('throws ConflictException when agent is ACTIVE', async () => {

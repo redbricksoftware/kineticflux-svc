@@ -1,15 +1,19 @@
 // svc/src/agents/controllers/agentRuntime.controller.ts
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Headers, HttpCode, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
-import { Type } from 'class-transformer';
-import { AgentClaimStartDto, RunTerminalDto } from '@kineticflux/shared-dto';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, MaxLength, validate, ValidateNested } from 'class-validator';
+import { plainToInstance, Type } from 'class-transformer';
+import { AgentClaimStartDto, AgentProofDto, AgentSealedReplyDto, RunTerminalDto } from '@kineticflux/shared-dto';
+import { AGENT_PROOF_HEADER, AGENT_SECRETS_HEADER, AGENT_SECRETS_VERSION } from '@kineticflux/shared-dto/agents/agentSecrets';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
+import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { AgentBearerGuard } from '../guards/agentBearer.guard.js';
 import type { RequestWithAgent } from '../guards/agentBearer.guard.js';
 import { AgentRuntimeService } from '../services/agentRuntime.service.js';
+import { AgentSecretsService } from '../services/agentSecrets.service.js';
+import { AGENT_THROTTLER_NAME, AgentThrottlerGuard } from '../guards/agent.throttler.guard.js';
 import type { AgentLogEntry } from '../services/agentRuntime.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
@@ -125,14 +129,38 @@ class BatchLogBody {
   entries!: AgentLogEntryDto[];
 }
 
+const AGENT_ADDRESS_LIMIT = 6_000;
+
+const addressOf = (req: RequestWithAgent): string => req.ip ?? req.socket?.remoteAddress ?? '';
+
+/** The proof beside a body that belongs to an older contract. A broken one is not treated as none. */
+async function proofFrom(header: string | undefined): Promise<AgentProofDto | undefined> {
+  if (header === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(header, 'base64url').toString('utf8'));
+  } catch {
+    parsed = undefined;
+  }
+  const proof = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? plainToInstance(AgentProofDto, parsed) : undefined;
+  if (!proof || (await validate(proof, { whitelist: true, forbidNonWhitelisted: true })).length > 0) throw new BadRequestException(`${AGENT_PROOF_HEADER} is not valid`);
+  return proof;
+}
+
 @Controller('agent/runs')
-@UseGuards(AgentBearerGuard)
+@UseGuards(AgentBearerGuard, AgentThrottlerGuard)
+// Per address only against floods from outside: all agents behind one address share it.
+// What one agent may do, AgentThrottlerGuard says. (svc-001-04)
+@Throttle({ default: { ttl: 60_000, limit: AGENT_ADDRESS_LIMIT } })
 @ApiTags('agent-runtime')
 @ApiBearerAuth()
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
 @Public()
 export class AgentRuntimeController {
-  constructor(private readonly runtime: AgentRuntimeService) {}
+  constructor(
+    private readonly runtime: AgentRuntimeService,
+    private readonly secrets: AgentSecretsService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // RW-RECON: reconnect reconciliation
@@ -170,8 +198,8 @@ export class AgentRuntimeController {
   @Post(':flowRunId/start')
   @HttpCode(204)
   @ApiOperation({ summary: 'Claim and start a run' })
-  start(@Param('flowRunId', ParseUUIDPipe) id: string, @Body() body: AgentClaimStartDto, @Req() req: RequestWithAgent) {
-    return this.runtime.claimStart(id, req.agent, body);
+  start(@Param('flowRunId', ParseUUIDPipe) id: string, @Body() body: AgentClaimStartDto, @Req() req: RequestWithAgent, @Headers(AGENT_SECRETS_HEADER) secretsVersion?: string) {
+    return this.runtime.claimStart(id, req.agent, body, secretsVersion === AGENT_SECRETS_VERSION);
   }
 
   @Post(':flowRunId/heartbeat')
@@ -229,10 +257,27 @@ export class AgentRuntimeController {
   // Wave 4.1b: agent connector-credential resolution
   // ---------------------------------------------------------------------------
 
+  // Saved secrets of the run (D16). Never log the request or the reply.
+  @Post(':flowRunId/secrets')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @Throttle({ [AGENT_THROTTLER_NAME]: { ttl: 60_000, limit: 120 } })
+  @ApiOperation({
+    summary: 'Get the saved secrets of a run that this agent has just claimed',
+    description:
+      'svc works out which secrets the run uses. All of them come, encrypted to the one-time key in the request, or none. A refusal says only a code ' +
+      '(AgentSecretsRefusalENUM): 409, 410 when the run is not claimed by this agent, 503 with Retry-After when it is worth trying again.',
+  })
+  @ApiOkResponse({ type: AgentSealedReplyDto })
+  deliverSecrets(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: AgentProofDto, @Req() req: RequestWithAgent): Promise<AgentSealedReplyDto> {
+    return this.secrets.deliver(flowRunId, req.agent, body, addressOf(req));
+  }
+
   // A read with a body, so 200. Without @HttpCode Nest answers a POST with 201,
   // which runners up to and including 2026-12 reject. (runner-001-01)
   @Post(':flowRunId/resolve-credentials')
   @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
   @ApiOperation({
     summary: 'Resolve connector-instance credentials for an agent run',
     description:
@@ -243,11 +288,16 @@ export class AgentRuntimeController {
       "The lookup is also org-scoped (via the run's owning org) so a cross-org id 404s. " +
       'Credential access is audit-logged (actor + run + connectorInstanceId; values are never logged).',
   })
-  @ApiOkResponse({ description: 'The tagged `{ vendor?, authType, creds }` envelope.' })
+  @ApiOkResponse({ description: 'The tagged `{ vendor?, authType, creds }` envelope. An agent with a key gets it encrypted as `{ enc, ciphertext }`, once the organization sends secrets to agents.' })
   @ApiForbiddenResponse({ description: 'Run not assigned to this agent, or connectorInstanceId not referenced by the run graph.' })
   @ApiNotFoundResponse({ description: "FlowRun not found, or ConnectorInstance not found in the run's org." })
-  agentResolveCredentials(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: AgentResolveCredentialsBody, @Req() req: RequestWithAgent): Promise<ResolvedConnectorCredentialsEnvelope> {
-    return this.runtime.resolveCredentials(flowRunId, req.agent, body.connectorInstanceId);
+  async agentResolveCredentials(
+    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
+    @Body() { connectorInstanceId }: AgentResolveCredentialsBody,
+    @Req() req: RequestWithAgent,
+    @Headers(AGENT_PROOF_HEADER) proof?: string,
+  ): Promise<ResolvedConnectorCredentialsEnvelope | AgentSealedReplyDto> {
+    return this.secrets.connectionCredentials(flowRunId, req.agent, connectorInstanceId, await proofFrom(proof), addressOf(req), () => this.runtime.resolveCredentials(flowRunId, req.agent, connectorInstanceId));
   }
 
   // ---------------------------------------------------------------------------

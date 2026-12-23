@@ -652,7 +652,7 @@ export class RunsEnqueueService {
       });
     }
 
-    const refusal = await runRefusal(em, input.organizationId, guardGraph);
+    const refusal = await runRefusal(em, input.organizationId, guardGraph, input.executionTargetAgentId);
     if (refusal) throw new ConflictException(refusal);
 
     // Offload timing (runsenq-3): the S3 PUT (up to a 15s timeout) must run BEFORE
@@ -1264,7 +1264,7 @@ export class RunsEnqueueService {
 
     // kickoffWithinTransaction would throw this. Known beforehand, a schedule skips
     // its tick and a queue trigger leaves its messages where they are.
-    const refusal = await runRefusal(em, organizationId, version.data);
+    const refusal = await runRefusal(em, organizationId, version.data, flow.executionTargetAgentId);
     if (refusal) return { ok: false, reason: refusal.code };
 
     return { ok: true, org, flow: { ...flow, publishedVersionId: flow.publishedVersionId }, version };

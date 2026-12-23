@@ -180,7 +180,7 @@ describe('run-assigned payload parity (SSE frame vs reconciliation list)', () =>
     await runtime.listAssignedRuns(agentCtx);
 
     const readRepo = runtimeModuleReadRepo(runtime);
-    const [where] = (readRepo.find.mock.calls[0] as [{ where: Array<Record<string, unknown>> }]);
+    const [where] = readRepo.find.mock.calls[0] as [{ where: Array<Record<string, unknown>> }];
     for (const arm of where.where) {
       expect(arm.status).toBe(RunStatusENUM.QUEUED);
     }

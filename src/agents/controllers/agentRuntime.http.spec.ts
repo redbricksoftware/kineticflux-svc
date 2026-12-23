@@ -7,6 +7,8 @@ import type { Server } from 'node:http';
 import request from 'supertest';
 import { AgentRuntimeController } from './agentRuntime.controller.js';
 import { AgentRuntimeService } from '../services/agentRuntime.service.js';
+import { AgentSecretsService } from '../services/agentSecrets.service.js';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { AgentAuthService } from '../services/agentAuth.service.js';
 
 /**
@@ -39,11 +41,16 @@ describe('AgentRuntimeController over HTTP', () => {
     batchLog: jest.fn(),
   };
 
+  // What it does itself is in test/agentSecrets.e2e-spec.ts.
+  const secrets = { connectionCredentials: (...[, , , , , read]: [string, unknown, string, unknown, string, () => Promise<unknown>]) => read() };
+
   beforeAll(async () => {
     const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 1000 }])],
       controllers: [AgentRuntimeController],
       providers: [
         { provide: AgentRuntimeService, useValue: runtime },
+        { provide: AgentSecretsService, useValue: secrets },
         { provide: AgentAuthService, useValue: { verifyBearer: jest.fn().mockResolvedValue(agentCtx) } },
       ],
     }).compile();

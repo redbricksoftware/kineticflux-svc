@@ -1,7 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
-  type ComponentManifestDTO,
   type ComponentNodeData,
   COMPONENT_NODE_TYPE,
   CreateFlowDTO,
@@ -11,7 +10,6 @@ import {
   type FlowGraphWarning,
   FlowRowDTO,
   FlowSecretBinding,
-  InputTypeENUM,
   SecretRef,
   Template,
   TemplateInstall,
@@ -23,10 +21,10 @@ import {
   type ValidationError,
   uuidv7,
 } from '@kineticflux/shared-dto';
+import { secretsOf } from '../../agents/agentSecretsPolicy.js';
 import { keepHiddenSecrets, marksWithoutValue } from '../../assist/tools/mutation/config-secrets.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { DataSource, EntityManager, MoreThan, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { namesOfMembers } from '../../shared/db/namesOfMembers.js';
@@ -1180,31 +1178,7 @@ export class FlowService {
    * Pure: no DB access, no validation — callers own both.
    */
   private deriveBindingRows(graph: FlowGraph, organizationId: string, flowId: string, flowVersionId: string): BindingRow[] {
-    const manifestById = new Map<string, ComponentManifestDTO>(ALL_MANIFESTS.map((m) => [m.componentId, m]));
-    const rows: BindingRow[] = [];
-    for (const node of graph.nodes ?? []) {
-      if (node.type !== COMPONENT_NODE_TYPE) continue;
-      const componentId = (node.data as ComponentNodeData)?.componentId;
-      if (typeof componentId !== 'string') continue;
-      const manifest = manifestById.get(componentId);
-      if (!manifest) continue;
-      const data = (node.data ?? {}) as Record<string, unknown>;
-      for (const input of manifest.inputs) {
-        if (input.type !== InputTypeENUM.SECRET && input.type !== InputTypeENUM.SECRET_FILE) continue;
-        const v = data[input.name];
-        if (typeof v === 'string' && v.length > 0) {
-          rows.push({
-            organizationId,
-            flowId,
-            flowVersionId,
-            nodeId: node.id,
-            secretRefId: v,
-            fieldPath: `data.${input.name}`,
-          });
-        }
-      }
-    }
-    return rows;
+    return secretsOf(graph).map(({ nodeId, inputName, secretRefId }) => ({ organizationId, flowId, flowVersionId, nodeId, secretRefId, fieldPath: `data.${inputName}` }));
   }
 
   /**

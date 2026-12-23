@@ -6,6 +6,9 @@ export const KFMetrics = {
   runEnqueued: meter.createCounter('kf.run.enqueued_total', {
     description: 'Total runs enqueued',
   }),
+  agentSecretsRefused: meter.createCounter('kf.agent_secrets.refused_total', {
+    description: 'Requests of on-prem agents for secrets that were refused, by code',
+  }),
   runTerminal: meter.createCounter('kf.run.terminal_total', {
     description: 'Total runs reaching terminal status',
   }),
