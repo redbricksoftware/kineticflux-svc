@@ -76,7 +76,7 @@ describe('Component Assist (e2e)', () => {
             id: vertexId,
             type: 'component',
             position: { x: 0, y: 0 },
-            data: { componentId: ENABLED_COMPONENT_ID, config: {} },
+            data: { componentId: ENABLED_COMPONENT_ID },
           },
         ],
         edges: [],

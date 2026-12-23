@@ -32,6 +32,7 @@ ${inputs.componentSchema}
 ## Rules
 - Only patch fields that exist in the component schema.
 - For secret-bearing fields, use { variableName } references — never raw secrets.
+- <vertex_config> holds the current values. [REDACTED] stands for a secret in one, [NOT SHOWN: …] for a value that is too long to show. Never write either into a patch: leave the field out, or write its whole new value.
 - Keep the patch minimal — only include fields that change.
 - Keep the rationale to 1-3 sentences.
 `;
