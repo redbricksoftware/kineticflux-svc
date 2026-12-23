@@ -1192,6 +1192,19 @@ describe('MutationAuditConsumer', () => {
       expect(uprow.metadata).toMatchObject({ isAccountActive: false });
     });
 
+    it('platform_setting.updated records who changed which setting (svc-080-03)', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onPlatformSettingUpdated({ key: 'vertex_payload_retention_days', oldValue: '30', newValue: '60', actorUserId: GRANTER });
+      expect(saved(auditWrite)).toMatchObject({
+        action: 'platform_setting.updated',
+        actorUserId: GRANTER,
+        targetOrgId: null,
+        targetResourceType: 'platform_setting',
+        targetResourceId: 'vertex_payload_retention_days',
+        metadata: { oldValue: '30', newValue: '60' },
+      });
+    });
+
     // SVC-SEC-002: the blocked cross-org vault-role grant is a privileged security event.
     it('membership.grant_blocked records the attacker as actor, org + grantee as target, blocked perms in metadata', async () => {
       const { consumer, auditWrite } = build();

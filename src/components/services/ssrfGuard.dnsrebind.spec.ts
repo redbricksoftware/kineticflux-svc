@@ -138,6 +138,7 @@ describe('ssrfFetch — DNS-rebinding TOCTOU (svc-10-F1)', () => {
     pinnedLookup('rebind.attacker.test', { all: true }, (_err, addrs) => {
       returnedAddrs.push(...addrs);
     });
+    await new Promise(setImmediate);
     expect(returnedAddrs).toEqual([{ address: PUBLIC_IP, family: 4 }]);
     // The rebind target MUST NOT appear in the pinned addresses.
     expect(returnedAddrs.some((a) => a.address === METADATA_IP)).toBe(false);

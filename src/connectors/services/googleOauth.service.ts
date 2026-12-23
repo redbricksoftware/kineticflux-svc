@@ -9,6 +9,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 interface GoogleTokenExchangeResponse {
   access_token?: string;
@@ -224,7 +225,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
       const text = await resp.text().catch(() => '');
       throw new BadRequestException({
         code: 'GOOGLE_OAUTH_REFRESH_FAILED',
-        message: `Google returned HTTP ${resp.status} during refresh-token exchange${text ? `: ${text.slice(0, 200)}` : ''}`,
+        message: `Google returned HTTP ${resp.status} during refresh-token exchange${text ? `: ${cleanAndCut(text, 200)}` : ''}`,
       });
     }
 
@@ -292,7 +293,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
 
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');
-      this.logger.warn(`Google token exchange returned HTTP ${resp.status}: ${text.slice(0, 200)}`);
+      this.logger.warn(`Google token exchange returned HTTP ${resp.status}: ${cleanAndCut(text, 200)}`);
       throw new BadRequestException({
         code: 'GOOGLE_OAUTH_EXCHANGE_FAILED',
         message: `Google returned HTTP ${resp.status}`,

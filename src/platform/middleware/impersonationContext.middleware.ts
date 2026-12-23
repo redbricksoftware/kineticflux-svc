@@ -2,12 +2,18 @@ import { Inject, Injectable, Logger, NestMiddleware } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { NextFunction, Request, Response } from 'express';
+import { ExtractJwt } from 'passport-jwt';
+import type { PlatformAuditActorRole } from '@kineticflux/shared-dto';
 import { ImpersonationSession, PermissionENUM, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { UserService } from '../../auth/services/user.service.js';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
 import { verifyAccessToken } from '../../auth/utils/verifyAccessToken.js';
+import { derivePlatformActorRole } from '../../auth/helpers/auditActor.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import { auditedOrgId } from '../helpers/auditedOrgId.js';
 import { runWithImpersonationContext } from '../helpers/impersonationContext.als.js';
+import { parseImpersonationEnvInt } from '../helpers/impersonationEnv.js';
 
 export interface RequestImpersonation {
   sessionId: string;
@@ -21,30 +27,20 @@ export interface RequestImpersonation {
 export interface RequestWithImpersonation extends Request {
   user?: { sub: string };
   impersonation?: RequestImpersonation | null;
+  /** Set once the request got past the guards, where the interceptor writes the audit row. */
+  auditedByInterceptor?: boolean;
 }
 
 // Routes that must always run as the original admin, never under impersonation.
 const IMPERSONATION_EXEMPT_ROUTES: ReadonlySet<string> = new Set(['POST /platform/impersonate/end', 'GET /platform/impersonate/current', 'POST /auth/refresh_token', 'POST /auth/logout']);
 
-/**
- * Parse a numeric impersonation env var. Throws if the raw value is set but
- * non-numeric (NaN) so a typo in deployment config fails loudly rather than
- * silently producing Invalid Date expiries.
- */
-function parseImpersonationEnvInt(key: string, defaultValue: number): number {
-  const raw = process.env[key];
-  if (raw === undefined || raw === '') return defaultValue;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) {
-    throw new Error(`Env var ${key} must be a finite number; got: "${raw}"`);
-  }
-  return parsed;
-}
-
 interface VerifiedJwt {
   sub: string;
   userPermissions?: UserPermissionEntryDTO[];
 }
+
+/** As AccessTokenStrategy reads it. What only that one takes for a token would act outside the session. (svc-952-01) */
+const bearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
 
 /**
  * Decode + verify the bearer token and pull both `sub` and `userPermissions`
@@ -54,9 +50,7 @@ interface VerifiedJwt {
  * middleware before guards, so there is no already-verified token to reuse).
  */
 function extractAndVerifyJwt(req: Request, secret: string): VerifiedJwt | null {
-  const header = req.headers?.authorization;
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
-  const token = header.slice('Bearer '.length).trim();
+  const token = bearerToken(req);
   if (!token) return null;
   try {
     // Pin HS256 (via the shared helper) so this verify can't be tricked into
@@ -82,9 +76,29 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
     @InjectRepository(ImpersonationSession) private readonly sessionsWriter: Repository<ImpersonationSession>,
     private readonly userService: UserService,
     @Inject(ACCESS_TOKEN_SECRET_INJECT) private readonly accessTokenSecret: string,
+    private readonly audit: PlatformAuditLogService,
   ) {}
 
-  async use(req: RequestWithImpersonation, _res: Response, next: NextFunction): Promise<void> {
+  /**
+   * AuditPlatformAccessInterceptor writes a row for each request that reaches a
+   * handler. Guards run before it, so what they refuse is written here (svc-085-02).
+   */
+  private auditIfRefused(req: RequestWithImpersonation, res: Response, session: RequestImpersonation, actorRole: PlatformAuditActorRole): void {
+    if (req.auditedByInterceptor) return;
+    const route = (req.route as { path?: unknown } | undefined)?.path;
+    this.audit
+      .auditPlatformAction({
+        actorUserId: session.adminUserId,
+        actorRole,
+        action: 'platform.impersonation.refused',
+        targetOrgId: auditedOrgId(req, session.effectiveOrgId),
+        impersonationSessionId: session.sessionId,
+        metadata: { route: typeof route === 'string' ? route : req.path, method: req.method, status: res.statusCode },
+      })
+      .catch((err) => this.logger.error('audit of a refused impersonated request failed', err));
+  }
+
+  async use(req: RequestWithImpersonation, res: Response, next: NextFunction): Promise<void> {
     // Nest middleware runs BEFORE guards, so passport-jwt has not yet populated
     // req.user. Verify the JWT ourselves to extract `sub` + `userPermissions`.
     // If verify fails, we pass through silently — AccessTokenGuard will reject
@@ -129,7 +143,8 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
       return next();
     }
 
-    const effectiveUserPermissions = await this.userService.computeUserPermissions(active.targetUserId);
+    // The session is for one organization, with a reason for that one. (svc-085-01)
+    const effectiveUserPermissions = (await this.userService.computeUserPermissions(active.targetUserId)).filter((entry) => entry.organizationId === active.targetOrgId);
 
     const initialMs = parseImpersonationEnvInt('IMPERSONATION_INITIAL_DURATION_MIN', 60) * 60_000;
     const hardCapMs = parseImpersonationEnvInt('IMPERSONATION_HARD_CAP_HOURS', 4) * 3_600_000;
@@ -138,7 +153,7 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
     // Fire-and-forget activity bump — must not block or break the request.
     this.sessionsWriter.update(active.id, { lastActivityAt: new Date(), expiresAt: newExpiresAt }).catch((err) => this.logger.error('impersonation activity-bump failed', err));
 
-    req.impersonation = {
+    const session: RequestImpersonation = {
       sessionId: active.id,
       adminUserId: active.adminUserId,
       effectiveUserId: active.targetUserId,
@@ -146,6 +161,13 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
       effectiveUserPermissions,
       expiresAt: newExpiresAt,
     };
+    req.impersonation = session;
+    const actorRole = derivePlatformActorRole(verified) ?? 'PLATFORM_ADMIN';
+    // Express puts the route on the request once it finds it. Without one nothing was refused.
+    const before: unknown = req.route;
+    res.once('finish', () => {
+      if (req.route !== before) this.auditIfRefused(req, res, session, actorRole);
+    });
 
     // Enter the ALS scope and continue the chain inside it. The platform
     // audit/event listeners read the impersonation context from ALS (they fire

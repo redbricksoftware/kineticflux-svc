@@ -106,6 +106,17 @@ describe('AppRoleTokenProvider', () => {
     await p.stop();
   });
 
+  it('logs no part of a credential from the answer of Vault (svc-954-01)', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    fetchSpy.mockImplementationOnce(() => Promise.resolve({ ok: false, status: 403, text: () => Promise.resolve(`${'word '.repeat(38)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} was refused`) }));
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    await expect(p.forceRefresh()).rejects.toThrow();
+    expect(JSON.stringify(warn.mock.calls)).toContain('word');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('ghp_');
+    warn.mockRestore();
+    await p.stop();
+  });
+
   describe('svc-910-05: a failed login is an error of Vault, not an unknown one', () => {
     const answer = (status: number) => () => Promise.resolve({ ok: false, status, text: () => Promise.resolve('internal detail') });
 

@@ -28,6 +28,23 @@ export class PermissionsRESTGuard implements CanActivate {
     const isPublic = this.reflector.getAllAndOverride<boolean | undefined>(IS_PUBLIC_KEY, [context.getHandler(), context.getClass()]);
     if (isPublic) return true;
 
+    const request = context.switchToHttp().getRequest<{
+      user?: RequestUser;
+      params?: Record<string, string>;
+      impersonation?: {
+        effectiveUserId: string;
+        effectiveOrgId: string;
+        effectiveUserPermissions: { organizationId: string | null; permissions: PermissionENUM[] }[];
+      } | null;
+    }>();
+    const orgIdFromPath = request.params?.orgId ?? null;
+
+    // Before the opt-out below, because those routes check the admin, and not the user. (svc-085-01)
+    if (request.impersonation && orgIdFromPath !== null && orgIdFromPath !== request.impersonation.effectiveOrgId) {
+      this.logger.warn(`Denied ${controllerName}.${handlerName}: user ${request.user?.sub} impersonates a user of organization ${request.impersonation.effectiveOrgId}, not of ${orgIdFromPath}`);
+      return false;
+    }
+
     const requireAny = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_KEY, [context.getHandler(), context.getClass()]);
     const requireAll = this.reflector.getAllAndOverride<PermissionENUM[] | undefined>(PERMISSIONS_ALL_KEY, [context.getHandler(), context.getClass()]);
 
@@ -45,21 +62,11 @@ export class PermissionsRESTGuard implements CanActivate {
       return false;
     }
 
-    const request = context.switchToHttp().getRequest<{
-      user?: RequestUser;
-      params?: Record<string, string>;
-      impersonation?: {
-        effectiveUserId: string;
-        effectiveUserPermissions: { organizationId: string | null; permissions: PermissionENUM[] }[];
-      } | null;
-    }>();
     const user = request.user;
 
     if (!user || StringUtil.isUndefinedOrBlank(user.sub)) {
       throw new UnauthorizedException();
     }
-
-    const orgIdFromPath = request.params?.orgId ?? null;
 
     // When impersonation is active, evaluate against the effective user's permissions,
     // not the admin's JWT claims. Wiring lives in ImpersonationContextMiddleware (Task 20).

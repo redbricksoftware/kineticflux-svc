@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
+import { healthRedisUrl } from '../platform/health/healthRedis.provider.js';
+import { fanoutRedisUrl } from './eventing/fanout.constants.js';
 import { attachSampledErrorListener, defaultRedisUrl, streamRedisUrl } from './redisClientFactory.js';
 
 /**
@@ -89,6 +91,20 @@ describe('redis url helpers', () => {
     else process.env.REDIS_URL = original.redis;
     if (original.stream === undefined) delete process.env.STREAM_REDIS_URL;
     else process.env.STREAM_REDIS_URL = original.stream;
+  });
+
+  // `NAME=` in an env file is a blank value, and ioredis connects to localhost with it.
+  it.each(['', '  '])('takes a blank value (%j) for unset, in every variable (svc-084-02)', (blank) => {
+    const before = process.env.FANOUT_REDIS_URL;
+    try {
+      Object.assign(process.env, { REDIS_URL: 'redis://shared:6379', STREAM_REDIS_URL: blank, FANOUT_REDIS_URL: blank });
+      expect([streamRedisUrl(), fanoutRedisUrl()]).toEqual(['redis://shared:6379', 'redis://shared:6379']);
+      expect(healthRedisUrl({ get: () => blank, getOrThrow: () => 'redis://shared:6379' })).toBe('redis://shared:6379');
+      expect(healthRedisUrl({ get: () => 'redis://health:6379', getOrThrow: () => 'redis://shared:6379' })).toBe('redis://health:6379');
+    } finally {
+      if (before === undefined) delete process.env.FANOUT_REDIS_URL;
+      else process.env.FANOUT_REDIS_URL = before;
+    }
   });
 
   it('defaults to localhost when REDIS_URL is unset', () => {

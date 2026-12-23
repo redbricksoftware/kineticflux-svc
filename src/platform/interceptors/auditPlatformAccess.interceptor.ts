@@ -8,6 +8,7 @@ import { RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 import { AUDIT_PLATFORM_ACCESS_KEY, AuditPlatformAccessOptions } from '../decorators/auditPlatformAccess.decorator.js';
 import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware.js';
+import { auditedOrgId } from '../helpers/auditedOrgId.js';
 
 @Injectable()
 export class AuditPlatformAccessInterceptor implements NestInterceptor {
@@ -22,10 +23,10 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
 
   intercept(ctx: ExecutionContext, next: CallHandler): Observable<unknown> {
     // finalize fires on BOTH success and error paths. Spec §5.6 wants every
-    // impersonated request audited regardless of handler outcome (forensic
-    // completeness — failed permission checks during impersonation are still
-    // interesting). The maybeAudit call is fire-and-forget; we never block the
+    // impersonated request audited regardless of handler outcome. One that a guard
+    // refuses never gets here: ImpersonationContextMiddleware writes that row. The maybeAudit call is fire-and-forget; we never block the
     // response on the audit write.
+    ctx.switchToHttp().getRequest<RequestWithImpersonation>().auditedByInterceptor = true;
     return next.handle().pipe(
       finalize(() => {
         void this.maybeAudit(ctx);
@@ -62,7 +63,7 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
       const action = hasDecorator ? opts.action : 'platform.impersonation.viewed';
       const targetResourceType = hasDecorator ? (opts.targetResourceType ?? null) : null;
       const targetResourceId = hasDecorator && opts.targetResourceIdParam ? (req.params?.[opts.targetResourceIdParam] ?? null) : null;
-      const targetOrgId = req.impersonation?.effectiveOrgId ?? req.params?.orgId ?? null;
+      const targetOrgId = auditedOrgId(req, req.impersonation?.effectiveOrgId ?? null);
       // Express 5 types req.route as `any`; narrow its path to a string.
       const rawRoutePath = (req.route as { path?: unknown } | undefined)?.path;
       const routePath = typeof rawRoutePath === 'string' ? rawRoutePath : undefined;

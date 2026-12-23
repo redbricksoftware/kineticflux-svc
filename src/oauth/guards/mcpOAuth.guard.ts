@@ -2,7 +2,7 @@ import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Unauthor
 import type { Request, Response } from 'express';
 import { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
 import { UserService } from '../../auth/services/user.service.js';
-import { canonicalServerUrl, getPublicBaseUrl } from '../oauth.config.js';
+import { MCP_SCOPE, canonicalServerUrl, getPublicBaseUrl } from '../oauth.config.js';
 import { McpServerLookupService } from '../services/mcpServerLookup.service.js';
 import { OAuthClientService } from '../services/oauthClient.service.js';
 import { OAuthTokenService } from '../services/oauthToken.service.js';
@@ -24,6 +24,7 @@ type BearerError = 'invalid_token' | 'insufficient_scope';
 function bearerChallenge(prmUrl: string, error?: BearerError): string {
   const params = [`resource_metadata="${prmUrl}"`];
   if (error) params.unshift(`error="${error}"`);
+  if (error === 'insufficient_scope') params.push(`scope="${MCP_SCOPE}"`);
   return `Bearer ${params.join(', ')}`;
 }
 
@@ -114,6 +115,10 @@ export class McpOAuthGuard implements CanActivate {
       throw new ForbiddenException('token not valid for this MCP server');
     };
 
+    // The user approved what the scope says, so a token without it opens nothing. (svc-070-01)
+    const scopes = claims.scope.split(' ');
+    if (!scopes.includes(MCP_SCOPE)) deny();
+
     // ── Step 3: audience is an EXACT string compare ─────────────────────────
     if (claims.aud !== canonicalServerUrl(orgId, slug)) deny();
 
@@ -162,7 +167,7 @@ export class McpOAuthGuard implements CanActivate {
       clientId: claims.client_id,
       organizationId: claims.organizationId,
       mcpServerId: claims.mcpServerId,
-      scopes: claims.scope.split(' '),
+      scopes,
     };
     return true;
   }

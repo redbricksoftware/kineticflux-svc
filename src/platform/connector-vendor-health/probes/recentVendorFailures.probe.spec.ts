@@ -52,6 +52,13 @@ describe('RecentVendorFailuresProbe', () => {
     });
   });
 
+  it('shows no part of a credential in a message (svc-954-01)', async () => {
+    const errorMessage = `${'word '.repeat(97)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} was refused`;
+    const [row] = await new RecentVendorFailuresProbe(asRepo(makeRepo([{ errorMessage, createdAt: new Date() }]))).probe();
+    expect(row.errorMessage).toMatch(/^word /);
+    expect(row.errorMessage).not.toContain('ghp_');
+  });
+
   it('passes null joins through unchanged', async () => {
     const repo = makeRepo([
       {

@@ -11,7 +11,8 @@ interface AuditQbMock {
   orderBy: jest.Mock;
   addOrderBy: jest.Mock;
   limit: jest.Mock;
-  getMany: jest.Mock;
+  addSelect: jest.Mock;
+  getRawAndEntities: jest.Mock;
 }
 
 describe('PlatformAuditLogService', () => {
@@ -72,7 +73,8 @@ describe('PlatformAuditLogService', () => {
         orderBy: jest.fn().mockReturnThis(),
         addOrderBy: jest.fn().mockReturnThis(),
         limit: jest.fn().mockReturnThis(),
-        getMany: jest.fn().mockResolvedValue(rows),
+        addSelect: jest.fn().mockReturnThis(),
+        getRawAndEntities: jest.fn().mockResolvedValue({ entities: rows, raw: rows.map((r) => ({ cursorAt: (r as { createdAt: Date }).createdAt.toISOString() })) }),
       };
     }
 

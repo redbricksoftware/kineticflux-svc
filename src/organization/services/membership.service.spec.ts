@@ -59,8 +59,10 @@ function withTransaction(userRepo: RepoStub<User>, membershipRepo: RepoStub<Role
     query: jest.fn(() => Promise.resolve([])), // no organization at stake: test/last-administrator.e2e-spec.ts covers that
     update: (_entity: unknown, ...args: unknown[]): unknown => membershipRepo.update(...args),
     increment: (_entity: unknown, ...args: unknown[]): unknown => userRepo.increment(...args),
+    find: (_entity: unknown, ...args: unknown[]): unknown => membershipRepo.find(...args),
+    findOne: (_entity: unknown, ...args: unknown[]): unknown => membershipRepo.findOne(...args),
   };
-  return Object.assign(asRepo(userRepo), { manager: { transaction: (run: (m: typeof em) => unknown) => run(em) } });
+  return Object.assign(asRepo(userRepo), { manager: { ...em, transaction: (run: (m: typeof em) => unknown) => run(em) } });
 }
 
 function asRepo<T extends ObjectLiteral>(stub: RepoStub<T>): Repository<T> {
@@ -97,7 +99,7 @@ describe('MembershipService', () => {
   ];
 
   function build(memberships: RoleMembership[] = []) {
-    const membershipRepo = repoStub<RoleMembership>([]);
+    const membershipRepo = repoStub<RoleMembership>([...memberships]);
     const membershipReadRepo = repoStub<RoleMembership>(memberships);
     const orgReadRepo = repoStub<Organization>(orgs);
     const userRepo = repoStub<User>([...users]);
@@ -186,7 +188,7 @@ describe('MembershipService', () => {
     // RBAC revocation: deactivating an active membership bumps the target user's tokenVersion.
     expect(userRepo.increment).toHaveBeenCalledWith({ userId: 'u1' }, 'tokenVersion', 1);
     // PATTERN-EVENT (payload mirrors the persisted/read-back row).
-    expect(events.sendMessage).toHaveBeenCalledWith('membership.updated', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A' }));
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.updated', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', actorUserId: 'actor-1' }));
   });
 
   it('update does NOT bump tokenVersion when nothing access-relevant changes', async () => {
@@ -224,13 +226,13 @@ describe('MembershipService', () => {
       isActive: true,
     } as RoleMembership;
     const { sut, membershipRepo, userRepo, events } = build([m]);
-    await sut.delete('org-A', 'm1');
+    await sut.delete('org-A', 'm1', 'actor-1');
     // Soft-deactivate, not a hard DELETE — and org-scoped WHERE.
     expect(membershipRepo.delete).not.toHaveBeenCalled();
     const deactivateMatcher: unknown = expect.objectContaining({ isActive: false, deactivatedAt: expect.any(Date) as unknown });
     expect(membershipRepo.update).toHaveBeenCalledWith({ roleMembershipId: 'm1', organizationId: 'org-A' }, deactivateMatcher);
     expect(userRepo.increment).toHaveBeenCalledWith({ userId: 'u1' }, 'tokenVersion', 1);
-    expect(events.sendMessage).toHaveBeenCalledWith('membership.deleted', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A' }));
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.deleted', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', actorUserId: 'actor-1' }));
   });
 
   it('delete 404s when membership not in this org', async () => {
@@ -242,7 +244,7 @@ describe('MembershipService', () => {
       isActive: true,
     } as RoleMembership;
     const { sut } = build([m]);
-    await expect(sut.delete('org-A', 'm1')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.delete('org-A', 'm1', 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('delete does NOT bump tokenVersion when the membership was already inactive', async () => {
@@ -254,7 +256,7 @@ describe('MembershipService', () => {
       isActive: false,
     } as RoleMembership;
     const { sut, userRepo } = build([m]);
-    await sut.delete('org-A', 'm1');
+    await sut.delete('org-A', 'm1', 'actor-1');
     expect(userRepo.increment).not.toHaveBeenCalled();
   });
 
@@ -335,7 +337,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
   const victimMembership = { roleMembershipId: 'm-victim', userId: 'u-victim', organizationId: ORG, roleId: 'r-member', isActive: true, role: memberRole } as unknown as RoleMembership;
 
   function buildSec(memberships: RoleMembership[]) {
-    const membershipRepo = repoStub<RoleMembership>([]);
+    const membershipRepo = repoStub<RoleMembership>([...memberships]);
     const membershipReadRepo = repoStub<RoleMembership>([...memberships]);
     const orgReadRepo = repoStub<Organization>([{ organizationId: ORG, name: 'A', slug: 'a', isActive: true } as Organization]);
     const userRepo = repoStub<User>([...users]);

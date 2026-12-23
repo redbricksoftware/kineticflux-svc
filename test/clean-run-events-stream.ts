@@ -30,16 +30,13 @@
 // Reads keys from env — populated by setup-env.ts, which runs in the earlier
 // `setupFiles` phase.
 import { Redis } from 'ioredis';
-
-const STREAM_KEY = process.env.RUN_EVENTS_STREAM_KEY ?? 'kf:run-events:e2e-test';
-const DLQ_STREAM_KEY = process.env.RUN_EVENTS_DLQ_STREAM_KEY ?? 'kf:run-events:dlq:e2e-test';
-const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
+import { deleteTestRunEvents } from './helpers/testRedis.js';
 
 beforeAll(async () => {
   // Bounded connection: give up fast instead of retrying forever if Redis is
   // unreachable (the suite will then fail for its own reasons). An 'error'
   // listener is mandatory — an unhandled ioredis 'error' event throws.
-  const redis = new Redis(REDIS_URL, {
+  const redis = new Redis(process.env.REDIS_URL!, {
     lazyConnect: true,
     enableOfflineQueue: false,
     maxRetriesPerRequest: 1,
@@ -49,23 +46,14 @@ beforeAll(async () => {
     /* best-effort cleanup — swallow connection noise */
   });
   try {
-    await redis.connect();
-    // DEL removes the stream and its consumer groups; the next consumer's
-    // ensureGroupExists() recreates them with MKSTREAM from a clean slate.
-    await redis.del(STREAM_KEY, DLQ_STREAM_KEY);
-    // Also wipe the `usage-retry` BullMQ queue. run-cost-fallback's consumer
-    // enqueues delayed (60s) retry jobs on its simulated token-svc failures;
-    // those outlive its suite and, picked up by a later suite's always-on
-    // UsageRetryProcessor worker, POST to a nock-disabled token-svc → NetConnect.
-    // The consumer read loop is gated off per-suite, but the
-    // processor worker is not, so clear its backlog here. Honors the per-worker
-    // BullMQ prefix (TRTO Task C: `bull:w<id>` in parallel e2e; default `bull`
-    // in the serial residual / when BULL_QUEUE_PREFIX is unset).
-    const bullPrefix = process.env.BULL_QUEUE_PREFIX ?? 'bull';
-    const bullKeys = await redis.keys(`${bullPrefix}:usage-retry:*`);
-    if (bullKeys.length > 0) await redis.del(...bullKeys);
-  } catch {
-    /* best-effort */
+    const connected = await redis.connect().then(
+      () => true,
+      () => false,
+    );
+    // The usage-retry queue goes with the streams: the retry jobs of run-cost-fallback are
+    // delayed and outlive its suite, and the UsageRetryProcessor of a later suite, which is
+    // always on, would POST them to a nock-disabled token-svc.
+    if (connected) await deleteTestRunEvents(redis, process.env);
   } finally {
     redis.disconnect();
   }

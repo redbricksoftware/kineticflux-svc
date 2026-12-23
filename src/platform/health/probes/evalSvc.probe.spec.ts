@@ -40,7 +40,7 @@ describe('EvalSvcProbe', () => {
   });
 
   it('returns down with truncated errorSummary when fetch throws', async () => {
-    (globalThis.fetch as jest.Mock).mockRejectedValue(new Error('x'.repeat(250)));
+    (globalThis.fetch as jest.Mock).mockRejectedValue(new Error('word '.repeat(50)));
     const p = new EvalSvcProbe();
     const r = await p.probe();
     expect(r.status).toBe('down');

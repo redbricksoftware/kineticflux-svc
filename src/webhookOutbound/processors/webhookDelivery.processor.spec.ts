@@ -294,6 +294,18 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
     expect(mockEvents.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('puts no part of a credential in the row, the event or the stored answer (svc-954-01)', async () => {
+    const text = `${'word '.repeat(195)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} was refused`;
+    processor.onFailed(failedJob(5), new Error(text));
+    await new Promise((r) => setImmediate(r));
+    respondWith({ ok: false, status: 500, body: `${'word '.repeat(202)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)}` });
+    await expect(processor.process(makeJob())).rejects.toThrow();
+    const written = JSON.stringify([repo.create.mock.calls, mockEvents.sendMessage.mock.calls]);
+    expect(repo.create).toHaveBeenCalledTimes(2);
+    expect(written).toContain('word');
+    expect(written).not.toContain('ghp_');
+  });
+
   it('writes the ERROR row and emits a terminal event once attempts are exhausted', async () => {
     processor.onFailed(failedJob(5), new Error('Webhook returned 503'));
     await new Promise((r) => setImmediate(r));

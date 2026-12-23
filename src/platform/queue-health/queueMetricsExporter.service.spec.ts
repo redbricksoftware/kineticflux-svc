@@ -2,6 +2,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { QueueMetricsExporterService } from './queueMetricsExporter.service.js';
 import { QueueMetricsService, QueueMetric } from './queueMetrics.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { HealthStateService } from '../health/services/healthState.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
@@ -14,7 +15,7 @@ const mockMetrics: QueueMetric[] = [
 function ownReaperGauge(): { addCallback: jest.Mock; removeCallback: jest.Mock } {
   const gauge = { addCallback: jest.fn(), removeCallback: jest.fn() };
   jest.replaceProperty(KFMetrics, 'reaperUp', gauge);
-  jest.replaceProperty(KFMetrics, 'partitionArchivalUp', { addCallback: jest.fn(), removeCallback: jest.fn() });
+  for (const other of ['partitionArchivalUp', 'partitionsOverdue'] as const) jest.replaceProperty(KFMetrics, other, { addCallback: jest.fn(), removeCallback: jest.fn() });
   return gauge;
 }
 
@@ -22,15 +23,17 @@ describe('QueueMetricsExporterService', () => {
   let service: QueueMetricsExporterService;
   let getMetrics: jest.Mock<Promise<QueueMetric[]>, []>;
   let readState: jest.Mock;
+  let archivalResult: jest.Mock;
 
   beforeEach(async () => {
     getMetrics = jest.fn<Promise<QueueMetric[]>, []>();
     getMetrics.mockResolvedValue(mockMetrics);
     const mockQueueMetricsService = { getMetrics };
     readState = jest.fn().mockResolvedValue({ status: 'up' });
+    archivalResult = jest.fn().mockResolvedValue(null);
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [QueueMetricsExporterService, { provide: QueueMetricsService, useValue: mockQueueMetricsService }, { provide: HealthStateService, useValue: { readState } }],
+      providers: [QueueMetricsExporterService, { provide: QueueMetricsService, useValue: mockQueueMetricsService }, { provide: HealthStateService, useValue: { readState } }, { provide: SHARED_REDIS_CLIENT, useValue: { get: archivalResult } }],
     }).compile();
 
     service = module.get<QueueMetricsExporterService>(QueueMetricsExporterService);
@@ -115,6 +118,16 @@ describe('QueueMetricsExporterService', () => {
       readState.mockImplementation((id: string) => Promise.resolve({ status: id === 'partition-archival' ? 'down' : 'up' }));
       expect(await text()).toMatch(/^kf_partition_archival_up 0$/m);
       expect(await text()).toMatch(/^kf_reaper_up 1$/m);
+    });
+
+    it('says how many partitions are overdue, so that a second one is seen beside one that stays (svc-950-05)', async () => {
+      expect(await text()).toMatch(/^kf_partitions_overdue NaN$/im);
+      for (const overdue of [['a'], ['a', 'b'], []]) {
+        archivalResult.mockResolvedValue(JSON.stringify({ at: new Date().toISOString(), overdue }));
+        expect(await text()).toMatch(new RegExp(`^kf_partitions_overdue ${overdue.length}$`, 'm'));
+      }
+      archivalResult.mockRejectedValue(new Error('Command timed out'));
+      expect(await text()).toMatch(/^kf_partitions_overdue NaN$/im);
     });
 
     it('is refreshed although the queues did not answer', async () => {

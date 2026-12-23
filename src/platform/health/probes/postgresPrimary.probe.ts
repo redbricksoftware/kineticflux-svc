@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import type { QueryConfig } from 'pg';
 import type { HealthProbe, ProbeResult } from './healthProbe.interface.js';
 import { PROBE_QUERY_TIMEOUT_MS, getMasterPool } from './pgProbeQueryTimeout.js';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 
 @Injectable()
 export class PostgresPrimaryProbe implements HealthProbe {
@@ -29,7 +30,7 @@ export class PostgresPrimaryProbe implements HealthProbe {
       await pool.query(queryConfig);
       return { status: 'up' };
     } catch (err) {
-      return { status: 'down', errorSummary: (err as Error).message.slice(0, 200) };
+      return { status: 'down', errorSummary: cleanAndCut((err as Error).message, 200) };
     }
   }
 }

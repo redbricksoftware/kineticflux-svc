@@ -21,7 +21,7 @@ describe('RedisHealthProbe', () => {
   });
 
   it('returns down with truncated errorSummary when ping throws', async () => {
-    const p = new RedisHealthProbe(makeRedis(new Error('x'.repeat(250))));
+    const p = new RedisHealthProbe(makeRedis(new Error('word '.repeat(50))));
     const r = await p.probe();
     expect(r.status).toBe('down');
     expect(r.errorSummary?.length).toBe(200);

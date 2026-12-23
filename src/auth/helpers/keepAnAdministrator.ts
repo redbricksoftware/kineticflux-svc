@@ -3,8 +3,8 @@ import type { EntityManager } from 'typeorm';
 
 /**
  * An administrator is an active member whose role is OWNER or ADMIN and whose
- * account is active. The two count alike: either can appoint the other, so an
- * organization is safe while one of either kind is left.
+ * account is active. The two count alike, because either can run the organization
+ * and appoint another ADMIN. Only an OWNER can appoint an OWNER (svc-073-04).
  */
 const IS_ADMINISTERED_BY = `SELECT 1 FROM "role_memberships" m
   JOIN "roles" r ON r."roleId" = m."roleId" AND r."roleENUM" IN ('OWNER', 'ADMIN')

@@ -76,7 +76,8 @@ export class MembershipController {
   @Post()
   @ApiOperation({
     summary: 'Add a member to the organization',
-    description: 'Creates a role membership granting the supplied user the supplied org-scoped role within this org. Platform-level roles are rejected. Requires MEMBERSHIP_MANAGE scoped to the orgId.',
+    description:
+      'Creates a role membership granting the supplied user the supplied org-scoped role within this org. Platform-level roles are rejected. Requires MEMBERSHIP_MANAGE scoped to the orgId. Nobody can grant a role that allows more than their own, and only an owner can grant OWNER.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
   @ApiCreatedResponse({ type: RoleMembership, description: 'The newly created membership.' })
@@ -92,7 +93,7 @@ export class MembershipController {
   @Patch(':membershipId')
   @ApiOperation({
     summary: 'Update a membership',
-    description: 'Updates the role and/or active state on a membership. Requires MEMBERSHIP_MANAGE scoped to the orgId.',
+    description: 'Updates the role and/or active state on a membership. Requires MEMBERSHIP_MANAGE scoped to the orgId. Nobody can grant a role that allows more than their own, and only an owner can grant OWNER or change the membership of an owner.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
   @ApiParam({ name: 'membershipId', type: String, format: 'uuid', description: 'UUID of the membership.' })
@@ -112,7 +113,7 @@ export class MembershipController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: 'Remove a membership',
-    description: 'Deactivates the membership for the supplied user in this org. Requires MEMBERSHIP_MANAGE scoped to the orgId.',
+    description: 'Deactivates the membership for the supplied user in this org. Requires MEMBERSHIP_MANAGE scoped to the orgId. Only an owner can remove an owner.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
   @ApiParam({ name: 'membershipId', type: String, format: 'uuid', description: 'UUID of the membership.' })
@@ -121,7 +122,7 @@ export class MembershipController {
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Membership not found in this org.' })
   @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: nobody else is an active owner or admin of this org.' })
-  async delete(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string): Promise<void> {
-    await this.service.delete(orgId, membershipId);
+  async delete(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string): Promise<void> {
+    await this.service.delete(orgId, membershipId, user.sub);
   }
 }

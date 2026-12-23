@@ -146,6 +146,11 @@ describe('applySizeCap', () => {
 });
 
 describe('redactEvent (composition)', () => {
+  it('keeps a date, and tells the size of bytes (svc-087-03)', () => {
+    const { payload } = redactEvent('trigger.updated', { nextRunAt: new Date('2026-05-01T10:00:00Z'), never: new Date(NaN), list: [new Date(0)], bytes: Buffer.from('secret'), more: new Uint8Array(3) });
+    expect(payload).toEqual({ nextRunAt: '2026-05-01T10:00:00.000Z', never: null, list: ['1970-01-01T00:00:00.000Z'], bytes: '[6 bytes]', more: '[3 bytes]' });
+  });
+
   it('uses per-event redactor when registered', () => {
     const r = redactEvent('assist.message_sent', { body: 'hello world', role: 'user' });
     expect(r.status).toBe('redacted');

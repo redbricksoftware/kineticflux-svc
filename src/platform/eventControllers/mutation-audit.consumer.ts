@@ -1389,6 +1389,22 @@ export class MutationAuditConsumer {
     });
   }
 
+  // ─── platform_setting.updated (svc-080-03) ───────────────────────────────────
+
+  @OnEvent('platform_setting.updated')
+  async onPlatformSettingUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actorStrict(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'platform_setting.updated',
+      targetOrgId: null,
+      targetResourceType: 'platform_setting',
+      targetResourceId: asStringOrNull(p['key']),
+      metadata: { oldValue: p['oldValue'] ?? null, newValue: p['newValue'] ?? null },
+    });
+  }
+
   // ─── user.platform_role.* (SVC-SEC-134 — highest-privilege grants) ───────────
 
   @OnEvent('user.platform_role.granted')

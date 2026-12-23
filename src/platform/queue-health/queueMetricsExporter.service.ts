@@ -1,8 +1,11 @@
 // svc/src/platform/queue-health/queueMetricsExporter.service.ts
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import type { ObservableResult } from '@opentelemetry/api';
 import { Gauge, Registry } from 'prom-client';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import type { Redis } from 'ioredis';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { readArchivalResult } from '../services/partitionArchival.service.js';
 import { HealthStateService } from '../health/services/healthState.service.js';
 import { QueueMetricsService } from './queueMetrics.service.js';
 
@@ -21,10 +24,12 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   private readonly reaperGauge: Gauge;
   /** The same for the archiving of old partitions. (svc-945-01) */
   private readonly archivalGauge: Gauge;
+  private readonly overdueGauge: Gauge;
 
   constructor(
     private readonly queueMetrics: QueueMetricsService,
     private readonly healthState: HealthStateService,
+    @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
   ) {
     this.reaperGauge = new Gauge({
       name: 'kf_reaper_up',
@@ -34,10 +39,16 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     this.reaperGauge.set(NaN);
     this.archivalGauge = new Gauge({
       name: 'kf_partition_archival_up',
-      help: 'Whether the old partitions go. 0 when some are overdue or the archiving does not run',
+      help: 'Whether the archiving of old partitions runs. What it had to leave is in kf_partitions_overdue',
       registers: [this.registry],
     });
     this.archivalGauge.set(NaN);
+    this.overdueGauge = new Gauge({
+      name: 'kf_partitions_overdue',
+      help: 'Old partitions that the archiving should have removed weeks ago. Alert when it rises: a locked bucket of one customer can keep it above 0',
+      registers: [this.registry],
+    });
+    this.overdueGauge.set(NaN);
     this.waitingGauge = new Gauge({
       name: 'kf_queue_waiting',
       help: 'Jobs waiting in queue',
@@ -77,6 +88,7 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     KFMetrics.queueDepth.addCallback(this.observeQueueDepth);
     KFMetrics.reaperUp.addCallback(this.observeReaper);
     KFMetrics.partitionArchivalUp.addCallback(this.observeArchival);
+    KFMetrics.partitionsOverdue.addCallback(this.observeOverdue);
   }
 
   onModuleDestroy(): void {
@@ -84,6 +96,7 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     KFMetrics.queueDepth.removeCallback(this.observeQueueDepth);
     KFMetrics.reaperUp.removeCallback(this.observeReaper);
     KFMetrics.partitionArchivalUp.removeCallback(this.observeArchival);
+    KFMetrics.partitionsOverdue.removeCallback(this.observeOverdue);
   }
 
   /**
@@ -114,6 +127,16 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     if (!Number.isNaN(up)) result.observe(up);
   };
 
+  private readonly observeOverdue = async (result: ObservableResult): Promise<void> => {
+    const count = await this.overdue();
+    if (!Number.isNaN(count)) result.observe(count);
+  };
+
+  /** By the last run of the archiving; NaN while nobody knows. */
+  private async overdue(): Promise<number> {
+    return (await readArchivalResult(this.redis))?.overdue.length ?? NaN;
+  }
+
   /** The state the leader has recorded, not a scan of its own: every pod runs this. */
   private async upOf(entityId: 'reaper' | 'partition-archival'): Promise<number> {
     const state = await this.healthState.readState(entityId).catch((err: unknown) => {
@@ -127,6 +150,7 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   async refresh(): Promise<void> {
     this.reaperGauge.set(await this.upOf('reaper'));
     this.archivalGauge.set(await this.upOf('partition-archival'));
+    this.overdueGauge.set(await this.overdue());
     try {
       const metrics = await this.queueMetrics.getMetrics();
       for (const m of metrics) {

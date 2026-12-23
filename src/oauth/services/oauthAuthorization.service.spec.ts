@@ -227,7 +227,6 @@ describe('OAuthAuthorizationService', () => {
       providers: [
         OAuthAuthorizationService,
         { provide: getRepositoryToken(OAuthPendingAuthorization), useValue: pendingRepo },
-        { provide: getRepositoryToken(OAuthPendingAuthorization, 'read'), useValue: pendingRepo },
         { provide: getRepositoryToken(OAuthAuthorizationCode), useValue: codeRepo },
         { provide: getRepositoryToken(OAuthAuthorizationCode, 'read'), useValue: codeRepo },
         { provide: getRepositoryToken(OAuthConsentGrant), useValue: grantRepo },
@@ -329,6 +328,8 @@ describe('OAuthAuthorizationService', () => {
 
       expect(result).toEqual({
         clientName: CLIENT_NAME,
+        redirectHost: 'inspector.example.com',
+        clientVerified: false,
         organizationName: ORG_NAME,
         serverName: SERVER_NAME,
         serverSlug: SLUG,
@@ -391,6 +392,35 @@ describe('OAuthAuthorizationService', () => {
       const raw = await createTicket();
       pendingStore.get(sha256Hex(raw))!.consumedAt = new Date();
       await expect(service.getConsentRequest(raw, makeUser())).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // RFC 8252 section 7.3: a desktop client gets another port each time.
+  it.each([
+    ['http://127.0.0.1:1234/callback', 'http://127.0.0.1:53999/callback', true],
+    ['http://localhost/callback', 'http://localhost:53999/callback', true],
+    ['http://127.0.0.1:1234/callback', 'http://127.0.0.1:53999/other', false],
+    ['https://app.example/callback', 'https://app.example:8443/callback', false],
+    ['http://127.0.0.1:1234/callback', 'http://127.0.0.1.evil.example:1234/callback', false],
+  ])('registered %s, asked %s: accepted %s (svc-071-02)', async (registered, redirectUri, accepted) => {
+    const asked = service.createPendingAuthorization(makeClient({ redirectUris: [registered] }), { codeChallenge: CHALLENGE, redirectUri, scopes: SCOPES, resource: RESOURCE });
+    if (accepted) expect(pendingStore.get(sha256Hex(await asked))!.redirectUri).toBe(redirectUri);
+    else await expect(asked).rejects.toBeInstanceOf(InvalidRequestError);
+  });
+
+  // Anybody can register a client, under any name: the address the code goes to is what the user can check.
+  describe('getConsentRequest says who asks (svc-071-03)', () => {
+    it.each([
+      ['https://evil.example/cb?x=1', 'evil.example'],
+      ['https://claude.ai@evil.example:8443/cb', 'evil.example:8443'],
+      ['http://127.0.0.1:53999/cb', '127.0.0.1:53999'],
+      ['myapp://claude.ai/cb', 'myapp://claude.ai'],
+      ['com.example.app:/cb', 'com.example.app:'],
+    ])('%s goes to %s', async (redirectUri, redirectHost) => {
+      const raw = await createTicket();
+      hydrateTicketRelations({ clientName: 'Claude' });
+      Object.assign([...pendingStore.values()][0], { redirectUri });
+      expect(await service.getConsentRequest(raw, makeUser())).toMatchObject({ clientName: 'Claude', redirectHost, clientVerified: false });
     });
   });
 

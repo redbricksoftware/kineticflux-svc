@@ -154,6 +154,77 @@ describe('OAuthTokenService.rotateRefreshToken — real-Postgres single-use CAS 
     expect(n).toBe('0');
   });
 
+  describe('revoking (svc-072-01)', () => {
+    const left = async (): Promise<number> => ds.getRepository(OAuthRefreshToken).count();
+    const reuse = (): unknown[] => audit.record.mock.calls.filter(([event]) => event === 'oauth.refresh.reuse_detected');
+
+    it('an old token of the family ends the one that is in use, and tells of the reuse', async () => {
+      const t1 = await seedLiveToken();
+      const { newRaw: t2 } = await service.rotateRefreshToken(t1, CLIENT);
+      await service.rotateRefreshToken(t2, CLIENT);
+      await service.revokeRefreshToken(t1, CLIENT);
+      expect(await left()).toBe(0);
+      expect(reuse()).toHaveLength(1);
+    });
+
+    it('the token in use ends the family without an alarm, and another family stays', async () => {
+      const { newRaw } = await service.rotateRefreshToken(await seedLiveToken(), CLIENT);
+      await service.mintRefreshToken({ clientId: 'client_other', userId: USER, organizationId: ORG, mcpServerId: SERVER, scopes: ['mcp'], resource: RESOURCE });
+      await service.revokeRefreshToken(newRaw, 'client_other');
+      expect(await left()).toBe(3); // not a token of that client
+      await service.revokeRefreshToken(newRaw, CLIENT);
+      expect(await left()).toBe(1);
+      expect(reuse()).toHaveLength(0);
+    });
+
+    it('waits for a rotation in progress and ends its new token as well', async () => {
+      const t1 = await seedLiveToken();
+      let revoked: Promise<void> | undefined;
+      await ds.transaction(async (em) => {
+        await em.query(`UPDATE "oauth_refresh_tokens" SET "consumedAt" = now()`);
+        revoked = service.revokeRefreshToken(t1, CLIENT);
+        await new Promise((r) => setTimeout(r, 300));
+        await em.query(
+          `INSERT INTO "oauth_refresh_tokens" ("tokenSha256","clientId","userId","organizationId","mcpServerId","scopes","resource","expiresAt","rotatedFromSha256")
+          SELECT 'next', "clientId","userId","organizationId","mcpServerId","scopes","resource","expiresAt","tokenSha256" FROM "oauth_refresh_tokens"`,
+        );
+      });
+      await revoked;
+      expect(await left()).toBe(0);
+    });
+
+    it.each([
+      ['revoked', (old: string) => service.revokeRefreshToken(old, CLIENT)],
+      ['used again', (old: string) => service.rotateRefreshToken(old, CLIENT).catch(() => undefined)],
+    ])('ends the token that is being made from the live one while an old one is %s (svc-961-01)', async (_how, end) => {
+      const t1 = await seedLiveToken();
+      const { newRaw: t2 } = await service.rotateRefreshToken(t1, CLIENT);
+      const { newRaw: t3 } = await service.rotateRefreshToken(t2, CLIENT);
+
+      // The rotation of the live token stops between its two writes until the other request waits for it.
+      let goOn!: () => void;
+      const mayGoOn = new Promise<void>((r) => (goOn = r));
+      const mint = service.mintRefreshToken.bind(service);
+      let atMint!: () => void;
+      const isAtMint = new Promise<void>((r) => (atMint = r));
+      const spy = jest.spyOn(service, 'mintRefreshToken').mockImplementationOnce(async (...args) => {
+        atMint();
+        await mayGoOn;
+        return mint(...args);
+      });
+      const rotation = service.rotateRefreshToken(t3, CLIENT);
+      await isAtMint;
+      const ended = end(t1);
+      const waiting = async (): Promise<boolean> => (await admin.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'`, [DB])).length > 0;
+      for (let i = 0; i < 100 && !(await waiting()); i++) await new Promise((r) => setTimeout(r, 20));
+      expect(await waiting()).toBe(true);
+      goOn();
+      await Promise.all([rotation, ended]);
+      spy.mockRestore();
+      expect(await left()).toBe(0);
+    });
+  });
+
   it('a naturally-expired (never-consumed) token is a plain miss, NOT a false reuse alarm', async () => {
     const raw = await seedLiveToken();
     // Backdate its expiry so the CAS `expiresAt > now()` guard excludes it while consumedAt stays NULL.
