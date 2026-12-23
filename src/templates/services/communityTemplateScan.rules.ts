@@ -6,6 +6,7 @@ import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.j
 import { INVISIBLE, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { resolveAllAddresses } from '../../shared/network/fetchPinned.js';
 import { MAX_FIELD_LENGTH, MAX_NODE_ID_LENGTH, shorten, TemplateScanFindings } from './templateScanFindings.js';
+import { hasKeyWithExpression, UNKNOWN, withoutAddressPlaceholders, withoutValuePlaceholders } from './templateScanPlaceholders.js';
 import { nameLooksLikeSecret, redactName, urlTarget } from './templateScanRedaction.js';
 
 export const SCANNER_VERSION = 1;
@@ -57,8 +58,6 @@ const PRIVATE_HOSTNAME_RE = /^(localhost|.*\.local|.*\.internal|metadata\.google
 // `stripTemplateExpressions`: otherwise each `{{` in a run rescans the rest.
 const TEMPLATE_EXPR_RE_G = /\{\{[^}]*(\}\})?/g;
 
-/** Stands for an expression whose value is not known here. No text that Postgres stores holds it. */
-const UNKNOWN = '\0';
 const UNKNOWN_RE_G = /\0/g;
 /** `{{ 'abc' }}` is the text `abc`, and `{{''}}` none at all: either could cut a secret or a host in two (svc-107-03). */
 const LITERAL_RE = /^\s*(?:'([^']*)'|"([^"]*)")\s*$/;
@@ -95,6 +94,27 @@ const LONGEST_SCHEME = 30;
 const START_OF_URL_RE_G = /:\/\/|(?<=\b(?:https?|wss?|ftp)):(?:\\?\/|\\)+/gi;
 const END_OF_URL_RE = /[\s'"`<>|)},;]|$/;
 
+/** `user:password@host:port` of an address. */
+const authorityOf = (url: string): string => /^[^:]*:\/\/([^/?#\\]*)/.exec(url)?.[1] ?? '';
+
+const AUTHORITY_RE = /^[^/?#\\]*/;
+const START_OF_VALUE_RE = /^[\s\p{Cc}]*(?:(https?|wss?|ftp):[\\/]*|([a-z][a-z0-9+.-]{0,30}):\/\/)/iu;
+
+/**
+ * Scheme and host of a text that is an address as a whole, read as a program reads it: it drops tabs and
+ * line breaks, needs no slashes, and takes `,` or `|` for a part of the host (svc-1021-01).
+ */
+function wholeAddress(text: string): string | null {
+  const value = text.replace(/[\t\n\r]/g, '');
+  const start = START_OF_VALUE_RE.exec(value);
+  if (!start) return null;
+  const authority = AUTHORITY_RE.exec(value.slice(start[0].length))![0];
+  // A list with one address on each line.
+  if (authority === '' || /(?:https?|wss?|ftp):$/i.test(authority)) return null;
+  const url = `${start[1] ?? start[2]}://${authority}`;
+  return authority.includes(UNKNOWN) || parseHostname(url) !== null ? url : null;
+}
+
 /** No honest text holds more. The rest is not read, and a person looks at it. */
 const MAX_URLS_PER_TEXT = 500;
 
@@ -107,9 +127,18 @@ function urlsIn(text: string): string[] {
     const from = match.index + match[0].length;
     // Up to the next one, so that a text of nothing but addresses is read once. One in a query is checked by itself.
     const rest = text.slice(from, starts[i + 1]?.index);
-    const end = rest.slice(0, END_OF_URL_RE.exec(rest)!.index).replaceAll('\\/', '/');
-    if (scheme && end) urls.push(`${scheme}://${end}`);
+    const cut = END_OF_URL_RE.exec(rest)!.index;
+    const end = rest.slice(0, cut).replaceAll('\\/', '/');
+    if (!scheme) return;
+    if (end) urls.push(`${scheme}://${end}`);
+    // `http://example.com|@10.0.0.5/` leads to 10.0.0.5. Only the quote that also stands before the address surely ends it.
+    const before = text[match.index - scheme.length - 1];
+    const isQuoted = before === rest[cut] && /["'`]/.test(before);
+    const authority = AUTHORITY_RE.exec(rest)![0].split(/\s/, 1)[0];
+    if (!isQuoted && authority.includes('@', cut)) urls.push(`${scheme}://${authority}`);
   });
+  const whole = wholeAddress(text);
+  if (whole && !urls.some((url) => authorityOf(url) === authorityOf(whole))) urls.push(whole);
   return [...new Set(urls)];
 }
 
@@ -223,9 +252,6 @@ function resolveHostnameVerdict(hostname: string): Promise<'blocked' | 'clean' |
   ]);
 }
 
-/** `user:password@host:port` of an address. */
-const authorityOf = (url: string): string => /^[^:]*:\/\/([^/?#\\]*)/.exec(url)?.[1] ?? '';
-
 function hasUserInfo(raw: string): boolean {
   try {
     const url = new URL(raw);
@@ -250,9 +276,9 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
   // svc-910-01: an expression can hold content too, as a variable name or a default.
   // Full-width letters and characters that nobody sees are put away first (svc-912-01).
   const { residual, expressions } = splitTemplateExpressions(value.normalize('NFKC').replace(INVISIBLE, ''));
-  const text = residual.replace(UNKNOWN_RE_G, ' ');
+  const text = withoutValuePlaceholders(residual.replace(UNKNOWN_RE_G, ' '));
   const words = expressions.flatMap(wordsOf);
-  if ((isName ? nameLooksLikeSecret(text) : looksLikeSecret(text)) || words.some(nameLooksLikeSecret) || [text, ...expressions].some(holdsKnownSecret)) {
+  if ((isName ? nameLooksLikeSecret(text) : looksLikeSecret(text)) || words.some(nameLooksLikeSecret) || [text, ...expressions].some(holdsKnownSecret) || hasKeyWithExpression(residual)) {
     findings.push({ code: 'secret_shaped_value', nodeId, field, detail: 'Secret-shaped string in template config.' });
   }
   checkUrls(residual, nodeId, field, findings, dnsCandidates);
@@ -263,11 +289,12 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
 }
 
 /** Checks every address in `text`, wherever it stands (svc-107-03). A finding names only its target (svc-910-02). */
-function checkUrls(text: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
+function checkUrls(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
+  const text = withoutAddressPlaceholders(value);
   const urls = urlsIn(text);
   if (urls.length === 0) return;
   const holdsUser = (url: string): boolean => !authorityOf(url).includes(UNKNOWN) && hasUserInfo(url.replace(UNKNOWN_RE_G, ' '));
-  if (CRED_QUERY_RE.test(text.replace(UNKNOWN_RE_G, ' ')) || urls.slice(0, MAX_URLS_PER_TEXT).some(holdsUser)) {
+  if (CRED_QUERY_RE.test(value.replace(UNKNOWN_RE_G, ' ')) || urls.slice(0, MAX_URLS_PER_TEXT).some(holdsUser)) {
     findings.push({ code: 'credential_in_url', nodeId, field, detail: 'Credential embedded in URL.' });
   }
   if (urls.length > MAX_URLS_PER_TEXT) findings.push({ code: 'unverified_target', nodeId, field, detail: `Too many addresses in one text: only the first ${MAX_URLS_PER_TEXT} were checked` });
