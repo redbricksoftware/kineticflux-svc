@@ -57,11 +57,19 @@ export function isVariableRef(value: unknown): value is VariableRef {
  */
 export async function resolveCredsRefs(ctx: Pick<AssistToolContext, 'organizationId' | 'maySendSecret'>, creds: Record<string, unknown>, resolver: VariableRefResolverLike): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
+  const assertMaySend = async ({ variableName }: VariableRef): Promise<void> => {
+    if (await ctx.maySendSecret?.(variableName)) return;
+    throw new ForbiddenException({ code: SECRET_MANAGE_REQUIRED, message: 'To use a stored secret for a connection, the user also needs SECRET_MANAGE. Without it they can enter the credentials themselves: ask with request_user_input (kind: secret).' });
+  };
   for (const [key, value] of Object.entries(creds)) {
-    if (isVariableRef(value) && !(await ctx.maySendSecret?.(value.variableName))) {
-      throw new ForbiddenException({ code: SECRET_MANAGE_REQUIRED, message: 'To use a stored secret for a connection, the user also needs SECRET_MANAGE. Without it they can enter the credentials themselves: ask with request_user_input (kind: secret).' });
+    if (!isVariableRef(value)) {
+      out[key] = value;
+      continue;
     }
-    out[key] = isVariableRef(value) ? await resolver.resolveByVariableName(ctx.organizationId, value.variableName) : value;
+    await assertMaySend(value);
+    out[key] = await resolver.resolveByVariableName(ctx.organizationId, value.variableName);
+    // The right can be for one value only, and somebody may have stored another one just before it was read.
+    await assertMaySend(value);
   }
   return out;
 }

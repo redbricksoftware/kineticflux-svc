@@ -28,6 +28,9 @@ export interface UpdateSecretRefPayload {
   replaces?: string;
 }
 
+/** `secret_refs.valueVersion` of a secret that still has the value it was made with. */
+const FIRST_VALUE_VERSION = 0;
+
 /** A person who changes a secret, and what they may do in its organization, or in every one. */
 export interface SecretCaller {
   userId: string;
@@ -703,9 +706,9 @@ export class SecretRefService {
    * straight from the frontend on a separate (redacted) channel.
    *
    * Returns the user-facing variableName (== SecretRef.name) plus the
-   * SecretRef id for downstream binding.
+   * SecretRef id for downstream binding, and which of its values this one is.
    */
-  async createFromForm(organizationId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string): Promise<{ variableName: string; secretRefId: string }> {
+  async createFromForm(organizationId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string): Promise<{ variableName: string; secretRefId: string; valueVersion: number }> {
     // Build a stable, distinguishable variable name. Pattern aligns with the
     // Assist tool contract: KF_VAR_<slug>_<rand>. The slug comes from the
     // displayName when provided so users can recognize the variable later.
@@ -729,7 +732,7 @@ export class SecretRefService {
     // table is rebuilt by FlowService.update when the secret is wired into a
     // node, so no immediate insert here.
     void flowId;
-    return { variableName: created.name, secretRefId: created.secretRefId };
+    return { variableName: created.name, secretRefId: created.secretRefId, valueVersion: FIRST_VALUE_VERSION };
   }
 
   /**
