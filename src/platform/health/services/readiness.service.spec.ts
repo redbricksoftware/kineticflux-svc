@@ -80,6 +80,15 @@ describe('ReadinessService', () => {
     expect(report.dependencies['postgres-primary']).toMatchObject({ status: 'down', critical: true });
   });
 
+  it('shows no credential from the error of the Postgres check, since the endpoint is public (svc-963-01)', async () => {
+    const key = `ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)}`;
+    const svc = makeService(jest.fn().mockResolvedValue({}), () => Promise.reject(new Error(`refused with ${key}, ${'so '.repeat(500)}`)));
+    svc.onApplicationBootstrap();
+    const { reasons, dependencies } = await svc.check();
+    expect(reasons).toEqual([expect.stringContaining('is down: refused with [REDACTED], so')]);
+    expect(dependencies['postgres-primary'].lastErrorSummary?.length).toBeLessThanOrEqual(200);
+  });
+
   it('stays ready when only the pod that polls for all cannot reach Postgres', async () => {
     // Every pod reads the same state: a local fault of that one would empty the fleet.
     const svc = makeService(jest.fn().mockResolvedValue({ 'postgres-primary': state('down', 'connect ETIMEDOUT') }));
