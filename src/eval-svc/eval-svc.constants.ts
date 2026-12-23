@@ -19,7 +19,7 @@ export const EVAL_SVC_SSE_ACTIVE_KEY = process.env.EVAL_SVC_SSE_ACTIVE_KEY ?? 'k
  * comfortably above the SSE max-duration so a long-but-healthy stream doesn't
  * trip the watchdog. Env-overridable.
  */
-export const EVAL_SVC_SSE_ACTIVE_TTL_S = requirePosIntEnv('EVAL_SVC_SSE_ACTIVE_TTL_S', process.env.EVAL_SVC_SSE_ACTIVE_TTL_S, 900);
+export const EVAL_SVC_SSE_ACTIVE_TTL_S = requirePosIntEnv('EVAL_SVC_SSE_ACTIVE_TTL_S', process.env.EVAL_SVC_SSE_ACTIVE_TTL_S, 2_700);
 
 /** DI token for the eval-svc Redis client (SSE distributed counter). */
 export const EVAL_SVC_REDIS_CLIENT = Symbol('EVAL_SVC_REDIS_CLIENT');

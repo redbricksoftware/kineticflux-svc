@@ -773,13 +773,14 @@ describe('FlowRunVertexResultService', () => {
     });
   });
 
-  describe('findByRunId', () => {
+  // Which rows, and in which order: flowRunVertexResult.list.int-spec.ts.
+  describe('listByRunId', () => {
     it('throws NotFoundException (404, "don\'t confirm existence") when run is missing or in another org — svc-flows-runs-9', async () => {
       readRuns.findOne.mockResolvedValue(null);
-      await expect(svc.findByRunId('org-1', 'run-1')).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.listByRunId('org-1', 'run-1')).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it('queries the read replica with org+run scope and returns DTOs ordered by eventSeq ASC (svc-18-F7: excludes empty-componentId stub rows)', async () => {
+    it('queries the read replica with org+run scope and returns DTOs', async () => {
       readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
       const sample: Partial<FlowRunVertexResult> = {
         flowRunVertexResultId: 'rv-1',
@@ -800,17 +801,12 @@ describe('FlowRunVertexResultService', () => {
         eventSeq: '12345',
         createdAt: new Date('2026-05-08T12:00:01.500Z'),
       };
-      // svc-18-F7: findByRunId now uses createQueryBuilder to filter out stub rows
-      // (eventSeq='0', componentId='') so they never appear in the snapshot viewer.
       const getMany = jest.fn().mockResolvedValue([sample]);
       const limit = jest.fn().mockReturnValue({ getMany });
-      const orderBy = jest.fn().mockReturnValue({ limit });
-      const andWhere2 = jest.fn().mockReturnValue({ orderBy });
-      const andWhere1 = jest.fn().mockReturnValue({ andWhere: andWhere2 });
+      const addOrderBy = jest.fn().mockReturnValue({ limit });
+      const orderBy = jest.fn().mockReturnValue({ addOrderBy });
+      const andWhere1 = jest.fn().mockReturnValue({ orderBy });
       const where = jest.fn().mockReturnValue({ andWhere: andWhere1 });
-      // This test exercises findByRunId's distinct where/andWhere/orderBy/getMany chain,
-      // not the delete-style MockQb shape makeRepoMock() declares createQueryBuilder as —
-      // so the replacement mock is cast to the declared field type at the assignment site.
       readRepo.createQueryBuilder = jest.fn().mockReturnValue({ where }) as jest.Mock<MockQb, []>;
       const { results: dtos, truncated } = await svc.listByRunId('org-1', 'run-1');
       expect(truncated).toBe(false);
@@ -818,9 +814,6 @@ describe('FlowRunVertexResultService', () => {
       expect(readRepo.createQueryBuilder).toHaveBeenCalledWith('r');
       expect(where).toHaveBeenCalledWith('r.flowRunId = :flowRunId', { flowRunId: 'run-1' });
       expect(andWhere1).toHaveBeenCalledWith('r.organizationId = :organizationId', { organizationId: 'org-1' });
-      // The stub-exclusion predicate must be present.
-      expect(andWhere2).toHaveBeenCalledWith(expect.stringContaining('eventSeq'));
-      expect(orderBy).toHaveBeenCalledWith('r.eventSeq', 'ASC');
       // SVC-PERF-015: the list is capped so a pathological loop can't return
       // an unbounded row set.
       expect(limit).toHaveBeenCalledWith(VERTEX_RESULTS_LIST_CAP + 1);

@@ -213,9 +213,12 @@ export class FlowGraphValidator {
       if (!manifest) continue;
 
       const data = (node.data ?? {}) as Record<string, unknown>;
+      const wired = wiredInputsOf(graph, node.id);
 
       for (const input of manifest.inputs) {
         if (!TEMPLATE_ELIGIBLE_TYPES.has(input.type)) continue;
+        // The editor hides it, so nobody could repair what is left in it, and the run leaves it alone. (svc-059-09)
+        if (!activeWhenMatches(input.activeWhen, data, manifest.inputs, wired)) continue;
         // `templateExpressions: false` — the component owns these braces
         // (Handlebars in core.template-render, {{key}} in core.logger), so the
         // flow-level node-ref grammar does not apply and the value is not
@@ -468,6 +471,8 @@ function validateInputKeys(node: FlowGraph['nodes'][number], manifest: Component
   return errors;
 }
 
+const isEmpty = (value: unknown): boolean => value === undefined || value === null || value === '';
+
 /** `wired`: the inputs that an edge supplies. The run takes the value of the edge, so the field may be empty. */
 function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO, wired: WiredInputs): ValidationError[] {
   const errors: ValidationError[] = [];
@@ -490,7 +495,10 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
       // validates them at execution). Saving a flow without filling in secrets
       // must be allowed so users can configure them after the flow is created.
       const isSecretInput = input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE;
-      if (isRequired && !isSecretInput && !wired.has(input.name)) {
+      // An input that was never set shows the default of the manifest, and the run takes it. One
+      // that was emptied does neither. (svc-059-08)
+      const hasDefault = value === undefined && !isEmpty((input as { value?: unknown }).value);
+      if (isRequired && !isSecretInput && !hasDefault && !wired.has(input.name)) {
         errors.push({
           code: 'MISSING_REQUIRED_INPUT',
           nodeId: node.id,

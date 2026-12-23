@@ -1,3 +1,4 @@
+import { EventEmitter2, EventEmitterModule } from '@nestjs/event-emitter';
 import { Test } from '@nestjs/testing';
 import { NodeTypeENUM } from '@kineticflux/shared-dto';
 import { DependencyGraphService } from '../services/dependencyGraph.service.js';
@@ -22,6 +23,18 @@ describe('DependencyGraphSyncService', () => {
   it('re-extracts on flow.published', async () => {
     await sync.onFlowPublished({ flowId: 'f1', organizationId: 'o1', flowVersionId: 'v1', actorUserId: 'u1' });
     expect(graph.extractEdgesForFlow).toHaveBeenCalledWith('f1', 'o1');
+  });
+
+  it('re-extracts on flow.reverted, which changes the published version (svc-049-04)', async () => {
+    const events = new EventEmitter2();
+    const app = await Test.createTestingModule({ imports: [EventEmitterModule.forRoot()], providers: [DependencyGraphSyncService, { provide: DependencyGraphService, useValue: graph }] })
+      .overrideProvider(EventEmitter2)
+      .useValue(events)
+      .compile();
+    await app.init();
+    events.emit('flow.reverted', { flowId: 'f1', organizationId: 'o1' });
+    expect(graph.extractEdgesForFlow).toHaveBeenCalledWith('f1', 'o1');
+    await app.close();
   });
 
   it('re-extracts on flow.draft.updated only when there is no published version (the published edges are authoritative otherwise)', async () => {

@@ -264,6 +264,16 @@ describe('TriggerSyncService — schedule trigger', () => {
     expect(invalidSchedules).toEqual([{ vertexId: 'sched1', message: "'Mars/Olympus' is not a time zone. Use a name such as America/New_York or UTC.", zone: 'Mars/Olympus' }]);
   });
 
+  it('names them before the graph is saved, and changes nothing (D116)', async () => {
+    crud.compileAndSeedSchedule.mockImplementation((raw, floor) => TriggerCrudService.prototype.compileAndSeedSchedule.call(null, raw, floor));
+    const graph = makeScheduleGraph([
+      { id: 'bad', data: { frequency: 'daily', atTime: '99:99', timezone: 'UTC' } },
+      { id: 'good', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC' } },
+    ]);
+    expect(await sync.findInvalidSchedules(em, ORG_A, graph)).toEqual([{ vertexId: 'bad', message: expect.any(String) as string }]);
+    expect([savedRows, crud.createScheduleForVertex.mock.calls]).toEqual([[], []]);
+  });
+
   it('does not take a failure of the database for a bad schedule', async () => {
     existingRows.push(makeScheduleRow('sched1', CONFIG_9AM, OLD_FIRE_AT));
     emMock.save.mockRejectedValueOnce(new Error('connection lost'));

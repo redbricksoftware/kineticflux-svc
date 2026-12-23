@@ -1,4 +1,7 @@
+import type { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import type { Server } from 'node:http';
+import request from 'supertest';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { FlowService } from '../services/flow.service.js';
@@ -100,5 +103,38 @@ describe('FlowVersionController.revert', () => {
     await controller.revert(ORG, FLOW_ID, VERSION_ID, USER);
 
     expect(flowService.revert).toHaveBeenCalledWith(ORG, FLOW_ID, VERSION_ID, ACTOR);
+  });
+});
+
+// svc-056-06: the docs called the cursor a timestamp, and one ended in a uuid column with a 500.
+describe('GET versions', () => {
+  const versions = { listForFlow: jest.fn().mockResolvedValue({ items: [], hasMore: false }) };
+  let app: INestApplication<Server>;
+  beforeAll(async () => {
+    const guard = { canActivate: () => true };
+    const module = await Test.createTestingModule({
+      controllers: [FlowVersionController],
+      providers: [FlowService, FlowVersionService, FlowLockService].map((provide) => ({ provide, useValue: provide === FlowVersionService ? versions : {} })),
+    })
+      .overrideGuard(AccessTokenGuard)
+      .useValue(guard)
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue(guard)
+      .compile();
+    app = module.createNestApplication();
+    await app.init();
+  });
+  afterAll(() => app.close());
+  const [org, flow, version] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '019b1111-1111-7111-8111-111111111111'];
+  const list = (query: string): request.Test => request(app.getHttpServer()).get(`/organizations/${org}/flows/${flow}/versions${query}`);
+
+  it('takes the id of a version as the cursor, and nothing else', async () => {
+    await list('').expect(200);
+    await list(`?before=${version}`).expect(200);
+    expect(versions.listForFlow.mock.calls).toEqual([
+      [org, flow, 50, undefined],
+      [org, flow, 50, version],
+    ]);
+    await list('?before=2026-12-23T10:00:00.000Z').expect(400);
   });
 });

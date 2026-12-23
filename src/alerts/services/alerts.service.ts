@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import { DataSource, EntityManager, IsNull, MoreThan, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, MoreThan, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /**
@@ -59,18 +59,19 @@ export class AlertService {
    * `once` is set and the row exists.
    */
   async create(input: CreateAlertInput): Promise<Alert | null> {
-    // Recovery path: look up the unresolved incident and link it atomically
-    // inside a transaction with SELECT … FOR UPDATE so that two concurrent
-    // recovery inserts for the same incident serialize and only one can resolve
-    // it (svc-02-F4 — mirrors the non-recovery merge path hardened in M25).
-    if (input.recoversKind) {
+    // Recovery path: every open incident of the source ends with this one recovery. A
+    // failure that comes back after the merge window opens another row, and one that
+    // stays open would be reported as recovered by the next success again. (svc-004-01)
+    const { recoversKind } = input;
+    if (recoversKind) {
       return this.ds.transaction(async (em) => {
-        const incident = await this.findIncidentForRecovery(em, input.organizationId, input.recoversKind!, input.sourceId ?? null);
-        if (!incident) {
+        await this.serialize(em, { ...input, kind: recoversKind });
+        const incidents = await this.findOpenIncidents(em, input.organizationId, recoversKind, input.sourceId ?? null);
+        if (!incidents.length) {
           this.log.debug(`recovery alert with no matching incident — kind=${input.kind} sourceId=${input.sourceId ?? 'null'}; skipping insert`);
           return null;
         }
-        return this.insertRecoveryAndResolveIncident(em, input, incident);
+        return this.insertRecoveryAndResolve(em, input, incidents);
       });
     }
 
@@ -78,23 +79,18 @@ export class AlertService {
       const { organizationId, kind, source, sourceId } = input;
       if (!sourceId) throw new Error('AlertService.create: `once` needs a sourceId');
       return this.ds.transaction(async (em) => {
-        // There is no row to lock yet, so two concurrent calls meet at this lock.
-        await em.query(`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))`, [['alert-once', organizationId, kind, source, sourceId].join('\u001F')]);
+        await this.serialize(em, input);
         if (await em.getRepository(Alert).existsBy({ organizationId, kind, source, sourceId })) return null;
         return this.insertFreshWithEm(em, input);
       });
     }
 
     // Non-recovery path: maybe merge into a recent matching row.
-    // Wrapped in a transaction with SELECT … FOR UPDATE so that two concurrent
-    // create() calls on the same (org, kind, source, sourceId) key serialize
-    // on the row lock: the second waits until the first has either merged or
-    // inserted, then re-reads and merges into the now-visible row rather than
-    // inserting a duplicate (M25 race fix).
     const debounceMs = input.debounceMs ?? ALERT_DEFAULT_DEBOUNCE_MS;
     if (!input.forceNew && debounceMs > 0) {
       return this.ds.transaction(async (em) => {
-        const existing = await this.findMergeCandidateForUpdate(em, input, debounceMs);
+        await this.serialize(em, input);
+        const existing = await this.findMergeCandidate(em, input, debounceMs);
         if (existing) {
           return this.mergeIntoWithEm(em, existing, input);
         }
@@ -107,16 +103,17 @@ export class AlertService {
 
   // ─── internals ────────────────────────────────────────────────────────────
 
-  // M25 + race-fix: run the merge candidate lookup inside a transaction with
-  // PESSIMISTIC_WRITE (SELECT … FOR UPDATE) so that two concurrent create()
-  // calls on the same (org, kind, source, sourceId) debounce key serialize:
-  // the loser waits until the winner commits, then re-reads and merges into the
-  // freshly-inserted row rather than racing to insert a duplicate.
-  //
-  // The FOR UPDATE lock is held only for the duration of the transaction
-  // (typically <1ms for an in-memory merge), so the throughput impact is
-  // negligible for the alert write rate.
-  private async findMergeCandidateForUpdate(em: EntityManager, input: CreateAlertInput, debounceMs: number): Promise<Alert | null> {
+  /**
+   * One at a time per organization, kind, source and `sourceId`, until the end of the
+   * transaction. A lock on the row would not do: before the first alert there is none,
+   * and two calls would both insert. (svc-004-02)
+   */
+  private async serialize(em: EntityManager, { organizationId, kind, source, sourceId }: Pick<CreateAlertInput, 'organizationId' | 'kind' | 'source' | 'sourceId'>): Promise<void> {
+    await em.query(`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))`, [['alert', organizationId, kind, source, sourceId ?? ''].join('\u001F')]);
+  }
+
+  /** Locks the row too: the list can acknowledge or resolve it meanwhile. */
+  private async findMergeCandidate(em: EntityManager, input: CreateAlertInput, debounceMs: number): Promise<Alert | null> {
     const since = new Date(Date.now() - debounceMs);
     return em.getRepository(Alert).findOne({
       where: {
@@ -133,11 +130,9 @@ export class AlertService {
     });
   }
 
-  private async findIncidentForRecovery(em: EntityManager, organizationId: string, incidentKind: AlertKindENUM, sourceId: string | null): Promise<Alert | null> {
-    // svc-02-F4: run inside the caller's transaction with pessimistic_write lock
-    // so that concurrent recovery inserts for the same incident serialize on the
-    // row lock; only one transaction can resolve the incident.
-    return em.getRepository(Alert).findOne({
+  /** Newest first. */
+  private async findOpenIncidents(em: EntityManager, organizationId: string, incidentKind: AlertKindENUM, sourceId: string | null): Promise<Alert[]> {
+    return em.getRepository(Alert).find({
       where: {
         organizationId,
         kind: incidentKind,
@@ -239,11 +234,8 @@ export class AlertService {
     return this.mergeIntoWithEm(this.ds.manager, existing, input);
   }
 
-  private async insertRecoveryAndResolveIncident(em: EntityManager, input: CreateAlertInput, incident: Alert): Promise<Alert> {
-    // svc-02-F4: runs inside the caller's transaction (em) so that the recovery
-    // insert and incident-resolve are atomic; the pessimistic_write lock on the
-    // findIncidentForRecovery prevents a concurrent recovery from resolving the
-    // same incident twice.
+  /** Links to the newest of `incidents`, and resolves them all. */
+  private async insertRecoveryAndResolve(em: EntityManager, input: CreateAlertInput, incidents: Alert[]): Promise<Alert> {
     const repo = em.getRepository(Alert);
     const now = new Date();
     const incomingImpact = input.impact ?? {};
@@ -267,13 +259,13 @@ export class AlertService {
         ackBy: null,
         ackAt: null,
         resolvedAt: null,
-        relatedAlertId: incident.alertId,
+        relatedAlertId: incidents[0].alertId,
       }),
     );
 
-    // Resolve the incident; ackAt deliberately untouched (resolution and
+    // ackAt deliberately untouched (resolution and
     // acknowledgement are independent — spec §4.4).
-    await repo.update({ alertId: incident.alertId }, { resolvedAt: recovery.createdAt });
+    await repo.update({ alertId: In(incidents.map((incident) => incident.alertId)) }, { resolvedAt: recovery.createdAt });
 
     await this.events.sendMessage('alert.created', {
       alertId: recovery.alertId,
@@ -282,15 +274,17 @@ export class AlertService {
       severity: recovery.severity,
       source: recovery.source,
       sourceId: recovery.sourceId,
-      relatedAlertId: incident.alertId,
+      relatedAlertId: incidents[0].alertId,
     });
-    await this.events.sendMessage('alert.resolved', {
-      alertId: incident.alertId,
-      organizationId: incident.organizationId,
-      kind: incident.kind,
-      via: 'RECOVERY',
-      recoveryAlertId: recovery.alertId,
-    });
+    for (const incident of incidents) {
+      await this.events.sendMessage('alert.resolved', {
+        alertId: incident.alertId,
+        organizationId: incident.organizationId,
+        kind: incident.kind,
+        via: 'RECOVERY',
+        recoveryAlertId: recovery.alertId,
+      });
+    }
 
     return recovery;
   }

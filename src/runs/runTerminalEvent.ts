@@ -1,4 +1,4 @@
-import type { RunTerminalEventPayload } from '@kineticflux/shared-dto';
+import type { FlowRun, RunTerminalEventPayload } from '@kineticflux/shared-dto';
 
 /**
  * Payload of `run.completed`, `run.failed`, `run.timed_out` and `run.cancelled`.
@@ -11,6 +11,22 @@ export interface RunEndedEventPayload extends RunTerminalEventPayload {
   runFinishedSent?: boolean;
   /** Of `run.cancelled`: who asked for it, or null. */
   actorUserId?: string | null;
+}
+
+/** What every one of the four events says. The alerts and webhooks of a flow show the name and the error, so nobody may forget them. */
+export function runEnded(
+  run: Pick<FlowRun, 'organizationId' | 'flowId' | 'flowRunId'> & { flow?: { name: string } | null },
+  error?: { type?: string | null; message?: string | null } | null,
+): Required<Omit<RunEndedEventPayload, 'runFinishedSent' | 'actorUserId'>> {
+  return {
+    organizationId: run.organizationId,
+    flowId: run.flowId,
+    // Null once the flow is deleted.
+    flowName: run.flow?.name ?? null,
+    flowRunId: run.flowRunId,
+    errorType: error?.type ?? null,
+    errorMessage: error?.message ?? null,
+  };
 }
 
 /**
