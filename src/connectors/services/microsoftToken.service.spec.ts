@@ -32,6 +32,13 @@ describe('MicrosoftTokenService', () => {
   });
 
   describe('refresh', () => {
+    // It comes from the metadata of the connection, which a person can write.
+    it.each(['..', '.', ''])('refuses the tenant "%s" and sends nothing (svc-920-01)', async (tenantId) => {
+      const refreshing = service.refresh({ tenantId, clientId: MOCK_CLIENT_ID, clientSecret: MOCK_CLIENT_SECRET, refreshToken: MOCK_REFRESH_TOKEN, scope: MOCK_SCOPE });
+      await expect(refreshing).rejects.toBeInstanceOf(BadRequestException);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
     it('returns the new access/refresh tokens on success', async () => {
       fetchSpy.mockResolvedValueOnce(
         stubResponse({

@@ -36,6 +36,39 @@ You will also need to add a matching `SVC_INTERNAL_TOKEN` to both
 `openssl rand -hex 32` and set it identically in both files. See CLAUDE.md
 "`SVC_INTERNAL_TOKEN` rotation" for the rotation procedure.
 
+## Database migrations
+
+svc does not migrate at start-up. Every deployment, self-hosted ones included, has
+a step of its own that runs before the new instances start:
+
+```bash
+npm run migration:run:prod   # the same build and DB_* variables as svc
+```
+
+It needs no dev dependencies, and has been tried in a plain `node:24-bookworm-slim`
+container as a user without root rights. Its database user must be allowed to change the
+schema. If svc itself uses another user, give that one rights on the new tables. If your connection goes through a pooler in transaction mode, give this
+step a direct connection, because it holds a session lock.
+
+- **While the previous version runs:** fine, as long as the migration itself keeps
+  it working. Each statement waits at most 5 seconds for a busy table, and the
+  migration is tried 6 times, unless it runs without a transaction. Only CREATE INDEX CONCURRENTLY waits longer, which
+  holds up nobody. Requests that need the table wait during each try, and for as long as the
+  migration itself then holds it.
+- **Twice at once:** the second run waits, then finds nothing to do.
+- **When it fails:** the exit code is 1. Migrations that finished are kept. Fix the
+  cause and run it again. After a failed CREATE INDEX CONCURRENTLY, the next run
+  first asks you to remove the unfinished index.
+- **Rolling back svc:** an older build starts on a newer database. Migrations are
+  not undone.
+
+An instance checks at start-up that the database, and the read replica if there is
+one, have every migration of its build. If not, it tries again for half a minute and
+then exits with the number of missing migrations and this command.
+
+Locally, `npm run start`, `start:dev` and `start:debug` run `migration:run` first. The
+e2e, integration and chaos tiers migrate their own databases.
+
 ## Required Postgres extensions
 
 This service requires the following Postgres extensions enabled on every deployment (local, staging, prod). Each is enabled by a migration; you don't need to run anything manually, but DBAs reviewing the migration set should be aware:

@@ -19,7 +19,7 @@ Redis unreachable, and kill Redis under load. One integration test asserting
 '`GET /health` still answers within 1s' would have caught the throttler hang."*
 
 Deliberately **not** wired into `npm test`. Each spec boots the full `AppModule`,
-runs svc's entire migration chain against a fresh database, and then takes a
+after svc's entire migration chain has run against a fresh database, and then takes a
 dependency down — minutes, not seconds, and Docker-dependent.
 
 ## Scenarios

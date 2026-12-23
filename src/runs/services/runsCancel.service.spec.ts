@@ -8,6 +8,7 @@ import { Repository, UpdateResult } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { RUN_CANCEL_REQUEST_TTL_SECONDS, runCancelRequestKey } from '../../shared/runCancelRequest.js';
+import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { RunsCancelService } from './runsCancel.service.js';
 
 function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
@@ -46,7 +47,7 @@ describe('RunsCancelService', () => {
     'runs-high': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-high' },
     'runs-low': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-low' },
   };
-  const events = { sendMessage: jest.fn() };
+  const events = { sendMessage: jest.fn(), sendAndWait: jest.fn() };
   const sharedRedis = { set: jest.fn() };
 
   beforeEach(async () => {
@@ -55,6 +56,7 @@ describe('RunsCancelService', () => {
     queues['runs-high'].remove.mockReset();
     queues['runs-low'].remove.mockReset();
     events.sendMessage.mockReset();
+    events.sendAndWait.mockReset().mockResolvedValue(undefined);
     sharedRedis.set.mockReset().mockResolvedValue('OK');
 
     runsRepo = {
@@ -73,6 +75,7 @@ describe('RunsCancelService', () => {
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: SHARED_REDIS_CLIENT, useValue: sharedRedis },
+        ShutdownCoordinator,
       ],
     }).compile();
 
@@ -200,8 +203,15 @@ describe('RunsCancelService', () => {
     });
   });
 
-  it('announces runs that the database cancelled, many at once, and goes on when one fails (svc-924-01)', async () => {
-    const runs = Array.from({ length: 120 }, (_, i) => ({ flowRunId: `fr-${i}`, organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone' }));
+  // With a real Postgres, several servers and a TERM: runsReconciler.queuedSweep.int-spec.ts.
+  it('announces the runs that the database cancelled, in batches, and goes on when one fails (svc-924-01, svc-929-02)', async () => {
+    const waiting = Array.from({ length: 120 }, (_, i) => ({ flowRunId: `fr-${i}`, organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone' }));
+    const told: string[] = [];
+    const query = jest.fn((sql: string, [arg]: [number | string[]]) => {
+      if (sql.includes('DELETE')) told.push(...(arg as string[]));
+      return Promise.resolve(sql.includes('LIMIT') ? waiting.splice(0, arg as number) : []);
+    });
+    Object.assign(runsRepo, { manager: { query } });
     let open = 0;
     let most = 0;
     queues['runs-default'].remove.mockImplementation(async () => {
@@ -210,13 +220,23 @@ describe('RunsCancelService', () => {
       open--;
     });
     queues['runs-high'].remove.mockRejectedValueOnce(new Error('no answer'));
-    events.sendMessage.mockRejectedValueOnce(new Error('no listener'));
-    await service.announceCancelled(runs);
-    expect(events.sendMessage).toHaveBeenCalledTimes(120);
-    expect(events.sendMessage).toHaveBeenLastCalledWith('run.cancelled', { ...runs[119], errorType: null, errorMessage: null });
+    events.sendAndWait.mockRejectedValueOnce(new Error('no listener'));
+    await service.announceCancelled();
+    expect(events.sendAndWait).toHaveBeenCalledTimes(120);
+    expect(events.sendAndWait).toHaveBeenLastCalledWith('run.cancelled', { flowRunId: 'fr-119', organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone', errorType: null, errorMessage: null });
+    expect(told).toHaveLength(120);
     expect(queues['runs-low'].remove).toHaveBeenCalledTimes(120);
     expect(most).toBeGreaterThan(10);
     expect(most).toBeLessThanOrEqual(50);
+  });
+
+  it('does not throw when the database is away, and goes on at the next call (svc-927-02)', async () => {
+    const query = jest.fn().mockRejectedValueOnce(new Error('connection lost')).mockResolvedValue([]);
+    Object.assign(runsRepo, { manager: { query } });
+    await service.announceCancelled();
+    expect(events.sendAndWait).not.toHaveBeenCalled();
+    await service.announceCancelled();
+    expect(query).toHaveBeenCalledTimes(2);
   });
 
   // An agent only learns of a cancel from its heartbeat. (svc-003-04, D17)
@@ -372,6 +392,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: SHARED_REDIS_CLIENT, useValue: sharedRedis },
+        ShutdownCoordinator,
       ],
     }).compile();
 

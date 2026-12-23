@@ -7,12 +7,15 @@ interface PoolOptions {
   extra?: Record<string, unknown>;
 }
 
-/** Every options object handed to TypeOrmModule.forRoot() in the real AppModule. */
+/** Every options object handed to TypeOrmModule.forRoot() or forRootAsync() in the real AppModule. */
 function poolOptions(): PoolOptions[] {
   const found: PoolOptions[] = [];
   const walk = (mod: unknown): void => {
-    const { imports = [], providers = [] } = (mod ?? {}) as { imports?: unknown[]; providers?: Array<{ useValue?: PoolOptions }> };
-    for (const p of providers) if (p?.useValue?.type === 'postgres') found.push(p.useValue);
+    const { imports = [], providers = [] } = (mod ?? {}) as { imports?: unknown[]; providers?: Array<{ provide?: unknown; useValue?: PoolOptions; useFactory?: () => PoolOptions }> };
+    for (const p of providers) {
+      const options = p?.provide === 'TypeOrmModuleOptions' ? (p.useValue ?? p.useFactory?.()) : p?.useValue;
+      if (options?.type === 'postgres') found.push(options);
+    }
     imports.forEach(walk);
   };
   (Reflect.getMetadata('imports', AppModule) as unknown[]).forEach(walk);

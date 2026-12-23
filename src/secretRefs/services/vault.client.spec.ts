@@ -535,6 +535,14 @@ describe('VaultClient', () => {
       expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/sys/policies/acl/weird%20name%2Fwith%20slashes', expect.any(Object));
     });
 
+    it.each(['..', '.'])('refuses "%s", which the URL parser would resolve (svc-920-01)', async (name) => {
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: makeProvider(['hvs.parent']), recordAccess: makeRecordAccess() });
+      await expect(client.writePolicy(name, 'x')).rejects.toThrow();
+      await expect(client.kvReadCustomMetadata(`orgs/${name}/x`)).rejects.toThrow();
+      await expect(client.transitCreateKey(name)).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
     it('throws on non-2xx response so the boot-time provisioner fails fast', async () => {
       const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);

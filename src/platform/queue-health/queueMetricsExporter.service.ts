@@ -3,6 +3,7 @@ import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/commo
 import type { ObservableResult } from '@opentelemetry/api';
 import { Gauge, Registry } from 'prom-client';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { HealthStateService } from '../health/services/healthState.service.js';
 import { QueueMetricsService } from './queueMetrics.service.js';
 
 @Injectable()
@@ -16,7 +17,19 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   private readonly delayedGauge: Gauge;
   private readonly failedGauge: Gauge;
 
-  constructor(private readonly queueMetrics: QueueMetricsService) {
+  /** 1 or 0 as the health poller last saw it; NaN while nobody knows, so that no alert reads an outage of Redis as a dead reaper. */
+  private readonly reaperGauge: Gauge;
+
+  constructor(
+    private readonly queueMetrics: QueueMetricsService,
+    private readonly healthState: HealthStateService,
+  ) {
+    this.reaperGauge = new Gauge({
+      name: 'kf_reaper_up',
+      help: 'Whether a run reaper is alive. Without one the runs of lost workers stay RUNNING',
+      registers: [this.registry],
+    });
+    this.reaperGauge.set(NaN);
     this.waitingGauge = new Gauge({
       name: 'kf_queue_waiting',
       help: 'Jobs waiting in queue',
@@ -54,11 +67,13 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     // addCallback just stores the callback and nothing ever collects it, so
     // this registration is inert rather than a crash risk.
     KFMetrics.queueDepth.addCallback(this.observeQueueDepth);
+    KFMetrics.reaperUp.addCallback(this.observeReaper);
   }
 
   onModuleDestroy(): void {
     if (this.interval) clearInterval(this.interval);
     KFMetrics.queueDepth.removeCallback(this.observeQueueDepth);
+    KFMetrics.reaperUp.removeCallback(this.observeReaper);
   }
 
   /**
@@ -79,7 +94,23 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     }
   };
 
+  private readonly observeReaper = async (result: ObservableResult): Promise<void> => {
+    const up = await this.reaperUp();
+    if (!Number.isNaN(up)) result.observe(up);
+  };
+
+  /** The state the leader has recorded, not a scan of its own: every pod runs this. */
+  private async reaperUp(): Promise<number> {
+    const state = await this.healthState.readState('reaper').catch((err: unknown) => {
+      this.logger.warn('reaper_gauge_refresh_failed', { err: (err as Error).message });
+      return null;
+    });
+    if (state?.status === 'up') return 1;
+    return state?.status === 'down' ? 0 : NaN;
+  }
+
   async refresh(): Promise<void> {
+    this.reaperGauge.set(await this.reaperUp());
     try {
       const metrics = await this.queueMetrics.getMetrics();
       for (const m of metrics) {

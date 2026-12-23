@@ -4,8 +4,8 @@
  *
  * Lives in this leaf module for the same reason as `dbPoolConfig.ts` (its
  * sibling for pool *sizing*): a unit spec can exercise it without importing
- * the whole Nest decorator graph, and `app.module.ts` is the only production
- * consumer. The four `TypeOrmModule.forRoot` DataSources there (writer,
+ * the whole Nest decorator graph, and `data-source.ts` (migrations) uses it
+ * beside `app.module.ts`. The four `TypeOrmModule.forRoot` DataSources there (writer,
  * read-replica, health-primary, health-replica) each pair to one of the two
  * roles below and previously repeated these fallback chains inline —
  * extracted here so the chains can't drift between the app pool and the
