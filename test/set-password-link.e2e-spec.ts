@@ -6,6 +6,7 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, PlatformAuditLog, RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { UserService } from '../src/auth/services/user.service.js';
 import { MailService, type SendMailParams } from '../src/mail/mail.service.js';
 import { bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -236,6 +237,30 @@ describe('The link to set a first password (e2e)', () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
       await confirm(first.token).expect(400);
       await confirm(second.token).expect(204);
+    });
+
+    it.each(['before', 'after'])('works when its mail goes out in the middle of the confirmation, just %s the user is read (svc-983-01)', async (when) => {
+      const { userId, email } = await invite();
+      const before = await codeOf(userId);
+      const link = await ask(email);
+      const goesOut = async (): Promise<void> => {
+        link.arrive();
+        await until(async () => (await codeOf(userId)) !== before);
+      };
+      const users = app.get(UserService, { strict: false });
+      const read = users.findActiveById.bind(users);
+      const spy = jest.spyOn(users, 'findActiveById').mockImplementationOnce(async (id) => {
+        if (when === 'before') await goesOut();
+        const user = await read(id);
+        if (when === 'after') await goesOut();
+        return user;
+      });
+      try {
+        await confirm(link.token).expect(204);
+        expect(spy).toHaveBeenCalledWith(userId);
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('ends when the person changes the password another way (svc-976-01)', async () => {

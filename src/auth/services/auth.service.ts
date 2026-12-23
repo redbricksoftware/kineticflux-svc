@@ -273,10 +273,12 @@ export class AuthService {
 
   async confirmPasswordReset(dto: PasswordResetConfirmDTO): Promise<void> {
     const { userId, plaintext } = this.parseResetToken(dto.token);
+    // The pending ones first: a code moves from there to the user, so in the other order
+    // one that moves between the two reads would be seen in neither place. (svc-983-01)
+    const good = await pendingLinks(this.sessionRepo.manager, userId);
     const user = await this.userService.findActiveById(userId);
     if (!user) throw new BadRequestException();
     const { passwordResetCodeHash, passwordResetCodeExpiresAt } = user;
-    const good = await pendingLinks(this.sessionRepo.manager, userId);
     if (passwordResetCodeHash && passwordResetCodeExpiresAt && passwordResetCodeExpiresAt.getTime() >= Date.now()) good.push(passwordResetCodeHash);
     let used: string | undefined;
     for (const hash of good) if (await bcrypt.compare(plaintext, hash)) used = hash;
