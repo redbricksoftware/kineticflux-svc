@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Redis } from 'ioredis';
+import { TOKEN_EXPIRY_SAFETY_MS } from '../internal/credentials/helpers.js';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 /**
@@ -10,8 +13,9 @@ import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
  *   grant_type=refresh_token&client_id=...&client_secret=...&refresh_token=...
  *
  * Tokens are valid ~1 hour (expires_in: ~3600s). The minted token is cached in
- * Redis keyed by `zoho:token:{connectorInstanceId}` with TTL = expires_in - 60s
- * (~3540s) so a token returned from cache never expires mid-run.
+ * Redis under the instance and a hash of the credentials it was minted with, so that
+ * other credentials never get it (svc-032-05), until 20 minutes before it expires: a
+ * run keeps a token for up to 15 minutes (svc-041-02).
  *
  * The Zoho token endpoint URL is derived from a CLOSED dataCenter enum
  * (com/eu/in/com.au/jp/ca/sa → accounts.zoho.{dc}) and is NEVER interpolated
@@ -74,8 +78,7 @@ export class ZohoTokenService {
    *  - Zoho error body (invalid_code, invalid_client, etc.) → non-retry-able auth error.
    *  - HTTP 4xx from Zoho token endpoint.
    *
-   * Throws `BadRequestException` for network errors (rare transient; re-raise to
-   * caller so it can classify appropriately via `throwClassifiedMintError`).
+   * Throws `TransientMintError` when Zoho cannot be reached or fails itself.
    */
   async mintAndCache(connectorInstanceId: string, clientId: string, clientSecret: string, refreshToken: string, dataCenter: string): Promise<{ accessToken: string; apiDomain?: string }> {
     const tokenUrl = this.tokenEndpoint(dataCenter);
@@ -84,7 +87,10 @@ export class ZohoTokenService {
     }
 
     // Cache check — avoid minting a new token if a valid one exists.
-    const cacheKey = `zoho:token:${connectorInstanceId}`;
+    const credentials = createHash('sha256')
+      .update(JSON.stringify([clientId, clientSecret, refreshToken, dataCenter]))
+      .digest('hex');
+    const cacheKey = `zoho:token:${connectorInstanceId}:${credentials}`;
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
@@ -120,7 +126,7 @@ export class ZohoTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach Zoho accounts server (${dataCenter}) for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+      throw new TransientMintError(`Unable to reach Zoho accounts server (${dataCenter}) for ConnectorInstance ${connectorInstanceId}: ${msg}`);
     }
 
     let respBody: unknown;
@@ -136,12 +142,12 @@ export class ZohoTokenService {
       const accessToken = bodyObj.access_token;
       const apiDomain = typeof bodyObj.api_domain === 'string' ? bodyObj.api_domain : undefined;
       const expiresIn = typeof bodyObj.expires_in === 'number' && bodyObj.expires_in > 0 ? bodyObj.expires_in : 3600;
-      const ttlSeconds = Math.max(60, expiresIn - 60);
+      const ttlSeconds = Math.floor(expiresIn - TOKEN_EXPIRY_SAFETY_MS / 1000);
 
       // Cache the minted token. Cache failure is non-fatal.
       try {
         const payload = JSON.stringify({ accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}) });
-        await this.redis.set(cacheKey, payload, 'EX', ttlSeconds);
+        if (ttlSeconds > 0) await this.redis.set(cacheKey, payload, 'EX', ttlSeconds);
       } catch (cacheErr) {
         this.logger.warn(`ZohoTokenService: Redis write error for ${connectorInstanceId}: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}`);
       }
@@ -163,6 +169,6 @@ export class ZohoTokenService {
       throw new BadRequestException(`Zoho authentication failed for ConnectorInstance ${connectorInstanceId} — verify Client ID, Client Secret, and Refresh Token`);
     }
 
-    throw new BadRequestException(`Zoho token endpoint returned HTTP ${resp.status} for ConnectorInstance ${connectorInstanceId} — check your credentials`);
+    throw mintErrorForStatus(resp.status, `Zoho token endpoint returned HTTP ${resp.status} for ConnectorInstance ${connectorInstanceId} — check your credentials`);
   }
 }

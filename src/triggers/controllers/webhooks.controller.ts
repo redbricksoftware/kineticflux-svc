@@ -3,7 +3,7 @@ import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictRespons
 import type { Request, Response } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
-import { WebhookIngressService, isWebhookChallengeResult } from '../services/webhookIngress.service.js';
+import { WebhookIngressService, isWebhookChallengeResult, isWebhookIgnoredResult } from '../services/webhookIngress.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 interface RawBodyRequest extends Request {
@@ -183,9 +183,9 @@ export class WebhooksController {
   })
   @ApiOkResponse({
     description: [
-      'Vendor endpoint-ownership challenge answered — NO run was enqueued.',
+      'NO run was enqueued: the author of the trigger selected other event types (`{"status":"ignored"}`), or a vendor endpoint-ownership challenge was answered.',
       '',
-      'Returned only for a trigger whose component declares `challengeResponse` (Zoom `endpoint.url_validation`, monday `create_webhook`) AND whose body matches that vendor’s challenge shape exactly. The body is the vendor-specific JSON the vendor’s verifier reads literally, e.g. `{"plainToken":"…","encryptedToken":"…"}` for Zoom or `{"challenge":"…"}` for monday.',
+      'The challenge is answered only for a trigger whose component declares `challengeResponse` (Zoom `endpoint.url_validation`, monday `create_webhook`) AND whose body matches that vendor’s challenge shape exactly. The body is the vendor-specific JSON the vendor’s verifier reads literally, e.g. `{"plainToken":"…","encryptedToken":"…"}` for Zoom or `{"challenge":"…"}` for monday.',
       '',
       'Zoom’s challenge is signature-verified like any other delivery before it is answered. monday sends its challenge unsigned (it is what bootstraps the subscription), so that branch runs before verification and echoes only a bounded, printable-ASCII `challenge` string.',
     ].join('\n'),
@@ -211,6 +211,7 @@ export class WebhooksController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<
     | string
+    | { status: 'ignored' }
     | {
         flowRunId: string;
         flowId: string;
@@ -262,6 +263,10 @@ export class WebhooksController {
       // keeps the echoed bytes non-renderable in a browser.
       res.type('application/json');
       return result.challenge.body;
+    }
+    if (isWebhookIgnoredResult(result)) {
+      res.status(HttpStatus.OK);
+      return { status: 'ignored' };
     }
 
     return result;

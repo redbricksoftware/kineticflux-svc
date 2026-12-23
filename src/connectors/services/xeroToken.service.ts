@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const XERO_TOKEN_URL = 'https://identity.xero.com/connect/token';
 
@@ -76,7 +77,7 @@ export class XeroTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach the Xero token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the Xero token endpoint: ${msg}`);
     }
 
     let body: unknown;
@@ -99,7 +100,7 @@ export class XeroTokenService {
       if (resp.status === 400 || resp.status === 401) {
         throw new BadRequestException(`Xero token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Xero token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Xero token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as XeroTokenResponse;

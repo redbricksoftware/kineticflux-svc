@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MicrosoftTokenService } from './microsoftToken.service.js';
 
@@ -85,8 +85,8 @@ describe('MicrosoftTokenService', () => {
 
       const err = await service.refresh({ tenantId: MOCK_TENANT_ID, clientId: MOCK_CLIENT_ID, clientSecret: MOCK_CLIENT_SECRET, refreshToken: MOCK_REFRESH_TOKEN, scope: MOCK_SCOPE }).catch((e: unknown) => e);
 
-      expect(err).toBeInstanceOf(BadRequestException);
-      const message = (err as BadRequestException).message;
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      const message = (err as ServiceUnavailableException).message;
       expect(message).not.toContain(MOCK_CLIENT_SECRET);
       expect(message).not.toContain('server_error');
     });

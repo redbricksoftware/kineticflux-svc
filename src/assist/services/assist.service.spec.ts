@@ -100,6 +100,7 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   // normalizeNumericHost; include them so the ESM mock doesn't reject.
   isBlockedIp: jest.fn().mockReturnValue(false),
   normalizeNumericHost: jest.fn((h: string) => h),
+  stripTrailingDots: jest.fn((h: string) => h.replace(/\.+$/, '')),
 }));
 
 // ── ESM mock: shared/network/fetchPinned.ts (LOCAL module, not shared-dto) ───

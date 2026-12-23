@@ -1,11 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
-
-interface ClientCredentialsResponse {
-  access_token?: string;
-  error?: string;
-  error_description?: string;
-}
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
+import { MAX_TOKEN_ANSWER_BYTES, readTokenAnswer } from '../internal/tokenAnswer.js';
 
 /**
  * generic_http (BYO) OAuth2 client-credentials token service.
@@ -48,7 +44,7 @@ export class GenericHttpTokenService {
     // redirect:'manual' ensures a 3xx never forwards the client_secret to an
     // attacker-controlled redirect target. OAuth2 token endpoints never legitimately
     // redirect; fail closed on any 3xx.
-    let body: unknown;
+    let body: Record<string, unknown>;
     let status: number;
     try {
       [body, status] = await fetchPinned(
@@ -76,15 +72,9 @@ export class GenericHttpTokenService {
             // an unexpected host.
             throw new BadRequestException(`OAuth2 token endpoint returned a redirect (${resp.status.toString()}) — token endpoints must not redirect.`);
           }
-          let parsed: unknown;
-          try {
-            parsed = await resp.json();
-          } catch {
-            parsed = null;
-          }
-          return [parsed, resp.status] as [unknown, number];
+          return [await readTokenAnswer(resp), resp.status] as [Record<string, unknown>, number];
         },
-        { field: 'tokenUrl' },
+        { field: 'tokenUrl', maxResponseBytes: MAX_TOKEN_ANSWER_BYTES },
       );
     } catch (err) {
       if (err instanceof SsrfPolicyError) {
@@ -92,27 +82,25 @@ export class GenericHttpTokenService {
       }
       if (err instanceof BadRequestException) throw err;
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach the OAuth2 token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the OAuth2 token endpoint: ${msg}`);
     }
 
     if (status !== undefined && status >= 400) {
       // XC-secrets-F2: log vendor error_description server-side; never forward to user.
-      const bodyObj = body != null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
-      const errorDesc = typeof bodyObj.error_description === 'string' ? bodyObj.error_description : undefined;
-      const errorCode = typeof bodyObj.error === 'string' ? bodyObj.error : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorCode = typeof body.error === 'string' ? body.error : undefined;
       this.logger.warn(`GenericHttpTokenService: HTTP ${status.toString()}${errorCode ? ` (${errorCode})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
 
       if (status === 401 || status === 400) {
         throw new BadRequestException(`OAuth2 client_credentials grant was rejected — verify the client ID, client secret, and scopes.`);
       }
-      throw new BadRequestException(`OAuth2 token endpoint returned an error (${status.toString()}) — check your token URL and credentials.`);
+      throw mintErrorForStatus(status, `OAuth2 token endpoint returned an error (${status.toString()}) — check your token URL and credentials.`);
     }
 
-    const tokenBody = body as ClientCredentialsResponse;
-    if (typeof tokenBody?.access_token !== 'string' || !tokenBody.access_token) {
+    if (typeof body.access_token !== 'string' || !body.access_token) {
       throw new BadRequestException('OAuth2 token response did not include an access_token');
     }
 
-    return tokenBody.access_token;
+    return body.access_token;
   }
 }

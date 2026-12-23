@@ -7,6 +7,8 @@ import type { Server } from 'node:http';
 import request from 'supertest';
 import { AgentRuntimeController } from './agentRuntime.controller.js';
 import { AgentRuntimeService } from '../services/agentRuntime.service.js';
+import { AgentSecretsService } from '../services/agentSecrets.service.js';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { AgentAuthService } from '../services/agentAuth.service.js';
 
 /**
@@ -39,12 +41,17 @@ describe('AgentRuntimeController over HTTP', () => {
     batchLog: jest.fn(),
   };
 
+  // What it does itself is in test/agentSecrets.e2e-spec.ts.
+  const secrets = { deliver: () => Promise.resolve({ enc: 'e', ciphertext: 'c' }), connectionCredentials: (...[, , , , , read]: [string, unknown, string, unknown, string, () => Promise<unknown>]) => read() };
+
   beforeAll(async () => {
     const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 1000 }])],
       controllers: [AgentRuntimeController],
       providers: [
         { provide: AgentRuntimeService, useValue: runtime },
-        { provide: AgentAuthService, useValue: { verifyBearer: jest.fn().mockResolvedValue(agentCtx) } },
+        { provide: AgentSecretsService, useValue: secrets },
+        { provide: AgentAuthService, useValue: { verifyBearer: (token: string) => Promise.resolve({ ...agentCtx, agentId: token === 't' ? 'agent-1' : token }) } },
       ],
     }).compile();
     app = module.createNestApplication();
@@ -101,6 +108,21 @@ describe('AgentRuntimeController over HTTP', () => {
     const res = await post('heartbeat');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ cancelRequested: true });
+  });
+
+  // By the agent, not by the address, which others may share. (svc-001-04, svc-998-06)
+  it.each([
+    ['secrets', 120, { attempt: 1, nonce: 'n'.repeat(22), replyKey: 'k'.repeat(43), signature: 's'.repeat(86) }, 200],
+    ['heartbeat', 1_200, undefined, 204],
+  ] as const)('%s answers 429 after %i requests of one agent within a minute, with the time to wait', async (path, limit, body, ok) => {
+    const as = (agent: string) => request(http).post(`/agent/runs/${RUN_ID}/${path}`).set('Authorization', `Bearer ${agent}`).send(body);
+    const statuses = new Set<number>();
+    for (let i = 0; i < limit; i++) statuses.add((await as('busy')).status);
+    expect([...statuses]).toEqual([ok]);
+    const res = await as('busy');
+    expect(res.status).toBe(429);
+    expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+    expect((await as('quiet')).status).toBe(ok);
   });
 
   it('POST artifacts answers 201 with { artifacts }', async () => {

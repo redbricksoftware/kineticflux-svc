@@ -2,7 +2,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { makeRedisClient, streamRedisUrl, WITHOUT_COMMAND_TIMEOUT } from '../shared/redisClientFactory.js';
-import { Agent, FlowRun, Flow, FlowVersion } from '@kineticflux/shared-dto';
+import { Agent, AgentSecretDelivery, FlowRun, Flow, FlowVersion, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { AgentAuthService } from './services/agentAuth.service.js';
 import { AgentsService } from './services/agents.service.js';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT } from './services/agentRuntime.service.js';
@@ -15,15 +15,28 @@ import { AgentDispatcherService } from './services/agentDispatcher.service.js';
 import { AgentStreamController } from './controllers/agentStream.controller.js';
 import { BudgetModule } from '../budget/budget.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
+import { OrgVaultModule } from '../orgVault/orgVault.module.js';
+import { AgentReplySealer, NoAgentReplySealer } from './services/agentReplySealer.service.js';
+import { AgentSecretsService } from './services/agentSecrets.service.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { PlatformSettingsModule } from '../platform-settings/platform-settings.module.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]), TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'), BudgetModule, ArtifactsModule, ConnectorsModule, PlatformSettingsModule],
+  imports: [
+    TypeOrmModule.forFeature([Agent, AgentSecretDelivery, FlowRun, Flow, FlowVersion, SecretAccessLog]),
+    TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion, SecretAccessLog, SecretRef], 'read'),
+    BudgetModule,
+    ArtifactsModule,
+    ConnectorsModule,
+    PlatformSettingsModule,
+    OrgVaultModule,
+  ],
   providers: [
     AgentAuthService,
     AgentsService,
     AgentRuntimeService,
+    AgentSecretsService,
+    { provide: AgentReplySealer, useClass: NoAgentReplySealer },
     AgentBearerGuard,
     KFEventEmitterV2,
     AgentDispatcherService,

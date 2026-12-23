@@ -119,7 +119,7 @@ const saysItWasNobody = (payload: Record<string, unknown>): boolean => ACTOR_KEY
  *    in these payloads is the TARGET, resolved via actorStrict()).
  *  - user.created, user.updated (admin user mgmt).
  *  - organization.created, organization.run_settings_updated (SVC-SEC-052).
- *  - tier_registry.draft_created/published/model_capabilities.updated.
+ *  - tier_registry.draft_created/draft_updated/draft_deleted/published/model_capabilities.updated.
  *  - agent.created/deleted/registered/registration_token_regenerated/
  *    revoked/sessionrotated (actor nested under `actor.userId`).
  *  - template.approved/rejected/suspended/reinstated (cross-org moderation) +
@@ -133,7 +133,7 @@ const saysItWasNobody = (payload: Record<string, unknown>): boolean => ACTOR_KEY
  *    auditActorFields(auditActorOf(user)). SYSTEM remains the fallback for any
  *    payload that omits actorUserId (e.g. org-token-svc's sibling
  *    credit_policy.updated emitter, which is out of this fix's scope).
- *  - token_svc.credit_peg.set + tier_rate.created/published (the pricing writes
+ *  - token_svc.credit_peg.set + tier_rate.created/draft_updated/draft_deleted/published (the pricing writes
  *    that set what every tenant is charged) — actor threaded, role left to
  *    actor()'s 'UNKNOWN' because these routes gate on FLUX_PRICING_CONFIGURE.
  *
@@ -1046,6 +1046,34 @@ export class MutationAuditConsumer {
     });
   }
 
+  @OnEvent('token_svc.tier_rate.draft_updated')
+  async onTokenSvcTierRateDraftUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.tier_rate.draft_updated',
+      targetOrgId: null,
+      targetResourceType: 'tier_credit_rate',
+      targetResourceId: asStringOrNull(p['rateId']),
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, fields: p['fields'] ?? null },
+    });
+  }
+
+  @OnEvent('token_svc.tier_rate.draft_deleted')
+  async onTokenSvcTierRateDraftDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.tier_rate.draft_deleted',
+      targetOrgId: null,
+      targetResourceType: 'tier_credit_rate',
+      targetResourceId: asStringOrNull(p['rateId']),
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
+    });
+  }
+
   @OnEvent('token_svc.tier_rate.published')
   async onTokenSvcTierRatePublished(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);
@@ -1600,7 +1628,35 @@ export class MutationAuditConsumer {
       action: 'tier_registry.draft_created',
       targetOrgId: null,
       targetResourceType: 'tier_registry',
-      targetResourceId: null,
+      targetResourceId: asStringOrNull(p['id']),
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
+    });
+  }
+
+  @OnEvent('tier_registry.draft_updated')
+  async onTierRegistryDraftUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'tier_registry.draft_updated',
+      targetOrgId: null,
+      targetResourceType: 'tier_registry',
+      targetResourceId: asStringOrNull(p['id']),
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, fields: p['fields'] ?? null },
+    });
+  }
+
+  @OnEvent('tier_registry.draft_deleted')
+  async onTierRegistryDraftDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'tier_registry.draft_deleted',
+      targetOrgId: null,
+      targetResourceType: 'tier_registry',
+      targetResourceId: asStringOrNull(p['id']),
       metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
     });
   }
@@ -1615,7 +1671,7 @@ export class MutationAuditConsumer {
       targetOrgId: null,
       targetResourceType: 'tier_registry',
       targetResourceId: asStringOrNull(p['id']),
-      metadata: null,
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
     });
   }
 
@@ -1703,6 +1759,76 @@ export class MutationAuditConsumer {
       targetResourceType: 'agent',
       targetResourceId: asStringOrNull(p['agentId']),
       metadata: null,
+    });
+  }
+
+  @OnEvent('agent.enrolment_code_created')
+  async onAgentEnrolmentCodeCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.enrolment_code_created',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('agent.key_enrolled')
+  async onAgentKeyEnrolled(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.key_enrolled',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: { keyFingerprint: p['keyFingerprint'] ?? null },
+    });
+  }
+
+  @OnEvent('agent.key_removed')
+  async onAgentKeyRemoved(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.key_removed',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: { keyFingerprint: p['keyFingerprint'] ?? null },
+    });
+  }
+
+  @OnEvent('agent.secret_delivery_changed')
+  async onAgentSecretDeliveryChanged(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.secret_delivery_changed',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'organization',
+      targetResourceId: asStringOrNull(p['organizationId']),
+      metadata: { enabled: p['enabled'] === true },
+    });
+  }
+
+  @OnEvent('agent.secrets_refused')
+  async onAgentSecretsRefused(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.secrets_refused',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: { count: p['count'] ?? null, code: p['code'] ?? null },
     });
   }
 

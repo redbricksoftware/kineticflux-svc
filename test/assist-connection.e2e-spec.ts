@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { DataSource, IsNull, Not } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, FlowSecretBinding, InputTypeENUM, PermissionENUM, RoleENUM, SecretRef, uuidv7 } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, FlowSecretBinding, InputTypeENUM, PermissionENUM, Role, RoleENUM, RoleMembership, SecretRef, uuidv7 } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
@@ -14,7 +14,7 @@ import { AssistService } from '../src/assist/services/assist.service.js';
 import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { FakeAnthropic, stop, textDelta, toolUse } from './helpers/anthropic-mock.js';
-import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
 import { deleteSeededOrg, EMPTY_FLOW_GRAPH, seedOrgAndFlow } from './helpers/seedFixtures.js';
 
@@ -91,6 +91,41 @@ describe('Assist creates a connection (e2e)', () => {
 
     const kept = await ds.getRepository(AssistMessage).find({ where: { organizationId: orgId } });
     for (const seen of [turn.text, JSON.stringify(kept), JSON.stringify(model)]) expect(seen).not.toContain(BOT_TOKEN);
+  });
+
+  it('does for staff who impersonate a person no more than that person may do (svc-1003-02)', async () => {
+    const jwt = app.get(JwtService);
+    const memberships = ds.getRepository(RoleMembership);
+    const member = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.MEMBER);
+    const staff = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE, PermissionENUM.FLOW_EDIT, PermissionENUM.CONNECTOR_MANAGE]);
+    const { roleId } = await ds.getRepository(Role).findOneByOrFail({ roleENUM: RoleENUM.PLATFORM_ADMIN });
+    await memberships.save(memberships.create({ userId: staff.user.userId, organizationId: undefined, roleId, isActive: true }));
+    const post = (path: string, body: object) =>
+      request(httpServer(app))
+        .post(path)
+        .set('Authorization', `Bearer ${staff.accessToken}`)
+        .set({ 'X-Impersonation-Elevate': '1', 'X-Impersonation-Reason': Buffer.from('connects Slack for ticket SUP-9003').toString('base64') })
+        .send(body);
+    try {
+      await post('/platform/impersonate', { targetUserId: member.user.userId, targetOrgId: orgId, reason: 'assistant e2e (SUP-9003)' }).expect(201);
+      const connection = { vendor: 'slack', name: 'By staff', authType: ConnectorAuthTypeENUM.BOT_TOKEN, credsJson: { botToken: { variableName: 'KF_VAR_none' } } };
+      await post(`/organizations/${orgId}/connectors`, {}).expect(403);
+
+      model.enqueue([toolUse('staff', 'create_connector_instance', connection), stop()]);
+      model.enqueue([textDelta('No.'), stop()]);
+      const turn = await post(`/organizations/${orgId}/flows/${flowId}/assist/messages`, { text: 'connect Slack' });
+      expect(turn.text).toContain('"code":"tool_permission_denied"');
+    } finally {
+      await ds.query(`DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = $1)`, [staff.user.userId]);
+      for (const [table, column] of [
+        ['impersonation_sessions', 'adminUserId'],
+        ['platform_audit_logs', 'actorUserId'],
+        ['platform_event_logs', 'actorUserId'],
+        ['role_memberships', 'userId'],
+      ])
+        await ds.query(`DELETE FROM ${table} WHERE "${column}" = $1`, [staff.user.userId]);
+      await deleteBootstrappedUser(ds, member);
+    }
   });
 
   it('gives a step the secret that the user typed, so that the flow can be saved with it (svc-015-08)', async () => {

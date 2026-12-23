@@ -42,6 +42,7 @@ export const linearEntries: MaterialiserEntry[] = [
   },
   {
     authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2,
+    renewsStoredToken: true,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2, creds: { accessToken: await refreshedAccessToken('linear', ctx) } satisfies ResolvedLinearOAuth2Credentials }),
   },
 ];

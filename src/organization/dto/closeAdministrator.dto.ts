@@ -65,4 +65,11 @@ export class ClosedAdministratorDTO {
     type: [MachineAccessDTO],
   })
   machineAccess!: MachineAccessDTO[];
+
+  @ApiProperty({
+    description: 'The organizations that the person administered beside somebody else. The membership there stays, so the person administers them again if the account is ever reopened: end it there if that must not be.',
+    type: [String],
+    format: 'uuid',
+  })
+  administersAgainIfReopened!: string[];
 }

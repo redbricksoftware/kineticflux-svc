@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
@@ -10,7 +10,13 @@ import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { auditActorFields, auditActorOf } from '../../auth/helpers/auditActor.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { ObjectBodyPipe } from '../../token-svc/objectBody.pipe.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+
+/** What token-svc answers about a tier-version, as far as the audit log names it. */
+type TierVersion = { id?: string; tierKey?: string; version?: string } | undefined;
+
+const named = (row: TierVersion, id = row?.id) => ({ id, tierKey: row?.tierKey, version: row?.version });
 
 /**
  * PLATFORM_ADMIN proxy onto token-svc's tier-routing authoring surface
@@ -42,6 +48,14 @@ export class TierRegistryAdminController {
     return this.client.adminGet<{ items: TierRoutingViewDTO[]; nextCursor: string | null }>('/v1/admin/tier-routing/published');
   }
 
+  @Get('tier-routing/drafts')
+  @RequirePermissions(PermissionENUM.TIER_VIEW)
+  @ApiOperation({ summary: 'Every DRAFT tier-version with its id, newest first.' })
+  @ApiOkResponse({ description: 'token-svc {items,nextCursor} list envelope, passed through unchanged.' })
+  async listDrafts(): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/tier-routing/drafts');
+  }
+
   @Get('tier-routing/:id/margin-readout')
   @RequirePermissions(PermissionENUM.TIER_VIEW)
   @ApiOperation({ summary: 'Per-candidate capability verdict + margin/admissibility readout for a tier-version (works pre- and post-publish).' })
@@ -54,13 +68,33 @@ export class TierRegistryAdminController {
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
   @ApiOperation({ summary: 'Create a DRAFT tier-version (routing half).' })
-  async createDraft(@Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+  async createDraft(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     // Thin passthrough: token-svc's CreateTierRoutingDTO validates the body shape
     // (tierKey/version/candidates/capabilityFloor/slaProfile) — this proxy does
     // not duplicate that validation (same posture as credit/tier-rates above).
-    const row = await this.client.adminPost('/v1/admin/tier-routing', body);
-    this.events.emit('tier_registry.draft_created', { tierKey: body['tierKey'], version: body['version'], ...auditActorFields(auditActorOf(user)) });
+    const row = await this.client.adminPost<TierVersion>('/v1/admin/tier-routing', body);
+    this.events.emit('tier_registry.draft_created', { ...named(row), ...auditActorFields(auditActorOf(user)) });
     return row;
+  }
+
+  @Patch('tier-routing/:id')
+  @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
+  @ApiOperation({ summary: 'Edit a DRAFT tier-version (candidates, capabilityFloor, slaProfile): each field that is given replaces the whole field. 409 once it is published.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async updateDraft(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch<TierVersion>(`/v1/admin/tier-routing/${id}`, body);
+    this.events.emit('tier_registry.draft_updated', { ...named(row, id), fields: Object.keys(body), ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('tier-routing/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
+  @ApiOperation({ summary: 'Delete a DRAFT tier-version, so that its version can be used again. 409 once it is published.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deleteDraft(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    const row = await this.client.adminDelete<TierVersion>(`/v1/admin/tier-routing/${id}`);
+    this.events.emit('tier_registry.draft_deleted', { ...named(row, id), ...auditActorFields(auditActorOf(user)) });
   }
 
   @Post('tier-routing/:id/publish')
@@ -69,8 +103,8 @@ export class TierRegistryAdminController {
   @ApiOperation({ summary: 'Publish a DRAFT tier-version — validates every candidate against the capability floor + the cost ceiling (immutable thereafter).' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   async publish(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
-    const row = await this.client.adminPost(`/v1/admin/tier-routing/${id}/publish`, body);
-    this.events.emit('tier_registry.published', { id, ...auditActorFields(auditActorOf(user)) });
+    const row = await this.client.adminPost<TierVersion>(`/v1/admin/tier-routing/${id}/publish`, body);
+    this.events.emit('tier_registry.published', { ...named(row, id), ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 

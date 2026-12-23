@@ -33,7 +33,7 @@ describe('InboundRollupProbe', () => {
   // handshake, not a run-path delivery — it must land in neither `accepted`
   // nor `rejected`. This exercises the JS-side defense-in-depth guard, since
   // the mocked repo bypasses the SQL `result != 'CHALLENGE'` exclusion.
-  it('excludes CHALLENGE rows from both accepted and rejected', async () => {
+  it('excludes CHALLENGE and EVENT_NOT_SELECTED rows from both accepted and rejected', async () => {
     const now = new Date();
     const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
     const repo = makeRepo([
@@ -43,6 +43,7 @@ describe('InboundRollupProbe', () => {
       // the guard must key off `result`, not `isAccepted`, or this row would
       // silently fall into `rejected`.
       { hour: oneHourAgo, isAccepted: false, result: WebhookDeliveryResultENUM.CHALLENGE, n: '9' },
+      { hour: oneHourAgo, isAccepted: false, result: WebhookDeliveryResultENUM.EVENT_NOT_SELECTED, n: '9' },
     ]);
     const probe = new InboundRollupProbe(repo);
 

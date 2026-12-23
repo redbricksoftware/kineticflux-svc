@@ -23,6 +23,7 @@ import type { XeroTokenService } from '../../services/xeroToken.service.js';
 import type { ZohoTokenService } from '../../services/zohoToken.service.js';
 import type { YotpoTokenService } from '../../services/yotpoToken.service.js';
 import type { ShopwareTokenService } from '../../services/shopwareToken.service.js';
+import type { ClientCredentialsTokenService } from '../../services/clientCredentialsToken.service.js';
 import type { GustoTokenService } from '../../services/gustoToken.service.js';
 import type { SquareTokenService } from '../../services/squareToken.service.js';
 import type { OauthRefreshTokenService } from '../../services/oauthRefreshToken.service.js';
@@ -35,8 +36,6 @@ import type { ResolvedConnectorCredentialsEnvelope } from './envelope.js';
  */
 export interface MaterialiserDeps {
   readonly logger: Logger;
-  /** Stores a renewed credential of the instance that is being resolved; see RotatedSecretStore. */
-  readonly secretRefService: { update(organizationId: string, secretRefId: string, payload: { value: string }, actor: string): Promise<unknown> };
   readonly connectorRegistry: ConnectorRegistryService;
   readonly marketoToken: MarketoTokenService;
   readonly paypalToken: PaypalTokenService;
@@ -60,6 +59,7 @@ export interface MaterialiserDeps {
   readonly zohoToken: ZohoTokenService;
   readonly yotpoToken: YotpoTokenService;
   readonly shopwareToken: ShopwareTokenService;
+  readonly clientCredentialsToken: ClientCredentialsTokenService;
   readonly gustoToken: GustoTokenService;
   readonly squareToken: SquareTokenService;
   readonly oauthRefreshToken: OauthRefreshTokenService;
@@ -77,9 +77,37 @@ export interface MaterialiseContext {
   readonly deps: MaterialiserDeps;
 }
 
-export interface MaterialiserEntry {
+/** For a materialiser that redeems a stored token and stores what replaces it. */
+export interface RenewingMaterialiseContext extends MaterialiseContext {
+  readonly deps: MaterialiserDeps & {
+    /** Stores a renewed credential of the instance that is being resolved; see RotatedSecretStore. */
+    readonly secretRefService: { update(organizationId: string, secretRefId: string, payload: { value: string }, actor: string): Promise<unknown> };
+  };
+}
+
+/** What is known of a connection once its secret is read. */
+export type SecretOfInstance = Pick<MaterialiseContext, 'connectorInstanceId' | 'instance' | 'parsed'>;
+
+interface EntryKey {
   readonly authType: ConnectorAuthTypeENUM;
   /** Vendor override — wins over the generic authType entry (e.g. API_KEY + 'trello'). */
   readonly vendor?: string;
-  readonly materialise: (ctx: MaterialiseContext) => ResolvedConnectorCredentialsEnvelope | Promise<ResolvedConnectorCredentialsEnvelope>;
 }
+
+type Materialise<C extends MaterialiseContext> = (ctx: C) => ResolvedConnectorCredentialsEnvelope | Promise<ResolvedConnectorCredentialsEnvelope>;
+
+/**
+ * Only an entry with `renewsStoredToken` can store a credential, and only for it are
+ * concurrent resolves of one secret made to wait for each other (svc-029-01). It must
+ * keep the expiry in the secret as `accessTokenExpiresAt`, and must not renew earlier than `renewalMarginMs` before it
+ * (TOKEN_EXPIRY_SAFETY_MS when that is not given). A function says for which secrets it renews.
+ * `storedTokenFits` is for tokens that end earlier than their expiry says, because the connection was changed.
+ */
+export type MaterialiserEntry =
+  | (EntryKey & { readonly renewsStoredToken?: undefined; readonly materialise: Materialise<MaterialiseContext> })
+  | (EntryKey & {
+      readonly renewsStoredToken: true | ((secret: Record<string, unknown>) => boolean);
+      readonly renewalMarginMs?: number;
+      readonly storedTokenFits?: (secret: SecretOfInstance) => boolean;
+      readonly materialise: Materialise<RenewingMaterialiseContext>;
+    });

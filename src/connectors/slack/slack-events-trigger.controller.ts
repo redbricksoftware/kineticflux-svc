@@ -1,8 +1,8 @@
-import { Controller, GoneException, Headers, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, ServiceUnavailableException, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, ServiceUnavailableException, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Trigger, RunTriggerENUM, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { DataSource, Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -12,6 +12,7 @@ import { Public } from '../../auth/decorators/public.decorator.js';
 import { timingSafeEqual, createHmac } from 'node:crypto';
 import { deriveSlackChatSession, normalizeSessionKeyStrategy, shouldDropSlackEvent } from './slack-chat-session.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
+import { VendorWebhookDeliveries, vendorWebhookRequest } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { awaitsVendorSecret } from '../../triggers/services/connectorWebhookTriggers.js';
 
 // ---------------------------------------------------------------------------
@@ -191,6 +192,13 @@ function normalizeSlackPayload(raw: unknown): {
 // Controller
 // ---------------------------------------------------------------------------
 
+/** Channel and ts name a message in a workspace. An event without them can only be told by its event_id. */
+function claimKeyOfMessage(envelope: Record<string, unknown>, { channel, ts }: Record<string, unknown>): string | undefined {
+  const { team_id: team, event_id: eventId } = envelope;
+  if (typeof channel === 'string' && typeof ts === 'string') return `message:${typeof team === 'string' ? team : ''}:${channel}:${ts}`;
+  return typeof eventId === 'string' ? eventId : undefined;
+}
+
 /**
  * Public Slack Events API webhook ingress. UNAUTHENTICATED at the framework
  * layer — the HMAC-SHA256 signature on the raw request body IS the auth,
@@ -255,6 +263,7 @@ export class SlackEventsTriggerController {
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
     @InjectDataSource() private readonly ds: DataSource,
+    private readonly deliveries: VendorWebhookDeliveries,
   ) {}
 
   @ApiOperation({
@@ -292,6 +301,7 @@ export class SlackEventsTriggerController {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
+    const request = vendorWebhookRequest(req);
     const rawBody = req.rawBody?.toString('utf8') ?? '';
 
     // Resolve the trigger row. Public path — look up by triggerId only (no
@@ -362,6 +372,7 @@ export class SlackEventsTriggerController {
         triggerId,
         org_id: trigger.organizationId,
       });
+      await this.deliveries.refusedUnverified(trigger, request, WebhookDeliveryResultENUM.ERROR, 'Trigger awaits a vendor-minted signing secret; no signature can be verified until it is supplied.');
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -403,6 +414,7 @@ export class SlackEventsTriggerController {
     // SECURITY: constant-time comparison via verifySlackSignature.
     const ok = verifySlackSignature(rawBody, timestamp, signature, signingSecret);
     if (!ok) {
+      await this.deliveries.refusedUnverified(trigger, request, WebhookDeliveryResultENUM.SIGNATURE_INVALID, 'Signature did not verify.');
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -411,6 +423,7 @@ export class SlackEventsTriggerController {
     // trigger is disabled vs unknown (both should appear identical to them).
     // Legitimate Slack deliveries (proven by valid HMAC) receive 410 Gone.
     if (!trigger.enabled) {
+      await this.deliveries.refused(trigger, request, WebhookDeliveryResultENUM.TRIGGER_DISABLED, HttpStatus.GONE, null, 'Trigger is disabled.');
       throw new GoneException({ error: 'trigger_disabled' });
     }
 
@@ -487,15 +500,17 @@ export class SlackEventsTriggerController {
       // author's subscription — so an `['app_mention']` chat bot fired, and
       // paid an LLM turn, for every plain message in the channel. Applied
       // BEFORE the dedup claim so a filtered-out event does not consume one.
-      if (!matchesConfiguredEventTypes(cfg, payloadEventType)) {
+      if (!matchesConfiguredEventTypes(await this.deliveries.filterSettings(trigger), payloadEventType)) {
+        await this.deliveries.ignore(trigger, request, payloadEventType);
         // Valid delivery, not subscribed. 200 so Slack does not retry.
         return undefined;
       }
 
-      // Duplicate-delivery guard: Slack retries on timeout. Dedupe on event_id
-      // so we never post a second reply for the same delivery attempt.
-      // See {@link claimSlackEvent} for the ordering rationale.
-      const eventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
+      // Duplicate-delivery guard: one reply per message. Slack sends the message
+      // again on a timeout, and sends a mention twice, as `message` and as
+      // `app_mention` with an event_id each (svc-042-02), so the message is claimed
+      // and not the event. See {@link claimSlackEvent} for the ordering rationale.
+      const eventId = claimKeyOfMessage(p, event);
       if (eventId) {
         const outcome = await this.claimSlackEvent(triggerId, eventId);
         if (outcome === 'DUPLICATE_ENQUEUED') return undefined;
@@ -516,8 +531,9 @@ export class SlackEventsTriggerController {
       }
 
       const chat = deriveSlackChatSession(p, strategy);
+      let flowRunId: string;
       try {
-        await this.runs.enqueue({
+        ({ flowRunId } = await this.runs.enqueue({
           organizationId: trigger.organizationId,
           flowId: trigger.flowId,
           triggeredBy: RunTriggerENUM.WEBHOOK,
@@ -539,7 +555,7 @@ export class SlackEventsTriggerController {
               }),
             },
           },
-        });
+        }));
       } catch (err) {
         // slack-1: WHERE the enqueue failed decides whether to release the claim.
         if (err instanceof PostCommitEnqueueError) {
@@ -551,6 +567,7 @@ export class SlackEventsTriggerController {
           // So CONFIRM the claim instead (a run exists) and answer 200; Slack's
           // retry then dedups to DUPLICATE_ENQUEUED rather than re-claiming.
           if (eventId) await this.confirmSlackEventEnqueued(triggerId, eventId);
+          await this.deliveries.accepted(trigger, request, payloadEventType, err.flowRunId);
           await this.stampLastTriggeredAt(trigger);
           this.logger.warn(`Slack trigger ${triggerId}: run ${err.flowRunId} committed but post-commit enqueue failed — claim confirmed, boot reconciler will re-enqueue; NOT releasing (a release would let a retry duplicate the run)`);
           return undefined;
@@ -559,12 +576,14 @@ export class SlackEventsTriggerController {
         // strand the message (SVC-BUG-302's failure mode). Release it so Slack's
         // retry can re-claim and create the run.
         if (eventId) await this.releaseSlackEvent(triggerId, eventId);
+        await this.deliveries.failed(trigger, request, payloadEventType, err);
         throw err;
       }
 
       // Confirm the claim (the run exists) so a later retry of the same
       // event_id is answered 200 instead of being told to retry.
       if (eventId) await this.confirmSlackEventEnqueued(triggerId, eventId);
+      await this.deliveries.accepted(trigger, request, payloadEventType, flowRunId);
       await this.stampLastTriggeredAt(trigger);
 
       return undefined;
@@ -583,7 +602,8 @@ export class SlackEventsTriggerController {
 
     // Apply event-type filter from trigger config. An empty array means
     // "accept all event types".
-    if (!matchesConfiguredEventTypes(cfg, payloadEventType)) {
+    if (!matchesConfiguredEventTypes(await this.deliveries.filterSettings(trigger), payloadEventType)) {
+      await this.deliveries.ignore(trigger, request, payloadEventType);
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 200 (empty body) so Slack does not retry.
       return undefined;
@@ -604,8 +624,9 @@ export class SlackEventsTriggerController {
     // Normalise the payload into the typed trigger output shape.
     const normalized = normalizeSlackPayload(payload);
 
+    let flowRunId: string;
     try {
-      await this.runs.enqueue({
+      ({ flowRunId } = await this.runs.enqueue({
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
         triggeredBy: RunTriggerENUM.WEBHOOK,
@@ -614,7 +635,7 @@ export class SlackEventsTriggerController {
         inputs: {
           [trigger.vertexId]: { data: JSON.stringify(normalized) },
         },
-      });
+      }));
     } catch (err) {
       // slack-1: same pre-commit / post-commit split as the chat branch above.
       if (err instanceof PostCommitEnqueueError) {
@@ -622,16 +643,19 @@ export class SlackEventsTriggerController {
         // claim (not release) so a Slack retry dedups instead of creating a second
         // run, and let the boot reconciler re-enqueue the committed run.
         if (eventBranchEventId) await this.confirmSlackEventEnqueued(triggerId, eventBranchEventId);
+        await this.deliveries.accepted(trigger, request, payloadEventType, err.flowRunId);
         await this.stampLastTriggeredAt(trigger);
         this.logger.warn(`Slack trigger ${triggerId}: run ${err.flowRunId} committed but post-commit enqueue failed — claim confirmed, boot reconciler will re-enqueue; NOT releasing (a release would let a retry duplicate the run)`);
         return undefined;
       }
       // PRE-commit failure: the run was never created. Release so Slack's retry can.
       if (eventBranchEventId) await this.releaseSlackEvent(triggerId, eventBranchEventId);
+      await this.deliveries.failed(trigger, request, payloadEventType, err);
       throw err;
     }
 
     if (eventBranchEventId) await this.confirmSlackEventEnqueued(triggerId, eventBranchEventId);
+    await this.deliveries.accepted(trigger, request, payloadEventType, flowRunId);
     await this.stampLastTriggeredAt(trigger);
 
     // Return undefined — NestJS sends 200 with empty body by default.

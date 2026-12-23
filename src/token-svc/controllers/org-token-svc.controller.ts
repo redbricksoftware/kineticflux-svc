@@ -17,7 +17,7 @@ import type { PortalSessionDTO } from '@kineticflux/shared-dto/billing/portalSes
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { type ActingPerson, ActingUser, CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
@@ -312,10 +312,10 @@ export class OrgTokenSvcController {
   @ApiBody({ type: UpdateCreditPolicyDTO })
   @ApiOkResponse({ type: CreditPolicyDTO })
   @ApiForbiddenResponse({ description: 'Body contains a billing-terms field and the caller lacks a platform-level PLATFORM_ADMIN grant.' })
-  async updateCreditPolicy(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: UpdateCreditPolicyDTO): Promise<CreditPolicyDTO> {
+  async updateCreditPolicy(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: UpdateCreditPolicyDTO, @ActingUser() acting: ActingPerson): Promise<CreditPolicyDTO> {
     const touchesPlatformOnly = PLATFORM_ONLY_CREDIT_POLICY_FIELDS.some((f) => body[f] !== undefined);
     if (touchesPlatformOnly) {
-      const isPlatformAdmin = (user.userPermissions ?? []).some((e) => e.organizationId === null && e.permissions.includes(PermissionENUM.PLATFORM_ADMIN));
+      const isPlatformAdmin = acting.userPermissions.some((e) => e.organizationId === null && e.permissions.includes(PermissionENUM.PLATFORM_ADMIN));
       if (!isPlatformAdmin) {
         throw new ForbiddenException('Only PLATFORM_ADMIN may set billing-terms fields on the credit policy');
       }

@@ -28,6 +28,9 @@ export interface UpdateSecretRefPayload {
   replaces?: string;
 }
 
+/** `secret_refs.valueVersion` of a secret that still has the value it was made with. */
+const FIRST_VALUE_VERSION = 0;
+
 /** A person who changes a secret, and what they may do in its organization, or in every one. */
 export interface SecretCaller {
   userId: string;
@@ -139,6 +142,11 @@ class ReadFailure extends Error {
 export const numberedName = (name: string, secretRefId: string): string => `${name} (${secretRefId})`;
 
 const isPhase2Ref = (ref: SecretRef): boolean => ref.migrationState === SecretRefMigrationStateENUM.PHASE2 || ref.wrappedDek != null;
+
+/** With a code, by which callers know it (agentSecrets.service.ts `problemOf`). The text is for people. */
+function vaultLocked(verb: 'written' | 'read'): ConflictException {
+  return new ConflictException({ statusCode: 409, error: 'Conflict', code: 'VAULT_LOCKED', message: `VAULT_LOCKED — admin must run /verify-token before secrets can be ${verb}` });
+}
 
 @Injectable()
 export class SecretRefService {
@@ -359,7 +367,7 @@ export class SecretRefService {
     if (!kDerived) {
       const { organizationId } = orgVault;
       if (!isSameVault(orgVault, await this.orgVaultWrite.findOne({ where: { organizationId } }))) return undefined;
-      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+      throw vaultLocked('written');
     }
     const dek = crypto.randomBytes(32);
     try {
@@ -404,7 +412,7 @@ export class SecretRefService {
       // SVC-BUG-313, svc-100-05, svc-101-06: a LOCKED or STRANDED vault NEVER takes a
       // plaintext write. Plaintext is only for "no vault" and UNINITIALIZED.
       this.assertNotStranded(orgVault);
-      if (orgVault?.status === OrgVaultStatusENUM.LOCKED) throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+      if (orgVault?.status === OrgVaultStatusENUM.LOCKED) throw vaultLocked('written');
       const encrypted = orgVault?.status === OrgVaultStatusENUM.ACTIVE ? await this.encrypt(orgVault, dto.value) : null;
       if (encrypted === undefined) continue;
       const vaultPath = await this.store(organizationId, secretRefId, dto.value, encrypted, actorUserId, ipAddress);
@@ -429,7 +437,7 @@ export class SecretRefService {
   /** The row, its audit entry and the claim on its path. */
   private async insertPrepared(em: EntityManager, organizationId: string, { secretRefId, dto, orgVault, encrypted, vaultPath }: PreparedSecret, actorUserId: string): Promise<SecretRef> {
     if (!(await this.vaultUnchanged(em, orgVault, organizationId)) || !(await this.values.claim(em, organizationId, vaultPath))) throw new PreparedForAnotherVault();
-    const row = { secretRefId, organizationId, name: dto.name, kind: dto.kind, madeFor: dto.madeFor ?? null, vaultPath, isActive: true };
+    const row = { secretRefId, organizationId, name: dto.name, kind: dto.kind, madeFor: dto.madeFor ?? null, vaultPath, isActive: true, allowedOnAgents: dto.allowedOnAgents === true && !dto.madeFor };
     if (!encrypted) return em.save(SecretRef, { ...row, migrationState: SecretRefMigrationStateENUM.PHASE1 });
     const saved = await em.save(SecretRef, { ...row, wrappedDek: encrypted.wrappedDek, kekVersion: encrypted.kekVersion, migrationState: SecretRefMigrationStateENUM.PHASE2 });
     await em.save(SecretAccessLog, this.dekWrapAudit(organizationId, secretRefId, actorUserId));
@@ -591,6 +599,18 @@ export class SecretRefService {
     });
   }
 
+  /** Whether agents may have this secret (D16). Only a person's own: what svc made for itself never leaves it like that. */
+  async setAllowedOnAgents(organizationId: string, secretRefId: string, allowedOnAgents: boolean, actorUserId: string): Promise<SecretRef> {
+    const saved = await this.dataSource.transaction(async (m) => {
+      const ref = await this.lockRef(m, { secretRefId, organizationId, isActive: true });
+      if (allowedOnAgents && !isForAnyUse(ref)) throw new SecretReservedException();
+      await m.update(SecretRef, { secretRefId, organizationId }, { allowedOnAgents });
+      return Object.assign(ref, { allowedOnAgents });
+    });
+    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId, actorUserId: personOrNull(actorUserId) });
+    return saved;
+  }
+
   private async lockRef(m: EntityManager, where: { secretRefId: string; organizationId: string; isActive?: boolean }): Promise<SecretRef> {
     const ref = await m.findOne(SecretRef, { where, lock: { mode: 'pessimistic_write' } });
     if (!ref) throw new NotFoundException('SecretRef not found');
@@ -634,7 +654,7 @@ export class SecretRefService {
       if (await this.isLockedForCaller(orgVault)) {
         // The unlock takes a run's permission away too, because it is not needed any more.
         if (!isSameVault(orgVault, await this.orgVaultWrite.findOne({ where: { organizationId } }))) continue;
-        throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+        throw vaultLocked('written');
       }
       const encryptWith = this.vaultForNewValue(before, orgVault);
       const encrypted = encryptWith && (await this.encrypt(encryptWith, value));
@@ -703,9 +723,9 @@ export class SecretRefService {
    * straight from the frontend on a separate (redacted) channel.
    *
    * Returns the user-facing variableName (== SecretRef.name) plus the
-   * SecretRef id for downstream binding.
+   * SecretRef id for downstream binding, and which of its values this one is.
    */
-  async createFromForm(organizationId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string): Promise<{ variableName: string; secretRefId: string }> {
+  async createFromForm(organizationId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string): Promise<{ variableName: string; secretRefId: string; valueVersion: number }> {
     // Build a stable, distinguishable variable name. Pattern aligns with the
     // Assist tool contract: KF_VAR_<slug>_<rand>. The slug comes from the
     // displayName when provided so users can recognize the variable later.
@@ -729,7 +749,7 @@ export class SecretRefService {
     // table is rebuilt by FlowService.update when the secret is wired into a
     // node, so no immediate insert here.
     void flowId;
-    return { variableName: created.name, secretRefId: created.secretRefId };
+    return { variableName: created.name, secretRefId: created.secretRefId, valueVersion: FIRST_VALUE_VERSION };
   }
 
   /**
@@ -816,7 +836,7 @@ export class SecretRefService {
     // D14: a run that was in progress when the vault was locked may finish.
     const locked = orgVault?.status === OrgVaultStatusENUM.LOCKED;
     if (await this.isLockedForCaller(orgVault)) {
-      throw new ReadFailure(new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read'), () => this.recordResolveRefusalAudit(organizationId, secretRefId, callerContext, 'vault-locked-on-resolve'));
+      throw new ReadFailure(vaultLocked('read'), () => this.recordResolveRefusalAudit(organizationId, secretRefId, callerContext, 'vault-locked-on-resolve'));
     }
 
     // FAIL CLOSED when the ref is Phase-2 but the Phase-2 read cannot be performed.
@@ -876,7 +896,7 @@ export class SecretRefService {
     // not always the vault's.
     const kDerived = await this.ownedKey(orgVault, ref.kekVersion!);
     if (!kDerived) {
-      throw new ReadFailure(new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read'));
+      throw new ReadFailure(vaultLocked('read'));
     }
     let dek: Buffer | undefined;
     let value: string;

@@ -64,6 +64,7 @@ import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { ShopwareTokenService } from '../services/shopwareToken.service.js';
+import { ClientCredentialsTokenService } from '../services/clientCredentialsToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
@@ -115,6 +116,7 @@ const UNREACHED_COLLABORATOR_TOKENS = [
   ZohoTokenService,
   YotpoTokenService,
   ShopwareTokenService,
+  ClientCredentialsTokenService,
   GustoTokenService,
   SquareTokenService,
   OauthRefreshTokenService,

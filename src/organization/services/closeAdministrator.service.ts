@@ -84,7 +84,7 @@ export class CloseAdministratorService {
     for (const { roleMembershipId, organizationId, roleId } of ended) await this.events.sendMessage('membership.deleted', { roleMembershipId, userId, organizationId, roleId, actorUserId: actor.userId });
     for (const owner of named.values()) await this.firstOwner.announce(owner, actor);
     const machineAccess = await this.machineAccess(userId, administeredIds);
-    return { userId, ...(await this.tellMembers(userId, named, machineAccess)), machineAccess };
+    return { userId, ...(await this.tellMembers(userId, named, machineAccess)), machineAccess, administersAgainIfReopened: administeredIds.filter((id) => !newOwners.has(id)) };
   }
 
   /**

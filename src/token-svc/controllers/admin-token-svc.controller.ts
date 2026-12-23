@@ -15,6 +15,7 @@ import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { auditActorFields, auditActorOf } from '../../auth/helpers/auditActor.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { ObjectBodyPipe } from '../objectBody.pipe.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import {
   BillingExportRunRowDTO,
@@ -461,6 +462,35 @@ export class AdminTokenSvcController {
     const row = await this.client.adminPost<TierCreditRateDTO>('/v1/admin/credit/tier-rates', body);
     this.events.emit('token_svc.tier_rate.created', { rateId: row?.id ?? null, tierKey: row?.tierKey ?? null, version: row?.version ?? null, actorUserId: user.sub });
     return row;
+  }
+
+  @Get('credit/tier-rates/drafts')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_VIEW)
+  @ApiOperation({ summary: 'Every DRAFT tier rate card with its id, newest first' })
+  @ApiOkResponse({ description: 'token-svc {items,nextCursor} list envelope, passed through unchanged.' })
+  async tierRateDrafts(): Promise<{ items: TierCreditRateDTO[]; nextCursor: null }> {
+    return this.client.adminGet<{ items: TierCreditRateDTO[]; nextCursor: null }>('/v1/admin/credit/tier-rates/drafts');
+  }
+
+  @Patch('credit/tier-rates/:id')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Edit a DRAFT tier rate card: only the fields that are given change, not tierKey or version. 409 once it is published.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: TierCreditRateDTO })
+  async updateTierRate(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<TierCreditRateDTO> {
+    const row = await this.client.adminPatch<TierCreditRateDTO>(`/v1/admin/credit/tier-rates/${id}`, body);
+    this.events.emit('token_svc.tier_rate.draft_updated', { rateId: id, tierKey: row?.tierKey ?? null, version: row?.version ?? null, fields: Object.keys(body), actorUserId: user.sub });
+    return row;
+  }
+
+  @Delete('credit/tier-rates/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Delete a DRAFT tier rate card, so that its version can be used again. 409 once it is published.' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deleteTierRate(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    const row = await this.client.adminDelete<Pick<TierCreditRateDTO, 'tierKey' | 'version'> | undefined>(`/v1/admin/credit/tier-rates/${id}`);
+    this.events.emit('token_svc.tier_rate.draft_deleted', { rateId: id, tierKey: row?.tierKey ?? null, version: row?.version ?? null, actorUserId: user.sub });
   }
 
   @Post('credit/tier-rates/:id/publish')

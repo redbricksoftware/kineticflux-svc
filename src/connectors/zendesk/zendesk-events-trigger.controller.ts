@@ -2,7 +2,7 @@ import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServe
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Trigger, RunTriggerENUM, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -10,6 +10,7 @@ import { TriggerMessageIngest } from '../../triggers/services/triggerMessageInge
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
+import { VendorWebhookDeliveries, vendorWebhookRequest } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { awaitsVendorSecret, matchesEventTypeFilter, normalizeEventType, normalizeEventTypes } from '../../triggers/services/connectorWebhookTriggers.js';
 
 /**
@@ -173,6 +174,7 @@ export class ZendeskEventsTriggerController {
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     private readonly secrets: SecretRefService,
     private readonly ingest: TriggerMessageIngest,
+    private readonly deliveries: VendorWebhookDeliveries,
   ) {}
 
   @ApiOperation({
@@ -184,9 +186,9 @@ export class ZendeskEventsTriggerController {
       '',
       'The signing string is `timestamp + rawBody` (direct concatenation, no separator). A 60-second replay window is enforced.',
       '',
-      'If the trigger config sets `eventType` and the payload event type does not match it, the delivery is accepted (204) but no run is enqueued.',
+      'If event types are selected in the published version and this is not one of them, the delivery is accepted (204) but no run is enqueued.',
       '',
-      'A trigger with no `eventType` filter accepts every event type.',
+      'A trigger without selected event types accepts every event.',
     ].join('\n'),
   })
   @ApiHeader({ name: 'x-zendesk-webhook-signature', required: true, description: 'Base64-encoded HMAC-SHA256 signature.' })
@@ -210,6 +212,7 @@ export class ZendeskEventsTriggerController {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
+    const request = vendorWebhookRequest(req);
     const rawBody = req.rawBody?.toString('utf8') ?? '';
 
     // Resolve the trigger row. Public path — we look up by triggerId only
@@ -226,8 +229,7 @@ export class ZendeskEventsTriggerController {
     // Route discriminator — see ZENDESK_TRIGGER_COMPONENT_ID. Uniform 401 with
     // every other reject on this path so an unauthenticated caller cannot tell
     // "wrong trigger kind" from "bad signature".
-    const cfg = trigger.config as ZendeskTriggerConfig;
-    if (cfg?.['componentId'] !== ZENDESK_TRIGGER_COMPONENT_ID) {
+    if (trigger.config?.['componentId'] !== ZENDESK_TRIGGER_COMPONENT_ID) {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -248,6 +250,7 @@ export class ZendeskEventsTriggerController {
         triggerId,
         org_id: trigger.organizationId,
       });
+      await this.deliveries.refusedUnverified(trigger, request, WebhookDeliveryResultENUM.ERROR, 'Trigger awaits a vendor-minted signing secret; no signature can be verified until it is supplied.');
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -286,6 +289,7 @@ export class ZendeskEventsTriggerController {
     // Verify HMAC signature + replay window.
     const ok = verifyZendeskWebhook({ rawBody, timestamp, signature, signingSecret, now: new Date() });
     if (!ok) {
+      await this.deliveries.refusedUnverified(trigger, request, WebhookDeliveryResultENUM.SIGNATURE_INVALID, 'Signature did not verify.');
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -294,6 +298,7 @@ export class ZendeskEventsTriggerController {
     // trigger is disabled vs unknown (both should appear identical to them).
     // Legitimate Zendesk deliveries (proven by valid HMAC) receive 410 Gone.
     if (!trigger.enabled) {
+      await this.deliveries.refused(trigger, request, WebhookDeliveryResultENUM.TRIGGER_DISABLED, HttpStatus.GONE, null, 'Trigger is disabled.');
       throw new GoneException({ error: 'trigger_disabled' });
     }
 
@@ -316,9 +321,9 @@ export class ZendeskEventsTriggerController {
     // is array-first. The signature + replay-window checks above still gate
     // every delivery; this decides only which VERIFIED deliveries are
     // interesting.
-    if (!matchesEventTypeFilter(withCurrentEventTypes(cfg), payloadEventType)) {
-      // Valid delivery but this trigger is not subscribed to this event type.
-      // Return 204 so Zendesk does not retry.
+    if (!matchesEventTypeFilter(withCurrentEventTypes(await this.deliveries.filterSettings(trigger)), payloadEventType)) {
+      await this.deliveries.ignore(trigger, request, payloadEventType);
+      // 204 so Zendesk does not retry.
       return;
     }
 
@@ -328,6 +333,14 @@ export class ZendeskEventsTriggerController {
     const eventId = (payload as Record<string, unknown> | null)?.['id'];
     const messageId = isZendeskEvent(payload) && typeof eventId === 'string' && eventId ? eventId : signature;
     // The runner's ZendeskEventsTrigger normalizes, so it gets the body as it came.
-    await this.ingest.ingest(trigger, { id: messageId, body: rawBody }, RunTriggerENUM.WEBHOOK, { inputs: { [trigger.vertexId]: { data: rawBody } } });
+    let ingested: Awaited<ReturnType<TriggerMessageIngest['ingestWithRun']>>;
+    try {
+      ingested = await this.ingest.ingestWithRun(trigger, { id: messageId, body: rawBody }, RunTriggerENUM.WEBHOOK, { inputs: { [trigger.vertexId]: { data: rawBody } } });
+    } catch (err) {
+      await this.deliveries.failed(trigger, request, payloadEventType, err);
+      throw err;
+    }
+    // A repeat of an event that has its run is no news.
+    if (ingested.outcome === 'ENQUEUED') await this.deliveries.accepted(trigger, request, payloadEventType, ingested.flowRunId);
   }
 }

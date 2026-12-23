@@ -43,7 +43,7 @@ export class InboundRollupProbe {
                   count(*)                          AS n
            FROM webhook_deliveries
            WHERE direction = 'inbound'
-             AND result != 'CHALLENGE'
+             AND result::text NOT IN ('CHALLENGE', 'EVENT_NOT_SELECTED')
              AND "receivedAt" > now() - interval '24 hours'
            GROUP BY hour, "isAccepted", result`,
       ),
@@ -62,7 +62,7 @@ export class InboundRollupProbe {
     for (const row of rows) {
       // Defense in depth alongside the SQL exclusion above — see
       // vendorBreakdown.probe.ts's identical guard.
-      if (row.result === WebhookDeliveryResultENUM.CHALLENGE) continue;
+      if (row.result === WebhookDeliveryResultENUM.CHALLENGE || row.result === WebhookDeliveryResultENUM.EVENT_NOT_SELECTED) continue;
       const key = truncateToHourUTC(new Date(row.hour));
       const bucket = buckets.get(key);
       const n = Number(row.n);

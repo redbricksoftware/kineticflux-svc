@@ -53,7 +53,7 @@ describe('SecretRefController', () => {
     it('deletes nothing that the caller may not change', async () => {
       const { ctrl, service } = build();
       service.assertMayChange.mockRejectedValue(new Error('no'));
-      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', makeUser(), MOCK_REQ)).rejects.toThrow('no');
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', makeUser(), MOCK_REQ, makeUser())).rejects.toThrow('no');
       expect(service.softDelete).not.toHaveBeenCalled();
     });
 
@@ -65,11 +65,11 @@ describe('SecretRefController', () => {
         userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.SECRET_MANAGE] }],
       });
 
-      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ)).rejects.toThrow(ConflictException);
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ, user)).rejects.toThrow(ConflictException);
 
       let thrown: ConflictException | undefined;
       try {
-        await ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ);
+        await ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ, user);
       } catch (err) {
         thrown = err as ConflictException;
       }
@@ -88,13 +88,13 @@ describe('SecretRefController', () => {
       const platformAdmin = makeUser({
         userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
       });
-      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', platformAdmin, MOCK_REQ)).resolves.toEqual({ hardDeleted: false });
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', platformAdmin, MOCK_REQ, platformAdmin)).resolves.toEqual({ hardDeleted: false });
 
       // Same-org scoped admin
       const sameOrgAdmin = makeUser({
         userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
       });
-      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', sameOrgAdmin, MOCK_REQ)).resolves.toEqual({ hardDeleted: false });
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', sameOrgAdmin, MOCK_REQ, sameOrgAdmin)).resolves.toEqual({ hardDeleted: false });
     });
 
     it('rejects ?force=true when user has ORG_DEPENDENCY_GRAPH_ADMIN only for a DIFFERENT org', async () => {
@@ -105,7 +105,20 @@ describe('SecretRefController', () => {
         userPermissions: [{ organizationId: ORG_B, permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
       });
 
-      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', wrongOrgAdmin, MOCK_REQ)).rejects.toThrow(ConflictException);
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', wrongOrgAdmin, MOCK_REQ, wrongOrgAdmin)).rejects.toThrow(ConflictException);
+    });
+
+    it('during impersonation the rights of the target count, and the administrator is recorded (svc-1003-02)', async () => {
+      const { ctrl, service, dependencyGraph } = build();
+      const { ORG_DEPENDENCY_GRAPH_ADMIN, CONNECTOR_MANAGE } = PermissionENUM;
+      const staff = makeUser({ sub: 'staff', userPermissions: [{ organizationId: null, permissions: [ORG_DEPENDENCY_GRAPH_ADMIN, CONNECTOR_MANAGE] }] });
+      const target = makeUser({ sub: 'target', userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.SECRET_MANAGE] }] });
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue(INBOUND_EDGES);
+      await expect(ctrl.remove(ORG_A, SECRET_REF_ID, 'true', staff, MOCK_REQ, target)).rejects.toThrow(ConflictException);
+
+      await ctrl.setValue(ORG_A, SECRET_REF_ID, { value: 'new' }, staff, MOCK_REQ, target);
+      const caller = service.setValue.mock.calls[0][3];
+      expect([caller.userId, caller.may(CONNECTOR_MANAGE)]).toEqual(['staff', false]);
     });
 
     it('proceeds normally when no inbound edges', async () => {
@@ -117,7 +130,7 @@ describe('SecretRefController', () => {
         userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.SECRET_MANAGE] }],
       });
 
-      const result = await ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ);
+      const result = await ctrl.remove(ORG_A, SECRET_REF_ID, undefined, user, MOCK_REQ, user);
 
       expect(service.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, 'user-1', '127.0.0.1', expect.objectContaining({ userId: 'user-1' }));
       expect(result).toEqual({ hardDeleted: true });
@@ -166,7 +179,7 @@ describe('SecretRefController', () => {
       ['with that right everywhere', true, true, [{ organizationId: null, permissions: [CONNECTOR_MANAGE] }]],
     ])('tells the service who is asking: %s', async (_label, here, everywhere, userPermissions) => {
       const { ctrl, service } = build();
-      await ctrl.setValue(ORG_A, SECRET_REF_ID, { value: 'new' }, makeUser({ userPermissions }), MOCK_REQ);
+      await ctrl.setValue(ORG_A, SECRET_REF_ID, { value: 'new' }, makeUser({ userPermissions }), MOCK_REQ, makeUser({ userPermissions }));
       expect(service.setValue).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, 'new', { userId: 'user-1', may: expect.any(Function) as unknown, ipAddress: '127.0.0.1' });
       const { may } = service.setValue.mock.calls[0][3];
       expect([may(CONNECTOR_MANAGE), may(CONNECTOR_MANAGE, true)]).toEqual([here, everywhere]);

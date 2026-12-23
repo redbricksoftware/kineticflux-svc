@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -34,6 +35,7 @@ import {
   isVendorMintedConfig,
   normalizeEventTypes,
   resolveConnectorManagedValue,
+  selectsEventsOnCanvas,
 } from './connectorWebhookTriggers.js';
 
 /**
@@ -521,6 +523,7 @@ export class TriggerCrudService {
       // MED-2: the override table is the authority for a connector row's
       // verification config, not the client.
       this.assertConnectorSignatureNotClientEdited(row, patch);
+      this.assertEventTypesNotClientEdited(row, patch);
       row.config = {
         ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
         ...row.config,
@@ -935,6 +938,19 @@ export class TriggerCrudService {
         fields: rejected,
       });
     }
+  }
+
+  /**
+   * The published flow says which events start a run, so a filter set here would be stored and never
+   * asked (svc-1006-01). Repeating the stored value is fine, as above.
+   */
+  private assertEventTypesNotClientEdited(row: Trigger, patch: Record<string, unknown>): void {
+    if (patch[EVENT_TYPES_KEY] === undefined || !selectsEventsOnCanvas(row.config?.['componentId'])) return;
+    if (isDeepStrictEqual(normalizeEventTypes(patch[EVENT_TYPES_KEY]), normalizeEventTypes(row.config[EVENT_TYPES_KEY]))) return;
+    throw new BadRequestException({
+      error: 'event_types_follow_the_flow',
+      message: 'Select the event types in the trigger step of the flow, then publish the flow.',
+    });
   }
 
   private toResponse(row: Trigger, signingSecret: string | null, pollingSecret: string | null = null): TriggerWithSecretDTO {

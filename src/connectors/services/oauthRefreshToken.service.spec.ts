@@ -1,3 +1,5 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { BadRequestException } from '@nestjs/common';
 import { isTransientMintError } from '../internal/mintErrorClassifier.js';
 import { OauthRefreshTokenService, oauthExpiresInSec } from './oauthRefreshToken.service.js';
@@ -38,7 +40,57 @@ describe('OauthRefreshTokenService', () => {
     expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value', client_id: 'client-id', client_secret: 'client-secret-value' });
   });
 
+  it.each([
+    ['docusign', 'https://account.docusign.com/oauth/token'],
+    ['docusign-demo', 'https://account-d.docusign.com/oauth/token'],
+  ] as const)('%s: HTTP Basic client authentication at %s', async (vendor, expected) => {
+    await service.refresh(vendor, OPTS);
+    const { url, headers, body } = sent();
+    expect(url).toBe(expected);
+    expect(headers.Authorization).toBe(`Basic ${Buffer.from('client-id:client-secret-value').toString('base64')}`);
+    expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value' });
+  });
+
+  it('follows no redirect: it would take the refresh token and the client secret along', async () => {
+    const asked: string[] = [];
+    const store = http.createServer((req, res) => {
+      asked.push(req.url!);
+      res.writeHead(307, { location: '/elsewhere' }).end();
+    });
+    await new Promise<void>((resolve) => store.listen(0, '127.0.0.1', resolve));
+    fetchSpy.mockRestore();
+    const real = fetch;
+    fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((_url, init) => real(`http://127.0.0.1:${(store.address() as AddressInfo).port}/token`, init));
+    try {
+      expect(isTransientMintError(await service.refresh('docusign', OPTS).catch((e: unknown) => e))).toBe(true);
+      expect(asked).toEqual(['/token']);
+    } finally {
+      store.closeAllConnections();
+      await new Promise((resolve) => store.close(resolve));
+    }
+  });
+
+  it.each([
+    ['ringcentral', 'https://platform.ringcentral.com/restapi/oauth/token'],
+    ['ringcentral-sandbox', 'https://platform.devtest.ringcentral.com/restapi/oauth/token'],
+  ] as const)('%s: HTTP Basic, and the refresh token stays when no new one comes (svc-031-05, svc-040-07)', async (vendor, expected) => {
+    fetchSpy.mockResolvedValue(answer(200, { access_token: 'new-access', expires_in: 3600 }));
+    await expect(service.refresh(vendor, OPTS)).resolves.toEqual({ accessToken: 'new-access', refreshToken: 'old-refresh-value', expiresInSec: 3600 });
+    const { url, headers } = sent();
+    expect(url).toBe(expected);
+    expect(headers.Authorization).toMatch(/^Basic /);
+  });
+
+  it('AdRoll: client credentials in the body, 24 hours (svc-032-08)', async () => {
+    fetchSpy.mockResolvedValue(answer(200, { access_token: 'new-access', refresh_token: 'new-refresh' }));
+    await expect(service.refresh('adroll', OPTS)).resolves.toEqual({ accessToken: 'new-access', refreshToken: 'new-refresh', expiresInSec: 86_400 });
+    const { url, body } = sent();
+    expect(url).toBe('https://services.adroll.com/auth/token');
+    expect(body).toMatchObject({ client_id: 'client-id', client_secret: 'client-secret-value' });
+  });
+
   it('uses the documented lifetime when the answer has none', () => {
+    expect(oauthExpiresInSec('docusign', undefined)).toBe(28_800);
     expect(oauthExpiresInSec('airtable', undefined)).toBe(3600);
     expect(oauthExpiresInSec('linear', undefined)).toBe(86_400);
     expect(oauthExpiresInSec('linear', 5)).toBe(5);

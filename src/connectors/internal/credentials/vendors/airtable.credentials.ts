@@ -42,6 +42,7 @@ export const airtableEntries: MaterialiserEntry[] = [
   },
   {
     authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2,
+    renewsStoredToken: true,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, creds: { accessToken: await refreshedAccessToken('airtable', ctx) } satisfies ResolvedAirtableOAuth2Credentials }),
   },
 ];

@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiseContext } from '../context.js';
+import type { RenewingMaterialiseContext } from '../context.js';
 import { mondayEntries } from './monday.credentials.js';
 
 /**
@@ -26,19 +26,19 @@ interface CtxOpts {
   update?: jest.Mock;
 }
 
-function ctxOf(opts: CtxOpts = {}): MaterialiseContext {
+function ctxOf(opts: CtxOpts = {}): RenewingMaterialiseContext {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_ID,
     instance: { organizationId: ORG_ID, metadata: opts.metadata ?? { accountId: '12345678', accountName: 'Acme Workspace' } } as ConnectorInstance,
     parsed: opts.parsed ?? { accessToken: 'at-stored' },
-    secretRef: { secretRefId: SECRET_REF_ID } as MaterialiseContext['secretRef'],
+    secretRef: { secretRefId: SECRET_REF_ID } as RenewingMaterialiseContext['secretRef'],
     vendor: 'monday',
     authType: ConnectorAuthTypeENUM.MONDAY_OAUTH2,
     deps: {
       logger: { warn: jest.fn(), error: jest.fn() },
       secretRefService: { update: opts.update ?? jest.fn().mockResolvedValue(undefined) },
-    } as unknown as MaterialiseContext['deps'],
+    } as unknown as RenewingMaterialiseContext['deps'],
   };
 }
 
@@ -48,7 +48,7 @@ function ctxOf(opts: CtxOpts = {}): MaterialiseContext {
  * awaiting — an accidental Promise would fail that assertion loudly instead of
  * silently making these key-set checks compare against a thenable.
  */
-function credsOf(ctx: MaterialiseContext): Record<string, unknown> {
+function credsOf(ctx: RenewingMaterialiseContext): Record<string, unknown> {
   const envelope = entry.materialise(ctx);
   if (envelope instanceof Promise) throw new Error('monday materialiser unexpectedly returned a Promise');
   return envelope.creds as unknown as Record<string, unknown>;
@@ -107,7 +107,7 @@ describe('monday MONDAY_OAUTH2 materialiser', () => {
 
   it('never writes back to Vault — there is nothing to rotate', () => {
     const update = jest.fn();
-    entry.materialise(ctxOf({ update }));
+    void entry.materialise(ctxOf({ update }));
     expect(update).not.toHaveBeenCalled();
   });
 

@@ -7,6 +7,8 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { SetTriggerSigningSecretDTO } from '../dto/setTriggerSigningSecret.dto.js';
 import { TriggerCrudService } from '../services/triggerCrud.service.js';
+import { WebhookDeliveryListService } from '../services/webhookDeliveryList.service.js';
+import { WebhookHandshakeService } from '../services/webhookHandshake.service.js';
 import { TriggersAdminController } from './triggersAdmin.controller.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -78,7 +80,11 @@ describe('TriggersAdminController', () => {
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [TriggersAdminController],
-      providers: [{ provide: TriggerCrudService, useValue: crud }],
+      providers: [
+        { provide: TriggerCrudService, useValue: crud },
+        { provide: WebhookHandshakeService, useValue: { list: jest.fn(), forget: jest.fn() } },
+        { provide: WebhookDeliveryListService, useValue: {} },
+      ],
     })
       .overrideGuard(AccessTokenGuard)
       .useValue({ canActivate: () => true })

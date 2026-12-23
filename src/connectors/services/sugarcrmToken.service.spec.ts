@@ -1,20 +1,14 @@
 import { jest as jestEsm } from '@jest/globals';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { SugarcrmTokenService as SugarcrmTokenServiceType } from './sugarcrmToken.service.js';
 
-// ── ESM mock setup ────────────────────────────────────────────────────────────
-// Mock assertPublicUrlAsync from shared-dto/network so we can assert the SSRF
-// guard fires BEFORE any network egress (sec C2 — SugarCRM instanceUrl is fully
-// user-supplied). Default resolves (public host); individual tests override.
-const assertPublicUrlAsync = jest.fn<Promise<void>, [url: string, field: string]>().mockResolvedValue(undefined);
-jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
-  assertPublicUrlAsync,
-  assertPublicUrlSync: jest.fn(),
-  isBlockedIp: jest.fn().mockReturnValue(false),
-  normalizeNumericHost: jest.fn((h: string) => h),
-  signWebhookBody: jest.fn().mockReturnValue('sha256=mock'),
-  verifyWebhookSignature: jest.fn().mockReturnValue(true),
-  parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
+// Answers instead of the network. That fetchPinned refuses private addresses and is
+// used as it should be is in pinnedTokenServices.spec.ts, with the real one.
+const real = await import('../../shared/network/fetchPinned.js');
+const fetchSpy = jest.fn<Promise<Response>, [url: string, init: RequestInit]>();
+jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
+  ...real,
+  fetchPinned: async (url: string, init: RequestInit, consume: (r: Response) => Promise<unknown>) => consume(await fetchSpy(url, init)),
 }));
 
 const { SugarcrmTokenService } = await import('./sugarcrmToken.service.js');
@@ -42,13 +36,10 @@ const MOCK_ACCESS_TOKEN = 'mock_sugar_access_token_abc123';
 
 describe('SugarcrmTokenService', () => {
   let service: InstanceType<typeof SugarcrmTokenServiceType>;
-  let fetchSpy: jest.SpyInstance;
 
   beforeEach(() => {
     service = new SugarcrmTokenService();
-    fetchSpy = jest.spyOn(global, 'fetch');
-    assertPublicUrlAsync.mockReset();
-    assertPublicUrlAsync.mockResolvedValue(undefined);
+    fetchSpy.mockReset();
   });
 
   afterEach(() => {
@@ -63,7 +54,7 @@ describe('SugarcrmTokenService', () => {
 
       expect(token).toBe(MOCK_ACCESS_TOKEN);
       // Verify the request goes to the right URL
-      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const [url, init] = fetchSpy.mock.calls[0];
       expect(url).toBe(`${MOCK_INSTANCE_URL}/rest/v11/oauth2/token`);
       // Verify password is in body, not URL
       expect(url).not.toContain(MOCK_PASSWORD);
@@ -73,24 +64,9 @@ describe('SugarcrmTokenService', () => {
       expect(bodyParsed.client_id).toBe(MOCK_CLIENT_ID);
     });
 
-    it('SSRF-guards the user-supplied instanceUrl before any network egress', async () => {
-      // assertPublicUrlAsync rejects a private/loopback host — the guard must
-      // fire BEFORE fetch is ever called.
-      assertPublicUrlAsync.mockRejectedValueOnce(new Error('host 169.254.169.254 is not allowed'));
-
+    it('says that the address is not allowed when the SSRF guard refuses it', async () => {
+      fetchSpy.mockRejectedValueOnce(new real.SsrfPolicyError('host 169.254.169.254 is not allowed'));
       await expect(service.mintToken('http://169.254.169.254/', MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('host 169.254.169.254 is not allowed');
-
-      expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254/rest/v11/oauth2/token', 'instanceUrl');
-      expect(fetchSpy).not.toHaveBeenCalled();
-    });
-
-    it('passes the assembled token URL (public host) through the SSRF guard, then fetches', async () => {
-      fetchSpy.mockResolvedValueOnce(fetchJson(200, { access_token: MOCK_ACCESS_TOKEN }));
-
-      await service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
-
-      expect(assertPublicUrlAsync).toHaveBeenCalledWith(`${MOCK_INSTANCE_URL}/rest/v11/oauth2/token`, 'instanceUrl');
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
     it('throws BadRequestException on 401', async () => {
@@ -105,10 +81,10 @@ describe('SugarcrmTokenService', () => {
       await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
     });
 
-    it('throws BadRequestException on network error', async () => {
+    it('throws ServiceUnavailableException on network error, so that the run is tried again', async () => {
       fetchSpy.mockRejectedValueOnce(new Error('ENOTFOUND acme.sugarondemand.com'));
 
-      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
+      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('throws when access_token is missing from response', async () => {
@@ -119,15 +95,14 @@ describe('SugarcrmTokenService', () => {
 
     it('uses redirect:manual so a 3xx redirect to an internal host is never followed (svc-14-F2)', async () => {
       // A 302 redirect to an internal target (e.g. 169.254.169.254) must be
-      // treated as a failure, not silently followed — assertPublicUrlAsync guards
-      // the original URL but cannot cover redirect targets (TOCTOU + redirect-follow
-      // bypass). With redirect:'manual' fetch returns the 3xx directly and never
+      // treated as a failure, not silently followed — the guard covers the
+      // original URL and not where it redirects to. With redirect:'manual' fetch returns the 3xx directly and never
       // connects to the redirect location.
       fetchSpy.mockResolvedValueOnce(fetchJson(302, {}));
 
       await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
 
-      const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      const [, init] = fetchSpy.mock.calls[0];
       expect((init as { redirect?: string }).redirect).toBe('manual');
     });
   });

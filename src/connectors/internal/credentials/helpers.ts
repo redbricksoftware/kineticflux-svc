@@ -1,6 +1,7 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import { isTransientMintError } from '../mintErrorClassifier.js';
+import { CONNECTOR_HOST_NOT_ALLOWED } from '../../services/credentialSsrfGuard.service.js';
 import { isVaultField } from '../../utils/vaultField.util.js';
 
 /**
@@ -49,6 +50,38 @@ export function requireFieldFromMerged(connectorInstanceId: string, schema: Cred
  * credential problems stay 400. Never reuses `err` as the cause (it may carry
  * the secret in its message) — we rebuild a redacted message upstream already.
  */
+/** 400 of the credential endpoints with a `userMessage` that the runner shows in the run (runner-238-01). */
+export const CONNECTION_NOT_USABLE = 'CONNECTION_NOT_USABLE';
+
+/** Credentials that a person must enter again, or a connection to change; `forUser` says how. */
+export class ReconnectException extends BadRequestException {
+  constructor(
+    message: string,
+    readonly forUser: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Gives every 400 for a connection a text for the user. `message` can hold what the vendor answered,
+ * and the runner drops it for that reason, so the text is made here and says nothing of it. Of the
+ * refusals with a code of their own, the runner shows only that of a host that is not allowed.
+ */
+export function withTextForUser(err: unknown, vendorName: string, connectionName: string): unknown {
+  if (!(err instanceof BadRequestException)) return err;
+  const response = err.getResponse();
+  const code = typeof response === 'object' && 'code' in response ? response.code : undefined;
+  if (code === CONNECTION_NOT_USABLE || code === CONNECTOR_HOST_NOT_ALLOWED) return err;
+  const what =
+    err instanceof ReconnectException
+      ? err.forUser
+      : code === undefined
+        ? 'Its credentials are incomplete or were not accepted. Open the connection, check or enter them again, and test it.'
+        : 'One of its settings is not valid. Open the connection, check the address and the other settings, and test it.';
+  return new BadRequestException({ statusCode: 400, code: CONNECTION_NOT_USABLE, message: err.message, userMessage: `The ${vendorName} connection "${connectionName}" cannot be used. ${what}` }, { cause: err });
+}
+
 export function throwClassifiedMintError(vendor: string, connectorInstanceId: string, err: unknown): never {
   const msg = err instanceof Error ? err.message : String(err);
   if (isTransientMintError(err)) {
@@ -56,6 +89,12 @@ export function throwClassifiedMintError(vendor: string, connectorInstanceId: st
   }
   throw new BadRequestException(`${vendor} token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
 }
+
+/**
+ * How long before its expiry a stored token is renewed. Longer than the runner keeps a
+ * resolved credential (15 minutes), so a token cannot expire while a run holds it.
+ */
+export const TOKEN_EXPIRY_SAFETY_MS = 20 * 60 * 1000;
 
 /** Coerce a stored `accessTokenExpiresAt` (epoch ms number, or ISO/number string) to epoch ms. */
 export function parseEpochMs(value: unknown): number | undefined {

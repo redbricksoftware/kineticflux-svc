@@ -10,6 +10,7 @@ import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 type MockedInstanceService = {
   listForOrg: jest.Mock;
   findById: jest.Mock;
+  findJustWritten: jest.Mock;
   create: jest.Mock;
   update: jest.Mock;
   delete: jest.Mock;
@@ -68,7 +69,8 @@ function buildEdge(sourceId: string, sourceLocation: FlowDependencyEdge['sourceL
 function build() {
   const instanceService: MockedInstanceService = {
     listForOrg: jest.fn().mockResolvedValue([buildInstance()]),
-    findById: jest.fn().mockResolvedValue(buildInstance()),
+    findById: jest.fn().mockRejectedValue(new NotFoundException()), // the replica is behind
+    findJustWritten: jest.fn().mockResolvedValue(buildInstance()),
     create: jest.fn().mockResolvedValue(buildInstance()),
     update: jest.fn().mockResolvedValue(buildInstance()),
     delete: jest.fn().mockResolvedValue(undefined),
@@ -135,6 +137,7 @@ describe('ConnectorInstanceController', () => {
   describe('findOne', () => {
     it('delegates to instanceService.findById', async () => {
       const { ctrl, instanceService } = build();
+      instanceService.findById.mockResolvedValue(buildInstance());
       await ctrl.findOne(ORG_A, INSTANCE_ID);
       expect(instanceService.findById).toHaveBeenCalledWith(ORG_A, INSTANCE_ID);
     });
@@ -196,7 +199,7 @@ describe('ConnectorInstanceController', () => {
     it('delegates to instanceService.delete when no inbound edges', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
       dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
-      await ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser);
+      await ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser, mockUser);
       expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID, false);
     });
 
@@ -204,13 +207,13 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
       dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
       instanceService.delete.mockRejectedValue(new ConflictException({ code: 'CONNECTOR_INSTANCE_IN_USE', message: '1 flow(s)', flows: [] }));
-      await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser)).rejects.toBeInstanceOf(ConflictException);
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser, mockUser)).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('throws ConflictException with DEPENDENT_FLOWS_EXIST when inbound edges exist and no force', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
       dependencyGraph.findInboundEdgesFresh.mockResolvedValue([buildEdge('flow-1', { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 })]);
-      await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser)).rejects.toThrow(ConflictException);
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser, mockUser)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
     });
 
@@ -225,7 +228,7 @@ describe('ConnectorInstanceController', () => {
         mustChangePassword: false,
       };
       instanceService.delete = jest.fn().mockResolvedValue(undefined);
-      await ctrl.delete(ORG_A, INSTANCE_ID, 'true', adminUser);
+      await ctrl.delete(ORG_A, INSTANCE_ID, 'true', adminUser, adminUser);
       expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID, true);
     });
 
@@ -235,15 +238,24 @@ describe('ConnectorInstanceController', () => {
     ])('svc-034-01: ?force=true reaches the service when only a draft uses the instance (%s)', async (_name, permissions, forced) => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
       dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
-      await ctrl.delete(ORG_A, INSTANCE_ID, 'true', { ...mockUser, userPermissions: [{ organizationId: ORG_A, permissions }] });
+      const user = { ...mockUser, userPermissions: [{ organizationId: ORG_A, permissions }] };
+      await ctrl.delete(ORG_A, INSTANCE_ID, 'true', user, user);
       expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID, forced);
     });
 
     it('does NOT bypass the guard with ?force=true if user lacks ORG_DEPENDENCY_GRAPH_ADMIN', async () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
       dependencyGraph.findInboundEdgesFresh.mockResolvedValue([buildEdge('flow-1', { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'Slack', componentVersion: 1 })]);
-      await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', mockUser)).rejects.toThrow(ConflictException);
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', mockUser, mockUser)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
+    });
+
+    it('during impersonation ?force=true needs the right of the target (svc-1003-02)', async () => {
+      const { ctrl, instanceService, dependencyGraph, mockUser } = build();
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
+      const staff = { ...mockUser, userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }] };
+      await ctrl.delete(ORG_A, INSTANCE_ID, 'true', staff, { sub: 'target', userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.CONNECTOR_MANAGE] }] });
+      expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, staff.sub, false);
     });
 
     it('rejects ?force=true when user has ORG_DEPENDENCY_GRAPH_ADMIN only for a DIFFERENT org', async () => {
@@ -260,7 +272,7 @@ describe('ConnectorInstanceController', () => {
         ],
         mustChangePassword: false,
       };
-      await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', user)).rejects.toThrow(ConflictException);
+      await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', user, user)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();
     });
   });
@@ -270,7 +282,7 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService, mockUser } = build();
       const updated = { ...buildInstance(), name: 'New' };
       instanceService.update.mockResolvedValue(updated);
-      instanceService.findById.mockResolvedValue(updated);
+      instanceService.findJustWritten.mockResolvedValue(updated);
       const result = await ctrl.patchByVendor(ORG_A, 'adp', INSTANCE_ID, { name: 'New' }, mockUser, requestOf(mockUser));
       expect(instanceService.update).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, { name: 'New' }, USER_ID, { managesSecrets: false });
       expect(result.name).toBe('New');

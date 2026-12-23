@@ -85,13 +85,15 @@ export class ConnectorOauthAppService {
    * present in `body` change.
    *
    * Ordering mirrors `AssistConfigService.updatePlatformConfig` — validate, then
-   * write Vault, then save the row. A row save that fails after the Vault write
-   * leaves an orphaned Vault version (the next successful upsert overwrites it);
-   * the reverse order would leave the row pointing at a path holding stale or
-   * absent credentials, which is the worse failure.
+   * write Vault, then save the row. The path is that of the live row, so when
+   * the save fails the old secrets go back (`undoVaultWrite`); the reverse order
+   * would leave the row pointing at a path holding stale or absent credentials,
+   * which is the worse failure.
    */
   async upsert(vendor: string, actorUserId: string, body: UpsertConnectorOauthAppDTO): Promise<ConnectorOauthAppViewDTO> {
     const slug = this.normalizeVendor(vendor);
+    // IsOptional lets null through, and the column takes none: the save would fail after Vault has the new secret.
+    if (body.enabled === null) throw new BadRequestException('enabled must be a boolean value');
     const submitted = SECRET_FIELDS.filter((field) => body[field] !== undefined);
 
     // `withDeleted` is load-bearing: the unique index on `vendor` is NOT
@@ -166,11 +168,23 @@ export class ConnectorOauthAppService {
     // start serving those partial credentials through the envOr chokepoint.
     // The restore must come FIRST: TypeORM decides insert-vs-update from the
     // row it can see, and a soft-deleted row is invisible to that check.
-    const saved = await this.repo.manager.transaction(async (manager): Promise<ConnectorOauthApp> => {
-      const tx = manager.getRepository(ConnectorOauthApp);
-      if (wasDeleted) await tx.restore({ vendor: slug });
-      return tx.save(next);
-    });
+    let saved: ConnectorOauthApp;
+    try {
+      saved = await this.repo.manager.transaction(async (manager): Promise<ConnectorOauthApp> => {
+        const tx = manager.getRepository(ConnectorOauthApp);
+        if (wasDeleted) await tx.restore({ vendor: slug });
+        return tx.save(next);
+      });
+    } catch (err) {
+      if (blob)
+        await this.undoVaultWrite(
+          slug,
+          prior?.credentialsVaultPath ? priorBlob : null,
+          submitted.filter((field) => changedFields.includes(field)),
+          actorUserId,
+        );
+      throw err;
+    }
 
     // Field NAMES only. This payload is durably audited and fans out to every
     // in-process listener, so a secret VALUE here would be a permanent leak.
@@ -187,6 +201,23 @@ export class ConnectorOauthAppService {
     // awaited) — reporting from the snapshot would show the admin
     // `hasClientSecret: false` for the secret they just saved.
     return this.toView(saved, blob ?? getConnectorAppRecord(slug));
+  }
+
+  /**
+   * The row was not saved, but Vault has the new secrets. Without this, a pod that
+   * restarts would use them while the others use the old ones, and a retry would
+   * report that nothing changed. When Vault refuses, the change is there, so it is
+   * reported.
+   */
+  private async undoVaultWrite(vendor: string, previous: CredentialBlob | null, changedFields: string[], actorUserId: string): Promise<void> {
+    const path = connectorAppVaultPath(vendor);
+    try {
+      if (previous) await this.vault.write(path, JSON.stringify(previous), this.userCtx(actorUserId));
+      else await this.vault.kvDeleteMetadata(path, this.userCtx(actorUserId));
+    } catch (err) {
+      this.logger.error(`The registration of ${vendor} was not saved, but its secrets in Vault are the new ones: ${err instanceof Error ? err.message : String(err)}`);
+      this.events.emit('connector_app.updated', { vendor, changedFields, actorUserId });
+    }
   }
 
   /**

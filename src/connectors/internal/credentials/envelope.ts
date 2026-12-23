@@ -60,9 +60,13 @@ import type { ResolvedZoomOAuth2Credentials } from './vendors/zoom.credentials.j
 import type { ResolvedZoominfoPkiCredentials } from './vendors/zoominfo.credentials.js';
 import type { ResolvedYotpoApiKeyCredentials } from './vendors/yotpo.credentials.js';
 import type { ResolvedShopwareCredentials } from './vendors/shopware.credentials.js';
+import type { ResolvedHelpScoutCredentials } from './vendors/helpscout.credentials.js';
+import type { ResolvedZuoraCredentials } from './vendors/zuora.credentials.js';
+import type { ResolvedGreenhouseCredentials } from './vendors/greenhouse.credentials.js';
 import type { ResolvedGustoOAuth2Credentials } from './vendors/gusto.credentials.js';
 import type { ResolvedSquareOAuth2Credentials } from './vendors/square.credentials.js';
 import type { ResolvedMondayOAuth2Credentials } from './vendors/monday.credentials.js';
+import type { ResolvedDocusignOAuth2Credentials } from './vendors/docusign.credentials.js';
 
 /**
  * Discriminated payload for the runner-facing
@@ -405,6 +409,7 @@ export type ResolvedConnectorCredentialsEnvelope =
   // API_KEY arm because only an app/OAuth-created webhook gets JWT-signed
   // deliveries (see monday.credentials.ts).
   | { authType: ConnectorAuthTypeENUM.MONDAY_OAUTH2; creds: ResolvedMondayOAuth2Credentials }
+  | { authType: ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2; creds: ResolvedDocusignOAuth2Credentials }
   // Yotpo (class-1 async-mint, connector depth campaign): two-field API_KEY
   // (appKey from metadata + secretKey from Vault) PLUS a JIT-minted accessToken.
   // Vendor arm intercepts before the generic API_KEY fallthrough. UNLIKE the
@@ -413,7 +418,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   // that mint their own bearer client-side (see yotpo.credentials.ts doc).
   | { vendor: 'yotpo'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedYotpoApiKeyCredentials }
   // Shopware: a token of 10 minutes. The runner keeps credentials for 15, but no longer than `expiresAt`, an ISO time.
-  | { vendor: 'shopware'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedShopwareCredentials; expiresAt: string };
+  | { vendor: 'shopware'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedShopwareCredentials; expiresAt: string }
+  | { vendor: 'helpscout'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedHelpScoutCredentials; expiresAt: string }
+  | { vendor: 'zuora'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedZuoraCredentials; expiresAt: string }
+  | { vendor: 'greenhouse'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedGreenhouseCredentials; expiresAt: string };
 
 /**
  * Auth-types this endpoint will serve. Any other auth-type results in a
@@ -508,6 +516,7 @@ export const SUPPORTED_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(
   ConnectorAuthTypeENUM.GUSTO_OAUTH2,
   ConnectorAuthTypeENUM.SQUARE_OAUTH2,
   ConnectorAuthTypeENUM.MONDAY_OAUTH2,
+  ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2,
 ]);
 
 // Re-exported for the runner-facing controller's Swagger response DTOs, which

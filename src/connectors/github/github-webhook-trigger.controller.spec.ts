@@ -9,6 +9,7 @@ import type { Relation } from 'typeorm';
 import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
+import { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { GITHUB_DELIVERY_DEDUP_KEY_PREFIX } from './github-webhook.constants.js';
@@ -99,6 +100,18 @@ describe('GitHubWebhookTriggerController', () => {
       controllers: [GitHubWebhookTriggerController],
       providers: [
         {
+          // Which version has the selected types, and the rows, are tested on a real database in webhookSync.e2e-spec.ts.
+          provide: VendorWebhookDeliveries,
+          useValue: {
+            filterSettings: jest.fn((t: Trigger) => Promise.resolve(t.config)),
+            accepted: jest.fn().mockResolvedValue(undefined),
+            ignore: jest.fn().mockResolvedValue(undefined),
+            refusedUnverified: jest.fn().mockResolvedValue(undefined),
+            refused: jest.fn().mockResolvedValue(undefined),
+            failed: jest.fn().mockResolvedValue(undefined),
+          },
+        },
+        {
           provide: getRepositoryToken(Trigger, 'read'),
           useValue: triggersRead,
         },
@@ -152,6 +165,37 @@ describe('GitHubWebhookTriggerController', () => {
       // The vertex gets GitHub's payload, with the event type from the header.
       const inputs = call.inputs as Record<string, { data: string }>;
       expect(JSON.parse(inputs[VERTEX_ID].data)).toEqual({ ...(JSON.parse(body) as object), eventType: 'push' });
+    });
+  });
+
+  describe('what GitHub sends besides plain events', () => {
+    beforeEach(() => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'github.github_webhook_trigger', eventTypes: [] } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-001' });
+    });
+
+    it('starts no run for the ping that follows the creation of a webhook (svc-027-02)', async () => {
+      const body = JSON.stringify({ zen: 'Keep it logically awesome.', hook_id: 1, hook: {} });
+      await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeGitHubSignature(body), 'ping', 'delivery-1');
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      await expect(controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeGitHubSignature('other'), 'ping')).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('takes a form-encoded delivery, which is signed as it was sent (svc-027-03)', async () => {
+      const payload = { repository: { full_name: 'acme/a b&c=d' }, sender: { login: 'octocat' } };
+      const body = new URLSearchParams({ payload: JSON.stringify(payload) }).toString();
+      const req = { ...makeRawBodyRequest(body), headers: { 'content-type': 'application/x-www-form-urlencoded' } } as unknown as RawBodyRequest<Request>;
+      await controller.ingress(TRIGGER_ID, req, makeGitHubSignature(body), 'push');
+      expect(JSON.parse((runs.enqueue.mock.calls[0][0].inputs as Record<string, { data: string }>)[VERTEX_ID].data)).toEqual({ ...payload, eventType: 'push' });
+    });
+
+    it('says in the log why a delivery was refused (svc-027-03)', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const body = pushPayload();
+      await expect(controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeGitHubSignature(body, 'another secret'), 'push')).rejects.toThrow(UnauthorizedException);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`GitHub trigger ${TRIGGER_ID}: the signature does not match`), expect.objectContaining({ triggerId: TRIGGER_ID }));
+      warn.mockRestore();
     });
   });
 

@@ -4,12 +4,13 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
-import { AssistMessageRoleENUM, Flow, PermissionENUM, RoleENUM, SecretRef } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, Flow, PermissionENUM, RoleENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
 import type { AssistToolContext } from '../src/assist/tools/types.js';
+import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -166,6 +167,19 @@ describe('Assist secrets-from-form (e2e)', () => {
     expect(refs[0].isActive).toBe(true);
     // The DB row must NEVER store the plaintext.
     expect(JSON.stringify(refs[0])).not.toContain(secret);
+
+    // Who typed a value knows that one, not what a manager stores under the same name later (svc-1003-01).
+    const secrets = app.get(SecretRefService);
+    const manager = { userId: randomUUID(), may: () => true };
+    await secrets.setValue(orgId, refs[0].secretRefId, 'the-value-of-a-manager', manager);
+    await expect(contextOf(me).maySendSecret!(variableName)).resolves.toBe(false);
+
+    await ds.query(`UPDATE "secret_refs" SET "valueVersion" = 0 WHERE "secretRefId" = $1`, [refs[0].secretRefId]);
+    await expect(contextOf(me).maySendSecret!(variableName)).resolves.toBe(true);
+    await secrets.softDelete(orgId, refs[0].secretRefId, manager.userId);
+    await expect(contextOf(me).maySendSecret!(variableName)).resolves.toBe(false);
+    await secrets.create(orgId, { name: variableName, kind: SecretKindENUM.GENERIC, value: 'another-one-of-a-manager' }, manager.userId);
+    await expect(contextOf(me).maySendSecret!(variableName)).resolves.toBe(false);
   });
 
   it('replay attempt: submitting the same (messageId, callId) a second time → 409', async () => {

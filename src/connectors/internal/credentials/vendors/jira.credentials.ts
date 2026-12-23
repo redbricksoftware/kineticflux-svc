@@ -1,8 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
-import { requireFieldFromMerged } from '../helpers.js';
+import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import type { MaterialiserDeps, MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
+import { readMetadataString, requireFieldFromMerged } from '../helpers.js';
+import { refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * Jira API Token credentials (authType=JIRA_API_TOKEN). Three-field envelope:
@@ -52,78 +53,13 @@ function materialiseJiraApiToken(connectorInstanceId: string, instance: Connecto
   };
 }
 
-/**
- * Jira OAuth2 (JIRA_OAUTH2) materialiser.
- *
- * Refreshes the access token svc-side using the deployment-wide Jira OAuth
- * client credentials (env: JIRA_OAUTH_CLIENT_ID / JIRA_OAUTH_CLIENT_SECRET).
- * Atlassian rotates the refresh token on each refresh — the new refreshToken
- * is written back to Vault so the rolling chain is never broken.
- *
- * Best-effort Vault write: a write failure is logged as WARN but does NOT fail
- * the run — the in-memory token is valid and the next resolve simply refreshes
- * again. Concurrency: two simultaneous runs may both refresh and write
- * (last-write-wins). Atlassian's reuse grace window keeps the losing run's
- * refresh token valid for a short period.
- *
- * Falls back to the stored token without refreshing when the deployment does
- * not have JIRA_OAUTH_CLIENT_ID/JIRA_OAUTH_CLIENT_SECRET configured — this
- * preserves backward compatibility for self-hosted deployments using a
- * different OAuth app model.
- */
-async function materialiseJiraOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, deps: MaterialiserDeps): Promise<ResolvedJiraOAuth2Credentials> {
-  // cloudId is non-secret → lives on instance.metadata (written by the OAuth callback
-  // after fetching accessible-resources). accessToken and refreshToken (type=password)
-  // live in Vault. Merge defensively; Vault wins on any collision.
-  const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
-  if (typeof merged.cloudId !== 'string' || !merged.cloudId) {
-    throw new BadRequestException(`Jira OAuth2 ConnectorInstance ${connectorInstanceId} is missing cloudId on metadata`);
+/** The ids come from the sign-in and are not secret, so they are in the metadata. svc renews the token, see refreshedAccessToken. */
+async function materialiseJiraOAuth2(ctx: RenewingMaterialiseContext): Promise<ResolvedJiraOAuth2Credentials> {
+  const cloudId = readMetadataString(ctx.instance.metadata, 'cloudId');
+  if (!cloudId) {
+    throw new BadRequestException(`Jira OAuth2 ConnectorInstance ${ctx.connectorInstanceId} is missing cloudId on metadata`);
   }
-  if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-    throw new BadRequestException(`Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
-  }
-  // Validate the refresh token is present (confirms a complete OAuth handshake was
-  // persisted, and it is the input to the refresh below) but do NOT forward it to
-  // the runner — see the withhold note on ResolvedJiraOAuth2Credentials.
-  if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-    throw new BadRequestException(`Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
-  }
-
-  const clientId = process.env['JIRA_OAUTH_CLIENT_ID'];
-  const clientSecret = process.env['JIRA_OAUTH_CLIENT_SECRET'];
-
-  if (!clientId || !clientSecret) {
-    // Deployment is not configured for server-side Jira OAuth refresh — return
-    // the stored tokens as-is (backward-compatible for deployments that use a
-    // different OAuth app model or have not yet set the env vars).
-    deps.logger.warn(`Jira token refresh skipped for ConnectorInstance ${connectorInstanceId}: JIRA_OAUTH_CLIENT_ID/JIRA_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
-    return { cloudId: merged.cloudId, accessToken: merged.accessToken };
-  }
-
-  const refreshed = await deps.jiraToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
-  const accessTokenExpiresAt = Date.now() + refreshed.expiresInSec * 1000;
-
-  // Persist the new accessToken and (possibly rotated) refreshToken back to
-  // Vault so the rolling chain is never broken. Best-effort — a write failure
-  // must NOT fail the run; the in-memory token is valid.
-  const updatedSecret: Record<string, unknown> = {
-    ...parsed,
-    accessToken: refreshed.accessToken,
-    refreshToken: refreshed.refreshToken,
-    accessTokenExpiresAt,
-  };
-  try {
-    // Phase-aware write-back: routes through SecretRefService.update() so a
-    // Phase-2 org re-encrypts under the DEK+KEK chain instead of writing
-    // plaintext (W0.12 — write-side mirror of XC-secrets-F1).
-    await deps.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value: JSON.stringify(updatedSecret) }, 'system-oauth-refresh');
-  } catch (err) {
-    deps.logger.warn(`Jira token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
-  }
-
-  // The rotated refreshToken is persisted to Vault above; only the short-lived
-  // accessToken crosses the runner boundary.
-  return { cloudId: merged.cloudId, accessToken: refreshed.accessToken };
+  return { cloudId, accessToken: await refreshedAccessToken('jira', ctx) };
 }
 
 export const jiraEntries: MaterialiserEntry[] = [
@@ -133,6 +69,7 @@ export const jiraEntries: MaterialiserEntry[] = [
   },
   {
     authType: ConnectorAuthTypeENUM.JIRA_OAUTH2,
-    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds: await materialiseJiraOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
+    renewsStoredToken: true,
+    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds: await materialiseJiraOAuth2(ctx) }),
   },
 ];

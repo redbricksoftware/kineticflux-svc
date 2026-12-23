@@ -99,6 +99,14 @@ describe('WebhooksController (HTTP response shaping)', () => {
     expect(res.body).toEqual(ACCEPTED_ENVELOPE);
   });
 
+  it('answers 200 to an event of a type that is not selected (runner-130-02)', async () => {
+    ingress.ingress.mockResolvedValue({ ignored: true });
+
+    const res = await post({ type: 'charge.succeeded' });
+
+    expect([res.status, res.body]).toEqual([200, { status: 'ignored' }]);
+  });
+
   // ── Challenge branch ──────────────────────────────────────────────────────
 
   it('answers a monday-shaped challenge with 200 + the exact JSON bytes', async () => {

@@ -37,7 +37,7 @@ function makeConvRepoRead(conversation: unknown) {
 
 function makeSecretRefs(variableName = 'KF_VAR_my_key_xyz', secretRefId = 'sr-1') {
   return {
-    createFromForm: jest.fn().mockResolvedValue({ variableName, secretRefId }),
+    createFromForm: jest.fn().mockResolvedValue({ variableName, secretRefId, valueVersion: 0 }),
   };
 }
 

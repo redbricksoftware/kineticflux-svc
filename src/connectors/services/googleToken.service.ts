@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
@@ -74,7 +75,7 @@ export class GoogleTokenService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(`Unable to reach the Google token endpoint: ${msg}`);
+      throw new TransientMintError(`Unable to reach the Google token endpoint: ${msg}`);
     }
 
     let body: unknown;
@@ -99,7 +100,7 @@ export class GoogleTokenService {
       if (resp.status === 400 || resp.status === 401) {
         throw new BadRequestException(`Google token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Google token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Google token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as GoogleTokenResponse;

@@ -5,13 +5,15 @@ import { MarketoOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
 import type { ValidationEntry } from '../validation.types.js';
 import { throwClassifiedMintError } from '../helpers.js';
+import type { MarketoToken } from '../../../services/marketoToken.service.js';
 
 /**
  * Marketo Engage OAuth2 (client_credentials) credentials. Four-field envelope:
  * munchkinId (per-customer Marketo identifier, determines API base URL, non-secret)
  * and clientId live on instance.metadata; clientSecret lives in Vault.
  * accessToken is minted JIT during resolution — NOT persisted in Vault.
- * Tokens are 1-hour lived; re-minted on every flow run.
+ * Tokens live for an hour, and Marketo gives out the same one until it ends: `expiresAt`
+ * tells the runner when to ask again.
  * API base: `https://{munchkinId}.mktorest.com/rest/v1/`
  */
 export interface ResolvedMarketoOAuth2Credentials {
@@ -27,14 +29,13 @@ export interface ResolvedMarketoOAuth2Credentials {
  * Instance metadata: `{ munchkinId, clientId }` — non-secret identifiers.
  *
  * The accessToken is minted JIT via GET /identity/oauth/token on every
- * resolution call. It is NOT stored in Vault. Tokens are 1-hour lived and
- * are generated fresh for every flow run.
+ * resolution call. It is NOT stored in Vault.
  *
  * The Vault payload and instance.metadata are merged defensively — Vault
  * wins on any collision so a regression that double-stores the secret
  * can never leak the metadata copy.
  */
-async function materialiseMarketoOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, deps: MaterialiserDeps): Promise<ResolvedMarketoOAuth2Credentials> {
+async function materialiseMarketoOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, deps: MaterialiserDeps): Promise<{ creds: ResolvedMarketoOAuth2Credentials; expiresAt: string }> {
   // munchkinId and clientId are non-secret → live on instance.metadata
   // clientSecret is type=password → lives in Vault (parsed payload)
   const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
@@ -49,27 +50,26 @@ async function materialiseMarketoOAuth2(connectorInstanceId: string, instance: C
     throw new BadRequestException(`Marketo vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
   }
 
-  // Mint a fresh access token JIT — valid for ~1 hour (Marketo spec).
+  // Ask for the access token JIT.
   // Never persisted in Vault; generated on every resolve call.
-  let accessToken: string;
+  let token: MarketoToken;
   try {
-    accessToken = await deps.marketoToken.mintToken(merged.munchkinId, merged.clientId, merged.clientSecret);
+    token = await deps.marketoToken.mintToken(merged.munchkinId, merged.clientId, merged.clientSecret);
   } catch (err) {
     throwClassifiedMintError('Marketo', connectorInstanceId, err);
   }
 
   // clientSecret stays in svc (Vault) — never forwarded to the runner.
   return {
-    munchkinId: merged.munchkinId,
-    clientId: merged.clientId,
-    accessToken,
+    creds: { munchkinId: merged.munchkinId, clientId: merged.clientId, accessToken: token.accessToken },
+    expiresAt: token.expiresAt.toISOString(),
   };
 }
 
 export const marketoEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2,
-    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2, creds: await materialiseMarketoOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2, ...(await materialiseMarketoOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps)) }),
   },
 ];
 

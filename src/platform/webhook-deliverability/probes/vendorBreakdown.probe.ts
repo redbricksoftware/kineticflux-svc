@@ -35,7 +35,7 @@ export class VendorBreakdownProbe {
         `SELECT "userAgent", result, count(*) AS n
            FROM webhook_deliveries
            WHERE direction = 'inbound'
-             AND result != 'CHALLENGE'
+             AND result::text NOT IN ('CHALLENGE', 'EVENT_NOT_SELECTED')
              AND "receivedAt" > now() - interval '24 hours'
            GROUP BY "userAgent", result`,
       ),
@@ -46,7 +46,7 @@ export class VendorBreakdownProbe {
       // Defense in depth alongside the SQL exclusion above: a CHALLENGE row
       // reaching this loop (a query regression, a mocked repo in a test) must
       // still not fall into the catch-all "rejected" arm below.
-      if (r.result === WebhookDeliveryResultENUM.CHALLENGE) continue;
+      if (r.result === WebhookDeliveryResultENUM.CHALLENGE || r.result === WebhookDeliveryResultENUM.EVENT_NOT_SELECTED) continue;
       const vendor = parseVendor(r.userAgent);
       const n = Number(r.n);
       let bucket = buckets.get(vendor);

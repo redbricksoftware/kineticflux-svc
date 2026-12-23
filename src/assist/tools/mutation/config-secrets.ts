@@ -115,6 +115,15 @@ const hasLetterAndDigit = (text: string): boolean => /\d/.test(text) && /[a-z]/i
 /** Password, token, API key, secret key and client secret in Japanese and Thai (svc-981-03). */
 const NAMES_WITHOUT_SPACES = 'パスワード|トークン|APIキー|秘密鍵|シークレット|รหัสผ่าน';
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** One word of random characters, also a short one. Only where the place says what it is for: a file or a row has such an id too. */
+const isRandomWord = (text: string): boolean => /^[A-Za-z0-9+/=_~.-]{16,}$/.test(text) && !UUID.test(text) && !isMadeOfWords(text);
+
+/** `session_id`, `JSESSIONID`: who has it is signed in (svc-1002-03). That of a conversation has the same name, but is a UUID or made of words. */
+const namesSession = (name: string): boolean => /(?:^| )(?:session ids?|(?:php|j|asp)?sess(?:ion)?id|connect sid)$/.test(segmentsOf(name).join(' '));
+const holdsSession = (name: string, text: string): boolean => namesSession(name) && isLiteral(text) && isRandomWord(text.trim());
+
 /** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
 const PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
 
@@ -128,6 +137,8 @@ const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> 
   [/\bhooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9]+\/[A-Za-z0-9/]{8,}/gi],
   [/\bdiscord(?:app)?\.com\/api\/(?:v\d{1,2}\/)?webhooks\/\d{10,25}\/[A-Za-z0-9_-]{20,}/gi],
   [/\bwebhook\.office\.com\/webhookb2\/[^\s"']{20,}/gi],
+  // A link that sets a new password or signs in, also with the user or a word in front of the token (svc-1002-03).
+  [/\/(?:reset|(?:reset|forgot|set|new|change)[-_]?password|password[-_]?reset|(?:magic|login|signin)[-_]?link|verify[-_]?email|activate)(?:\/[A-Za-z0-9_=-]{1,12})?\/([A-Za-z0-9_~.-]{16,})/gi, (token) => UUID.test(token) || isRandomWord(token)],
   // Telegram bot.
   [/(?<![A-Za-z0-9])(?:bot)?\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g],
   [/\b(?:api_?key|access_?token|client_?secret|password|pwd)=([^\s&;"',]{8,})/gi, hasLetterAndDigit],
@@ -146,12 +157,12 @@ const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> 
 /** No credential is longer. Of a longer run the start decides: whatever follows is of the same characters. */
 const LONGEST = 16_384;
 
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** `openaiCredential` with the id of a stored connection. The id opens nothing. */
 const isConnectionId = ({ name }: Label, text: string): boolean => /^credentials?$/.test(segmentsOf(name).at(-1) ?? '') && UUID.test(text);
 
 /** Whether the name of a text says that all of it is a credential. */
-const isNamedCredential = (label: Label | undefined, text: string): boolean => label !== undefined && holdsCredential(label) && isLiteral(withoutNamesOfCookie(label.name, text)) && !isConnectionId(label, text);
+const isNamedCredential = (label: Label | undefined, text: string): boolean =>
+  label !== undefined && ((holdsCredential(label) && isLiteral(withoutNamesOfCookie(label.name, text)) && !isConnectionId(label, text)) || (!label.declared && holdsSession(label.name, text)));
 
 function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean): boolean {
   if (isNamedCredential(label, raw)) return true;
@@ -238,7 +249,11 @@ function hideInText(text: string, label: Label | undefined, formsOnly: boolean, 
     const places = inside.flatMap((i) => i ?? []);
     return { hidden: replaceIn(text, places), found: places.length > 0 };
   }
-  const places = credentialPlacesIn(text, (name) => holdsCredential({ name, declared: false }), isLiteral);
+  const places = credentialPlacesIn(
+    text,
+    (name) => holdsCredential({ name, declared: false }) || namesSession(name),
+    (value, name) => (name === undefined || holdsCredential({ name, declared: false }) ? isLiteral(value) : holdsSession(name, value)),
+  );
   const rest = replaceIn(
     text,
     places.map(([start, end]) => [start, end, SECRET_REDACTION_SENTINEL]),

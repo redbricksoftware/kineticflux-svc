@@ -124,8 +124,8 @@ describe('the limit of the virtual MCP servers (svc-987-01)', () => {
     }
   });
 
-  it('counts each call of a batch', async () => {
-    const call = { jsonrpc: '2.0', method: 'tools/call', params: { name: 'x', arguments: {} } };
+  it.each(['tools/call', 'tools/list'])('counts each %s of a batch (svc-1002-01)', async (method) => {
+    const call = { jsonrpc: '2.0', method, params: { name: 'x', arguments: {} } };
     const batch = Array.from({ length: 61 }, (_, id) => ({ ...call, id }));
     expect(
       (

@@ -80,12 +80,17 @@ export class TriggerMessageIngest {
       priorityTier: RunPriorityTierENUM.DEFAULT,
     },
   ): Promise<IngestOutcome> {
+    return (await this.ingestWithRun(trigger, message, triggeredBy, run)).outcome;
+  }
+
+  /** As `ingest`, and says which run it started. */
+  async ingestWithRun(trigger: IngestTriggerRef, message: IngestMessage, triggeredBy: RunTriggerENUM, run: Pick<EnqueueRunInput, 'inputs' | 'priorityTier'>): Promise<{ outcome: 'ENQUEUED'; flowRunId: string } | { outcome: 'DUPLICATE' }> {
     const reservation = await this.reserveRunId(trigger.triggerId, message.id);
-    if (reservation === 'SEEN') return 'DUPLICATE';
+    if (reservation === 'SEEN') return { outcome: 'DUPLICATE' };
     // Checked before enqueue() and its gates: a message whose run exists is done,
     // even if the flow has been disabled or the credits have run out since.
     if (reservation.seenBefore && (await this.enqueue.runExists(trigger.organizationId, reservation.flowRunId))) {
-      return 'DUPLICATE';
+      return { outcome: 'DUPLICATE' };
     }
 
     try {
@@ -98,15 +103,15 @@ export class TriggerMessageIngest {
         triggerVertexId: trigger.vertexId,
         ...run,
       });
-      return 'ENQUEUED';
+      return { outcome: 'ENQUEUED', flowRunId: reservation.flowRunId };
     } catch (err) {
       // Another delivery of this message committed the run while we were at it.
-      if (err instanceof RunAlreadyExistsError) return 'DUPLICATE';
+      if (err instanceof RunAlreadyExistsError) return { outcome: 'DUPLICATE' };
       // The run IS committed; only its queue hand-off failed, and the runs
       // reconciler re-enqueues it.
       if (err instanceof PostCommitEnqueueError) {
         this.logger.warn(`Run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`, { triggerId: trigger.triggerId, messageId: message.id });
-        return 'ENQUEUED';
+        return { outcome: 'ENQUEUED', flowRunId: reservation.flowRunId };
       }
       throw err;
     }

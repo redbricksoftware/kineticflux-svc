@@ -1,11 +1,12 @@
 import { ConflictException } from '@nestjs/common';
 import { type EntityManager, type FindOptionsWhere, MoreThan } from 'typeorm';
-import type { FlowGraph, FlowRun, Organization } from '@kineticflux/shared-dto';
+import { AgentSecretsRefusalENUM, type FlowGraph, type FlowRun, type Organization } from '@kineticflux/shared-dto';
+import { agentSecretsProblem } from '../../agents/agentSecretsPolicy.js';
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 export interface RunRefusal {
-  code: 'ORG_NOT_FOUND' | 'ORG_SUSPENDED' | 'VAULT_LOCKED';
+  code: 'ORG_NOT_FOUND' | 'ORG_SUSPENDED' | 'VAULT_LOCKED' | AgentSecretsRefusalENUM;
   message: string;
 }
 
@@ -42,8 +43,11 @@ export function assertNotSuspended(org: Pick<Organization, 'isActive'>): void {
  * different names per component, so membership decides rather than the field
  * name. The lock itself is enforced where secrets are read; this only says so
  * before the first steps of a run that cannot finish have had their effect.
+ *
+ * For a run on an on-prem agent also when the agent may not have the secrets of the
+ * graph (D16): the codes of `AgentSecretsRefusalENUM`.
  */
-export async function runRefusal(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<RunRefusal | null> {
+export async function runRefusal(em: EntityManager, organizationId: string, graph: FlowGraph, agentId: string | null | undefined): Promise<RunRefusal | null> {
   const ids = [...new Set(JSON.stringify((graph.nodes ?? []).map((n) => n.data ?? null)).match(UUID_RE) ?? [])];
   const [state] = await em.query<Array<{ missing: boolean; suspended: boolean; needsLockedVault: boolean }>>(
     `SELECT NOT EXISTS (SELECT 1 FROM "organizations" WHERE "organizationId" = $1 AND "deletedDate" IS NULL) AS "missing",
@@ -58,7 +62,8 @@ export async function runRefusal(em: EntityManager, organizationId: string, grap
   if (state.needsLockedVault) {
     return { code: 'VAULT_LOCKED', message: 'This flow uses secrets, and the organization vault is locked. Unlock the vault with the organization token or the recovery shares, then run it again.' };
   }
-  return null;
+  const problem = agentId ? await agentSecretsProblem(em, organizationId, agentId, graph) : null;
+  return problem && { code: problem.code, message: problem.message };
 }
 
 /**

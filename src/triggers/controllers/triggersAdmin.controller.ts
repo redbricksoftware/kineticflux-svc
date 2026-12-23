@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateTriggerDTO, PermissionENUM, Trigger, TriggerWithSecretDTO, UpdateTriggerDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -6,7 +6,12 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { SetTriggerSigningSecretDTO } from '../dto/setTriggerSigningSecret.dto.js';
+import { ListWebhookDeliveriesQueryDTO, WebhookDeliveryListDTO } from '../dto/webhookDeliveryList.dto.js';
+import { WebhookHandshakesDTO } from '../dto/webhookHandshake.dto.js';
+import { awaitsVendorSecret } from '../services/connectorWebhookTriggers.js';
 import { TriggerCrudService } from '../services/triggerCrud.service.js';
+import { WebhookDeliveryListService } from '../services/webhookDeliveryList.service.js';
+import { WebhookHandshakeService } from '../services/webhookHandshake.service.js';
 
 /**
  * Authenticated admin endpoints for managing Trigger rows. Org-scoped.
@@ -22,7 +27,11 @@ import { TriggerCrudService } from '../services/triggerCrud.service.js';
 @Controller('organizations/:orgId/flows/:flowId/triggers')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class TriggersAdminController {
-  constructor(private readonly crud: TriggerCrudService) {}
+  constructor(
+    private readonly crud: TriggerCrudService,
+    private readonly handshakes: WebhookHandshakeService,
+    private readonly deliveries: WebhookDeliveryListService,
+  ) {}
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -166,7 +175,52 @@ export class TriggersAdminController {
     @Body() body: SetTriggerSigningSecretDTO,
     @CurrentUser() user: RequestUser,
   ): Promise<void> {
-    return this.crud.setSigningSecret(organizationId, flowId, triggerId, body.signingSecret, user.sub);
+    await this.crud.setSigningSecret(organizationId, flowId, triggerId, body.signingSecret, user.sub);
+    await this.handshakes.forget(triggerId);
+  }
+
+  @Get(':triggerId/handshakes')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'The tokens that a vendor sent to verify the address of a trigger',
+    description:
+      'Notion sends its `verification_token` once, unsigned, and shows it nowhere. While the trigger is published, enabled and without a secret, the token is kept for one hour. ' +
+      'ANYBODY who knows the address can send such a token, so none is used by itself: the person pastes it in Notion first, which accepts only its own, and then supplies the same value through `PUT …/signing-secret`. ' +
+      'That deletes the tokens. A trigger that has its secret takes no new token: a new subscription in Notion needs a new trigger step. Requires FLOW_EDIT on the org.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiOkResponse({ type: WebhookHandshakesDTO })
+  @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
+  async listHandshakes(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('triggerId', ParseUUIDPipe) triggerId: string): Promise<WebhookHandshakesDTO> {
+    const trigger = await this.crud.findOne(organizationId, flowId, triggerId);
+    const awaitsSecret = awaitsVendorSecret(trigger.config);
+    return { awaitsSecret, handshakes: awaitsSecret ? await this.handshakes.list(trigger.triggerId) : [] };
+  }
+
+  @Get(':triggerId/deliveries')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({
+    summary: 'What became of the events that were sent to a trigger',
+    description:
+      'Newest first, in pages, as far back as they are kept. A repeat of an event that already has its run is not listed. At most 60 ignored events (EVENT_NOT_SELECTED) a minute are. ' +
+      'Never the body, the headers or the address of the sender. Requires FLOW_READ on the org, as the run history does.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiOkResponse({ type: WebhookDeliveryListDTO })
+  @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
+  async listDeliveries(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Param('triggerId', ParseUUIDPipe) triggerId: string,
+    @Query() query: ListWebhookDeliveriesQueryDTO,
+  ): Promise<WebhookDeliveryListDTO> {
+    const trigger = await this.crud.findOne(organizationId, flowId, triggerId);
+    return this.deliveries.list(organizationId, trigger.triggerId, query);
   }
 
   @Delete(':triggerId')

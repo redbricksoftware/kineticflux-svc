@@ -162,6 +162,7 @@ describe('FlowComputeSweepSchedule', () => {
       h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce([{ flowRunId: RUN_1, organizationId: ORG_A, finishedAt: '2026-08-01 00:01:00+00' }]);
       h.chargeForRun.mockImplementation((run: string) => Promise.resolve(run === RUN_1 ? 'charged' : 'failed_permanent'));
       await h.sweep.runOnce();
+      await h.sweep.runOnce(); // one pass takes 200 of them
       expect(h.chargeForRun).toHaveBeenLastCalledWith(RUN_1, ORG_A);
     });
 
@@ -171,6 +172,35 @@ describe('FlowComputeSweepSchedule', () => {
       h.chargeForRun.mockResolvedValueOnce('failed_permanent');
       await h.sweep.runOnce();
       expect(h.chargeForRun).toHaveBeenCalledTimes(201);
+    });
+
+    it('takes 200 of them in a pass at most, and the next pass goes on behind them (svc-992-05)', async () => {
+      const h = harness();
+      const last = { flowRunId: RUN_1, organizationId: ORG_A, finishedAt: '2026-08-01 00:02:00+00' };
+      h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce([last]).mockResolvedValueOnce([]);
+      h.chargeForRun.mockResolvedValue('failed_permanent');
+      const after = (call: number): unknown[] => (h.query.mock.calls[call] as [string, unknown[]])[1].slice(2, 4);
+
+      await h.sweep.runOnce();
+      expect(h.chargeForRun).toHaveBeenCalledTimes(200);
+
+      await h.sweep.runOnce();
+      expect(h.chargeForRun).toHaveBeenCalledTimes(201);
+      expect(after(1)).toEqual(['2026-08-01 00:00:00.123456+00', `${ORG_A}-0-199`]);
+
+      // That was the end: the refused ones have their turn again.
+      await h.sweep.runOnce();
+      expect(after(2)).toEqual([null, null]);
+    });
+
+    it('after an outage the next pass starts with the run that met it', async () => {
+      const h = harness();
+      const rows = batch(ORG_A, 0);
+      h.query.mockResolvedValueOnce(rows).mockResolvedValueOnce([]);
+      h.chargeForRun.mockResolvedValueOnce('charged').mockResolvedValueOnce('failed_transient');
+      await h.sweep.runOnce();
+      await h.sweep.runOnce();
+      expect((h.query.mock.calls[1] as [string, unknown[]])[1].slice(2, 4)).toEqual([rows[0].finishedAt, rows[0].flowRunId]);
     });
   });
 

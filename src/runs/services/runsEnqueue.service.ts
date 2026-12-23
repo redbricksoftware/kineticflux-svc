@@ -1,6 +1,7 @@
 import { MAX_RUN_ATTEMPTS } from '../dto/enqueueRun.dto.js';
 import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
+import { MASKED_SEED, type MaskedOutput } from '@kineticflux/shared-dto/runs/maskedOutputs';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, ComponentKindENUM, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RUN_QUEUE_BY_TIER, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
@@ -112,6 +113,8 @@ export interface PreviewReuseResult {
   reusable: string[];
   mustReExecute: string[];
   lastRunAt: Date | null;
+  /** Steps whose saved output is masked but would be needed, and which must not be run again just for that. */
+  needsMaskedOutputs?: string[];
   /** Internal — used by enqueuePartial when reuseStrategy === REUSE. */
   seedOutputs?: Record<string, unknown>;
   primarySourceRunId?: string;
@@ -654,7 +657,7 @@ export class RunsEnqueueService {
       });
     }
 
-    const refusal = await runRefusal(em, input.organizationId, guardGraph);
+    const refusal = await runRefusal(em, input.organizationId, guardGraph, input.executionTargetAgentId);
     if (refusal) throw new ConflictException(refusal);
 
     // Offload timing (runsenq-3): the S3 PUT (up to a 15s timeout) must run BEFORE
@@ -837,6 +840,19 @@ export class RunsEnqueueService {
         flowId: input.flowId,
         targetVertexId: input.targetVertexId,
       });
+      // Running such a step again could repeat a write, so the person decides. (runner-003-03)
+      const masked = preview.needsMaskedOutputs ?? [];
+      if (masked.length > 0) {
+        const names = masked.map((id) => {
+          const label: unknown = graphData.nodes.find((n) => n.id === id)?.data?.label;
+          return (typeof label === 'string' && label.trim()) || id;
+        });
+        throw new ConflictException({
+          code: 'PARTIAL_RUN_NEEDS_MASKED_OUTPUT',
+          message: `The output of ${names.length === 1 ? 'step' : 'the steps'} ${names.join(', ')} was saved without its secret values, so the next step cannot use it. Start at this step or run the whole flow.`,
+          vertexIds: masked,
+        });
+      }
       if (preview.seedOutputs) {
         seedOutputs = preview.seedOutputs;
         parentFlowRunId = preview.primarySourceRunId ?? null;
@@ -1140,15 +1156,16 @@ export class RunsEnqueueService {
       .getMany();
 
     // 4. Per-vertex walk-back: find the most recent run with a matching hash + output
-    const candidateByVertex = new Map<string, { run: FlowRun; output: unknown }>();
+    const candidateByVertex = new Map<string, { run: FlowRun; output: unknown; masked: MaskedOutput | undefined }>();
     for (const id of subgraphIds) {
       const ch = currentHashes[id];
       if (!ch) continue;
       for (const r of recentRuns) {
         const rh = r.vertexConfigHashes?.[id];
-        const ro = (r.result as { outputs?: Record<string, unknown> } | null)?.outputs?.[id];
+        const result = r.result as { outputs?: Record<string, unknown>; maskedOutputs?: MaskedOutput[] } | null;
+        const ro = result?.outputs?.[id];
         if (rh === ch && ro !== undefined) {
-          candidateByVertex.set(id, { run: r, output: ro });
+          candidateByVertex.set(id, { run: r, output: ro, masked: result?.maskedOutputs?.find((m) => m.vertexId === id) });
           break;
         }
       }
@@ -1162,6 +1179,19 @@ export class RunsEnqueueService {
       const ancestorsInSubgraph = (upstream.get(id) ?? []).filter((a) => subgraphIds.has(a));
       const ancestorsReusable = ancestorsInSubgraph.every((a) => reusableSet.has(a));
       if (ancestorsReusable && candidateByVertex.has(id)) reusableSet.add(id);
+    }
+
+    // 5b. A masked output is good enough to show, but not for a step that runs. One that
+    //     may be repeated runs again, on its own; for others the run is refused.
+    const dataOf = new Map(graphData.nodes.map((n) => [n.id, JSON.stringify(n.data ?? null)]));
+    const isNeeded = (id: string): boolean => [...subgraphIds].some((other) => !reusableSet.has(other) && ((upstream.get(other) ?? []).includes(id) || dataOf.get(other)?.includes(id)));
+    const needsMaskedOutputs: string[] = [];
+    // From the target back: what runs again needs its own inputs.
+    for (const id of order.toReversed()) {
+      const masked = reusableSet.has(id) ? candidateByVertex.get(id)?.masked : undefined;
+      if (!masked || !isNeeded(id)) continue;
+      if (masked.mayRepeat) reusableSet.delete(id);
+      else needsMaskedOutputs.push(id);
     }
 
     const reusable = [...reusableSet];
@@ -1186,7 +1216,7 @@ export class RunsEnqueueService {
     const contributingRunIds = new Set<string>();
     for (const id of reusable) {
       const cand = candidateByVertex.get(id)!;
-      seedOutputs[id] = cand.output;
+      seedOutputs[id] = cand.masked ? { ...(cand.output as object), [MASKED_SEED]: true } : cand.output;
       contributingRunIds.add(cand.run.flowRunId);
       if (!lastRunAt || cand.run.enqueuedAt > lastRunAt) {
         lastRunAt = cand.run.enqueuedAt;
@@ -1200,6 +1230,7 @@ export class RunsEnqueueService {
       lastRunAt,
       seedOutputs: reusable.length ? seedOutputs : undefined,
       primarySourceRunId,
+      ...(needsMaskedOutputs.length > 0 ? { needsMaskedOutputs } : {}),
     };
   }
 
@@ -1266,7 +1297,7 @@ export class RunsEnqueueService {
 
     // kickoffWithinTransaction would throw this. Known beforehand, a schedule skips
     // its tick and a queue trigger leaves its messages where they are.
-    const refusal = await runRefusal(em, organizationId, version.data);
+    const refusal = await runRefusal(em, organizationId, version.data, flow.executionTargetAgentId);
     if (refusal) return { ok: false, reason: refusal.code };
 
     return { ok: true, org, flow: { ...flow, publishedVersionId: flow.publishedVersionId }, version };
