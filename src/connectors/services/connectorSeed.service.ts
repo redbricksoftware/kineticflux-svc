@@ -1290,7 +1290,7 @@ export const KNOWN_CONNECTORS: SeedConnector[] = [
     authType: ConnectorAuthTypeENUM.API_KEY,
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
     status: ConnectorStatusENUM.GA,
-    docsUrl: 'https://developers.greenhouse.io/harvest.html',
+    docsUrl: 'https://harvestdocs.greenhouse.io',
     deprecationNote: null,
   },
   {

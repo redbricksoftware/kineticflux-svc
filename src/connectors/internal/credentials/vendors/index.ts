@@ -60,6 +60,7 @@ import { yotpoEntries } from './yotpo.credentials.js';
 import { shopwareEntries } from './shopware.credentials.js';
 import { helpscoutEntries } from './helpscout.credentials.js';
 import { zuoraEntries } from './zuora.credentials.js';
+import { greenhouseEntries } from './greenhouse.credentials.js';
 import { gustoEntries } from './gusto.credentials.js';
 import { squareEntries } from './square.credentials.js';
 import { mondayEntries } from './monday.credentials.js';
@@ -130,6 +131,7 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...shopwareEntries,
   ...helpscoutEntries,
   ...zuoraEntries,
+  ...greenhouseEntries,
   ...gustoEntries,
   ...squareEntries,
   ...mondayEntries,

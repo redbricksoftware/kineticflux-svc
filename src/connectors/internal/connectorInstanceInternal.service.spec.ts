@@ -2523,7 +2523,16 @@ describe('ConnectorInstanceInternalService', () => {
       old: { accessToken: 'pasted' },
       missing: /no (baseUrl|clientId)\. Reconnect it with the Client ID and the Client Secret/,
     },
-  ])('resolveCredentialsEnvelope ($vendor, runner-080-02, runner-149-03)', ({ vendor, metadata, secret, creds, asked, old, missing }) => {
+    {
+      vendor: 'greenhouse',
+      metadata: { clientId: 'id-1', userId: '77' },
+      secret: { clientSecret: 'secret-1' },
+      creds: {},
+      asked: ['greenhouse', 'https://auth.greenhouse.io', 'id-1', 'secret-1', '77'],
+      old: { apiKey: 'harvest-v1' },
+      missing: /no clientId\. Reconnect it with the Client ID and the Client Secret of a Harvest V3/,
+    },
+  ])('resolveCredentialsEnvelope ($vendor, runner-080-02, runner-149-03, runner-076-01)', ({ vendor, metadata, secret, creds, asked, old, missing }) => {
     const HOUR = 3_600_000;
     const instance = (meta: Record<string, unknown> = metadata) =>
       ({
