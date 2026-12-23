@@ -21,6 +21,9 @@ import { hideInError } from '../../shared/hideInError.js';
  *      any value-shaped secret sitting under an innocuous key (e.g. a raw `sk-ant-…`
  *      stored in a `url` field) with `[REDACTED]`.
  *
+ * What is left is cut to {@link DIAGNOSIS_CONTEXT_MAX_CHARS} in the end, after the hiding:
+ * half a credential would not be recognised.
+ *
  * Only per-vertex SUMMARIES (`inputSummary` / `outputSummary` — `{keys,size}`) are
  * included; the full `select:false` payload columns are never read (the job never
  * calls `FlowRunVertexResultService.findPayload`).
@@ -35,20 +38,34 @@ export interface DiagnosisRunSummary {
   finishedAt: string | null;
 }
 
+/** The failures of one step with the same error code: one, or as many as iterations of a loop. */
+export interface DiagnosisFailure {
+  status: string;
+  code: string | null;
+  count: number;
+  /** The first {@link MAX_SAMPLES} of them. */
+  samples: Array<{
+    /** Of the loop, outer to inner ('2.0.7'), or null outside of one. */
+    loopIteration: string | null;
+    error: VertexErrorPayload | null;
+    inputSummary: VertexIOSummary | null;
+    outputSummary: VertexIOSummary | null;
+  }>;
+}
+
 export interface DiagnosisFailingVertex {
   vertexId: string;
   componentId: string;
-  status: string;
-  error: VertexErrorPayload | null;
   /** The failing vertex's graph-node config, secret-named keys removed. */
   config: Record<string, unknown>;
-  inputSummary: VertexIOSummary | null;
-  outputSummary: VertexIOSummary | null;
+  failures: DiagnosisFailure[];
 }
 
 export interface DiagnosisGraphSummary {
   nodes: Array<{ id: string; label: string; componentId: string | null }>;
   edges: Array<{ source: string; target: string }>;
+  /** How many steps did not fit. */
+  nodesLeftOut?: number;
 }
 
 export interface DiagnosisComponentNote {
@@ -58,7 +75,10 @@ export interface DiagnosisComponentNote {
 
 export interface DiagnosisContext {
   runSummary: DiagnosisRunSummary;
+  /** The one that the error of the run names first, then as they failed. */
   failingVertices: DiagnosisFailingVertex[];
+  /** How many failing steps did not fit. */
+  failingVerticesLeftOut?: number;
   graphSummary: DiagnosisGraphSummary;
   /** Keyed by componentId — Assist AI metadata for each failing component. */
   componentNotes: Record<string, DiagnosisComponentNote>;
@@ -74,12 +94,24 @@ export interface DiagnosisContextInput {
     finishedAt: Date | string | null;
     flowSnapshot: FlowGraph | null;
   };
-  /** All vertex-result rows for the run (from `findByRunId`); filtered here. */
+  /** Vertex-result rows of the run (from `findFailed`); others than failures are left out here. */
   vertexResults: FlowRunVertexResultDTO[];
   componentNotes: Record<string, DiagnosisComponentNote>;
 }
 
 const MAX_STRIP_DEPTH = 32;
+
+/**
+ * Characters of JSON that each part of the context may have. Together they stay within the
+ * 30,000 tokens for which the credits of a diagnosis are held (DiagnosisEligibilityService):
+ * about 2.7 characters a token, because ids take more tokens than words. (svc-051-06)
+ */
+const MAX_CHARS = { runError: 8_000, steps: 40_000, graph: 16_000, notes: 15_000 } as const;
+export const DIAGNOSIS_CONTEXT_MAX_CHARS = 80_000;
+/** Of one step, so that the first always fits. */
+const MAX_STEP_CHARS = { config: 12_000, sample: 2_500 } as const;
+const MAX_SAMPLES = 2;
+const MAX_FAILURE_KINDS = 5;
 
 /**
  * Deep copy of `value` with every property whose KEY reads as a credential
@@ -124,20 +156,14 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
   const graph: FlowGraph = input.run.flowSnapshot ?? { nodes: [], edges: [] };
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
 
-  const failingVertices: DiagnosisFailingVertex[] = input.vertexResults
-    .filter((v) => v.status === VertexResultStatusENUM.FAILED || v.status === VertexResultStatusENUM.TIMED_OUT)
-    .map((v) => {
-      const rawConfig = (nodeById.get(v.vertexId)?.data ?? {}) as Record<string, unknown>;
-      return {
-        vertexId: v.vertexId,
-        componentId: v.componentId,
-        status: v.status,
-        error: v.error ?? null,
-        // Hidden first: in a row such as { key: 'X-Api-Key', value } the key says what the value is, and goes too.
-        config: stripSecretKeysDeep(hideInError(rawConfig)) as Record<string, unknown>,
-        inputSummary: v.inputSummary ?? null,
-        outputSummary: v.outputSummary ?? null,
-      };
+  const runErrorText = JSON.stringify(input.run.error ?? null);
+  const namedInRunError = (vertexId: string): number => (runErrorText.includes(vertexId) ? 0 : 1);
+  const failingVertices = failingSteps(input.vertexResults)
+    .sort((a, b) => namedInRunError(a.vertexId) - namedInRunError(b.vertexId))
+    .map((step) => {
+      const rawConfig = (nodeById.get(step.vertexId)?.data ?? {}) as Record<string, unknown>;
+      // Hidden first: in a row such as { key: 'X-Api-Key', value } the key says what the value is, and goes too.
+      return { ...step, config: stripSecretKeysDeep(hideInError(rawConfig)) as Record<string, unknown> };
     });
 
   const graphSummary: DiagnosisGraphSummary = {
@@ -163,5 +189,109 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
 
   // The notes are our own text about a component, with examples of headers in it.
   // Defense-in-depth: sentinel any value-shaped secret under an innocuous key.
-  return redactSecretsDeep({ ...(hideInError(context) as typeof context), componentNotes: input.componentNotes }) as DiagnosisContext;
+  return withinLimits(redactSecretsDeep({ ...(hideInError(context) as typeof context), componentNotes: input.componentNotes }) as DiagnosisContext);
+}
+
+/** One entry for each step, however many iterations of a loop failed in it. */
+function failingSteps(rows: FlowRunVertexResultDTO[]): Array<Omit<DiagnosisFailingVertex, 'config'>> {
+  const steps = new Map<string, Omit<DiagnosisFailingVertex, 'config'>>();
+  for (const v of rows) {
+    if (v.status !== VertexResultStatusENUM.FAILED && v.status !== VertexResultStatusENUM.TIMED_OUT) continue;
+    let step = steps.get(v.vertexId);
+    if (!step) steps.set(v.vertexId, (step = { vertexId: v.vertexId, componentId: v.componentId, failures: [] }));
+    const [status, code]: [string, string | null] = [v.status, v.error?.code ?? null];
+    let failure = step.failures.find((f) => f.status === status && f.code === code);
+    if (!failure) {
+      if (step.failures.length >= MAX_FAILURE_KINDS) continue;
+      step.failures.push((failure = { status, code, count: 0, samples: [] }));
+    }
+    failure.count++;
+    if (failure.samples.length < MAX_SAMPLES) {
+      failure.samples.push({ loopIteration: v.loopIterationPath ?? null, error: v.error ?? null, inputSummary: v.inputSummary ?? null, outputSummary: v.outputSummary ?? null });
+    }
+  }
+  return [...steps.values()];
+}
+
+const sizeOf = (value: unknown): number => JSON.stringify(value)?.length ?? 0;
+
+function cutTexts(value: unknown, max: number): unknown {
+  // Not between the two halves of a character.
+  if (typeof value === 'string') return value.length <= max ? value : `${value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}… (${value.length - max} characters left out)`;
+  if (Array.isArray(value)) return value.map((v) => cutTexts(v, max));
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, cutTexts(v, max)]));
+  return value;
+}
+
+/** `value` in at most `max` characters of JSON: its long texts cut, and if that is not enough, only the fields that fit. */
+function cutTo<T>(value: T, max: number): T {
+  for (const text of [4_000, 1_000, 200]) {
+    if (sizeOf(value) <= max) return value;
+    value = cutTexts(value, text) as T;
+  }
+  if (sizeOf(value) <= max) return value;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return cutTexts(JSON.stringify(value), Math.floor(max / 2) - 50) as T;
+  const note = { leftOut: 'the other fields, for their size' };
+  const kept: Record<string, unknown> = {};
+  let size = sizeOf(note);
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const more = sizeOf({ [k]: v });
+    if (size + more > max) continue;
+    size += more;
+    kept[k] = v;
+  }
+  return { ...kept, ...note } as T;
+}
+
+/** The first of `items` that fit into `max` characters. */
+function firstOf<T>(items: T[], max: number): T[] {
+  let size = 0;
+  const end = items.findIndex((item) => (size += sizeOf(item) + 1) > max);
+  return end === -1 ? items : items.slice(0, end);
+}
+
+function withinLimits(context: DiagnosisContext): DiagnosisContext {
+  const steps = context.failingVertices.map((step) => ({
+    ...step,
+    config: cutTo(step.config, MAX_STEP_CHARS.config),
+    failures: step.failures.map((failure) => ({ ...failure, samples: failure.samples.map((sample) => cutTo(sample, MAX_STEP_CHARS.sample)) })),
+  }));
+  const failingVertices = firstOf(steps, MAX_CHARS.steps);
+  const notes = failingVertices.filter(({ componentId }) => context.componentNotes[componentId]).map(({ componentId }): [string, DiagnosisComponentNote] => [componentId, cutTo(context.componentNotes[componentId], MAX_CHARS.notes / 2)]);
+  const leftOut = steps.length - failingVertices.length;
+  return {
+    runSummary: { ...context.runSummary, error: cutTo(context.runSummary.error, MAX_CHARS.runError) },
+    failingVertices,
+    ...(leftOut && { failingVerticesLeftOut: leftOut }),
+    graphSummary: graphWithinLimit(context.graphSummary, new Set(failingVertices.map((v) => v.vertexId))),
+    componentNotes: Object.fromEntries(firstOf([...new Map(notes)], MAX_CHARS.notes)),
+  };
+}
+
+/** The whole graph if it fits. Else what is around the failing steps: they, their neighbours, and so on. */
+function graphWithinLimit({ nodes, edges }: DiagnosisGraphSummary, failing: ReadonlySet<string>): DiagnosisGraphSummary {
+  const neighbours = new Map<string, string[]>(nodes.map((n) => [n.id, []]));
+  for (const { source, target } of edges) {
+    neighbours.get(source)?.push(target);
+    neighbours.get(target)?.push(source);
+  }
+  const byId = new Map(nodes.map((n) => [n.id, { ...n, label: cutTexts(n.label, 200) as string }]));
+  // Grows while it is walked. The other nodes at the end: a part that is not connected.
+  const nearestFirst = new Set([...failing].filter((id) => byId.has(id)));
+  for (const id of nearestFirst) for (const next of neighbours.get(id) ?? []) if (byId.has(next)) nearestFirst.add(next);
+  for (const { id } of nodes) nearestFirst.add(id);
+
+  const kept = new Set<string>();
+  let size = 0;
+  for (const id of nearestFirst) {
+    const degree = (neighbours.get(id) ?? []).filter((other) => kept.has(other)).length;
+    size += sizeOf(byId.get(id)) + 1 + degree * (sizeOf({ source: id, target: id }) + 1);
+    if (size > MAX_CHARS.graph) break;
+    kept.add(id);
+  }
+  return {
+    nodes: [...byId.values()].filter((n) => kept.has(n.id)),
+    edges: edges.filter((e) => kept.has(e.source) && kept.has(e.target)),
+    ...(kept.size < byId.size && { nodesLeftOut: byId.size - kept.size }),
+  };
 }

@@ -42,7 +42,8 @@ export class FlowRunVertexResultsController {
   @ApiResponse({
     status: 200,
     type: [FlowRunVertexResultResponseDTO],
-    description: 'Array of FlowRunVertexResultResponseDTO ordered by eventSeq ASC. Rows with pendingEventSync=true carry placeholder status/timings — see the DTO.',
+    description:
+      'Array of FlowRunVertexResultResponseDTO ordered by eventSeq ASC. Rows with pendingEventSync=true carry placeholder status/timings — see the DTO; they come last. With the header X-Results-Truncated some iterations of loops are left out, failed ones last.',
   })
   @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)

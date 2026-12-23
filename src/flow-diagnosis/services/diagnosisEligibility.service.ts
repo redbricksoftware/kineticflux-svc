@@ -51,8 +51,8 @@ const DIAGNOSIS_SLOT_TTL_MS = DIAGNOSIS_TIMEOUT_MS + 60_000;
  * Upper-bound token shape of ONE diagnosis call, used ONLY to size the pre-flight
  * budget reservation. Over-estimating is the safe direction: the hold is released
  * the moment the job settles, and the real spend is reconciled by the usage post.
- * Output is the provider-enforced cap; input is a generous bound on a context of
- * flow snapshot + failing-vertex summaries + component notes.
+ * Output is the provider-enforced cap; the input is kept within this by
+ * DIAGNOSIS_CONTEXT_MAX_CHARS.
  */
 const DIAGNOSIS_ESTIMATED_INPUT_TOKENS = 30_000;
 
@@ -135,7 +135,8 @@ function ceilCentsFromDollarString(costUsd: string): string {
  * row. The final insert runs under a per-(org, flow) Postgres advisory lock so
  * that concurrent failures of the same flow elect exactly one diagnosis winner.
  *
- * Reads use the `'read'` replica; the insert uses the writer. Every query is
+ * The run and its steps are read from the primary, the rest from the `'read'` replica; the
+ * insert uses the writer. Every query is
  * org-scoped (the dev/CI missing-org-filter guard throws otherwise).
  *
  * Two of the gates cost something outside this process and are therefore RELEASABLE
@@ -151,7 +152,7 @@ export class DiagnosisEligibilityService {
   constructor(
     @InjectRepository(FlowDiagnosis) private readonly diagWrite: Repository<FlowDiagnosis>,
     @InjectRepository(FlowDiagnosis, 'read') private readonly diagRead: Repository<FlowDiagnosis>,
-    @InjectRepository(FlowRun, 'read') private readonly runRead: Repository<FlowRun>,
+    @InjectRepository(FlowRun) private readonly runs: Repository<FlowRun>,
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly vertexResults: FlowRunVertexResultService,
@@ -170,8 +171,10 @@ export class DiagnosisEligibilityService {
     // 'false' disables; unset/anything-else leaves auto-diagnosis on.
     if (process.env.AUTO_DIAGNOSIS_ENABLED === 'false') return { skipped: 'KILL_SWITCH' };
 
-    // Gate 2 — the failed run itself (org-scoped).
-    const run = await this.runRead.findOne({ where: { flowRunId, organizationId } });
+    // Gate 2 — the failed run itself (org-scoped). From the primary, like its steps below:
+    // it has ended a moment ago, and what the replica does not have yet is never diagnosed.
+    // (svc-051-03)
+    const run = await this.runs.findOne({ where: { flowRunId, organizationId } });
     if (!run) return { skipped: 'RUN_NOT_FOUND' };
 
     // Gate 3 — platform incident, not a flow defect. Runs force-FAILED by a svc
@@ -198,7 +201,7 @@ export class DiagnosisEligibilityService {
     if (run.kind !== FlowRunKindENUM.FULL) return { skipped: 'NOT_FULL_RUN' };
 
     // Gate 6 — build the error signature from the failing vertices + run.error.
-    const vertexResults = await this.vertexResults.findByRunId(organizationId, flowRunId);
+    const vertexResults = await this.vertexResults.findFailed(organizationId, flowRunId);
     const failingVertices = failingVerticesOf(vertexResults);
     const signature = signatureOfRun(run.error, failingVertices);
     if (!signature) return { skipped: 'NO_ERROR_CONTEXT' };
@@ -418,7 +421,7 @@ export class DiagnosisEligibilityService {
    * error and re-diagnosed once cooldown elapsed. Filtering by signature fixes that
    * while bounding the scan to one row (`findOne` on the (org, flow, signature)
    * predicate). FAILED is excluded IN SQL (`status: Not(FAILED)`): the single LLM
-   * attempt errored (or the boot sweep orphaned it), so no diagnosis was ever
+   * attempt errored (or the sweep orphaned it), so no diagnosis was ever
    * produced. Matching a FAILED row would dead-end the signature permanently — one
    * transient provider blip and this flow's identical failures could never be
    * diagnosed again, with the manual button hidden by that same FAILED row. FAILED

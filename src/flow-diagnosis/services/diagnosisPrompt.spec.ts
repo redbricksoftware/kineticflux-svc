@@ -8,11 +8,8 @@ function makeContext(): DiagnosisContext {
       {
         vertexId: 'v-1',
         componentId: 'kineticflux.http_request',
-        status: 'FAILED',
-        error: { errorType: 'ComponentError', code: 'HTTP_500', message: 'boom', retryable: false, userMessage: null },
         config: { url: 'x' },
-        inputSummary: null,
-        outputSummary: null,
+        failures: [{ status: 'FAILED', code: 'HTTP_500', count: 1, samples: [] }],
       },
     ],
     graphSummary: { nodes: [{ id: 'v-1', label: 'Fetch', componentId: 'kineticflux.http_request' }], edges: [] },

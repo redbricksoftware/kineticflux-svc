@@ -1,7 +1,7 @@
 import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRunVertexResult.dto';
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { buildDiagnosisContext, type DiagnosisContextInput } from './diagnosisContext.util.js';
+import { buildDiagnosisContext, DIAGNOSIS_CONTEXT_MAX_CHARS, type DiagnosisContextInput } from './diagnosisContext.util.js';
 
 const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const RUN_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
@@ -98,8 +98,8 @@ describe('buildDiagnosisContext', () => {
 
   it('passes inputSummary/outputSummary through as-is ({keys,size} shapes)', () => {
     const ctx = buildDiagnosisContext(makeInput());
-    expect(ctx.failingVertices[0].inputSummary).toEqual({ keys: ['url', 'method'], size: 128 });
-    expect(ctx.failingVertices[0].outputSummary).toEqual({ keys: ['status', 'body'], size: 256 });
+    expect(ctx.failingVertices[0].failures[0].samples[0].inputSummary).toEqual({ keys: ['url', 'method'], size: 128 });
+    expect(ctx.failingVertices[0].failures[0].samples[0].outputSummary).toEqual({ keys: ['status', 'body'], size: 256 });
   });
 
   it('never emits full-payload keys (inputPayload/outputPayload) anywhere in the context', () => {
@@ -159,6 +159,55 @@ describe('buildDiagnosisContext', () => {
       const input = makeInput();
       input.run.flowSnapshot!.nodes[0].data = { componentId: 'kineticflux.http_request', label: 'Fetch order', ...data };
       expect(buildDiagnosisContext(input).failingVertices[0].config).toMatchObject(data);
+    });
+  });
+
+  // svc-051-06, svc-052-06
+  describe('a run with a lot to say', () => {
+    const error = (code: string, message = 'boom') => ({ errorType: 'ComponentError', code, message, retryable: false, userMessage: null });
+
+    it('names a step once, however many iterations of the loop failed', () => {
+      const rows = Array.from({ length: 3000 }, (_, i) => makeVertex({ loopIterationPath: `${i}`, error: error(i % 3 ? 'HTTP_500' : 'HTTP_429', `boom ${i}`) }));
+      const { failingVertices } = buildDiagnosisContext(makeInput({ vertexResults: rows }));
+      expect(failingVertices).toHaveLength(1);
+      expect(failingVertices[0].failures).toEqual([
+        { status: 'FAILED', code: 'HTTP_429', count: 1000, samples: [expect.objectContaining({ loopIteration: '0' }), expect.objectContaining({ loopIteration: '3' })] },
+        { status: 'FAILED', code: 'HTTP_500', count: 2000, samples: [expect.objectContaining({ loopIteration: '1' }), expect.objectContaining({ loopIteration: '2' })] },
+      ]);
+    });
+
+    it('stays within the size for which credits are held, and keeps the step that the error of the run names', () => {
+      const ids = Array.from({ length: 800 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+      const last = ids[799];
+      const big = (n: number): string => 'word '.repeat(n);
+      const nodes = ids.map((id) => ({ id, type: 'component', position: { x: 0, y: 0 }, data: { componentId: `c.${id}`, label: `Step ${id}`, prompt: big(20_000), rows: Array.from({ length: 2000 }, (_, i) => ({ i })) } }));
+      const ctx = buildDiagnosisContext({
+        run: { ...makeInput().run, error: { type: 'ComponentError', vertexId: last, message: big(20_000) }, flowSnapshot: { nodes, edges: ids.slice(1).map((id, i) => ({ id, source: ids[i], target: id })) } },
+        vertexResults: ids.map((vertexId) => makeVertex({ vertexId, componentId: `c.${vertexId}`, error: error('E', big(5000)) })),
+        componentNotes: Object.fromEntries(ids.map((id) => [`c.${id}`, { aiSummary: big(3000), aiSystemPromptNotes: big(3000) }])),
+      });
+
+      expect(JSON.stringify(ctx).length).toBeLessThanOrEqual(DIAGNOSIS_CONTEXT_MAX_CHARS);
+      expect(ctx.failingVertices[0]).toMatchObject({ vertexId: last, config: { componentId: `c.${last}`, prompt: expect.stringContaining('characters left out') as string } });
+      expect(ctx.failingVerticesLeftOut).toBe(800 - ctx.failingVertices.length);
+      const drawn = ctx.graphSummary.nodes.map((n) => n.id);
+      expect(drawn).toEqual(expect.arrayContaining([last, ids[798]]));
+      expect(ctx.graphSummary.nodesLeftOut).toBe(800 - drawn.length);
+      expect(ctx.graphSummary.edges.every((e) => drawn.includes(e.source) && drawn.includes(e.target))).toBe(true);
+      expect(Object.keys(ctx.componentNotes)).toContain(`c.${last}`);
+    });
+
+    it('hides a credential that the cut would halve', () => {
+      const input = makeInput();
+      input.run.flowSnapshot!.nodes[0].data = { componentId: 'c', prompt: `${'x '.repeat(1995)}sk-ant-abcdefghijklmnopqrstuvwxyz012345 ${'y '.repeat(20_000)}` };
+      expect(JSON.stringify(buildDiagnosisContext(input))).not.toContain('sk-ant');
+    });
+
+    it('leaves a small run as it is', () => {
+      const ctx = buildDiagnosisContext(makeInput());
+      expect(ctx).not.toHaveProperty('failingVerticesLeftOut');
+      expect(ctx.graphSummary).not.toHaveProperty('nodesLeftOut');
+      expect(JSON.stringify(ctx)).not.toMatch(/left ?out/i);
     });
   });
 });

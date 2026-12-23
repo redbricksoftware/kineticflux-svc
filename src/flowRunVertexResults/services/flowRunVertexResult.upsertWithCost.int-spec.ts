@@ -504,6 +504,52 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     expect(BigInt(run!.totalCostMicros)).toBe(5000n);
   });
 
+  // svc-054-01: an auto-retry of the run writes into the same rows.
+  describe('a step that runs again', () => {
+    const at = (second: number): Date => new Date(now.getTime() + second * 1000);
+    const error = { errorType: 'ComponentError', code: 'HTTP_500', message: 'boom', retryable: true, userMessage: null };
+    const event = (eventSeq: string, over: Partial<VertexResultUpsertInput>): Promise<void> => svc.upsertWithCost({ ...baseInput('v7', eventSeq), startedAt: null, finishedAt: null, ...over });
+    const row = async (): Promise<Record<string, unknown>> => {
+      const rows: Array<Record<string, unknown>> = await ds.query(`SELECT "status", "startedAt", "finishedAt", "durationMs"::int, "outputSummary", "error", "skipReason", "reusedFromRunId" FROM "flow_run_vertex_results" WHERE "flowRunId" = $1`, [
+        flowRunId,
+      ]);
+      expect(rows).toHaveLength(1);
+      return rows[0];
+    };
+    const blank = { outputSummary: null, error: null, skipReason: null, reusedFromRunId: null };
+
+    beforeEach(async () => {
+      await event('100', { status: VertexResultStatusENUM.BUILDING, startedAt: at(0) });
+      await event('200', { status: VertexResultStatusENUM.FAILED, finishedAt: at(5), error });
+      expect(await row()).toMatchObject({ status: 'FAILED', durationMs: 5000, error });
+    });
+
+    it('shows nothing of the attempt before', async () => {
+      await event('300', { status: VertexResultStatusENUM.BUILDING, startedAt: at(60) });
+      expect(await row()).toEqual({ ...blank, status: 'BUILDING', startedAt: at(60), finishedAt: null, durationMs: null });
+      await event('400', { status: VertexResultStatusENUM.BUILT, finishedAt: at(62), outputSummary: { keys: ['ok'], size: 2 } });
+      expect(await row()).toEqual({ ...blank, status: 'BUILT', startedAt: at(60), finishedAt: at(62), durationMs: 2000, outputSummary: { keys: ['ok'], size: 2 } });
+    });
+
+    it('has no start when it is skipped this time', async () => {
+      await event('300', { status: VertexResultStatusENUM.SKIPPED, finishedAt: at(60), skipReason: 'upstream-failed' });
+      expect(await row()).toEqual({ ...blank, status: 'SKIPPED', startedAt: null, finishedAt: at(60), durationMs: null, skipReason: 'upstream-failed' });
+    });
+
+    it('keeps the summary of a step that is reused', async () => {
+      await event('300', { status: VertexResultStatusENUM.BUILT, finishedAt: at(6), outputSummary: { keys: ['ok'], size: 2 } });
+      await event('400', { status: VertexResultStatusENUM.CACHED, finishedAt: at(60) });
+      expect(await row()).toMatchObject({ status: 'CACHED', outputSummary: { keys: ['ok'], size: 2 } });
+    });
+
+    it('takes only the usage of an event of the attempt before that comes late', async () => {
+      await event('300', { status: VertexResultStatusENUM.BUILDING, startedAt: at(60) });
+      await event('250', { status: VertexResultStatusENUM.FAILED, finishedAt: at(9), error, usage: makeUsage(500n) } as Partial<VertexResultUpsertInput>);
+      expect(await row()).toEqual({ ...blank, status: 'BUILDING', startedAt: at(60), finishedAt: null, durationMs: null });
+      expect((await readVertexRow(ds, flowRunId, 'v7'))?.costMicros).toBe('500');
+    });
+  });
+
   it('updates the row even when EXCLUDED.eventSeq is smaller, as long as costMicros > 0 (spec §6.6)', async () => {
     // Seed a row with eventSeq=200 and no usage (costMicros=0, appliedEventSeqs=[]).
     const vertexId = 'v6';
