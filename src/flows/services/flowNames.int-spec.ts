@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { DataSource, type ObjectLiteral, type Repository } from 'typeorm';
-import { Flow, FlowVersion, Organization, Permission, Role, RoleENUM, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
+import { Flow, FlowTodoItem, FlowTodoKindENUM, FlowVersion, Organization, Permission, Role, RoleENUM, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { RbacSeedService } from '../../auth/seeds/rbacSeed.service.js';
 import { MIGRATIONS } from '../../migrations/index.js';
+import { FlowTodosService } from '../../flow-todos/services/flow-todos.service.js';
 import { FlowService } from './flow.service.js';
 
 /**
- * Real-Postgres proof of whose name a flow carries for the editor (web-046-06):
- * people of the flow's own organization, and nobody else.
+ * Real-Postgres proof of whose name a flow (web-046-06) and its to-do list
+ * (svc-937-01) carry: people of the flow's own organization, and nobody else.
  *
  * Runs in an ISOLATED throwaway database on the configured server. Run via
  * `npm run test:int`.
@@ -48,10 +49,11 @@ describe('the names on a flow (real DB)', () => {
   const add = <T extends ObjectLiteral>(repo: Repository<T>, row: object): Promise<T> => repo.save(repo.create(row as T));
   const createOrg = async (): Promise<string> => (await add(ds.getRepository(Organization), { name: 'Test Org', slug: randomUUID(), isActive: true })).organizationId;
 
-  /** Reads a flow that this person locked and whose draft they saved; gives the names, and what the 409s say. */
-  async function namesFor(user: { name?: string; deleted?: boolean }, memberships: Membership[]) {
+  /** Reads a flow that this person locked, whose draft they saved and on whose list they work; gives the names, and what the 409s say. */
+  async function namesFor(user: { name?: string; nameIsEmail?: boolean; deleted?: boolean }, memberships: Membership[]) {
     const organizationId = await createOrg();
-    const { userId } = await add(ds.getRepository(User), { emailOrUserName: `${randomUUID()}@example.com`, name: user.name ?? 'Ada Lovelace', isAccountActive: true, tokenVersion: 0 });
+    const emailOrUserName = `${randomUUID()}@example.com`;
+    const { userId } = await add(ds.getRepository(User), { emailOrUserName, name: user.nameIsEmail ? ` ${emailOrUserName.toUpperCase()}` : (user.name ?? 'Ada Lovelace'), isAccountActive: true, tokenVersion: 0 });
     for (const { isActive, elsewhere, platform } of memberships) {
       const { roleId } = await ds.getRepository(Role).findOneByOrFail({ roleENUM: platform ? RoleENUM.PLATFORM_ADMIN : RoleENUM.MEMBER });
       await ds.getRepository(RoleMembership).insert({ userId, organizationId: platform ? null : elsewhere ? await createOrg() : organizationId, roleId, isActive });
@@ -80,7 +82,15 @@ describe('the names on a flow (real DB)', () => {
     await flows.update({ flowId, organizationId }, { isLocked: false });
     const stale = await refusal();
     expect([locked.code, stale.code]).toEqual(['FLOW_LOCKED', 'FLOW_VERSION_STALE']);
-    const names = [read.lockedByName, read.draftVersion?.createdByName, locked.lockedByName, stale.updatedByName];
+    const todos = ds.getRepository(FlowTodoItem);
+    const list = new FlowTodosService(todos, todos, flows, { emit: () => undefined } as never);
+    const scope = { organizationId, flowId, actorUserId: userId };
+    const made = await list.create({ ...scope, body: { text: 'x', kind: FlowTodoKindENUM.TODO } });
+    const done = await list.update({ ...scope, flowTodoItemId: made.flowTodoItemId, body: { completed: true } });
+    const [listed] = await list.list(scope);
+    const onList = [made.createdByName, done.createdByName, done.completedByName, listed?.createdByName, listed?.completedByName].map((name) => name || null);
+
+    const names = [...onList, read.lockedByName, read.draftVersion?.createdByName, locked.lockedByName, stale.updatedByName];
     expect(new Set(names).size).toBe(1);
     return names[0];
   }
@@ -92,6 +102,7 @@ describe('the names on a flow (real DB)', () => {
     ['somebody who left and came back', 'Ada Lovelace', [{}, [{ isActive: false }, member]]],
     ['a deleted user', null, [{ deleted: true }, [member]]],
     ['a member without a name, whose e-mail address is for administrators only', null, [{ name: ' ' }, [member]]],
+    ['a member whose name is the e-mail address', null, [{ nameIsEmail: true }, [member]]],
     ['a member of another organization only', null, [{}, [{ isActive: true, elsewhere: true }]]],
     ['the staff of the platform', null, [{}, [{ isActive: true, platform: true }]]],
   ])('of %s: %s', async (_who, expected, args) => {

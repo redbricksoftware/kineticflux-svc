@@ -12,7 +12,6 @@ import {
   FlowRowDTO,
   FlowSecretBinding,
   InputTypeENUM,
-  RoleMembership,
   SecretRef,
   Template,
   TemplateInstall,
@@ -28,6 +27,7 @@ import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
+import { namesOfMembers } from '../../shared/db/namesOfMembers.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
 import { type NewSecrets, SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -101,18 +101,6 @@ function projectFieldTypes(fields: FlowIoFieldDTO[] | undefined): FlowIoFieldDTO
       return f;
     }
   });
-}
-
-/**
- * What the editor calls each of these people: a message that asks to talk to somebody needs a name, not an id.
- * Only people of the organization, also those who left it, have one here; anybody else (platform staff, a
- * deleted user) is null, and so is a person without a name, for an e-mail address is for administrators only.
- */
-async function namesOfMembers(em: EntityManager, organizationId: string, userIds: (string | null | undefined)[]): Promise<(userId: string | null | undefined) => string | null> {
-  const ids = [...new Set(userIds.filter((id): id is string => !!id))];
-  const members = ids.length ? await em.find(RoleMembership, { where: { organizationId, userId: In(ids) }, relations: { user: true } }) : [];
-  const names = new Map(members.map((m) => [m.userId, m.user?.name?.trim()]));
-  return (userId) => (userId && names.get(userId)) || null;
 }
 
 type NamedVersion = FlowVersion & { createdByName: string | null };

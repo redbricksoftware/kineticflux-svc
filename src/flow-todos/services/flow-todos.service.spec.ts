@@ -39,12 +39,12 @@ function makeService() {
     delete: jest.fn(() => Promise.resolve({ affected: 1 })),
     createQueryBuilder: jest.fn(() => qb),
   };
-  const readRepo = { find: jest.fn(() => Promise.resolve([] as FlowTodoItem[])) };
+  const memberships = { find: jest.fn(() => Promise.resolve([{ userId: ACTOR, user: { name: 'Bryce', emailOrUserName: 'b@example.com' } }])) };
+  const readRepo = { find: jest.fn(() => Promise.resolve([] as FlowTodoItem[])), manager: memberships };
   const flowReadRepo = { findOne: jest.fn(() => Promise.resolve({ flowId: FLOW, organizationId: ORG })) };
-  const userReadRepo = { find: jest.fn(() => Promise.resolve([{ userId: ACTOR, name: 'Bryce' }])) };
   const events = { emit: jest.fn() };
-  const svc = new FlowTodosService(writeRepo as never, readRepo as never, flowReadRepo as never, userReadRepo as never, events as never);
-  return { svc, writeRepo, readRepo, flowReadRepo, userReadRepo, events, qb };
+  const svc = new FlowTodosService(writeRepo as never, readRepo as never, flowReadRepo as never, events as never);
+  return { svc, writeRepo, readRepo, flowReadRepo, events, qb };
 }
 
 describe('sortFlowTodoItems', () => {
