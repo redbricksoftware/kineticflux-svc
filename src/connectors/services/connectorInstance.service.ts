@@ -31,6 +31,7 @@ import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from '../internal/connectorInstanceInternal.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
+import { reasonForUser } from '../internal/credentials/helpers.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
 import { assertZuoraUrl } from '../utils/zuoraUrl.util.js';
@@ -1502,7 +1503,7 @@ export class ConnectorInstanceService {
     // With something entered now, the vendor is asked whether that works.
     if (renewalError && Object.keys(credsJsonPatch).length === 0) {
       if (!(renewalError instanceof HttpException)) throw renewalError;
-      return { status: CredentialTestStatusENUM.FAILED, durationMs: Date.now() - start, reason: renewalError.message };
+      return { status: CredentialTestStatusENUM.FAILED, durationMs: Date.now() - start, reason: reasonForUser(renewalError, connector.displayName, instance.name) };
     }
 
     // validateAndRun shape-validates then dispatches to the runner adapter.
@@ -1846,7 +1847,8 @@ export class ConnectorInstanceService {
    */
   private async readStoredCredentials(organizationId: string, secretRefId: string): Promise<string> {
     try {
-      return await this.secretRefService.resolve(organizationId, secretRefId);
+      // A renewed token that the vault did not get is in Redis only (svc-1009-06).
+      return await this.rotatedSecrets.newest(secretRefId, await this.secretRefService.resolve(organizationId, secretRefId));
     } catch (err) {
       if (isVaultValueMissing(err)) throw err;
       if (err instanceof HttpException && err.getStatus() < 500) throw err;
