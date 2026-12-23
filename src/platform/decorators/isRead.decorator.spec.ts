@@ -30,7 +30,7 @@ describe('the routes that @IsRead() takes out of the guard for impersonation (sv
     }
 
     expect(writes).toBeGreaterThan(100);
-    // Before you add one: whoever impersonates calls it without a reason, and no audit row says so.
+    // Before you add one: whoever impersonates calls it without a reason. Of the call there is a `platform.impersonation.viewed` row, as of any read, but none of a write with its reason.
     // It must start, send, spend and store nothing, also not on the way (a refreshed token is a write).
     expect([...marked]).toEqual(['POST ComponentController.invokeLoadOptions']);
   }, 60_000);

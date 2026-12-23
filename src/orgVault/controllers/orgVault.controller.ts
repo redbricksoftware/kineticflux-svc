@@ -57,14 +57,14 @@ export class OrgVaultController {
   @ApiOperation({
     summary: 'Initialize org vault',
     description:
-      'Creates the per-org Transit key in Vault, derives K_derived from the supplied (or generated) T_org, ' +
+      'Creates the per-org Transit key in Vault, derives K_derived from a generated T_org, ' +
       'encrypts the canary, and optionally splits T_org into Shamir recovery shares. ' +
       'If the vault exists already, returns 409. If the answer was lost, send the same request with the same Idempotency-Key: ' +
       'the same person gets the same token again, and recovery shares that work, for ten minutes and until the token has been used once. Requires MANAGE_ORG_VAULT.',
   })
   @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'A new random key of at least 32 bytes, base64url (43 to 128 characters). It gives access to the token: keep it like one.' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiCreatedResponse({ description: 'Vault initialized. generatedToken present only when no orgToken was supplied.' })
+  @ApiCreatedResponse({ description: 'Vault initialized. generatedToken is its token: nobody can choose one.' })
   async initialize(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: InitOrgVaultDTO, @CurrentUser() user: RequestUser, @Headers('idempotency-key') retryKey?: string) {
     if (retryKey !== undefined && !/^[\w-]{43,128}$/.test(retryKey)) throw new BadRequestException('Idempotency-Key must be 43 to 128 characters of base64url: a random key of at least 32 bytes');
     return this.orgVaultService.initialize(orgId, dto, user.sub, retryKey);
@@ -82,7 +82,7 @@ export class OrgVaultController {
       'it completes the same change and returns the same new token, for ten minutes and until that has been used once. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiOkResponse({ description: 'Rotation completed. generatedToken present only when no newToken was supplied.' })
+  @ApiOkResponse({ description: 'Rotation completed. generatedToken is the new token: nobody can choose one.' })
   async rotate(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotateOrgVaultDTO, @CurrentUser() user: RequestUser) {
     return this.orgVaultService.rotate(orgId, dto, user.sub);
   }
@@ -282,7 +282,7 @@ export class OrgVaultController {
       'with the same shares: it completes the same change and returns the same new token, for ten minutes and until that has been used once. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiOkResponse({ description: 'Recovery successful. generatedToken present only when no newToken was supplied.' })
+  @ApiOkResponse({ description: 'Recovery successful. generatedToken is the new token: nobody can choose one.' })
   @ApiTooManyRequestsResponse({ description: 'Per-IP throttle exceeded, or the org is locked out after repeated failed attempts (VAULT_VERIFY_LOCKED_OUT).' })
   async recover(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RecoverOrgVaultDTO, @CurrentUser() user: RequestUser) {
     return this.orgVaultService.recover(orgId, dto, user.sub);

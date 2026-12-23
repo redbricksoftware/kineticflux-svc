@@ -374,7 +374,7 @@ function detectDanglingEdges(graph: FlowGraph): ValidationError[] {
   return errors;
 }
 
-function detectCycles(graph: FlowGraph): ValidationError[] {
+export function detectCycles(graph: FlowGraph): ValidationError[] {
   // Tarjan's SCC; report each non-trivial SCC as a cycle.
   const idx = new Map<string, number>();
   const low = new Map<string, number>();

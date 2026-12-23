@@ -6,54 +6,55 @@ import type { AssistToolDefinition } from '../types.js';
 import { SCHEDULE_TRIGGER_COMPONENT_ID, TRIGGER_COMPONENT_IDS, TRIGGER_KIND_BY_COMPONENT_ID, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
+export const scheduleSchema = z
+  .object({
+    frequency: z.enum(['minutes', 'hourly', 'daily', 'weekly', 'monthly']),
+    interval: z.number().int().positive().optional(),
+    // SVC-BUG-200: the previous regex `^\d{1,2}:\d{2}$` accepted out-of-range values like
+    // "99:99" that passed the tool but threw in parseTime at flow save — the tool reported
+    // success + a false scheduleEcho while the flow never fired. Constrain to real 24h HH:MM.
+    atTime: z
+      .string()
+      .regex(/^([01]?\d|2[0-3]):[0-5]\d$/, 'atTime must be a valid 24-hour "HH:MM" (00:00–23:59), e.g. "09:00"')
+      .optional(),
+    daysOfWeek: z.array(z.enum(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'])).optional(),
+    dayOfMonth: z.number().int().min(1).max(31).optional(),
+    // SVC-BUG-200: reject a free-text timezone at tool time (it otherwise threw in
+    // validateScheduleFloor/cronNext at save). A real IANA zone constructs an Intl formatter;
+    // an invalid one throws a RangeError → we surface a clear tool error instead of a silent
+    // save failure.
+    timezone: z
+      .string()
+      .refine(
+        (tz) => {
+          try {
+            new Intl.DateTimeFormat('en-US', { timeZone: tz });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        { message: 'timezone must be a valid IANA zone, e.g. "America/New_York" or "UTC"' },
+      )
+      .optional(),
+    overlapPolicy: z.enum(['SKIP', 'ALLOW']).optional(),
+    priorityTier: z.enum(['HIGH', 'DEFAULT', 'LOW']).optional(),
+  })
+  // What the save cannot compile it leaves out without an error, and the flow never fires (svc-017-02).
+  .superRefine((schedule, refinement) => {
+    try {
+      compileScheduleSpec(schedule);
+    } catch (e) {
+      refinement.addIssue({ code: 'custom', message: (e as Error).message });
+    }
+  });
+
 const inputSchema = z
   .object({
     componentId: z.string().min(1),
     position: z.object({ x: z.number(), y: z.number() }).optional(),
     requireSignature: z.boolean().optional(),
-    schedule: z
-      .object({
-        frequency: z.enum(['minutes', 'hourly', 'daily', 'weekly', 'monthly']),
-        interval: z.number().int().positive().optional(),
-        // SVC-BUG-200: the previous regex `^\d{1,2}:\d{2}$` accepted out-of-range values like
-        // "99:99" that passed the tool but threw in parseTime at flow save — the tool reported
-        // success + a false scheduleEcho while the flow never fired. Constrain to real 24h HH:MM.
-        atTime: z
-          .string()
-          .regex(/^([01]?\d|2[0-3]):[0-5]\d$/, 'atTime must be a valid 24-hour "HH:MM" (00:00–23:59), e.g. "09:00"')
-          .optional(),
-        daysOfWeek: z.array(z.enum(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'])).optional(),
-        dayOfMonth: z.number().int().min(1).max(31).optional(),
-        // SVC-BUG-200: reject a free-text timezone at tool time (it otherwise threw in
-        // validateScheduleFloor/cronNext at save). A real IANA zone constructs an Intl formatter;
-        // an invalid one throws a RangeError → we surface a clear tool error instead of a silent
-        // save failure.
-        timezone: z
-          .string()
-          .refine(
-            (tz) => {
-              try {
-                new Intl.DateTimeFormat('en-US', { timeZone: tz });
-                return true;
-              } catch {
-                return false;
-              }
-            },
-            { message: 'timezone must be a valid IANA zone, e.g. "America/New_York" or "UTC"' },
-          )
-          .optional(),
-        overlapPolicy: z.enum(['SKIP', 'ALLOW']).optional(),
-        priorityTier: z.enum(['HIGH', 'DEFAULT', 'LOW']).optional(),
-      })
-      // What the save cannot compile it leaves out without an error, and the flow never fires (svc-017-02).
-      .superRefine((schedule, refinement) => {
-        try {
-          compileScheduleSpec(schedule);
-        } catch (e) {
-          refinement.addIssue({ code: 'custom', message: (e as Error).message });
-        }
-      })
-      .optional(),
+    schedule: scheduleSchema.optional(),
   })
   .strict();
 const outputSchema = z.object({

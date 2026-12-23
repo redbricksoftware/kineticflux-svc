@@ -22,7 +22,8 @@ const inputSchema = z
 
 export const runFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchema>, { flowRunId: string; status: string }> = {
   name: AssistToolNameENUM.RUN_FLOW_BY_ID,
-  description: 'Run (execute) a flow identified by flowId. Use mode "test" for a sandboxed run, "prod" for production (requires confirmation). The flowId must come from list_flows — do not guess. Args (flowId, mode, inputs) must stay non-secret-shaped.',
+  description:
+    'Run (execute) a flow identified by flowId. Mode "test" runs the draft; "prod" runs the published version (requires confirmation). A test run is real: it runs the draft with the live connections of its steps, so what a step sends, creates or deletes really happens. If a step does that, tell the user which one before you start the test. The flowId must come from list_flows — do not guess. Args (flowId, mode, inputs) must stay non-secret-shaped.',
   inputSchema,
   surfaces: ['org'],
   mcpReadOnly: false,

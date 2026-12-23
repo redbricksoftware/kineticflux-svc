@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 import { vertexIdString } from '../zod-helpers.js';
-import { applySetField } from './apply-set-field.js';
+import { applySetField, secretIdsIn } from './apply-set-field.js';
 
 const VarRef = z.object({ variableName: z.string().min(1) }).strict();
 const Input = z
@@ -23,7 +23,5 @@ export const setFieldValueTool: AssistToolDefinition<z.infer<typeof Input>, z.in
   mcpReadOnly: false,
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
-  // Synchronous validation/mutation wrapped so its many throws surface as
-  // rejected Promises (handler contract) without a no-op async (require-await).
-  handler: (args, ctx) => Promise.resolve().then(() => applySetField(ctx.workingFlowData!, ctx.services.components, args)),
+  handler: async (args, ctx) => applySetField(ctx.workingFlowData!, ctx.services.components, args, await secretIdsIn([args.value], ctx)),
 };

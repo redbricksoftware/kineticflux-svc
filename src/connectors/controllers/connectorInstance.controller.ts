@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { CredentialTestResponseDTO } from '@kineticflux/shared-dto';
 import {
@@ -22,8 +22,9 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { actingUserOf, evaluateUserPermissions, type ActingRequest } from '../../auth/services/permission-evaluator.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
-import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
+import { type ConnectionCaller, ConnectorInstanceService } from '../services/connectorInstance.service.js';
 
 // Per-IP throttle for the preview-test probe. Caps interactive SSRF surface
 // exposed by SFTP/S3 host fields. 5 req/min/IP is generous for legitimate
@@ -42,6 +43,11 @@ const PREVIEW_TEST_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
  * of the query.
  */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function callerOf(request: ActingRequest, organizationId: string): ConnectionCaller {
+  const user = actingUserOf(request);
+  return { managesSecrets: user !== undefined && evaluateUserPermissions(user, organizationId, { requireAll: [PermissionENUM.SECRET_MANAGE] }) };
+}
 
 @ApiTags('Connectors — Instances')
 @ApiBearerAuth()
@@ -172,15 +178,16 @@ export class ConnectorInstanceController {
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @ApiOperation({
     summary: 'Create a connector instance',
-    description: 'Creates a ConnectorInstance under :orgId pointing at a catalog Connector and (when authType !== NONE) a SecretRef. Emits connectorInstance.created. Requires CONNECTOR_MANAGE.',
+    description:
+      'Creates a ConnectorInstance under :orgId pointing at a catalog Connector and (when authType !== NONE) a SecretRef. Emits connectorInstance.created. Requires CONNECTOR_MANAGE, and with secretRefId also SECRET_MANAGE (403 SECRET_MANAGE_REQUIRED).',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiCreatedResponse({ type: ConnectorInstance, description: 'The newly created connector instance.' })
   @ApiBadRequestResponse({ description: 'Validation failure (missing required field, bad UUID, etc.).' })
   @ApiNotFoundResponse({ description: 'Referenced connectorId or secretRefId does not exist in this organization.' })
   @ApiConflictResponse({ description: 'An instance with the same name already exists in this organization.' })
-  async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateConnectorInstanceDTO, @CurrentUser() user: RequestUser) {
-    const created = await this.instanceService.create(organizationId, body, user.sub);
+  async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateConnectorInstanceDTO, @CurrentUser() user: RequestUser, @Req() request: ActingRequest) {
+    const created = await this.instanceService.create(organizationId, body, user.sub, callerOf(request, organizationId));
     const row = await this.instanceService.findById(organizationId, created.connectorInstanceId);
     return toRowDTO(row);
   }
@@ -189,7 +196,7 @@ export class ConnectorInstanceController {
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @ApiOperation({
     summary: 'Update a connector instance',
-    description: 'Partial update of a ConnectorInstance scoped to :orgId. Emits connectorInstance.updated. Requires CONNECTOR_MANAGE.',
+    description: 'Partial update of a ConnectorInstance scoped to :orgId. Emits connectorInstance.updated. Requires CONNECTOR_MANAGE, and with another secretRefId also SECRET_MANAGE (403 SECRET_MANAGE_REQUIRED).',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'Connector instance id.' })
@@ -197,8 +204,8 @@ export class ConnectorInstanceController {
   @ApiBadRequestResponse({ description: 'Validation failure on the update payload.' })
   @ApiNotFoundResponse({ description: 'Connector instance or referenced secretRefId not found in this organization.' })
   @ApiConflictResponse({ description: 'Renaming would collide with an existing instance name in this organization.' })
-  async update(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @Body() body: UpdateConnectorInstanceDTO, @CurrentUser() user: RequestUser) {
-    await this.instanceService.update(organizationId, connectorInstanceId, body, user.sub);
+  async update(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('id', ParseUUIDPipe) connectorInstanceId: string, @Body() body: UpdateConnectorInstanceDTO, @CurrentUser() user: RequestUser, @Req() request: ActingRequest) {
+    await this.instanceService.update(organizationId, connectorInstanceId, body, user.sub, callerOf(request, organizationId));
     const row = await this.instanceService.findById(organizationId, connectorInstanceId);
     return toRowDTO(row);
   }
@@ -211,7 +218,7 @@ export class ConnectorInstanceController {
       'Partial update of a ConnectorInstance addressed by (vendor, instanceId). Functionally identical to ' +
       'PATCH /organizations/:orgId/connectors/:id; the vendor path segment lets the canvas auth modal ' +
       'construct the URL from its current selection without a second lookup. Emits connectorInstance.updated. ' +
-      'Requires CONNECTOR_MANAGE.',
+      'Requires CONNECTOR_MANAGE, and with another secretRefId also SECRET_MANAGE (403 SECRET_MANAGE_REQUIRED).',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'vendor', type: String, description: 'Connector vendor slug. Informational; the service identifies the instance by id alone.' })
@@ -220,8 +227,15 @@ export class ConnectorInstanceController {
   @ApiBadRequestResponse({ description: 'Validation failure on the update payload.' })
   @ApiNotFoundResponse({ description: 'Connector instance not found in this organization.' })
   @ApiConflictResponse({ description: 'Renaming would collide with an existing instance name in this organization.' })
-  async patchByVendor(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('vendor') _vendor: string, @Param('instanceId', ParseUUIDPipe) instanceId: string, @Body() body: UpdateConnectorInstanceDTO, @CurrentUser() user: RequestUser) {
-    await this.instanceService.update(organizationId, instanceId, body, user.sub);
+  async patchByVendor(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('vendor') _vendor: string,
+    @Param('instanceId', ParseUUIDPipe) instanceId: string,
+    @Body() body: UpdateConnectorInstanceDTO,
+    @CurrentUser() user: RequestUser,
+    @Req() request: ActingRequest,
+  ) {
+    await this.instanceService.update(organizationId, instanceId, body, user.sub, callerOf(request, organizationId));
     const row = await this.instanceService.findById(organizationId, instanceId);
     return toRowDTO(row);
   }

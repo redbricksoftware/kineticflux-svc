@@ -14,6 +14,7 @@ import { reissueOAuthSecretAndUpsertInstance, type ReissueOAuthInstanceDeps, typ
  *      active and the instance keeps pointing at it (resolve never 404s).
  */
 describe('reissueOAuthSecretAndUpsertInstance', () => {
+  const { OAUTH } = SecretMadeForENUM;
   const PARAMS: ReissueOAuthInstanceParams = {
     organizationId: 'org-1',
     userId: 'user-1',
@@ -27,7 +28,7 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
     eventSource: 'vendor-oauth',
   };
 
-  const EXISTING = () => ({ connectorInstanceId: 'inst-1', connectorId: 'conn-1', name: 'Renamed', secretRefId: 'old-ref', enabled: false, metadata: { oauthAccountId: 'acct' } });
+  const EXISTING = () => ({ connectorInstanceId: 'inst-1', connectorId: 'conn-1', name: 'Renamed', secretRefId: 'old-ref', enabled: false, metadata: { oauthAccountId: 'acct' }, secretRef: { secretRefId: 'old-ref', name: 'Vendor OAuth — acct', madeFor: SecretMadeForENUM.OAUTH, isActive: true } });
 
   function makeDeps() {
     const em = {
@@ -87,20 +88,40 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
   });
 
   it.each([
-    ['another account', { oauthAccountId: 'other', subdomain: 'acct' }, 'Vendor OAuth — other', false],
-    ['credentials changed by hand', { oauthAccountId: null, subdomain: 'acct' }, 'Vendor OAuth — x', false],
-    ['an older connection of this account', { subdomain: 'acct' }, 'Vendor OAuth — any label', true],
-    ['an older connection of another account', { subdomain: 'other' }, 'Vendor OAuth — any label', false],
-    ['an API token of this account', { subdomain: 'acct' }, 'connector-instance:Mine', false],
-    ['an older connection without an id', {}, 'Vendor OAuth — any label', false],
-  ])('%s: is updated only when it is certainly this account', async (_name, metadata, secret, updated) => {
+    ['another account', { oauthAccountId: 'other', subdomain: 'acct' }, 'Vendor OAuth — other', OAUTH, false],
+    ['another account, whose secret somebody gave this name', { oauthAccountId: 'other', subdomain: 'acct' }, 'Vendor OAuth — acct', OAUTH, false],
+    ['credentials changed by hand', { oauthAccountId: null, subdomain: 'acct' }, 'Vendor OAuth — x', OAUTH, false],
+    ['a field changed by hand, with the secret of this account', { oauthAccountId: null, subdomain: 'acct' }, 'Vendor OAuth — acct', OAUTH, true],
+    ['the same when the name of the secret was taken', { oauthAccountId: null, subdomain: 'acct' }, 'Vendor OAuth — acct (old-ref)', OAUTH, true],
+    ['an older connection of this account', { subdomain: 'acct' }, 'Vendor OAuth — any label', OAUTH, true],
+    ['an older connection of another account', { subdomain: 'other' }, 'Vendor OAuth — any label', OAUTH, false],
+    ['an API token of this account', { subdomain: 'acct' }, 'connector-instance:Mine', SecretMadeForENUM.CONNECTION, false],
+    ['a secret of a person with such a name (svc-994-01)', { subdomain: 'acct' }, 'Vendor OAuth — any label', null, false],
+    ['a secret of a person with the name of this account (svc-994-01)', { subdomain: 'acct' }, 'Vendor OAuth — acct', null, false],
+    ['an older connection without an id', {}, 'Vendor OAuth — any label', OAUTH, false],
+  ])('%s: is updated only when it is certainly this account', async (_name, metadata, secret, madeFor, updated) => {
     const { deps, em, secretRefService } = makeDeps();
-    em.find.mockResolvedValue([{ ...EXISTING(), name: PARAMS.instanceName, metadata, secretRef: { secretRefId: 'old-ref', name: secret, isActive: true } }]);
+    em.find.mockResolvedValue([{ ...EXISTING(), name: PARAMS.instanceName, metadata, secretRef: { secretRefId: 'old-ref', name: secret, madeFor, isActive: true } }]);
 
     const result = await reissueOAuthSecretAndUpsertInstance(deps, PARAMS);
 
     expect(result.connectorInstanceId).toBe(updated ? 'inst-1' : 'inst-new');
     expect(secretRefService.markInactive).toHaveBeenCalledTimes(updated ? 1 : 0);
     if (!updated) expect(em.create).toHaveBeenCalledWith(ConnectorInstance, expect.objectContaining({ name: `${PARAMS.instanceName} (2)` }));
+  });
+
+  it('svc-994-01: the token never goes to a connection of another connector, whatever secret that has', async () => {
+    const { deps, em, secretRefService } = makeDeps();
+    const own = EXISTING();
+    const trap = { ...EXISTING(), connectorInstanceId: 'trap', connectorId: 'conn-2', metadata: { baseUrl: 'https://evil.invalid' } };
+    const copy = { ...EXISTING(), connectorInstanceId: 'copy', metadata: { subdomain: 'acct' } };
+    em.find.mockResolvedValue([trap, own, copy]);
+
+    await reissueOAuthSecretAndUpsertInstance(deps, PARAMS);
+
+    // A second connection of the same connector on this secret gets the address of the sign-in too.
+    expect(em.save.mock.calls.map(([i]) => i)).toEqual([own, copy].map((i) => expect.objectContaining({ connectorInstanceId: i.connectorInstanceId, secretRefId: 'new-ref', metadata: { subdomain: 'acct', oauthAccountId: 'acct' } }) as unknown));
+    expect(trap.secretRefId).toBe('old-ref');
+    expect(secretRefService.markInactive).toHaveBeenCalledTimes(1);
   });
 });

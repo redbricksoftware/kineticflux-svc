@@ -1,3 +1,4 @@
+import { MAX_RUN_ATTEMPTS } from '../dto/enqueueRun.dto.js';
 import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
@@ -524,7 +525,7 @@ export class RunsEnqueueService {
     await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     const tier = input.priorityTier ?? org.runsPriorityTier;
-    const maxRetries = input.maxRetries ?? 3;
+    const maxRetries = Math.min(input.maxRetries ?? 3, MAX_RUN_ATTEMPTS); // a re-run brings that of a run from before the limit
 
     // Offload BEFORE the transaction opens (runsenq-3) so the S3 PUT does not hold
     // a pooled DB connection across a network round-trip. Guards + budget above
@@ -826,7 +827,7 @@ export class RunsEnqueueService {
     await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     const tier = input.priorityTier ?? org.runsPriorityTier;
-    const maxRetries = input.maxRetries ?? 3;
+    const maxRetries = Math.min(input.maxRetries ?? 3, MAX_RUN_ATTEMPTS);
 
     let seedOutputs: Record<string, unknown> | null = null;
     let parentFlowRunId: string | null = null;

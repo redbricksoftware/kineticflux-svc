@@ -65,6 +65,33 @@ describe('AssistUndoService', () => {
     expect(h.snapRepo.upsert).not.toHaveBeenCalled();
   });
 
+  describe('a turn that paused for an answer (svc-011-09)', () => {
+    const after = { nodes: [{ id: 'n1' }, { id: 'n2' }, { id: 'n3' }], edges: [] } as unknown as FlowGraph;
+
+    it('is not offered while it waits, and is undone as a whole when it has gone on', async () => {
+      const h = build();
+      await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post, true);
+      expect(await h.svc.getAvailability(ORG, FLOW)).toEqual({ available: false });
+      await expect(h.svc.undoLastChange(ORG, FLOW, 'user-1')).rejects.toMatchObject({ response: { code: 'no_undo' } });
+
+      const start = await h.svc.graphBeforePause(ORG, CONV, post);
+      expect(start).toEqual(pre);
+      h.setDraft(after);
+      await h.svc.captureIfChanged(ORG, FLOW, CONV, 'msg-2', start!, after);
+      expect(await h.svc.undoLastChange(ORG, FLOW, 'user-1')).toEqual({ revertedGraph: pre });
+    });
+
+    it('starts at the answer when somebody has changed the flow, when nothing paused, and when that cannot be read', async () => {
+      const h = build();
+      await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post, true);
+      expect(await h.svc.graphBeforePause(ORG, CONV, after)).toBeNull();
+      await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post);
+      expect(await h.svc.graphBeforePause(ORG, CONV, post)).toBeNull();
+      h.snapRepo.findOne.mockRejectedValueOnce(new Error('db down'));
+      expect(await h.svc.graphBeforePause(ORG, CONV, post)).toBeNull();
+    });
+  });
+
   it('captureIfChanged never throws (best-effort)', async () => {
     const h = build();
     h.snapRepo.upsert.mockRejectedValueOnce(new Error('db down'));

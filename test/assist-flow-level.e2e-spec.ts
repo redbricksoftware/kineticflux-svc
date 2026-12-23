@@ -47,6 +47,8 @@ describe('Assist (e2e) — flow level', () => {
   let jwt: JwtService;
   let anthropic: FakeAnthropic;
   let assistService: AssistService;
+  /** What was written to the Vault, by path. */
+  const vault = new Map<string, string>();
 
   // Per-test seeds tracked so afterAll can teardown.
   const seededOrgs: string[] = [];
@@ -82,8 +84,8 @@ describe('Assist (e2e) — flow level', () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(VaultClient)
       .useValue({
-        write: jest.fn().mockResolvedValue(undefined),
-        read: jest.fn().mockResolvedValue('value'),
+        write: jest.fn((path: string, value: string) => Promise.resolve(void vault.set(path, value))),
+        read: jest.fn((path: string) => Promise.resolve(vault.get(path) ?? 'value')),
         delete: jest.fn().mockResolvedValue(undefined),
         kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
@@ -197,7 +199,8 @@ describe('Assist (e2e) — flow level', () => {
     expect(callId).toMatch(/^[0-9a-f-]{36}$/);
 
     // 2nd hop — frontend POSTs raw secret to /secrets/from-form.
-    const rawSecret = 'xoxb-real-slack-token-12345-MUST-NOT-LEAK-TO-LLM';
+    // It looks like no known token, so that no scrubber hides it by its form.
+    const rawSecret = 'plain words that must not reach the model';
     res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${token}`).send({
       messageId,
       callId,
@@ -208,10 +211,8 @@ describe('Assist (e2e) — flow level', () => {
     expect(res.status).toBe(201);
     const variableName = jsonBody<FromFormResult>(res).variableName;
     expect(variableName).toMatch(/^KF_VAR_/);
+    expect([...vault.values()]).toContain(rawSecret);
 
-    // Drop the script the dispatch loop already consumed and queue the
-    // resume-turn response.
-    anthropic.messages.stream.mockClear();
     anthropic.enqueue([textDelta('Got it'), stop()]);
 
     // 3rd turn — submit form with variableName replacing the secret.
@@ -223,9 +224,16 @@ describe('Assist (e2e) — flow level', () => {
       });
     expect(res.status).toBe(201);
 
+    // A failure is answered with 201 too, and then the model may not have been asked at all.
+    expect(res.text).toContain('event: done');
+    expect(res.text).not.toContain('event: error');
+    const allLlmCalls = anthropic.messages.stream.mock.calls.map(([body]) => body);
+    expect(allLlmCalls).toHaveLength(2);
+    const { messages } = allLlmCalls[1] as { messages: Array<{ content: Array<{ type: string }> }> };
+    expect(JSON.stringify(messages.at(-1)!.content.filter((b) => b.type === 'tool_result'))).toContain(variableName);
+
     // Critical assertion: the raw secret value must NEVER appear in any payload
-    // sent to the Anthropic SDK across any of the three turns.
-    const allLlmCalls = anthropic.messages.stream.mock.calls.flat();
+    // sent to the Anthropic SDK in either turn.
     expect(JSON.stringify(allLlmCalls)).not.toContain(rawSecret);
   });
 

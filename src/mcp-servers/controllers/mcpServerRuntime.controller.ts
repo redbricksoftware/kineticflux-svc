@@ -1,7 +1,6 @@
 // svc/src/mcp-servers/controllers/mcpServerRuntime.controller.ts
 import { Controller, Get, NotFoundException, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -16,12 +15,6 @@ import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService, type ResolvedTool } from '../services/mcpServerToolset.service.js';
 import { McpServerDispatchService, type McpCallResult } from '../services/mcpServerDispatch.service.js';
 import { PerActorMcpThrottlerGuard } from '../guards/perActorMcp.throttler.guard.js';
-
-// 60 MCP requests per minute per actor — same budget/rationale as the Assist
-// MCP endpoint (mcp.controller.ts). Kept as its own const (rather than reusing
-// Assist's) because virtual-server call volume/abuse posture may need to
-// diverge later; today the numbers happen to match.
-const MCP_SERVER_THROTTLE = { default: { ttl: 60_000, limit: 60 } } as const;
 
 /** SDK tool-def shape advertised alongside the resolved flow-as-tool set. */
 interface SdkToolDef {
@@ -83,7 +76,8 @@ function readRunId(args: Record<string, unknown>): string {
  * Auth is entirely delegated to program C's `McpOAuthGuard`, which verifies
  * the OAuth 2.1 bearer token and attaches the authenticated principal at
  * `req.mcpActor`. `PerActorMcpThrottlerGuard` runs after it so the throttle
- * bucket is keyed by that principal, not by IP. This controller does no
+ * bucket is keyed by that principal, not by IP; the limit is set there, because the
+ * global guard per IP reads `@Throttle` too (svc-987-01). This controller does no
  * authorization itself — it loads the full `McpServer` row (the guard already
  * proved enabled + authorized; `findByIdInOrg` just fetches the row this
  * request's `tools/list`/`tools/call` need) and delegates every business
@@ -104,7 +98,6 @@ export class McpServerRuntimeController {
   @ApiOperation({ summary: 'Virtual MCP server — JSON-RPC over HTTP (tools/list, tools/call)' })
   @ApiResponse({ status: 200, description: 'MCP JSON-RPC response.' })
   @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
-  @Throttle(MCP_SERVER_THROTTLE)
   @Post()
   async post(@Req() req: RequestWithActor, @Res() res: Response): Promise<void> {
     const { actor, server } = await this.loadContext(req);
@@ -122,7 +115,6 @@ export class McpServerRuntimeController {
 
   @ApiOperation({ summary: 'Virtual MCP server stream — not offered' })
   @ApiResponse({ status: 405, description: 'This endpoint sends no messages of its own. Use POST.' })
-  @Throttle(MCP_SERVER_THROTTLE)
   @Get()
   get(@Res() res: Response): void {
     answerNoServerStream(res);

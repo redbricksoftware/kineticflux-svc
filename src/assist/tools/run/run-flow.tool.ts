@@ -17,7 +17,8 @@ const inputSchema = z
 
 export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { flowRunId: string; status: string }> = {
   name: AssistToolNameENUM.RUN_FLOW,
-  description: 'Run (execute) the current flow. Use mode "test" for a sandboxed test run; "prod" runs against production and requires confirmation.',
+  description:
+    'Run (execute) the current flow. Mode "test" runs the draft; "prod" runs the published version and requires confirmation. A test run is real: it runs the draft with the live connections of its steps, so what a step sends, creates or deletes really happens. If a step does that, tell the user which one before you start the test.',
   inputSchema,
   surfaces: ['flow'],
   mcpReadOnly: false,

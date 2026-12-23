@@ -4,11 +4,13 @@ import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/componen
 import { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.js';
 import { unknownComponentError } from './add-node.tool.js';
 import { validateHandleConnection, ManifestForHandleCheck } from './handle-compat.js';
-import { applySetField } from './apply-set-field.js';
+import { applySetField, dependenciesFirst, secretIdsIn } from './apply-set-field.js';
 import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
-import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
-import { rewriteRefsInConfigValue } from './rewrite-refs.js';
+import { scheduleSchema } from '../trigger/add-trigger.tool.js';
+import { isTriggerComponentId, SCHEDULE_TRIGGER_COMPONENT_ID, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
+import { detectCycles } from '../../../flows/services/flowGraph.validator.js';
+import { isStepIdInput, rewriteRefsInConfigValue } from './rewrite-refs.js';
 import { stampFlowReturnFields } from './dynamic-handles.js';
 
 const MAX_NODES = 40;
@@ -80,26 +82,13 @@ async function resolveComponentNotes(componentAiMetadata: unknown, componentIds:
   }
 }
 
-/** The fields of a config, each after the fields that decide which values it can have (`model` after `provider`). */
-function dependenciesFirst(config: Record<string, unknown>, inputs: ReadonlyArray<{ name: string; dependsOn?: readonly string[] }>): Array<[string, unknown]> {
-  const ordered = new Set<string>();
-  const seen = new Set<string>();
-  const add = (name: string): void => {
-    if (seen.has(name) || !Object.hasOwn(config, name)) return;
-    seen.add(name);
-    inputs.find((i) => i.name === name)?.dependsOn?.forEach(add);
-    ordered.add(name);
-  };
-  Object.keys(config).forEach(add);
-  return [...ordered].map((name) => [name, config[name]]);
-}
-
 export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
   name: AssistToolNameENUM.GENERATE_FLOW,
   description:
     'Build an ENTIRE flow in one call from a plan: nodes (each with a local `ref` alias, a componentId, and optional non-secret config) plus edges (by ref + handle). ' +
     'ONLY valid on an EMPTY flow. The plan MUST include exactly one supported trigger. Use local `ref`s (e.g. "trigger","n1") — the server assigns real ids. ' +
     'For a recurring/scheduled flow, use generic.schedule_trigger and put its cadence in `config` (frequency, atTime "HH:MM", timezone IANA, plus daysOfWeek/dayOfMonth/interval as relevant) — no secret needed; the schedule fires only after the flow is published. ' +
+    'The two ends of a loop name each other by ref: core.loop has endVertexId, core.loop-end has loopId. ' +
     'NEVER put secret values in config — leave secret/connector inputs unset; the returned setupChecklist tells you which components still need credentials, which you then collect ONE AT A TIME via request_user_input (kind: secret / connectorInstance) and wire with set_field_value. ' +
     'On any validation error the whole plan is rejected and nothing is applied — fix the reported issues and call again. Prefer this over add_node/add_edge when building a new flow from a description. ' +
     'The result includes a `refs` map (your plan ref → the real vertex id) — use those ids for any follow-up add_edge/set_field_value.',
@@ -169,6 +158,10 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
     const scratchGraph: AssistToolWorkingFlowData = { nodes: scratchNodes, edges: [] };
 
     // 4d. Field config validation via applySetField (known components only).
+    const secretIds = await secretIdsIn(
+      args.nodes.flatMap((n) => Object.values(n.config ?? {})),
+      ctx,
+    );
     for (const n of args.nodes) {
       if (!knownRefs.has(n.ref)) continue;
       const id = refToId.get(n.ref)!;
@@ -177,12 +170,23 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
           // Rewrite plan `ref` aliases inside {{…}} templates to the minted
           // UUIDs (same refToId map used for edges) so inline templates resolve
           // to real node ids — not the dangling alias the validator rejects.
-          const rewritten = rewriteRefsInConfigValue(value, refToId);
-          applySetField(scratchGraph, components, { vertexId: id, fieldName, value: rewritten });
+          let rewritten = rewriteRefsInConfigValue(value, refToId);
+          if (isStepIdInput(n.componentId, fieldName)) {
+            rewritten = refToId.get(value as string);
+            if (rewritten === undefined) throw new Error(`"${fieldName}" must be the \`ref\` of another node of this plan; there is no ref ${JSON.stringify(value)}.`);
+          }
+          applySetField(scratchGraph, components, { vertexId: id, fieldName, value: rewritten }, secretIds);
         } catch (err) {
           errors.push(`node "${n.ref}" (${n.componentId}): ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+    }
+
+    // The save leaves out a schedule that it cannot read, and the flow never fires (svc-015-07).
+    for (const n of args.nodes) {
+      if (n.componentId !== SCHEDULE_TRIGGER_COMPONENT_ID || !knownRefs.has(n.ref)) continue;
+      const schedule = scheduleSchema.safeParse(scratchNodes.find((s) => s.id === refToId.get(n.ref))!.data);
+      for (const issue of schedule.error?.issues ?? []) errors.push(`node "${n.ref}" (${n.componentId}): ${[...issue.path, issue.message].join(': ')}`);
     }
 
     // 4d-bis. Mirror the trigger's declared __outputs onto scratch flow_return
@@ -208,6 +212,13 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
       } catch (err) {
         errors.push(`edge ${e.sourceRef}.${e.sourceOutput} → ${e.targetRef}.${e.targetInput}: ${err instanceof Error ? err.message : String(err)}`);
       }
+    }
+
+    // 4f. A cycle would fail the save of the whole flow, when the plan can no longer be sent again.
+    const idToRef = new Map([...refToId].map(([ref, id]) => [id, ref]));
+    for (const cycle of detectCycles({ nodes: scratchNodes, edges: scratchEdges })) {
+      if (cycle.code !== 'CYCLE_DETECTED') continue;
+      errors.push(`the edges between ${cycle.nodeIds.map((id) => `"${idToRef.get(id)}"`).join(', ')} form a cycle. A flow only goes forward: use core.loop for repeated steps, and set_error_policy for retries.`);
     }
 
     // 5. Any error → reject the WHOLE plan; nothing applied.

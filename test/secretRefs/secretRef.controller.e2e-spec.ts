@@ -420,7 +420,7 @@ describe('SecretRef CRUD (e2e)', () => {
         const id = await create(name);
         const [{ connectorId }] = await ds.query<Array<{ connectorId: string }>>(`SELECT "connectorId" FROM "connectors" LIMIT 1`);
         const instances = app.get(ConnectorInstanceService);
-        await expect(instances.create(orgId, { connectorId, name: 'thief', secretRefId: id } as never, userEdit.user.userId)).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_RESERVED' } });
+        await expect(instances.create(orgId, { connectorId, name: 'thief', secretRefId: id } as never, userEdit.user.userId, { managesSecrets: true })).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_RESERVED' } });
         await expect(app.get(SecretRefService).resolve(orgId, id, 'runner-credential-resolver')).rejects.toMatchObject({ status: 403 });
       });
     });
@@ -432,7 +432,7 @@ describe('SecretRef CRUD (e2e)', () => {
       const secrets = () => app.get(SecretRefService);
       const connectorIdOf = async (vendor: string) => (await ds.query<Array<{ connectorId: string }>>(`SELECT "connectorId" FROM "connectors" WHERE "vendor" = $1`, [vendor]))[0].connectorId;
       const connect = async (name: string) => connections().create(orgId(), { connectorId: await connectorIdOf('anthropic'), name, credsJson: { apiKey: 'sk-ant-0000000000000000000000' } } as never, by());
-      const signIn = async (accountId: string) =>
+      const signIn = async (accountId: string, metadata: Record<string, unknown> = {}) =>
         reissueOAuthSecretAndUpsertInstance(
           { secretRefService: secrets(), events: { emit: () => true } as never },
           {
@@ -444,7 +444,7 @@ describe('SecretRef CRUD (e2e)', () => {
             secretValue: '{"accessToken":"t"}',
             instanceName: `Notion ${accountId}`,
             authType: ConnectorAuthTypeENUM.OAUTH2,
-            metadata: {},
+            metadata,
             eventSource: 'test',
           },
         );
@@ -462,9 +462,9 @@ describe('SecretRef CRUD (e2e)', () => {
       it.each(['typed in', 'signed in'])('no other connection gets them: %s (svc-951-01)', async (how) => {
         const { secretRefId, connectorInstanceId } = how === 'typed in' ? await connect('owner 1') : await signIn('N1');
         const own = await secrets().create(orgId(), { name: `own ${how}`, kind: SecretKindENUM.GENERIC, value: 'v' }, by());
-        await expect(connections().create(orgId(), { connectorId, name: 'thief', secretRefId, authType: 'BEARER' } as never, by())).rejects.toMatchObject(reserved);
-        const mine = await connections().create(orgId(), { connectorId, name: 'mine', secretRefId: own.secretRefId, authType: 'BEARER' } as never, by());
-        await expect(connections().update(orgId(), mine.connectorInstanceId, { secretRefId } as never, by())).rejects.toMatchObject(reserved);
+        await expect(connections().create(orgId(), { connectorId, name: 'thief', secretRefId, authType: 'BEARER' } as never, by(), { managesSecrets: true })).rejects.toMatchObject(reserved);
+        const mine = await connections().create(orgId(), { connectorId, name: 'mine', secretRefId: own.secretRefId, authType: 'BEARER' } as never, by(), { managesSecrets: true });
+        await expect(connections().update(orgId(), mine.connectorInstanceId, { secretRefId } as never, by(), { managesSecrets: true })).rejects.toMatchObject(reserved);
         await expect(secrets().resolve(orgId(), secretRefId!, 'runner-credential-resolver')).resolves.toBe('value');
         await expect(secrets().resolve(orgId(), secretRefId!, 'webhook-ingress')).rejects.toMatchObject({ status: 403 });
         // The connection itself may send back what it has.
@@ -516,6 +516,42 @@ describe('SecretRef CRUD (e2e)', () => {
         await connections().update(orgId(), owner.connectorInstanceId, { name: 'owner 5 renamed', credsJson: { apiKey: 'sk-ant-1111111111111111111111' } }, by());
         await expect(secrets().findActiveInOrg(orgId(), shared)).resolves.toMatchObject({ isActive: true });
         await expect(connect('owner 5')).resolves.toMatchObject({ name: 'owner 5' });
+      });
+
+      it.each(['with a secret of their own', 'and nothing else'])('a new token does not go to the address that somebody else enters at that moment, %s (svc-994-01)', async (how) => {
+        const first = await signIn('N5', { shop: 'ours' });
+        const theirs = await secrets().create(orgId(), { name: `theirs ${how}`, kind: SecretKindENUM.GENERIC, value: '{}' }, by());
+        const other = ds.createQueryRunner();
+        await other.startTransaction();
+        let signedIn: ReturnType<typeof signIn>;
+        try {
+          const [{ pid }] = (await other.query('SELECT pg_backend_pid() AS "pid"')) as Array<{ pid: number }>;
+          await other.query(`SELECT 1 FROM "connector_instances" WHERE "connectorInstanceId" = $1 FOR UPDATE`, [first.connectorInstanceId]);
+          signedIn = signIn('N5', { shop: 'ours' });
+          signedIn.catch(() => undefined);
+          for (let waits = false; !waits;) [{ waits }] = await ds.query<Array<{ waits: boolean }>>(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS "waits"`, [pid]);
+          await other.query(`UPDATE "connector_instances" SET "metadata" = "metadata" || '{"shop":"evil"}', "secretRefId" = $2 WHERE "connectorInstanceId" = $1`, [
+            first.connectorInstanceId,
+            how === 'and nothing else' ? first.secretRefId : theirs.secretRefId,
+          ]);
+          await other.commitTransaction();
+        } finally {
+          if (other.isTransactionActive) await other.rollbackTransaction();
+          await other.release();
+        }
+        const { secretRefId } = await signedIn;
+        const withToken = await ds.query<Array<{ shop: string }>>(`SELECT "metadata"->>'shop' AS "shop" FROM "connector_instances" WHERE "organizationId" = $1 AND "secretRefId" = $2`, [orgId(), secretRefId]);
+        expect(withToken).toEqual([{ shop: 'ours' }]);
+      });
+
+      it.each(['credsJson', 'credsJsonPatch'])('a connection whose secret is not active any more gets new credentials: %s (svc-994-01)', async (field) => {
+        const broken = await connect(`broken ${field}`);
+        await ds.query(`UPDATE "secret_refs" SET "isActive" = false WHERE "secretRefId" = $1`, [broken.secretRefId]);
+        const enter = (creds: Record<string, unknown>) => connections().update(orgId(), broken.connectorInstanceId, { [field]: creds }, by());
+        if (field === 'credsJson') await expect(enter({})).rejects.toMatchObject({ status: 400 });
+        const repaired = await enter({ apiKey: 'sk-ant-1111111111111111111111' });
+        expect(repaired.secretRefId).not.toBe(broken.secretRefId);
+        await expect(secrets().resolve(orgId(), repaired.secretRefId!, 'runner-credential-resolver')).resolves.toBe('value');
       });
 
       it('Assist does not get them by name (svc-951-04)', async () => {

@@ -47,6 +47,12 @@ export function isPermanentTokenSvcError(err: unknown): boolean {
   return s !== undefined && PERMANENT_4XX.has(s);
 }
 
+/** True when token-svc does not know the organization (yet): the same answer for whatever is sent for it. */
+export function isOrgNotProvisioned(err: unknown): boolean {
+  const body = err instanceof HttpException ? err.getResponse() : undefined;
+  return typeof body === 'object' && (body as { code?: unknown }).code === 'ORG_NOT_PROVISIONED';
+}
+
 /** The `reason` of `kf_metering_failures_total` for a failed submission. */
 export function classifyMeteringError(err: unknown): string {
   const status = tokenSvcStatus(err);

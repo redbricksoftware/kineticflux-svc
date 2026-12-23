@@ -32,7 +32,8 @@ const TERMINAL_STATUS_SQL = [...TERMINAL_STATUSES].map((s) => `'${s}'`).join(', 
  * The candidate SELECT, exported so the integration tier can run the real
  * predicate against real Postgres rather than a paraphrase of it (same
  * discipline as `ORPHANED_VERTEX_ID_SUBQUERY`). `$1` is the batch size, `$2` the
- * grace window in seconds.
+ * grace window in seconds. `$3` and `$4` are the last row of the batch before (or
+ * NULL), and `$5` the organizations to leave out.
  *
  * Started, finished, terminal, past the grace window, still unmarked — the exact
  * shape of the partial index `idx_flow_runs_compute_uncharged`. Drop a clause
@@ -45,19 +46,23 @@ const TERMINAL_STATUS_SQL = [...TERMINAL_STATUSES].map((s) => `'${s}'`).join(', 
  * reads across tenants.
  */
 export const UNCHARGED_TERMINAL_RUNS_SQL = `/* @cross-org: system flow-compute sweep re-drives uncharged terminal runs for every org */
-  SELECT "flowRunId", "organizationId"
+  SELECT "flowRunId", "organizationId", "finishedAt"::text AS "finishedAt"
     FROM "flow_runs"
    WHERE "computeChargedAt" IS NULL
      AND "startedAt" IS NOT NULL
      AND "finishedAt" IS NOT NULL
      AND "finishedAt" < NOW() - make_interval(secs => $2)
      AND "status" IN (${TERMINAL_STATUS_SQL})
-   ORDER BY "finishedAt" ASC
+     AND ($3::timestamptz IS NULL OR ("finishedAt", "flowRunId") > ($3::timestamptz, $4::uuid))
+     AND "organizationId"::text <> ALL($5::text[])
+   ORDER BY "finishedAt" ASC, "flowRunId" ASC
    LIMIT $1`;
 
 interface UnchargedRunRow {
   flowRunId: string;
   organizationId: string;
+  /** As Postgres writes it: a Date has no microseconds. */
+  finishedAt: string;
 }
 
 /**
@@ -78,7 +83,10 @@ interface UnchargedRunRow {
  * the other 199 rows will fail identically, and they keep until the next tick.
  * A PERMANENT rejection does not stop it: those rows are our own defect and,
  * because the batch is ordered oldest-first, one of them would otherwise sit at
- * the head of every future batch and starve everything behind it.
+ * the head of every future batch and starve everything behind it. For the same
+ * reason rejected rows do not count towards the size of a pass, which goes on
+ * behind them, and an organization that token-svc does not know is asked for once
+ * in a pass and then left out: it can have more stuck runs than a batch holds.
  */
 @Injectable()
 export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
@@ -124,22 +132,34 @@ export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
     }
     this.running = true;
     try {
-      const rows = await this.pickUncharged();
-      if (rows.length === 0) return;
-      this.log.log(`flow-compute sweep: ${rows.length} uncharged terminal runs`);
-
-      for (const row of rows) {
-        const outcome = await this.charges.chargeForRun(row.flowRunId, row.organizationId);
-        this.sweptCounter.add(1, { outcome });
-        if (this.shouldBreak(outcome)) {
-          this.log.warn(`flow-compute sweep: token-svc unreachable at run ${row.flowRunId} — deferring the rest of the batch to the next tick`);
-          break;
-        }
-      }
+      await this.sweep();
     } catch (err) {
       this.log.error(`flow-compute sweep failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.running = false;
+    }
+  }
+
+  private async sweep(): Promise<void> {
+    const unknownOrgs = new Set<string>();
+    let after: UnchargedRunRow | undefined;
+    let left = SWEEP_BATCH_SIZE;
+    for (;;) {
+      const rows = await this.pickUncharged(after, [...unknownOrgs]);
+      if (rows.length > 0) this.log.log(`flow-compute sweep: ${rows.length} uncharged terminal runs`);
+      for (const row of rows) {
+        if (unknownOrgs.has(row.organizationId)) continue;
+        const outcome = await this.charges.chargeForRun(row.flowRunId, row.organizationId);
+        this.sweptCounter.add(1, { outcome });
+        if (this.shouldBreak(outcome)) {
+          this.log.warn(`flow-compute sweep: token-svc unreachable at run ${row.flowRunId} — deferring the rest of the batch to the next tick`);
+          return;
+        }
+        if (outcome === 'failed_unknown_org') unknownOrgs.add(row.organizationId);
+        else if (outcome !== 'failed_permanent' && --left === 0) return;
+      }
+      if (rows.length < SWEEP_BATCH_SIZE) return;
+      after = rows.at(-1);
     }
   }
 
@@ -148,7 +168,7 @@ export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
     return outcome === 'failed_transient';
   }
 
-  private pickUncharged(): Promise<UnchargedRunRow[]> {
-    return this.runsRead.query<UnchargedRunRow[]>(UNCHARGED_TERMINAL_RUNS_SQL, [SWEEP_BATCH_SIZE, SWEEP_GRACE_SECONDS]);
+  private pickUncharged(after: UnchargedRunRow | undefined, withoutOrgs: string[]): Promise<UnchargedRunRow[]> {
+    return this.runsRead.query<UnchargedRunRow[]>(UNCHARGED_TERMINAL_RUNS_SQL, [SWEEP_BATCH_SIZE, SWEEP_GRACE_SECONDS, after?.finishedAt ?? null, after?.flowRunId ?? null, withoutOrgs]);
   }
 }

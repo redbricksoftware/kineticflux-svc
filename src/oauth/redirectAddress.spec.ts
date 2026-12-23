@@ -16,6 +16,8 @@ describe('mayReceiveCode (svc-972-01)', () => {
     'operator://callback', // begins like a browser, but is none
     'touchdesigner://callback',
     'feedly://callback',
+    'workflowy://callback',
+    'onion-app://callback',
   ])('%s: yes', (uri) => expect(mayReceiveCode(uri)).toBe(true));
 
   it.each([
@@ -57,6 +59,16 @@ describe('mayReceiveCode (svc-972-01)', () => {
     'webcals://evil.example/cb',
     'cifs://evil.example/share',
     'web+app://evil.example',
+    // The same, in browsers that fewer people have, and Apple's Shortcuts under both of its names. (svc-988-02)
+    'onionhttp://evil.example/cb',
+    'onionhttps://evil.example/cb',
+    'onionbrowser://evil.example/cb',
+    'onionbrowsers://evil.example/cb',
+    'yandexbrowser-open-url://https%3A%2F%2Fevil.example',
+    'ddgQuickLink://evil.example/cb',
+    'vivaldi://evil.example/cb',
+    'shortcuts://run-shortcut?name=x',
+    'workflow://run-workflow?name=x',
     'not an address',
     '',
   ])('%s: no', (uri) => expect(mayReceiveCode(uri)).toBe(false));
