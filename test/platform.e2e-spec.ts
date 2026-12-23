@@ -59,6 +59,27 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
       expect(Array.isArray(body.runsOverTime)).toBe(true);
       expect(Array.isArray(body.topOrgs)).toBe(true);
     });
+
+    it('counts a run that timed out as a failed one, like the dashboard of an organization (svc-086-03)', async () => {
+      const { organizationId } = seeded.orgs[1];
+      const read = async (): Promise<{ failed: number; inBuckets: number; ofOrg: number | undefined }> => {
+        const res = await request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
+        const body = jsonBody<{ kpis: { runsFailed: number }; runsOverTime: Array<{ failure: number }>; topOrgs: Array<{ organizationId: string; runsFailed: number }> }>(res);
+        return {
+          failed: body.kpis.runsFailed,
+          inBuckets: body.runsOverTime.reduce((sum, b) => sum + b.failure, 0),
+          ofOrg: body.topOrgs.find((o) => o.organizationId === organizationId)?.runsFailed,
+        };
+      };
+      const before = await read();
+      const flowRunId = seeded.failedRunsByOrg[organizationId];
+      await ds.query(`UPDATE flow_runs SET status = 'TIMED_OUT' WHERE "flowRunId" = $1`, [flowRunId]);
+      try {
+        expect(await read()).toEqual(before);
+      } finally {
+        await ds.query(`UPDATE flow_runs SET status = 'FAILED' WHERE "flowRunId" = $1`, [flowRunId]);
+      }
+    });
   });
 
   // ---------------------------------------------------------------------------
