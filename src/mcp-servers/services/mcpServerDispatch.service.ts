@@ -12,6 +12,7 @@ import { evaluateUserPermissions } from '../../auth/services/permission-evaluato
 import { UserService } from '../../auth/services/user.service.js';
 import { refusalOf } from '../../runs/services/runAdmission.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
 import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
@@ -156,6 +157,12 @@ export class McpServerDispatchService {
           autoRetry: false, // the caller waits for the result
         });
       } catch (err) {
+        if (err instanceof PostCommitEnqueueError) {
+          // The run exists and the reconciler starts it in some minutes. Without its id
+          // the caller would call again, and the flow would run twice (svc-063-01).
+          this.logger.warn(`mcp-server run ${err.flowRunId} is saved but not in the queue yet. errorId=${ctx.errorId}`);
+          return this.stillRunning(ctx, err.flowRunId);
+        }
         const classified = classifyEnqueueError(err);
         if (classified?.kind === 'input_validation') {
           ctx.outcome = 'invalid_params';
@@ -184,11 +191,15 @@ export class McpServerDispatchService {
       ctx.flowRunId = run.flowRunId;
 
       // Block until terminal, or until the server's per-call sync budget.
-      const res = await this.waiter.waitForTerminal(run.flowRunId, server.organizationId, server.syncTimeoutMs);
-      if (res.state === 'timeout') {
-        ctx.outcome = 'running';
-        return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId: run.flowRunId, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` }) }] };
+      let res: TerminalOutcome;
+      try {
+        res = await this.waiter.waitForTerminal(run.flowRunId, server.organizationId, server.syncTimeoutMs);
+      } catch (err) {
+        // Only the look at the run failed. The run goes on, so the caller needs its id (svc-063-01).
+        this.logger.error(`mcp-server wait for run ${run.flowRunId} failed. errorId=${ctx.errorId}`, err instanceof Error ? err.stack : String(err));
+        return this.stillRunning(ctx, run.flowRunId);
       }
+      if (res.state === 'timeout') return this.stillRunning(ctx, run.flowRunId);
 
       const shaped = this.shapeTerminal(res.status, res.result, res.error, ctx.errorId);
       ctx.outcome = shaped.outcome;
@@ -494,6 +505,13 @@ export class McpServerDispatchService {
       return out;
     }
     return value;
+  }
+
+  /** The answer for a run that exists and has no end yet: its id, to ask for the result later. */
+  private stillRunning(ctx: ToolInvocationContext, runId: string): McpCallResult {
+    ctx.flowRunId = runId;
+    ctx.outcome = 'running';
+    return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` }) }] };
   }
 
   private rpc(code: number, message: string, data?: unknown): McpCallResult {
