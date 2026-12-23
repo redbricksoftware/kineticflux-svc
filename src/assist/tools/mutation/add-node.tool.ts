@@ -6,6 +6,7 @@ import { isCredentialName } from '@kineticflux/shared-dto/templates/writtenCrede
 import { hideSecretsInField, holdsConnection, holdsSentinel } from './config-secrets.js';
 import { applySetField, dependenciesFirst, secretIdsIn } from './apply-set-field.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
+import { newStepData } from '../shared/new-step.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
 // Components whose node.data.config is a required structured object at flow-graph
@@ -44,7 +45,7 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: async (args, ctx) => {
-    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string; inputs?: Array<{ name: string; type: unknown; dependsOn?: readonly string[] }> }> }).listManifests();
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; version?: number; displayName?: string; inputs?: Array<{ name: string; type: unknown; dependsOn?: readonly string[] }> }> }).listManifests();
     const manifest = manifests.find((m) => m.componentId === args.componentId);
     if (!manifest) {
       throw new Error(unknownComponentError(args.componentId, manifests));
@@ -65,7 +66,7 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       throw new Error('initialConfig contains a secret-shaped value. Use request_user_input to obtain secrets from the user instead of placing them directly in the flow graph.');
     }
     const id = uuidv7();
-    const data: Record<string, unknown> = { componentId: args.componentId };
+    const data = newStepData(manifest);
     // Seed a structurally-valid default config for structured-config components
     // (e.g. core.data-mapper) unless the caller already supplied one via
     // initialConfig — an explicit config always wins.
