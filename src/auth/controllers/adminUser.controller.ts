@@ -82,15 +82,15 @@ export class AdminUserController {
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
   @ApiOperation({
     summary: 'Update a user (admin)',
-    description: "Updates a user's display name or active state. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.",
+    description: "Updates a user's display name or active state. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN, and the latter to close the account of a platform administrator.",
   })
   @ApiParam({ name: 'userId', type: String, format: 'uuid', description: 'UUID of the user to update.' })
   @ApiOkResponse({ type: UserSummaryDTO, description: 'The updated user summary.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
-  @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission. NEEDS_SUPER_ADMIN: the user is a platform administrator.' })
   @ApiNotFoundResponse({ description: 'No user with the given ID.' })
-  @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: the user is the last active owner or admin of the organizations in organizationIds.' })
+  @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: the user is the last active owner or admin of the organizations in organizationIds. LAST_SUPER_ADMIN: the user is the last active super admin.' })
   update(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: UpdateUserDTO, @CurrentUser() user: RequestUser): Promise<UserSummaryDTO> {
     return this.service.update(userId, dto, auditActorOf(user));
   }
@@ -124,6 +124,7 @@ export class AdminUserController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN.' })
   @ApiNotFoundResponse({ description: 'User or membership not found, or membership is not platform-scoped on this user.' })
+  @ApiConflictResponse({ description: 'LAST_SUPER_ADMIN: the user is the last active super admin.' })
   async revokePlatformRole(@Param('userId', ParseUUIDPipe) userId: string, @Param('roleMembershipId', ParseUUIDPipe) roleMembershipId: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.service.revokePlatformRole(userId, roleMembershipId, auditActorOf(user));
   }

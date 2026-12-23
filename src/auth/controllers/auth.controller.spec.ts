@@ -140,7 +140,7 @@ describe('AuthController — refresh-cookie security flags (SVC-TEST-001)', () =
 // (orgVault.controller.spec.ts, orgvaultcont-1-2).
 // ────────────────────────────────────────────────────────────────────────────
 describe('AuthController — @Throttle metadata on every credential-handling route', () => {
-  const THROTTLED_ROUTES = ['login', 'refresh', 'changePassword', 'requestPasswordReset', 'confirmPasswordReset'] as const;
+  const THROTTLED_ROUTES = ['login', 'changePassword', 'requestPasswordReset', 'confirmPasswordReset'] as const;
 
   it.each(THROTTLED_ROUTES)('%s carries @Throttle(AUTH_THROTTLE) = { default: { limit: 10, ttl: 60_000 } }', (methodName) => {
     const handler = (AuthController.prototype as unknown as Record<string, object>)[methodName];

@@ -38,8 +38,10 @@ export class UserService {
       .leftJoinAndSelect('m.role', 'role')
       .leftJoinAndSelect('role.rolePermissions', 'rp')
       .leftJoinAndSelect('rp.permission', 'p')
+      .leftJoin('m.organization', 'o') // finds no deleted one (svc-073-02)
       .where('m.userId = :userId', { userId })
       .andWhere('m.isActive = :active', { active: true })
+      .andWhere('(m.organizationId IS NULL OR o.organizationId IS NOT NULL)')
       .getMany();
 
     // Group by organizationId (treat undefined/null as the same "platform" bucket).
