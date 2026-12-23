@@ -10,7 +10,8 @@ import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditC
 import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT, AGENT_ASSIGNED_RUNS_LIMIT } from './agentRuntime.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
-import { runCancelRequestKey } from '../../shared/runCancelRequest.js';
+import { requestRunCancel, runCancelRequestKey } from '../../shared/runCancelRequest.js';
+import { getImpersonationContext, withImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
@@ -906,7 +907,19 @@ describe('AgentRuntimeService', () => {
         await svc.applyTerminal('run-1', agentCtx, cancelledDto);
         expect(sharedRedis.get).toHaveBeenCalledWith(runCancelRequestKey('run-1'));
         expect(terminalSetPatch()).toMatchObject({ status: RunStatusENUM.CANCELLED });
-        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'run-1', status: RunStatusENUM.CANCELLED }));
+        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'run-1', status: RunStatusENUM.CANCELLED, actorUserId: null }));
+      });
+
+      it('says in which impersonation staff cancelled it (svc-969-04)', async () => {
+        const impersonation = { sessionId: '55555555-5555-4555-8555-555555555555', adminUserId: '99999999-9999-4999-8999-999999999999', effectiveUserId: 'u', effectiveOrgId: 'o' };
+        const set = jest.fn().mockResolvedValue('OK');
+        await withImpersonationContext(impersonation, () => requestRunCancel({ set } as never, 'run-1', impersonation.adminUserId));
+        sharedRedis.get.mockResolvedValue((set.mock.lastCall as string[])[1]);
+        let audited: unknown;
+        events.emit.mockImplementation(() => (audited = getImpersonationContext()));
+        await svc.applyTerminal('run-1', agentCtx, cancelledDto);
+        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ actorUserId: impersonation.adminUserId }));
+        expect(audited).toEqual(impersonation);
       });
 
       it.each([RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT])('does not queue a retry after %s', async (status) => {

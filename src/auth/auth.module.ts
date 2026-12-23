@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, type OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { DiscoveryModule } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
@@ -84,4 +84,15 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
   exports: [RolesAndPermissionService, UserService, JwtModule, AccessTokenGuard, RefreshTokenGuard, PermissionsRESTGuard, ACCESS_TOKEN_SECRET_INJECT],
   controllers: [AuthController, AdminUserController],
 })
-export class AuthModule {}
+export class AuthModule implements OnApplicationBootstrap {
+  constructor(private readonly superAdmin: SuperAdminSeedService) {}
+
+  /**
+   * Nest runs the hooks of the providers side by side, and the one of the module after
+   * them. On an empty database the roles must be there first, or the installation has no
+   * administrator until the next start. (svc-018-03)
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    await this.superAdmin.seed();
+  }
+}

@@ -15,7 +15,7 @@ import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import type { Relation } from 'typeorm';
 import type { DeepPartial } from 'typeorm';
 import { DataSource, EntityManager, ObjectLiteral, QueryFailedError, Repository } from 'typeorm';
-import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, PermissionENUM, SecretAccessLog, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { Organization } from '@kineticflux/shared-dto/auth/organization.entity';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/secrets/secretRef.dto';
@@ -154,6 +154,7 @@ async function createHarness(): Promise<Harness> {
   const query = jest.fn().mockImplementation((sql: string) => {
     if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
     if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
+    if (sql.includes('"assist_org_configs"')) return Promise.resolve([{}]); // nothing uses the secret
     return Promise.resolve([]);
   });
   // Mock EntityManager threaded through the reissueActive / markInactive txn.
@@ -161,7 +162,8 @@ async function createHarness(): Promise<Harness> {
   // update reports one affected row; findOne defaults to "no prior active ref".
   // Rows that a transaction locks or writes come from and go to the writer repos.
   const em = {
-    query: jest.fn().mockResolvedValue([]),
+    query: jest.fn().mockImplementation((sql: string, params: unknown[]) => (sql.includes('"assist_org_configs"') ? (query(sql, params) as Promise<unknown[]>) : Promise.resolve([]))),
+    count: bindingRepo.count,
     findOne: jest.fn().mockImplementation((entity: unknown, options: { lock?: unknown }) => {
       if (entity === OrganizationVault) return orgVaultWrite.findOne(options as never);
       return options.lock ? secretRefWrite.findOne(options as never) : Promise.resolve(null);
@@ -205,7 +207,6 @@ async function createHarness(): Promise<Harness> {
       { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
       { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
-      { provide: getRepositoryToken(FlowSecretBinding), useValue: bindingRepo },
       { provide: getRepositoryToken(SecretAccessLog), useValue: secretAccessLogWrite },
       { provide: getDataSourceToken(), useValue: dataSource },
     ],
@@ -233,7 +234,7 @@ async function createHarness(): Promise<Harness> {
 // ---------------------------------------------------------------------------
 
 const ORG_ID = 'org-test-111';
-const USER_ID = 'user-test-abc';
+const USER_ID = '01a00000-0000-7000-8000-00000000abcd';
 const KEK_VERSION = 1;
 const TRANSIT_KEY = `org-kek-${ORG_ID}`;
 
@@ -307,7 +308,7 @@ describe('SecretRefService', () => {
       expect(savedArg.kekVersion).toBeUndefined();
 
       expect(ref.secretRefId).toBe('ref-phase1-id');
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID, actorUserId: USER_ID }));
     });
 
     it('writes plaintext to Vault KV when orgVault status is UNINITIALIZED', async () => {
@@ -370,7 +371,7 @@ describe('SecretRefService', () => {
 
       await h.service.create(ORG_ID, BASE_DTO, USER_ID);
 
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID, actorUserId: USER_ID }));
     });
 
     it('appends a DEK_WRAP audit log entry with succeeded=true', async () => {
@@ -871,7 +872,11 @@ describe('SecretRefService', () => {
 
       await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, USER_ID);
 
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID });
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID, actorUserId: USER_ID });
+
+      // No person: the audit has no place for the name of a job. (svc-969-01)
+      await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, 'system-oauth-refresh');
+      expect(h.events.sendMessage).toHaveBeenLastCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID, actorUserId: null });
       expect((h.vault.write as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan((h.events.sendMessage as jest.Mock).mock.invocationCallOrder[0]);
     });
 
@@ -1971,7 +1976,7 @@ describe('SecretRefService', () => {
 
       await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
 
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID, actorUserId: USER_ID }));
       expect(createdEmits()).toHaveLength(1);
     });
 
@@ -2037,7 +2042,7 @@ describe('SecretRefService', () => {
       );
       expect(h.vault.delete).not.toHaveBeenCalled();
       expect(h.em.remove).not.toHaveBeenCalled();
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: false }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: false, actorUserId: USER_ID }));
     });
 
     it('hard branch (unbound ref) — writes a DELETE audit + removes the row and lists its value to be destroyed in one txn, then emits', async () => {
@@ -2053,12 +2058,12 @@ describe('SecretRefService', () => {
       expect(h.em.remove).toHaveBeenCalledWith(SecretRef, ref);
       expect(h.values.discard).toHaveBeenCalledWith(h.em, ORG_ID, DEL_PATH, true);
       expect(h.values.purge).not.toHaveBeenCalled(); // its time comes later (svc-919-05)
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: true }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: true, actorUserId: USER_ID }));
     });
 
     it('hard branch — destroys the value the row has when it is locked, not the one it had before', async () => {
       const moved = { ...makeRef(), vaultPath: `orgs/${ORG_ID}/moved` };
-      h.repos.secretRefWrite.findOne.mockResolvedValueOnce(makeRef()).mockResolvedValue(moved);
+      h.repos.secretRefWrite.findOne.mockImplementation((options) => Promise.resolve(options.lock ? moved : makeRef()));
       h.repos.bindingRepo.count.mockResolvedValue(0);
 
       await h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID);
@@ -2092,6 +2097,28 @@ describe('SecretRefService', () => {
     it('throws NotFoundException when the ref does not exist', async () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue(null);
       await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toThrow(/not found/i);
+    });
+
+    it.each(['connection', 'trigger', 'flow', 'assist', 'billing'])('in use (%s): refused, with and without a flow that has it, whoever asks (svc-944-03)', async (use) => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.dataSource.query.mockResolvedValue([{ [use]: true }]);
+      for (const bindings of [0, 1]) {
+        h.repos.bindingRepo.count.mockResolvedValue(bindings);
+        for (const caller of [undefined, { userId: USER_ID, may: () => true }]) {
+          await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, undefined, caller)).rejects.toMatchObject({ status: 409, response: { code: 'SECRET_IN_USE' } });
+        }
+      }
+      expect(h.em.update).not.toHaveBeenCalled();
+      expect(h.em.remove).not.toHaveBeenCalled();
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('the Assist key of a person who has left: whoever manages the Assist of the organization can delete it (svc-944-01)', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue({ ...makeRef(), madeFor: SecretMadeForENUM.ASSIST_USER });
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+      const may = (...rights: PermissionENUM[]) => ({ userId: USER_ID, may: (p: PermissionENUM) => rights.includes(p) });
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, undefined, may(PermissionENUM.CONNECTOR_MANAGE))).rejects.toMatchObject({ status: 403 });
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, undefined, may(PermissionENUM.ASSIST_ORG_CONFIGURE))).resolves.toEqual({ hardDeleted: true });
     });
 
     // F3: all versions at the path are destroyed, and that is repeated until it
@@ -2369,23 +2396,50 @@ describe('SecretRefService', () => {
   });
 
   describe('setValue: who may give a secret a new value', () => {
-    const caller = { userId: USER_ID, mayManageConnectors: false, ipAddress: '10.0.0.1' };
-    const named = (name: string) => h.repos.secretRefWrite.findOne.mockImplementation(() => Promise.resolve(phase1Ref(name)));
+    const caller = { userId: USER_ID, may: () => false, ipAddress: '10.0.0.1' };
+    const named = (name: string, madeFor: SecretMadeForENUM | null = null) => h.repos.secretRefWrite.findOne.mockImplementation(() => Promise.resolve({ ...phase1Ref(name), madeFor }));
+    /** What the database says about who uses the secret. The real one is asked in the e2e spec. */
+    const usedBy = (used: object) => h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"assist_org_configs"') ? [used] : []));
+    beforeEach(() => usedBy({}));
 
-    it('the credentials of a connector instance need the right to manage connectors', async () => {
-      named('connector-instance:Slack');
-      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).rejects.toMatchObject({ status: 403 });
+    it.each([
+      ['made for a connection', 'x', {}, [PermissionENUM.CONNECTOR_MANAGE], SecretMadeForENUM.CONNECTION],
+      ['made by OAuth', 'x', {}, [PermissionENUM.CONNECTOR_MANAGE], SecretMadeForENUM.OAUTH],
+      ['made for Assist', 'x', {}, [PermissionENUM.ASSIST_ORG_CONFIGURE], SecretMadeForENUM.ASSIST_ORG],
+      ['of a connection', 'Slack OAuth - x', { connection: true }, [PermissionENUM.CONNECTOR_MANAGE], null],
+      ['of a flow', 'x', { flow: true }, [PermissionENUM.FLOW_EDIT], null],
+      ['of Assist', 'x', { assist: true }, [PermissionENUM.ASSIST_ORG_CONFIGURE], null],
+      ['of all of them', 'x', { connection: true, flow: true, assist: true }, [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.FLOW_EDIT, PermissionENUM.ASSIST_ORG_CONFIGURE], null],
+    ])('one %s needs the right to manage what uses it (svc-934-01)', async (_what, name, used, rights, madeFor) => {
+      named(name, madeFor);
+      usedBy(used);
+      for (const missing of rights) await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: (p) => rights.includes(p) && p !== missing })).rejects.toMatchObject({ status: 403 });
       expect(h.vault.write).not.toHaveBeenCalled();
-      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, mayManageConnectors: true })).resolves.toMatchObject({ secretRefId: 'ref-1' });
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: (p) => rights.includes(p) })).resolves.toMatchObject({ secretRefId: 'ref-1' });
+    });
+
+    it('one of billing can only be set by platform staff', async () => {
+      named('x');
+      usedBy({ billing: true });
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: (_p, everywhere) => !everywhere })).rejects.toMatchObject({ status: 403 });
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: () => true })).resolves.toMatchObject({ secretRefId: 'ref-1' });
     });
 
     it('the Assist key of a person can only be set by that person', async () => {
-      named('__assist_user_key__1');
-      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, mayManageConnectors: true })).rejects.toMatchObject({ status: 403 });
+      named('x', SecretMadeForENUM.ASSIST_USER);
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, may: () => true })).rejects.toMatchObject({ status: 403 });
       expect(h.vault.write).not.toHaveBeenCalled();
-      h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('assist_user_configs') ? [{}] : []));
+      usedBy({ ownAssist: true });
       await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).resolves.toMatchObject({ secretRefId: 'ref-1' });
       expect(h.dataSource.query).toHaveBeenCalledWith(expect.stringContaining('assist_user_configs'), ['ref-1', ORG_ID, USER_ID]);
+    });
+
+    it('is asked again in the transaction that moves the secret (svc-944-04)', async () => {
+      named('x');
+      h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"assist_org_configs"') ? [{ connection: h.vault.write.mock.calls.length > 0 }] : []));
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).rejects.toMatchObject({ status: 403 });
+      expect(h.em.update).not.toHaveBeenCalled();
+      expect(h.values.abandon).toHaveBeenCalled(); // what was written is destroyed
     });
 
     it.each([false, true])('the audit says who did it, from where and what it was (encrypted: %s)', async (encrypted) => {

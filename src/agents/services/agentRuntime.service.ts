@@ -28,7 +28,7 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
-import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
+import { inPlaceOf, isRunCancelRequested, whoCancelledRun } from '../../shared/runCancelRequest.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { onlyClaimable, ORG_SUSPENDED } from '../../runs/services/runAdmission.js';
@@ -456,7 +456,7 @@ export class AgentRuntimeService {
         orgId: agentCtx.organizationId,
       })
       // As onlyClaimable, but on the primary and in the same statement as the claim.
-      .andWhere('(attempt > 1 OR EXISTS (SELECT 1 FROM "organizations" org WHERE org."organizationId" = :orgId AND org."isActive"))')
+      .andWhere('EXISTS (SELECT 1 FROM "organizations" org WHERE org."organizationId" = :orgId AND org."deletedDate" IS NULL AND (org."isActive" OR "flow_runs".attempt > 1))')
       .andWhere(FLOW_NOT_DELETED)
       .execute();
 
@@ -706,13 +706,16 @@ export class AgentRuntimeService {
     // vs failure (notifications, retry policy, audit). dto.status is one of the
     // terminal RunStatusENUM values (SUCCEEDED/FAILED/TIMED_OUT), which map 1:1
     // onto TerminalStatusString.
-    this.events.emit(mapStatusToEventName(dto.status), {
-      flowRunId,
-      flowId: flowRun.flowId,
-      organizationId: flowRun.organizationId,
-      status: dto.status,
-      actorUserId: flowRun.actorUserId ?? null,
-    });
+    const by = dto.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: flowRun.actorUserId ?? null };
+    inPlaceOf(by, () =>
+      this.events.emit(mapStatusToEventName(dto.status), {
+        flowRunId,
+        flowId: flowRun.flowId,
+        organizationId: flowRun.organizationId,
+        status: dto.status,
+        actorUserId: by.actorUserId,
+      }),
+    );
   }
 
   // ---------------------------------------------------------------------------

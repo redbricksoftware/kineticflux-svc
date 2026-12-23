@@ -171,6 +171,7 @@ export class CommunityTemplateService {
     }
 
     await this.events.sendMessage(TEMPLATE_COMMUNITY_PUBLISHED, {
+      actorUserId: userId,
       templateId: saved.templateId,
       organizationId: orgId,
       mode: 'INITIAL',
@@ -312,6 +313,7 @@ export class CommunityTemplateService {
     template.lockVersion = committed.lockVersion;
 
     await this.events.sendMessage(TEMPLATE_COMMUNITY_PUBLISHED, {
+      actorUserId: userId,
       templateId: template.templateId,
       organizationId: orgId,
       mode,

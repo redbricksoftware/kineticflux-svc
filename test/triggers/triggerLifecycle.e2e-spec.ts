@@ -1,12 +1,15 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { getQueueToken } from '@nestjs/bullmq';
 import { Test } from '@nestjs/testing';
-import { Flow, type FlowGraph, PermissionENUM, Role, RoleENUM, RoleMembership, Trigger, TriggerDisabledReasonENUM } from '@kineticflux/shared-dto';
+import type { Queue } from 'bullmq';
+import { Flow, type FlowGraph, PermissionENUM, Role, RoleENUM, RoleMembership, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
 import { FlowWithTriggerSecretsDTO } from '../../src/flows/dto/flowWithTriggerSecrets.dto.js';
+import { TRIGGER_POLL_QUEUE } from '../../src/triggers/services/triggerPollScheduler.service.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
@@ -146,5 +149,34 @@ describe('Triggers of a flow from creation to restore (e2e)', () => {
     await until(async () => (await triggers(flow.flowId)).daily.enabled);
     expect(await triggers(flow.flowId)).toMatchObject({ daily: { disabledReason: null }, hook: { enabled: false, disabledReason: null } });
     expect((await ds.getRepository(Flow).findOneByOrFail({ flowId: flow.flowId, organizationId: org.org.organizationId })).publishedVersionId).toBe(flow.publishedVersionId);
+  });
+
+  // svc-957-01: Nest could not tell what to inject, @Optional() hid it, and Redis learned of nothing before the next start.
+  it('the polls of a trigger follow each change at once', async () => {
+    const organizationId = org.org.organizationId;
+    const flow = await create(hook(false));
+    const repo = ds.getRepository(Trigger);
+    // No API creates such a trigger yet.
+    const { triggerId } = await repo.save(repo.create({ organizationId, flowId: flow.flowId, vertexId: 'queue', kind: TriggerKindENUM.POLLING, enabled: false, config: { pollIntervalMs: 60_000 } }));
+    const every = async () => (await app.get<Queue>(getQueueToken(TRIGGER_POLL_QUEUE), { strict: false }).getJobScheduler(triggerId))?.every;
+    const url = `${base}/${flow.flowId}/triggers/${triggerId}`;
+    const patch = (enabled: boolean) => as(editor, 'patch', url).send({ enabled }).expect(200);
+
+    await patch(true);
+    expect(await every()).toBe(60_000);
+    await repo.update({ triggerId, organizationId }, { config: { pollIntervalMs: 120_000 } });
+    await patch(true);
+    expect(await every()).toBe(120_000);
+    await patch(false);
+    expect(await every()).toBeUndefined();
+
+    await patch(true);
+    await as(editor, 'delete', `${base}/${flow.flowId}`).expect(204);
+    await until(async () => (await every()) === undefined);
+    await as(admin, 'post', `/admin/organizations/${organizationId}/flows/${flow.flowId}/restore`).expect(200);
+    await until(async () => (await every()) === 120_000);
+
+    await as(editor, 'delete', url).expect(204);
+    expect(await every()).toBeUndefined();
   });
 });

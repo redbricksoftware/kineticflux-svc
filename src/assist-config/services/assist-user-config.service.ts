@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
-import { AssistModeENUM, AssistProviderENUM, Organization, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistProviderENUM, Organization, SecretKindENUM, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
@@ -195,7 +195,7 @@ export class AssistUserConfigService {
         // SecretRefService.create() which handles both the Vault write and the
         // row INSERT (Phase-aware), OUTSIDE this method's transaction below.
         // Active secret names are unique per org, so each gets its own.
-        const created = await this.secretRefService.create(orgId, { name: `${ASSIST_USER_KEY_PREFIX}${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: body.apiKey }, userId);
+        const created = await this.secretRefService.create(orgId, { name: `${ASSIST_USER_KEY_PREFIX}${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: body.apiKey, madeFor: SecretMadeForENUM.ASSIST_USER }, userId);
         apiKeySecretRefId = created.secretRefId;
       }
       writtenSecretRefId = apiKeySecretRefId;

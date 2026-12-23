@@ -4,6 +4,7 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceEN
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import type { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import type { VaultHandoverService } from './vaultHandover.service.js';
+import type { OldSecretPathService } from './oldSecretPath.service.js';
 import type { KekRetirementService } from './kekRetirement.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ABANDON_AFTER_MS, COLD_RETRY_INTERVAL_MS, MigrationSweeperService } from './migrationSweeper.service.js';
@@ -153,6 +154,7 @@ describe('MigrationSweeperService', () => {
       handovers as unknown as VaultHandoverService,
       values as unknown as SecretValuePurgeService,
       keks as unknown as KekRetirementService,
+      { sweep: () => Promise.resolve() } as unknown as OldSecretPathService,
     );
   });
 

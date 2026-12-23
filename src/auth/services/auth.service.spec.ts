@@ -365,9 +365,13 @@ describe('AuthService.refresh', () => {
       standardFields: { createdDate: new Date() },
     } as RefreshTokenSession;
     const { sut, sessionRepo } = build([session]);
+    const rights = jest.spyOn(FakeUserService.prototype, 'computeUserPermissions');
 
     const out = await sut.refresh({ sub: 'u1', jti: 'theJti' });
 
+    // With the transaction that holds the lock, so from the primary: a replica may not have the change yet. (svc-962-03)
+    expect(rights).toHaveBeenCalledWith('u1', expect.objectContaining({ withRepository: expect.any(Function) as unknown }));
+    rights.mockRestore();
     expect(out.response.accessToken).toBe('new-token');
     expect(out.refreshToken).toBe('new-token');
     // The same row, found by the used code: deleted and inserted anew, a sign-out at this moment would miss it.
@@ -1108,9 +1112,9 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
   }
 
   it('updateProfile patches the row and returns updated summary', async () => {
-    const { sut, userSvc, userRepo } = build();
-    // After update, the user-service lookup should see the patch.
-    userSvc.user = { ...u, name: 'A2', preferredTheme: 'dark' };
+    // The user service reads from the replica, which can still have the old row (svc-019-05).
+    const { sut, userRepo } = build();
+    userRepo.findOne.mockResolvedValue({ ...u, name: 'A2', preferredTheme: 'dark' });
 
     const out = await sut.updateProfile('u1', {
       name: 'A2',
@@ -1120,6 +1124,12 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
     expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { name: 'A2', preferredTheme: 'dark' });
     expect(out.name).toBe('A2');
     expect(out.preferredTheme).toBe('dark');
+  });
+
+  it('updateProfile refuses an account that is closed', async () => {
+    const { sut, userRepo } = build();
+    userRepo.findOne.mockResolvedValue({ ...u, isAccountActive: false });
+    await expect(sut.updateProfile('u1', { name: 'A2' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('updateProfile maps only the allowed fields — an unexpected key is NOT written (no mass-assignment)', async () => {
@@ -1184,12 +1194,14 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
     const rows: RoleMembership[] = [{ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', isActive: true } as RoleMembership];
     interface RecordingQb {
       comment: jest.Mock;
+      leftJoin: jest.Mock;
       where: jest.Mock;
       andWhere: jest.Mock;
       getMany: jest.Mock;
     }
     const qb: RecordingQb = {
       comment: jest.fn(),
+      leftJoin: jest.fn().mockReturnThis(),
       where: jest.fn(),
       andWhere: jest.fn(),
       getMany: jest.fn(),

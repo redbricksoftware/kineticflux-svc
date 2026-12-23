@@ -7,6 +7,7 @@ import type { StandardFields } from '@kineticflux/shared-dto/shared/models/stand
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RunAlreadyRerunError } from './rerunOnce.js';
 import { QUEUE_ADD_TIMEOUT_MS, RunsEnqueueService } from './runsEnqueue.service.js';
 import { DeadlineExceededError } from '../../shared/withDeadline.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
@@ -654,7 +655,7 @@ describe('RunsEnqueueService', () => {
       expect(run.targetVertexId).toBe('vertex-A');
       expect(run.flowSnapshot).toEqual(graphData);
       expect(savedFlowRun().autoRetry).toBe(false); // the person in the editor waits
-      expect(events.sendMessage).toHaveBeenCalledWith('run.partial_enqueued', expect.objectContaining({ flowRunId: run.flowRunId }));
+      expect(events.sendMessage).toHaveBeenCalledWith('run.partial_enqueued', expect.objectContaining({ flowRunId: run.flowRunId, actorUserId: 'user-1' }));
     });
 
     it('throws BadRequest when targetVertexId is not in the graph', async () => {
@@ -731,7 +732,7 @@ describe('RunsEnqueueService', () => {
 
       expect(run.kind).toBe(FlowRunKindENUM.SINGLE_VERTEX);
       expect(run.targetVertexId).toBe('vertex-A');
-      expect(events.sendMessage).toHaveBeenCalledWith('run.single_vertex_enqueued', expect.objectContaining({ flowRunId: run.flowRunId, targetVertexId: 'vertex-A' }));
+      expect(events.sendMessage).toHaveBeenCalledWith('run.single_vertex_enqueued', expect.objectContaining({ flowRunId: run.flowRunId, targetVertexId: 'vertex-A', actorUserId: 'user-1' }));
     });
 
     it('persists a snapshot of ONLY the target vertex, with every edge dropped', async () => {
@@ -1258,6 +1259,20 @@ describe('RunsEnqueueService', () => {
       expect(saved.priorityTier).toBe(RunPriorityTierENUM.HIGH);
     });
 
+    it('creates no second rerun of a run when it is to be rerun once, and any number otherwise (web-916-01)', async () => {
+      const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, parentFlowRunId: 'run-0', inputs: {} };
+      (mockTransactionEm.query as jest.Mock).mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'run-0', rerunFlowRunId: 'run-1' }] : [{}]));
+      await expect(service.enqueue({ ...rerun, rerunOnce: true })).rejects.toBeInstanceOf(RunAlreadyRerunError);
+      expect(mockTransactionEm.save).not.toHaveBeenCalled();
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+      const lock = () => (mockTransactionEm.query as jest.Mock).mock.calls.filter(([, params]) => (params as unknown[] | undefined)?.[0] === 'rerun:run-0').length;
+      expect(lock()).toBe(1);
+      await service.enqueue(rerun);
+      expect(savedFlowRun().parentFlowRunId).toBe('run-0');
+      // It takes the lock too, so a bulk rerun at the same moment sees it (svc-967-02).
+      expect(lock()).toBe(2);
+    });
+
     it('defaults rootFlowRunId to null and autoRetry to true when omitted', async () => {
       await service.enqueue({
         organizationId: 'org-1',
@@ -1449,7 +1464,7 @@ describe('RunsEnqueueService', () => {
 
       expect(run.flowRunId).toBe('fr-1');
       expect(queues['runs-default'].add).toHaveBeenCalledTimes(1);
-      expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowRunId: 'fr-1' }));
+      expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowRunId: 'fr-1', actorUserId: null }));
     });
   });
 

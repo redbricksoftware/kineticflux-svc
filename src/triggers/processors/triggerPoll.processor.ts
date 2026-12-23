@@ -35,7 +35,7 @@ const waitRetryMs = (ahead: number): number => Math.min(WAIT_RETRY_MAX_MS, WAIT_
  *
  * Failures are logged but NOT re-thrown to BullMQ — a transient poll failure
  * (rate limit, temporary API outage) should not stall the queue and cause
- * exponential backoff. The trigger will fire again on its next repeatable interval.
+ * exponential backoff. The trigger will fire again at its next interval.
  */
 @Processor(TRIGGER_POLL_QUEUE, { ...BULL_WORKER_OPTIONS, concurrency: POLL_CONCURRENCY })
 @Injectable()
@@ -71,10 +71,14 @@ export class TriggerPollProcessor extends WorkerHost implements OnApplicationBoo
       throw new DelayedError();
     }
     try {
+      // A server of the version before made this schedule, as a repeatable job, after our last start.
+      if (job.repeatJobKey && job.repeatJobKey !== triggerId) {
+        await this.scheduler.syncSchedule(triggerId).catch((err: unknown) => this.logger.warn('Failed to convert a poll schedule', { err, triggerId }));
+      }
       await this.scheduler.executePoll(triggerId, organizationId, admission.waitedMs);
     } catch (err) {
       // Do not re-throw: transient poll failures should not retry via BullMQ.
-      // The next repeatable firing will attempt again.
+      // The next poll will attempt again.
       this.logger.error('Unhandled error in poll job execution', { err, triggerId, organizationId, jobId: job.id });
     } finally {
       await admission.release();

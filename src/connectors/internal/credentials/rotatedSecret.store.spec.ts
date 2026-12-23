@@ -14,8 +14,12 @@ function build(update: jest.Mock, resolve = jest.fn().mockResolvedValue(OLD)) {
     get: jest.fn((key: string) => Promise.resolve(kept.get(key) ?? null)),
     mget: jest.fn((...keys: string[]) => Promise.resolve(keys.map((key) => kept.get(key) ?? null))),
     del: jest.fn((key: string) => Promise.resolve(Number(kept.delete(key)))),
-    // The only script is "delete it if it is still this one".
-    eval: jest.fn((_script: string, _keys: number, key: string, copy: string) => Promise.resolve(kept.get(key) === copy ? Number(kept.delete(key)) : 0)),
+    // Does what the script says, so that a script without the comparison deletes in any case (svc-944-06). The int-spec has a real Redis.
+    eval: jest.fn((script: string, _keys: number, key: string, copy: string) => {
+      if (!script.includes("redis.call('DEL', KEYS[1])")) throw new Error(`what does this do: ${script}`);
+      const compares = /^if redis\.call\('GET', KEYS\[1\]\) == ARGV\[1\] then/.test(script);
+      return Promise.resolve(!compares || kept.get(key) === copy ? Number(kept.delete(key)) : 0);
+    }),
   };
   return { store: new RotatedSecretStore(redis as unknown as Redis, { update, resolve } as unknown as SecretRefService), redis, kept };
 }
@@ -38,6 +42,17 @@ describe('RotatedSecretStore', () => {
     expect(update.mock.calls).toEqual([['org', 'ref', { value: NEW, replaces: OLD }, 'system']]);
     expect(kept.size).toBe(0);
     await expect(store.latest('org', 'ref', NEW, () => Promise.resolve(true))).resolves.toEqual({ value: NEW, stored: NEW });
+  });
+
+  it('leaves the copy that another server has made meanwhile (svc-921-05, svc-934-02)', async () => {
+    const { store, kept } = build(
+      jest.fn(() => {
+        for (const key of kept.keys()) kept.set(key, 'of the other server');
+        return Promise.resolve({});
+      }),
+    );
+    await save(store);
+    expect([...kept.values()]).toEqual(['of the other server']);
   });
 
   it('tries a failed write again', async () => {

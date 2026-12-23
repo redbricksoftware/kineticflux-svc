@@ -124,9 +124,9 @@ export class ConsentEvaluationService {
     return ack !== null;
   }
 
-  /** Full pending list for the client: unsatisfied notices + ALL targeted EVERY_TIME notices (with satisfied flag). */
+  /** Full pending list for the client, with those that the caller only has to sign: unsatisfied notices + ALL EVERY_TIME notices (with satisfied flag). */
   async computePending(organizationId: string, userId: string): Promise<PendingConsentNoticeDTO[]> {
-    const evaluated = await this.evaluateTargeted(organizationId, userId);
+    const evaluated = await this.evaluate(organizationId, userId, (notice, callerRole) => this.isTargeted(notice, callerRole) || this.signsForOrg(notice, callerRole));
     return evaluated.filter(({ notice, satisfied }) => !satisfied || notice.frequency === ConsentFrequencyENUM.EVERY_TIME).map(({ notice, callerRole, satisfied }) => this.toDTO(notice, callerRole, satisfied));
   }
 
@@ -159,14 +159,12 @@ export class ConsentEvaluationService {
     }
 
     const callerRole = await this.getCallerOrgRole(userId, organizationId);
-    if (!this.isTargeted(notice, callerRole)) {
-      throw new ForbiddenException('This consent notice does not target your org role');
-    }
-    // Both ORG and PER_USER acknowledgements require the signer to be an
-    // active org member — a platform admin browsing with no org role can be
-    // BOUND by an empty-targetRoles notice but can never sign one.
+    // Both ORG and PER_USER acknowledgements require the signer to be an active org member.
     if (callerRole === null) {
       throw new ForbiddenException('Only an active org member may acknowledge a consent notice');
+    }
+    if (!this.isTargeted(notice, callerRole) && !this.signsForOrg(notice, callerRole)) {
+      throw new ForbiddenException('This consent notice does not target your org role');
     }
     if (notice.ackMode === ConsentAckModeENUM.ORG && !orgRoleAtLeast(callerRole, notice.minAckRole!)) {
       throw new ForbiddenException(`Role ${callerRole} does not meet the minimum role required to sign on behalf of the org`);
@@ -203,8 +201,14 @@ export class ConsentEvaluationService {
   }
 
   private isTargeted(notice: ConsentNotice, callerRole: RoleENUM | null): boolean {
-    if (notice.targetRoles.length === 0) return true;
-    return callerRole !== null && notice.targetRoles.includes(callerRole);
+    // Whoever has no role in the organization, such as staff, could never sign. (svc-045-01)
+    if (callerRole === null) return false;
+    return notice.targetRoles.length === 0 || notice.targetRoles.includes(callerRole);
+  }
+
+  /** May sign for the whole organization, whichever roles the notice is aimed at. (svc-045-02) */
+  private signsForOrg(notice: ConsentNotice, callerRole: RoleENUM | null): boolean {
+    return notice.ackMode === ConsentAckModeENUM.ORG && this.computeCanSign(notice, callerRole);
   }
 
   private computeCanSign(notice: ConsentNotice, callerRole: RoleENUM | null): boolean {
@@ -235,7 +239,7 @@ export class ConsentEvaluationService {
   }
 
   /**
-   * Active notices matching `predicate` that target this caller, each evaluated for current satisfaction.
+   * Active notices matching `predicate` that `concerns` this caller, each evaluated for current satisfaction.
    *
    * SVC-PERF-003: filters the (10s-cached) notice list against `predicate`
    * BEFORE fetching the caller's org role — when no notice survives the
@@ -243,14 +247,14 @@ export class ConsentEvaluationService {
    * pending notices costs zero DB queries here (matching ConsentGuard's
    * docstring, which the unconditional role lookup used to contradict).
    */
-  private async evaluateTargeted(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean = () => true, requestScope?: object): Promise<EvaluatedNotice[]> {
+  private async evaluate(organizationId: string, userId: string, concerns: (notice: ConsentNotice, callerRole: RoleENUM | null) => boolean, predicate: (notice: ConsentNotice) => boolean = () => true, requestScope?: object): Promise<EvaluatedNotice[]> {
     const notices = await this.getActiveNotices();
     const candidates = notices.filter(predicate);
     if (candidates.length === 0) return [];
     const callerRole = await this.getCallerOrgRoleCached(userId, organizationId, requestScope);
-    const targeted = candidates.filter((notice) => this.isTargeted(notice, callerRole));
+    const concerning = candidates.filter((notice) => concerns(notice, callerRole));
     const evaluated: EvaluatedNotice[] = [];
-    for (const notice of targeted) {
+    for (const notice of concerning) {
       const satisfied = await this.isSatisfied(notice, organizationId, userId, callerRole);
       evaluated.push({ notice, callerRole, satisfied });
     }
@@ -258,7 +262,7 @@ export class ConsentEvaluationService {
   }
 
   private async assertClear(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean, requestScope?: object): Promise<void> {
-    const evaluated = await this.evaluateTargeted(organizationId, userId, predicate, requestScope);
+    const evaluated = await this.evaluate(organizationId, userId, (notice, callerRole) => this.isTargeted(notice, callerRole), predicate, requestScope);
     const blocking = evaluated.filter(({ satisfied }) => !satisfied).map(({ notice, callerRole, satisfied }) => this.toDTO(notice, callerRole, satisfied));
     if (blocking.length > 0) {
       throw new ConsentRequiredException(blocking);

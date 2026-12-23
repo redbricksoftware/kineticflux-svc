@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { RoleMembership, User } from '@kineticflux/shared-dto';
 import { UserPermissionEntryDTO } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 
 @Injectable()
 export class UserService {
@@ -26,12 +26,13 @@ export class UserService {
     return row && row.isAccountActive ? row : null;
   }
 
-  async computeUserPermissions(userId: string): Promise<UserPermissionEntryDTO[]> {
+  /** `em`: read with it, from the primary and after the locks of its transaction. */
+  async computeUserPermissions(userId: string, em?: EntityManager): Promise<UserPermissionEntryDTO[]> {
     // Cross-org by design: rolls up every active membership a user has across
     // every org (plus platform-level memberships with NULL organizationId) so
     // the JWT can carry one userPermissions entry per org. The `@cross-org:`
     // marker opts this query out of the MissingOrgFilter guard.
-    const memberships = await this.membershipReadRepo
+    const memberships = await (em?.getRepository(RoleMembership) ?? this.membershipReadRepo)
       .createQueryBuilder('m')
       .comment('@cross-org: identity-layer permission roll-up across all orgs')
       .leftJoinAndSelect('m.role', 'role')

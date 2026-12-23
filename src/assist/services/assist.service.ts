@@ -509,6 +509,7 @@ export class AssistService {
       conversationId: conv.id,
       role: msg.role,
       organizationId: orgId,
+      actorUserId,
     });
     return this.toMessageDTO(msg);
   }
@@ -765,7 +766,7 @@ export class AssistService {
 
     const history = await this.loadMessagesForTurn(conv, orgId);
     const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
-    const opened = await this.openTurn('org', conv.id, orgId, body, resolved.modelId, sink);
+    const opened = await this.openTurn('org', conv.id, orgId, actorUserId, body, resolved.modelId, sink);
     if (!opened) return;
     const { persistedUserMessage, assistantMsg, holds } = opened;
     const allMsgs = [...history, persistedUserMessage];
@@ -900,7 +901,7 @@ export class AssistService {
 
     const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
 
-    const opened = await this.openTurn('flow', conv.id, orgId, body, resolved.modelId, sink);
+    const opened = await this.openTurn('flow', conv.id, orgId, actorUserId, body, resolved.modelId, sink);
     if (!opened) return;
     const { persistedUserMessage, assistantMsg, holds } = opened;
     const allMsgs = [...history, persistedUserMessage];
@@ -1072,7 +1073,7 @@ export class AssistService {
           // Token counters are all still at their zero seed here (the turn
           // never reached the provider, and compaction has not run), so there
           // is nothing to meter.
-          await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+          await this.finalizeAssistantMessage(assistantMsg.id, orgId, actorUserId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
           return;
         }
       }
@@ -1337,7 +1338,7 @@ export class AssistService {
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             if (blocks.length > 0) {
               await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
-              await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+              await this.finalizeAssistantMessage(assistantMsg.id, orgId, actorUserId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             } else {
               await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
             }
@@ -1358,7 +1359,7 @@ export class AssistService {
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
             blocks.push({ kind: 'error', code: 'provider_stream_error', message: redactSecretsFromText(err.message) });
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink, true);
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, actorUserId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink, true);
           } catch (finalizeErr) {
             this.logger.error(`runTurn[${surface}]: failed to finalize after provider stream error: ${finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr)}`);
           }
@@ -1465,7 +1466,7 @@ export class AssistService {
             // request_user_input tool_use + form-prompt blocks are never stored and
             // the resumed form-submission orphans its tool_result → permanent 400.
             await this.persistFlowSafely(onSuspendPersist, blocks, sink, assistantMsg.id);
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, actorUserId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             return;
           }
           toolResults.push({ tool_use_id: tu.id, content: outcome.content, isError: outcome.isError });
@@ -1521,7 +1522,7 @@ export class AssistService {
       if (!endOfTurnPersisted) {
         await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
       }
-      await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+      await this.finalizeAssistantMessage(assistantMsg.id, orgId, actorUserId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
     } finally {
       // All is saved. The next turn need not wait for the billing.
       await endLease();
@@ -1632,6 +1633,7 @@ export class AssistService {
     surface: AssistSurface,
     conversationId: string,
     orgId: string,
+    actorUserId: string,
     body: StartAssistMessageDTO,
     modelId: string,
     sink: SseSink,
@@ -1646,8 +1648,8 @@ export class AssistService {
           return null;
         }
       }
-      const persistedUserMessage = await this.persistInboundUserMessage(conversationId, orgId, body, sink);
-      const assistantMsg = await this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.ASSISTANT, []);
+      const persistedUserMessage = await this.persistInboundUserMessage(conversationId, orgId, actorUserId, body, sink);
+      const assistantMsg = await this.persistMessage(conversationId, orgId, actorUserId, AssistMessageRoleENUM.ASSISTANT, []);
       sink.answerId = assistantMsg.id;
       return { persistedUserMessage, assistantMsg, holds };
     } catch (e) {
@@ -1857,9 +1859,9 @@ export class AssistService {
    * Returns the persisted row so the caller can defensively merge it into the
    * read-replica history (lag guard).
    */
-  private async persistInboundUserMessage(conversationId: string, orgId: string, body: StartAssistMessageDTO, sink: SseSink): Promise<AssistMessage> {
+  private async persistInboundUserMessage(conversationId: string, orgId: string, actorUserId: string, body: StartAssistMessageDTO, sink: SseSink): Promise<AssistMessage> {
     if (body.text) {
-      return this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.USER, [{ kind: 'text', text: body.text }]);
+      return this.persistMessage(conversationId, orgId, actorUserId, AssistMessageRoleENUM.USER, [{ kind: 'text', text: body.text }]);
     }
     if (body.formSubmission && this.isConfirmationSubmission(body.formSubmission.values)) {
       // Confirmation resume: persist the user's decision as a TOOL-role
@@ -1869,7 +1871,7 @@ export class AssistService {
       // confirmation carries only booleans, never field values, so there is
       // nothing to redact and no form-prompt descriptor to look up.
       const confirmation: AssistConfirmationSubmission = { __confirmation: true, confirmed: body.formSubmission.values.confirmed === true };
-      const persisted = await this.persistAnswer(conversationId, orgId, {
+      const persisted = await this.persistAnswer(conversationId, orgId, actorUserId, {
         kind: 'form-submission',
         callId: body.formSubmission.callId,
         values: confirmation,
@@ -1891,7 +1893,7 @@ export class AssistService {
       // isConfirmationSubmission() guard above already narrowed this branch to
       // non-confirmation submissions, so `values` is AssistFormSubmissionValues.
       const redactedValues = this.redactSecretValues(body.formSubmission.values as AssistFormSubmissionValues, secretFieldNames);
-      const persisted = await this.persistAnswer(conversationId, orgId, {
+      const persisted = await this.persistAnswer(conversationId, orgId, actorUserId, {
         kind: 'form-submission',
         callId: body.formSubmission.callId,
         values: redactedValues,
@@ -2437,6 +2439,7 @@ export class AssistService {
   private async finalizeAssistantMessage(
     messageId: string,
     orgId: string,
+    actorUserId: string,
     blocks: AssistMessageBlock[],
     inputTokens: number,
     outputTokens: number,
@@ -2483,6 +2486,7 @@ export class AssistService {
     this.events.emit(ASSIST_EVENTS.MESSAGE_COMPLETED, {
       messageId,
       organizationId: orgId,
+      actorUserId,
       inputTokens,
       outputTokens,
       costUsd: cost.costUsd,
@@ -2552,8 +2556,8 @@ export class AssistService {
     holds.credits.push(this.creditHeartbeat.start(orgId, reservationId));
   }
 
-  private async persistMessage(conversationId: string, orgId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): Promise<AssistMessage> {
-    return this.announceMessage(await this.msgRepo.save(this.messageRow(conversationId, orgId, role, blocks)));
+  private async persistMessage(conversationId: string, orgId: string, actorUserId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): Promise<AssistMessage> {
+    return this.announceMessage(await this.msgRepo.save(this.messageRow(conversationId, orgId, role, blocks)), actorUserId);
   }
 
   /**
@@ -2563,7 +2567,7 @@ export class AssistService {
    * answers that arrive together one waits and then finds the other. Read on the
    * writer: the replica may not have the first answer yet.
    */
-  private async persistAnswer(conversationId: string, orgId: string, answer: Extract<AssistMessageBlock, { kind: 'form-submission' }>): Promise<AssistMessage> {
+  private async persistAnswer(conversationId: string, orgId: string, actorUserId: string, answer: Extract<AssistMessageBlock, { kind: 'form-submission' }>): Promise<AssistMessage> {
     const saved = await this.convRepo.manager.transaction(async (m) => {
       await m.getRepository(AssistConversation).findOne({ where: { id: conversationId, organizationId: orgId }, select: { id: true }, lock: { mode: 'pessimistic_write' } });
       const messages = m.getRepository(AssistMessage);
@@ -2573,7 +2577,7 @@ export class AssistService {
       }
       return messages.save(this.messageRow(conversationId, orgId, AssistMessageRoleENUM.TOOL, [answer]));
     });
-    return this.announceMessage(saved);
+    return this.announceMessage(saved, actorUserId);
   }
 
   private messageRow(conversationId: string, orgId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): AssistMessage {
@@ -2592,12 +2596,13 @@ export class AssistService {
     } as Partial<AssistMessage> as AssistMessage;
   }
 
-  private announceMessage(m: AssistMessage): AssistMessage {
+  private announceMessage(m: AssistMessage, actorUserId: string): AssistMessage {
     this.events.emit(ASSIST_EVENTS.MESSAGE_CREATED, {
       messageId: m.id,
       conversationId: m.conversationId,
       role: m.role,
       organizationId: m.organizationId,
+      actorUserId,
     });
     return m;
   }

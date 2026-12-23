@@ -1,4 +1,4 @@
-import { hideInMessage } from './hideInError.js';
+import { hideInMessage, WITHOUT_SPACES } from './hideInError.js';
 
 /** Longer than any credential. What of it is read beyond the cut shows whether one crosses it. */
 const LOOKAHEAD = 8000;
@@ -6,10 +6,13 @@ const LOOKAHEAD = 8000;
 /** How much of a text `cleanAndCut` needs, for who reads it from the database: the last character says that there is more. */
 export const readLengthFor = (max: number): number => max + LOOKAHEAD + 1;
 
-/** The text up to its last space or double quotation mark. No credential has one in it, and JSON often has no spaces. */
+/** After what a text can be cut without splitting a word. JSON often has no spaces, so also after a double quotation mark. */
+const WORD_END = new RegExp(`[\\s"]|${WITHOUT_SPACES.source}`, 'u');
+
+/** The text up to the last place where a word ends. */
 function withoutLastWord(text: string): string {
   let end = text.length;
-  while (end > 0 && !/[\s"]/.test(text[end - 1])) end--;
+  while (end > 0 && !WORD_END.test(text[end - 1])) end--;
   return text.slice(0, end);
 }
 

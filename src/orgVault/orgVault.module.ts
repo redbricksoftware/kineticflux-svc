@@ -8,6 +8,8 @@ import { MigrationSweeperService } from './services/migrationSweeper.service.js'
 import { VaultPolicyProvisionerService } from './services/vaultPolicyProvisioner.service.js';
 import { OrgVaultReconcilerService } from './services/orgVaultReconciler.service.js';
 import { VaultAutoUnsealerService } from './services/vaultAutoUnsealer.service.js';
+import { OldSecretPathService } from './services/oldSecretPath.service.js';
+import { VaultOperationService } from './services/vaultOperation.service.js';
 import { VaultEventBusService } from './services/vaultEventBus.service.js';
 import { OrgVaultController } from './controllers/orgVault.controller.js';
 import { InternalResolveSecretsController } from './controllers/internalResolveSecrets.controller.js';
@@ -33,6 +35,8 @@ import { AdminOrgVaultController } from './controllers/adminOrgVault.controller.
     VaultPolicyProvisionerService,
     OrgVaultReconcilerService,
     VaultEventBusService,
+    VaultOperationService,
+    OldSecretPathService,
   ],
   exports: [OrgVaultService, VaultEventBusService],
 })

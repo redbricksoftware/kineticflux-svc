@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformAuditLog, type PlatformAuditActorRole } from '@kineticflux/shared-dto';
+import { personOrNull } from '../../shared/events/personOrNull.js';
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 /**
@@ -55,6 +56,26 @@ const SYSTEM_ACTOR_ROLE: PlatformAuditActorRole = 'SUPER_ADMIN';
 const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
 
 /**
+ * Events that only svc itself, an agent or token-svc causes, so that their payload names
+ * nobody. All others have to say who did it, or null. Without either the row gets the role
+ * UNKNOWN, instead of looking like the work of a machine. (svc-083-01)
+ */
+const SENT_BY_THE_SYSTEM: ReadonlySet<string> = new Set([
+  'agent.registered',
+  'alert.created',
+  'alert.merged',
+  'alert.resolved',
+  'artifact.files_left',
+  'flow.hard_deleted',
+  'step_trace.flushed',
+  'template.suspended', // by the number of reports; a person who does it is in the payload
+  'trigger.disabled', // follows from the change of a flow, which has its own row
+]);
+
+const ACTOR_KEYS = ['actorUserId', 'updatedByUserId', 'userId', 'deletedByUserId', 'requesterUserId', 'restoredByUserId', 'createdBy'];
+const saysItWasNobody = (payload: Record<string, unknown>): boolean => ACTOR_KEYS.some((key) => payload[key] === null || (typeof payload[key] === 'string' && personOrNull(payload[key]) === null));
+
+/**
  * MutationAuditConsumer subscribes to every mutation event emitted by svc via
  * KFEventEmitterV2 and writes a PlatformAuditLog row for each.  One @OnEvent
  * handler per event (or per tight family where the payload shape is identical).
@@ -68,7 +89,8 @@ const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
  *    write targetOrgId = NULL and are documented below.
  *  - actorUserId: pulled from whichever field the payload uses (`actorUserId`,
  *    `updatedByUserId`, `userId`, `deletedByUserId`, `requesterUserId`).
- *    Fully automated events use the SYSTEM_ACTOR_USER_ID sentinel.
+ *    Fully automated events use the SYSTEM_ACTOR_USER_ID sentinel: those of
+ *    SENT_BY_THE_SYSTEM, and any whose actor is null.
  *
  * GAP REPORT (events in scope that have no actorUserId in payload):
  *  - token_webhook.alert.received / token_webhook.billing.received:
@@ -126,6 +148,8 @@ const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
 @Injectable()
 export class MutationAuditConsumer {
   private readonly log = new Logger(MutationAuditConsumer.name);
+  /** Events that were logged for having no actor. */
+  private readonly withoutActor = new Set<string>();
 
   constructor(
     @InjectRepository(PlatformAuditLog)
@@ -134,7 +158,14 @@ export class MutationAuditConsumer {
 
   // ─── helpers ────────────────────────────────────────────────────────────────
 
-  private async write(row: Omit<Partial<PlatformAuditLog>, 'id' | 'createdAt'>): Promise<void> {
+  private async write(row: Omit<Partial<PlatformAuditLog>, 'id' | 'createdAt'> & { action: string }): Promise<void> {
+    if (row.actorUserId === SYSTEM_ACTOR_USER_ID && row.actorRole === (UNKNOWN_ACTOR_ROLE as PlatformAuditActorRole)) {
+      if (SENT_BY_THE_SYSTEM.has(row.action)) row = { ...row, actorRole: SYSTEM_ACTOR_ROLE };
+      else if (!this.withoutActor.has(row.action)) {
+        this.withoutActor.add(row.action);
+        this.log.warn(`${row.action} does not say who did it: its audit rows have the role UNKNOWN. The emitter has to send actorUserId, or null if it was no person.`);
+      }
+    }
     try {
       // Capture the impersonation session from the ALS context if this mutation
       // was performed by a platform admin impersonating an org user.  KFEventEmitterV2
@@ -158,30 +189,30 @@ export class MutationAuditConsumer {
   }
 
   private actor(payload: Record<string, unknown>): { actorUserId: string; actorRole: PlatformAuditActorRole } {
-    // svc-25-F2: route every candidate through asStringOrNull() so a non-string
-    // payload value (number, boolean, object) does not coerce into a column that
-    // expects a UUID string, which would cause a DB error and swallow the row.
+    // svc-25-F2, svc-969-01: route every candidate through personOrNull(), because the
+    // column takes nothing but a UUID: anything else would cause a DB error and swallow the row.
     const nested = this.nestedActor(payload);
     const uid =
-      asStringOrNull(payload['actorUserId']) ??
-      asStringOrNull(payload['updatedByUserId']) ??
-      asStringOrNull(payload['userId']) ??
-      asStringOrNull(payload['deletedByUserId']) ??
-      asStringOrNull(payload['requesterUserId']) ??
+      personOrNull(payload['actorUserId']) ??
+      personOrNull(payload['updatedByUserId']) ??
+      personOrNull(payload['userId']) ??
+      personOrNull(payload['deletedByUserId']) ??
+      personOrNull(payload['requesterUserId']) ??
       // SVC-SEC-051: platform flow-restore threads the actor as restoredByUserId.
-      asStringOrNull(payload['restoredByUserId']) ??
-      asStringOrNull(payload['createdBy']) ??
-      (nested ? asStringOrNull(nested['userId']) : null) ??
+      personOrNull(payload['restoredByUserId']) ??
+      personOrNull(payload['createdBy']) ??
+      (nested ? personOrNull(nested['userId']) : null) ??
       SYSTEM_ACTOR_USER_ID;
 
     // Role precedence:
     //  1. The role the emitter threaded into the payload (the actor's real role).
     //  2. A role nested under the actor object.
-    //  3. 'UNKNOWN' — a real actor exists but the emitter omitted the role.
-    //  4. SYSTEM sentinel — fully automated event, no actor at all.
+    //  3. SYSTEM sentinel — the emitter says that there is no person: null, or the name of a job.
+    //  4. 'UNKNOWN' — a real actor exists but the emitter omitted the role, or it
+    //     omitted the actor too: `write` then looks whether that is as it should be.
     // Cast at this single boundary: the column is varchar(32) with no DB CHECK,
     // so values outside the narrow PlatformAuditActorRole union persist fine.
-    const role = asStringOrNull(payload['actorRole']) ?? (nested ? asStringOrNull(nested['role']) : null) ?? (uid !== SYSTEM_ACTOR_USER_ID ? UNKNOWN_ACTOR_ROLE : SYSTEM_ACTOR_ROLE);
+    const role = asStringOrNull(payload['actorRole']) ?? (nested ? asStringOrNull(nested['role']) : null) ?? (uid === SYSTEM_ACTOR_USER_ID && saysItWasNobody(payload) ? SYSTEM_ACTOR_ROLE : UNKNOWN_ACTOR_ROLE);
 
     return { actorUserId: uid, actorRole: role as PlatformAuditActorRole };
   }
@@ -196,8 +227,8 @@ export class MutationAuditConsumer {
    */
   private actorStrict(payload: Record<string, unknown>): { actorUserId: string; actorRole: PlatformAuditActorRole } {
     const nested = this.nestedActor(payload);
-    const uid = asStringOrNull(payload['actorUserId']) ?? (nested ? asStringOrNull(nested['userId']) : null) ?? SYSTEM_ACTOR_USER_ID;
-    const role = asStringOrNull(payload['actorRole']) ?? (nested ? asStringOrNull(nested['role']) : null) ?? (uid !== SYSTEM_ACTOR_USER_ID ? UNKNOWN_ACTOR_ROLE : SYSTEM_ACTOR_ROLE);
+    const uid = personOrNull(payload['actorUserId']) ?? (nested ? personOrNull(nested['userId']) : null) ?? SYSTEM_ACTOR_USER_ID;
+    const role = asStringOrNull(payload['actorRole']) ?? (nested ? asStringOrNull(nested['role']) : null) ?? (uid === SYSTEM_ACTOR_USER_ID && saysItWasNobody(payload) ? SYSTEM_ACTOR_ROLE : UNKNOWN_ACTOR_ROLE);
     return { actorUserId: uid, actorRole: role as PlatformAuditActorRole };
   }
 
@@ -1291,7 +1322,7 @@ export class MutationAuditConsumer {
     const actorKind = asStringOrNull(p['actorKind']);
     const actorId = asStringOrNull(p['actorId']);
     const isUserActor = actorKind === 'user' && actorId !== null;
-    const { actorUserId, actorRole } = this.actor(isUserActor ? { ...p, actorUserId: actorId } : p);
+    const { actorUserId, actorRole } = this.actor({ ...p, actorUserId: isUserActor ? actorId : null });
     await this.write({
       actorUserId,
       actorRole,

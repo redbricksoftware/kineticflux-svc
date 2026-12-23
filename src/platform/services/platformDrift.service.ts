@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Flow, type FlowComponentDriftDTO, Organization } from '@kineticflux/shared-dto';
+import { Flow, type FlowGraph, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { ComponentDriftService } from '../../component-drift/services/component-drift.service.js';
 import { PlatformDriftListDTO, PlatformDriftRowDTO } from '../dto/platformDrift.dto.js';
 
@@ -19,16 +19,18 @@ interface FlowRow {
   organizationId: string;
   organizationName: string;
   externalOrgId: string | null;
+  graph: FlowGraph;
 }
 
-/**
- * How many flow rows to pull from SQL per batch while filling a page. Bounds the
- * number of computeDrift() calls per request: we stop fetching as soon as the
- * page is full, so a request never loads (or drifts) every flow in the platform.
- * A page that yields few drifted rows may consume several batches, but each
- * batch is a bounded, indexed keyset query.
- */
+/** How many flows, with their graphs, to pull from SQL per batch while filling a page. */
 const FLOW_FETCH_BATCH = 50;
+
+/**
+ * A request ends after this many batches although its page is not full, or a filter that
+ * hardly anything matches would read every flow of the platform. Its cursor goes on from
+ * there, so a page can have fewer rows than asked for, or none, and still have a next one.
+ */
+const MAX_BATCHES = 10;
 
 // ── Pagination cursor helpers (SVC-BUG-215) ──────────────────────────────────
 //
@@ -46,14 +48,19 @@ const FLOW_FETCH_BATCH = 50;
 interface PlatformDriftCursor {
   o: string;
   f: string;
-  v: string;
+  /** The last vertex that was sent, or null if nothing is left of that flow. */
+  v: string | null;
 }
 
 function isPlatformDriftCursor(v: unknown): v is PlatformDriftCursor {
-  return typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).o === 'string' && typeof (v as Record<string, unknown>).f === 'string' && typeof (v as Record<string, unknown>).v === 'string';
+  return (
+    typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).o === 'string' && typeof (v as Record<string, unknown>).f === 'string' && (typeof (v as Record<string, unknown>).v === 'string' || (v as Record<string, unknown>).v === null)
+  );
 }
 
-function encodeDriftCursor(organizationId: string, flowId: string, vertexId: string): string {
+type DriftRowKey = PlatformDriftCursor & { v: string };
+
+function encodeDriftCursor(organizationId: string, flowId: string, vertexId: string | null): string {
   return Buffer.from(JSON.stringify({ o: organizationId, f: flowId, v: vertexId })).toString('base64url');
 }
 
@@ -71,7 +78,7 @@ function decodeDriftCursor(cursor: string): PlatformDriftCursor | null {
  * (never as a joined string — a joined-string compare is what let an
  * embedded '|' corrupt page boundaries in the pre-fix implementation).
  */
-function compareDriftCursorTuple(a: PlatformDriftCursor, b: PlatformDriftCursor): number {
+function compareDriftCursorTuple(a: DriftRowKey, b: DriftRowKey): number {
   const byOrg = a.o.localeCompare(b.o);
   if (byOrg !== 0) return byOrg;
   const byFlow = a.f.localeCompare(b.f);
@@ -98,7 +105,7 @@ export class PlatformDriftService {
     let afterOrg = decodedCursor ? decodedCursor.o : null;
     let afterFlow = decodedCursor ? decodedCursor.f : null;
     const skipVertexUpTo = decodedCursor ? decodedCursor.v : null;
-    let skipping = !!decodedCursor;
+    let skipping = skipVertexUpTo !== null;
 
     const items: PlatformDriftRowDTO[] = [];
     let hasMore = false;
@@ -106,20 +113,21 @@ export class PlatformDriftService {
     // On the first resumed batch, include the cursor's boundary flow (GTE) so we
     // can drain its remaining vertices; on every later batch, advance past the
     // last flow seen (GT). `inclusiveBoundary` flips after the first batch.
-    let inclusiveBoundary = !!decodedCursor;
+    let inclusiveBoundary = skipping;
 
     // Pull flows in bounded keyset batches; stop as soon as the page is full.
-    // The previous implementation loaded ALL flows (no LIMIT) and computed drift
-    // for every one on every request — O(all flows) per page.
-    batches: for (;;) {
+    batches: for (let batch = 1; ; batch++) {
       const qb = this.flows
         .createQueryBuilder('f')
         .innerJoin(Organization, 'o', 'o.organizationId = f.organizationId')
+        // The published version, else the draft. A flow without either cannot drift.
+        .innerJoin(FlowVersion, 'v', 'v.flowVersionId = COALESCE(f.publishedVersionId, f.draftVersionId) AND v.organizationId = f.organizationId')
         .select('f.flowId', 'flowId')
         .addSelect('f.name', 'flowName')
         .addSelect('f.organizationId', 'organizationId')
         .addSelect('o.name', 'organizationName')
         .addSelect('o.externalOrgId', 'externalOrgId')
+        .addSelect('v.data', 'graph')
         .orderBy('f.organizationId', 'ASC')
         .addOrderBy('f.flowId', 'ASC')
         .limit(FLOW_FETCH_BATCH);
@@ -139,20 +147,13 @@ export class PlatformDriftService {
       if (flowRows.length === 0) break;
 
       for (const fr of flowRows) {
-        // Page already full from a prior flow in this batch — stop before paying
-        // for another computeDrift() we'd only discard. (We only learn the page
+        // Page already full from a prior flow in this batch — stop before walking
+        // another graph we'd only discard. (We only learn the page
         // is full mid-flow when a single flow's drift overflows it; this guard
         // covers the common case where flow boundaries align with the page.)
         if (items.length === input.limit) {
           hasMore = true;
           break batches;
-        }
-
-        let perFlow: FlowComponentDriftDTO;
-        try {
-          perFlow = await this.drift.computeDrift(fr.organizationId, fr.flowId);
-        } catch {
-          continue;
         }
 
         // svc-28-F3: sort by vertexId ASC so the localeCompare resume cursor
@@ -161,7 +162,7 @@ export class PlatformDriftService {
         // incorrectly against vertices that appear later in the array but have
         // lexically smaller ids — silently dropping or duplicating them across
         // page boundaries.
-        const sortedDrift = [...perFlow.drift].sort((a, b) => a.vertexId.localeCompare(b.vertexId));
+        const sortedDrift = this.drift.driftOf(fr.graph).sort((a, b) => a.vertexId.localeCompare(b.vertexId));
 
         for (const d of sortedDrift) {
           const versionsBehind = d.liveVersion - d.stampedVersion;
@@ -174,8 +175,8 @@ export class PlatformDriftService {
           // Compared as a tuple (never a joined string — see SVC-BUG-215) so a
           // vertexId containing '|' can never corrupt the comparison.
           if (skipping) {
-            const rowKey: PlatformDriftCursor = { o: fr.organizationId, f: fr.flowId, v: d.vertexId };
-            const cursorKey: PlatformDriftCursor = { o: afterOrg ?? '', f: afterFlow ?? '', v: skipVertexUpTo ?? '' };
+            const rowKey: DriftRowKey = { o: fr.organizationId, f: fr.flowId, v: d.vertexId };
+            const cursorKey: DriftRowKey = { o: afterOrg ?? '', f: afterFlow ?? '', v: skipVertexUpTo ?? '' };
             if (compareDriftCursorTuple(rowKey, cursorKey) <= 0) continue;
             skipping = false;
           }
@@ -212,6 +213,8 @@ export class PlatformDriftService {
 
       // Fewer rows than a full batch means we've reached the end of the flows.
       if (flowRows.length < FLOW_FETCH_BATCH) break;
+
+      if (batch === MAX_BATCHES) return { items, nextCursor: encodeDriftCursor(last.organizationId, last.flowId, null) };
     }
 
     const nextCursor = hasMore && items.length > 0 ? encodeDriftCursor(items[items.length - 1].organizationId, items[items.length - 1].flowId, items[items.length - 1].vertexId) : null;

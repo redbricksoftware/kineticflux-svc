@@ -2020,6 +2020,7 @@ describe('FlowService.rebuildBindings event emission', () => {
     expect(events.emit).toHaveBeenCalledWith(
       'flow_secret_binding.created',
       expect.objectContaining({
+        actorUserId: ACTOR,
         organizationId: ORG,
         flowId: FLOW_ID,
         // DTO-ARCH-002: the row (and the event) names the version it belongs to —

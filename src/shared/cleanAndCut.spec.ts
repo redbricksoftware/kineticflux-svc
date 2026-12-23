@@ -24,10 +24,24 @@ describe('cleanAndCut (svc-954-01)', () => {
     expect(cleanAndCut('{"error":"invalid_grant","hint":"password=hunter2pw9"}', 45)).toBe('{"error":"invalid_grant","hint":"');
   });
 
-  it('shows no part of one at the end of what is read either', () => {
-    const long = `sk_live_${'aB3dE6gH9k'.repeat(792)}`;
-    expect(cleanAndCut(`${long} ${'word '.repeat(12)}${KEY}`.padEnd(readLengthFor(100) + 50, ' x'), 100)).not.toContain('ghp_');
-    expect(cleanAndCut(`${long} ${'word '.repeat(32)}${KEY}`, 300)).not.toMatch(/ghp_\w/);
+  // The long credential becomes one short mark, so what stands at the end of what is read is shown.
+  describe.each([100, 300])('at the end of what is read, with a limit of %i', (max) => {
+    const readEnd = readLengthFor(max) - 1;
+    const words = 'word '.repeat(8);
+    /** A text in which the first `inside` characters of a second credential are read. */
+    const crossing = (inside: number) => {
+      const long = 'sk_live_'.padEnd(readEnd - inside - words.length - 1, 'aB3dE6gH9k');
+      return `${long} ${words}${KEY} was refused`;
+    };
+    const everyPart = Array.from({ length: KEY.length - 1 }, (_, i) => i + 1);
+
+    it('shows no part of a credential when the whole text is given', () => {
+      for (const inside of everyPart) expect(cleanAndCut(crossing(inside), max)).toBe(`[REDACTED] ${words}`);
+    });
+
+    it('shows none when only `readLengthFor` characters come from the database', () => {
+      for (const inside of everyPart) expect(cleanAndCut(crossing(inside).slice(0, readLengthFor(max)), max)).toBe(`[REDACTED] ${words}`);
+    });
   });
 
   // Credentials that only the name beside them gives away. `part` is the shortest piece that must not be seen.
@@ -62,9 +76,40 @@ describe('cleanAndCut (svc-954-01)', () => {
     }
   });
 
+  it.each(NAMED)('shows no part of %s right behind a sentence without spaces, wherever the cut is (svc-977-01)', (named) => {
+    for (let at = 0; at <= 110; at++) {
+      const text = cleanAndCut(`${'接続できません。'.repeat(15).slice(0, at)}${named}\n${'more '.repeat(30)}`, 100);
+      expect(text).not.toMatch(part);
+    }
+  });
+
+  it('hides all of a word when only its start gives the secret away', () => {
+    expect(cleanAndCut('refused: password=漢字hunter2pw9', 100)).toBe('refused: password=[REDACTED]');
+    expect(cleanAndCut('refused: password=hunter漢字2pw9 now', 100)).not.toMatch(/hun|2pw|漢/);
+  });
+
   it('says that there was a text when it is one long word', () => {
     expect(cleanAndCut('x'.repeat(50), 20)).toBe('…');
     expect(cleanAndCut('x'.repeat(50), 20, '[cut]')).toBe('[cut]');
+  });
+
+  it('keeps the start of a text in a script without spaces (svc-963-03)', () => {
+    const japanese = '接続できませんでした。サーバーが応答しません。'.repeat(20);
+    expect(cleanAndCut(japanese, 100)).toBe(japanese.slice(0, 100));
+    expect(cleanAndCut('ไม่สามารถเชื่อมต่อได้'.repeat(10), 50, '[cut]')).toMatch(/^ไม่สามารถ.{30,}\[cut\]$/);
+    // What is split there is still left out, and so is a word with a letter that is not ASCII.
+    expect(cleanAndCut(`接続できません：postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe('接続できません[REDACTED]');
+    expect(cleanAndCut(`接続できません：postgres://app:hunter2pw9@db.invalid/orders`, 15)).toBe('接続できません');
+    expect(cleanAndCut('refused: password=geheimö2pw9', 26)).toBe('refused: ');
+  });
+
+  it.each(['§', '·', '–', '…', '’', '«', '¿', '€'])('shows no start of a password with a "%s" in it (svc-967-04)', (sign) => {
+    expect(cleanAndCut(`refused: password=geheim${sign}2pw9`, 26)).toBe('refused: ');
+  });
+
+  it.each(['。', '、', '」', '・', 'ー'])('can cut after "%s", which only scripts without spaces have', (sign) => {
+    expect(cleanAndCut(`接続できません${sign}postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe(`接続できません${sign}[REDACTED]`);
+    expect(cleanAndCut(`接続できません${sign}postgres://app:hunter2pw9@db.invalid/orders`, 15)).toBe(`接続できません${sign}`);
   });
 
   it('keeps to the limit with the suffix, in the unit asked for', () => {

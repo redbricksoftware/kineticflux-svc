@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Flow, PermissionENUM, RoleMembership } from '@kineticflux/shared-dto';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 export interface LockResult {
@@ -16,8 +16,6 @@ export class FlowLockService {
   constructor(
     @InjectRepository(Flow, 'read')
     private readonly flowRead: Repository<Flow>,
-    @InjectRepository(RoleMembership, 'read')
-    private readonly membershipRead: Repository<RoleMembership>,
     private readonly dataSource: DataSource,
     private readonly events: KFEventEmitterV2,
   ) {}
@@ -82,7 +80,7 @@ export class FlowLockService {
         }
 
         // Force-unlock requires MEMBERSHIP_MANAGE (proxy for org admin).
-        const hasMembershipManage = await this.actorHasPermission(organizationId, actorUserId, PermissionENUM.MEMBERSHIP_MANAGE);
+        const hasMembershipManage = await this.actorHasPermission(em, organizationId, actorUserId, PermissionENUM.MEMBERSHIP_MANAGE);
         if (!hasMembershipManage) {
           throw new ForbiddenException({
             code: 'FORCE_UNLOCK_REQUIRES_ADMIN',
@@ -113,10 +111,13 @@ export class FlowLockService {
    * Checks if the actor has a specific permission by examining their
    * RoleMembership rows and the permissions granted to those roles.
    * Uses a direct DB join rather than importing auth infrastructure.
+   * On the connection of the transaction that waits for it: another one could
+   * keep it waiting for ever (svc-101-03), and a replica does not know yet who
+   * has just lost the right.
    */
-  private async actorHasPermission(organizationId: string, userId: string, permission: PermissionENUM): Promise<boolean> {
-    const rows = await this.membershipRead
-      .createQueryBuilder('rm')
+  private async actorHasPermission(em: EntityManager, organizationId: string, userId: string, permission: PermissionENUM): Promise<boolean> {
+    const rows = await em
+      .createQueryBuilder(RoleMembership, 'rm')
       .innerJoin('rm.role', 'r')
       .innerJoin('r.rolePermissions', 'rp')
       .innerJoin('rp.permission', 'p')

@@ -1,14 +1,19 @@
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { pathSegment } from '../../shared/http/pathSegment.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { Repository } from 'typeorm';
-import { Organization, SecretRef } from '@kineticflux/shared-dto';
+import { Organization, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { parseRetryAfterSeconds } from '../../shared/http/upstreamRetry.js';
+import { BILLING_SECRET_PREFIX } from '../../secretRefs/secretRefNames.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
+
+/** How much of an answer of token-svc is logged. */
+const LOGGED_BODY_MAX = 512;
 
 const SYSTEM_ACTOR = 'token-svc-provisioner';
 
@@ -102,7 +107,7 @@ export class TokenSvcProvisioningService {
       });
       if (!createRes.ok && createRes.status !== 409) {
         const body = await createRes.text().catch(() => '');
-        this.log.error(`provisionOrg: token-svc POST /organizations returned ${createRes.status} for org=${orgId}: ${body}`);
+        this.log.error(`provisionOrg: token-svc POST /organizations returned ${createRes.status} for org=${orgId}: ${cleanAndCut(body, LOGGED_BODY_MAX)}`);
         return { done: false, ...rateLimitOf(createRes) };
       }
       if (createRes.status === 409) {
@@ -124,7 +129,7 @@ export class TokenSvcProvisioningService {
 
       if (!webhookRes.ok) {
         const body = await webhookRes.text().catch(() => '');
-        this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${webhookRes.status} for org=${orgId}: ${body}`);
+        this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${webhookRes.status} for org=${orgId}: ${cleanAndCut(body, LOGGED_BODY_MAX)}`);
         return { done: false, ...rateLimitOf(webhookRes) };
       }
       // svc-34-F4: provisioning confirmed — write back tokenSvcOrgId so the
@@ -144,7 +149,7 @@ export class TokenSvcProvisioningService {
    * name (svc-113-02). `tokenSvcOrgId` stays null until token-svc has confirmed.
    */
   private createConfig(orgId: string): Promise<{ refs: SecretRefIds; created?: { alert: string; billing: string } }> {
-    const secret = (what: string) => ({ name: `token-svc/${what}-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: randomBytes(32).toString('hex') });
+    const secret = (what: string) => ({ name: `${BILLING_SECRET_PREFIX}${what}-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: randomBytes(32).toString('hex'), madeFor: SecretMadeForENUM.BILLING });
     const wanted = { alert: secret('alert'), billing: secret('billing') };
     return this.secretRefService.transactionWithNewSecrets(orgId, wanted, SYSTEM_ACTOR, async (em, secrets) => {
       // The try at creation and one from a request can run at the same time: one row, one pair of secrets.

@@ -1,10 +1,10 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { IsNull, Repository } from 'typeorm';
 
 @Injectable()
-export class SuperAdminSeedService implements OnApplicationBootstrap {
+export class SuperAdminSeedService {
   private readonly logger = new Logger(SuperAdminSeedService.name);
 
   constructor(
@@ -14,7 +14,8 @@ export class SuperAdminSeedService implements OnApplicationBootstrap {
     private readonly membershipRepo: Repository<RoleMembership>,
   ) {}
 
-  async onApplicationBootstrap(): Promise<void> {
+  /** After RbacSeedService, which creates the role: AuthModule keeps the order. */
+  async seed(): Promise<void> {
     const superRole = await this.roleRepo.findOne({
       where: { roleENUM: RoleENUM.SUPER_ADMIN },
     });

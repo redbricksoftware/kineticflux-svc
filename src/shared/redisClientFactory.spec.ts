@@ -1,9 +1,12 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer, type AddressInfo, type Server } from 'node:net';
+import { inspect } from 'node:util';
 import { Logger } from '@nestjs/common';
+import { RedisConnection } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { healthRedisUrl } from '../platform/health/healthRedis.provider.js';
 import { fanoutRedisUrl } from './eventing/fanout.constants.js';
-import { attachSampledErrorListener, defaultRedisUrl, streamRedisUrl } from './redisClientFactory.js';
+import { attachSampledErrorListener, bullRedisConnection, defaultRedisUrl, makeRedisClient, streamRedisUrl } from './redisClientFactory.js';
 
 /**
  * RES-SVC-7. ~17 of svc's Redis clients had no `'error'` listener at all, so
@@ -80,6 +83,78 @@ describe('attachSampledErrorListener', () => {
     const client = fakeClient();
     attachSampledErrorListener(client, 'MY_CLIENT');
     expect(() => client.emit('error', new Error('boom'))).not.toThrow();
+  });
+});
+
+/** Both ways to make a client: ours, and that of BullMQ. (svc-973-01) */
+describe.each<[string, (url: string) => Redis]>([
+  ['makeRedisClient', (url) => makeRedisClient('MY_CLIENT', url, { lazyConnect: true, retryStrategy: () => null })],
+  [
+    'the clients of BullMQ',
+    (url) => {
+      bullRedisConnection();
+      return (RedisConnection.clientFactory as unknown as (options: object) => Redis)({ url, lazyConnect: true, retryStrategy: () => null });
+    },
+  ],
+])('%s', (_name, make) => {
+  it('refuses an address that ioredis would read differently, without showing it', () => {
+    expect(() => make('redis://Geheim#Wort@redis.invalid')).toThrow(/^(?!.*Geheim).*is not a valid Redis address/i);
+  });
+
+  it('says which host it cannot reach, but not the password', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const client = make('redis://:Geheim@redis.invalid:1');
+    const reported = new Promise<Error>((resolve) => client.on('error', resolve));
+    await client.connect().catch(() => undefined);
+    const error = await reported;
+    client.disconnect();
+    expect(error.message).toMatch(/(ENOTFOUND|EAI_AGAIN) redis\.invalid/);
+    expect(inspect(error, { showHidden: true, depth: 9 })).not.toMatch(/geheim/i);
+    warn.mockRestore();
+  });
+
+  // ioredis adds the command to the error, with all it was given: that of AUTH is the password.
+  describe('a command that Redis refuses', () => {
+    let server: Server;
+    beforeEach(async () => {
+      server = createServer((socket) => {
+        socket.on('error', () => undefined);
+        socket.on('data', (data) => {
+          for (const command of data.toString().split(/(?=\*\d+\r\n)/)) {
+            const name = command.split('\r\n')[2]?.toLowerCase();
+            if (name === 'auth') socket.write('-WRONGPASS invalid username-password pair or user is disabled.\r\n');
+            else if (name === 'set') socket.write('-OOM command not allowed\r\n');
+            else if (name === 'info') socket.write('$9\r\nloading:0\r\n');
+            else socket.write('+OK\r\n');
+          }
+        });
+      }).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+    });
+    afterEach(() => server.close());
+
+    it('does not show the password, to the listener or to whoever waits for a command (svc-975-01)', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const client = make(`redis://user:Geheim@127.0.0.1:${(server.address() as AddressInfo).port}`);
+      const reported = new Promise<Error>((resolve) => client.on('error', resolve));
+      const waiting = client.get('key').catch((err: unknown) => err);
+      const direct = await client.auth('user', 'Geheim').catch((err: unknown) => err);
+      const errors = [await reported, await waiting, direct];
+      client.disconnect();
+      for (const error of errors) {
+        expect(error).toMatchObject({ message: expect.stringContaining('WRONGPASS') as string });
+        expect(inspect(error, { showHidden: true, depth: 9 })).not.toMatch(/geheim/i);
+      }
+      warn.mockRestore();
+    });
+
+    it('names the command, but not the value', async () => {
+      const client = make(`redis://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      const error: unknown = await client.set('key', 'Geheim').catch((err: unknown) => err);
+      client.disconnect();
+      expect(error).toMatchObject({ message: 'OOM command not allowed', command: { name: 'set' } });
+      expect(inspect(error, { showHidden: true, depth: 9 })).not.toMatch(/geheim/i);
+    });
   });
 });
 

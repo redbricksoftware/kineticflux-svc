@@ -373,6 +373,7 @@ describe('CommunityTemplateService', () => {
         }),
       );
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, {
+        actorUserId: USER_ID,
         templateId: TPL_ID,
         organizationId: ORG_A,
         mode: 'INITIAL',
@@ -467,6 +468,7 @@ describe('CommunityTemplateService', () => {
       expect(result.reviewStatus).toBe(TemplateReviewStatusENUM.LIVE);
       expect(result.nodes).toEqual(live.nodes);
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, {
+        actorUserId: USER_ID,
         templateId: TPL_ID,
         organizationId: ORG_A,
         mode: 'UPDATE',
@@ -566,6 +568,7 @@ describe('CommunityTemplateService', () => {
       expect(result.reviewNote).toBeNull();
       expect(result.pendingReviewStatus).toBeNull();
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, {
+        actorUserId: USER_ID,
         templateId: TPL_ID,
         organizationId: ORG_A,
         mode: 'INITIAL',
@@ -655,7 +658,7 @@ describe('CommunityTemplateService', () => {
       expect(loser.captured.whereParams).toMatchObject({ claimed: 3 });
       // The scan pipeline fires exactly once (the double-fire the finding names).
       expect(events.sendMessage).toHaveBeenCalledTimes(1);
-      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, { templateId: TPL_ID, organizationId: ORG_A, mode: 'UPDATE' });
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, { actorUserId: USER_ID, templateId: TPL_ID, organizationId: ORG_A, mode: 'UPDATE' });
     });
 
     it('F4: returns the DB-persisted updatedAt + lockVersion (from RETURNING), NOT the pre-update in-memory snapshot', async () => {

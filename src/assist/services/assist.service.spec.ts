@@ -989,6 +989,10 @@ describe('AssistService — sendUserMessage', () => {
     );
     const sink = fakeSink();
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+    // svc-083-01: the audit says whose turn it was
+    const audited = events.filter((e) => e.name.startsWith('assist.message.'));
+    expect(audited.map((e) => e.name)).toEqual(['assist.message.created', 'assist.message.created', 'assist.message.completed']);
+    for (const { payload } of audited) expect(payload).toMatchObject({ actorUserId: 'user-1' });
     expect(sink.events.find((e) => e.type === 'text-delta')).toBeTruthy();
     const usageEvent = sink.events.find((e) => e.type === 'usage');
     expect(usageEvent).toBeTruthy();

@@ -49,8 +49,8 @@ export class Dynamics365OauthController extends BaseOauthController {
   async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: Dynamics365StartDTO): Promise<{ authorizeUrl: string }> {
     // SSRF (W1): the user-supplied dataverseUrl is later used to derive the
     // OAuth scope/audience AND is persisted for the runner-side client. The
-    // service's downstream check only matches the `.dynamics.com` SUFFIX
-    // (string-only) — a crafted host like `https://evil.dynamics.com` that
+    // service's downstream check only matches the NAME of the host
+    // (string-only) — a crafted host like `https://evil.crm.dynamics.com` that
     // DNS-resolves to a loopback / link-local / RFC-1918 / metadata address
     // would still pass it. Run the DNS-resolving `assertPublicUrlAsync` guard
     // FIRST so such a host is rejected before it can reach an internal target.

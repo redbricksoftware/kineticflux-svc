@@ -143,11 +143,17 @@ export interface PollJobData {
 }
 
 /**
- * Manages BullMQ repeatable jobs for POLLING-kind triggers.
+ * Manages the BullMQ job schedulers of the POLLING-kind triggers, one per trigger.
  *
- * On application bootstrap, reconciles the set of active BullMQ repeatable
- * jobs against the enabled POLLING triggers in the database: missing jobs are
- * created, orphaned jobs (triggers disabled/deleted since last boot) are removed.
+ * The id and the job name of a scheduler are the id of its trigger. Before
+ * that, the polls were repeatable jobs, which BullMQ 6 no longer has. Those are in the same
+ * list in Redis, under a hash as key, and have the same name. So the two versions can
+ * share a queue: an old server finds a new entry by its name, and polls, changes and
+ * removes it; a new one converts what it finds under another key.
+ *
+ * On application bootstrap, reconciles the schedulers against the enabled POLLING
+ * triggers in the database: missing ones are created, old ones converted, changed
+ * intervals corrected, orphans (triggers disabled/deleted since last boot) removed.
  *
  * Connector modules register their poll function via `registerPollFunction`
  * keyed by `vendor.componentName`. When a job fires, `executePoll` resolves
@@ -155,7 +161,7 @@ export interface PollJobData {
  * run per returned message and advances the cursor.
  */
 /**
- * Bound on the boot-time repeatable-job reconcile. Generous relative to the
+ * Bound on the boot-time reconcile of the schedules. Generous relative to the
  * SUBSCRIBE bound because this one legitimately does DB work plus a handful of
  * BullMQ round-trips before it is done.
  */
@@ -164,9 +170,25 @@ const RECONCILE_TIMEOUT_MS = 10_000;
 /** Sentinel distinguishing the timeout branch from a real completion. */
 const RECONCILE_TIMED_OUT = Symbol('RECONCILE_TIMED_OUT');
 
+/** When the old entry with this interval would have polled next, so that a converted one keeps the rhythm. */
+function nextPollOf(old: ScheduleEntry[], every: number): number | undefined {
+  const next = old.find((e) => Number(e.every) === every)?.next;
+  if (!next) return undefined;
+  // Due already: that poll waits for a worker or runs, so ours is the one after it.
+  return next > Date.now() ? next : next + every;
+}
+
 /** Short reason for the alert. Never the message content. */
 function describeError(err: unknown): string {
   return `No run could be created: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
+}
+
+type ScheduleEntry = Awaited<ReturnType<Queue['getJobSchedulers']>>[number];
+
+/** How a trigger is to be polled, by the database. */
+interface WantedSchedule {
+  organizationId: string;
+  every: number;
 }
 
 /** Tells the poll function that no message can get a run now: see runner's PollOptions.onMessage. */
@@ -217,21 +239,21 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
   }
 
   async onApplicationBootstrap(): Promise<void> {
-    // Bounded (RES-SVC-2 idiom). `reconcileRepeatableJobs` awaits BullMQ
+    // Bounded (RES-SVC-2 idiom). `reconcileSchedules` awaits BullMQ
     // commands, and BullMQ's connection carries `maxRetriesPerRequest: null`,
-    // so against a down Redis `getRepeatableJobs()` NEVER SETTLES — verified
+    // so against a down Redis `getJobSchedulers()` NEVER SETTLES — verified
     // directly against a closed port. This hook runs inside `app.init()`, so an
     // unbounded await here means the HTTP port is never bound and svc does not
     // start; the per-call try/catch blocks inside the reconcile are dead code
     // because nothing ever rejects. Same class as the two XGROUP CREATE hangs
     // and the rate-limit-alert SUBSCRIBE.
     //
-    // Skipping the reconcile is the strictly better failure: repeatable jobs
+    // Skipping the reconcile is the strictly better failure: the schedules
     // stay as the previous boot left them until the next reconcile, which is
     // degraded polling — against not booting at all.
-    const outcome = await withTimeout<void | typeof RECONCILE_TIMED_OUT>(this.reconcileRepeatableJobs(), RECONCILE_TIMEOUT_MS, () => RECONCILE_TIMED_OUT);
+    const outcome = await withTimeout<void | typeof RECONCILE_TIMED_OUT>(this.reconcileSchedules(), RECONCILE_TIMEOUT_MS, () => RECONCILE_TIMED_OUT);
     if (outcome === RECONCILE_TIMED_OUT) {
-      this.logger.warn(`kf_poll_reconcile_timed_out: repeatable-job reconcile did not complete within ${RECONCILE_TIMEOUT_MS}ms (Redis unreachable?) — continuing boot with the existing schedule`);
+      this.logger.warn(`kf_poll_reconcile_timed_out: reconcile of the poll schedules did not complete within ${RECONCILE_TIMEOUT_MS}ms (Redis unreachable?) — continuing boot with the existing schedule`);
     }
   }
 
@@ -243,113 +265,113 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
   }
 
   /**
-   * Load all enabled POLLING triggers whose flow is not soft-deleted and
-   * reconcile BullMQ repeatable jobs. Jobs for triggers no longer active are
-   * removed; missing jobs for active triggers are created.
+   * Brings the schedules in Redis in line with the enabled POLLING triggers.
+   *
+   * The entries are read first: a trigger is saved before it is scheduled, so what is
+   * in the list and not in the later answer of the database is an orphan.
    */
-  private async reconcileRepeatableJobs(): Promise<void> {
-    let activeTriggers: Array<{ triggerId: string; organizationId: string; config: Record<string, unknown> }>;
+  private async reconcileSchedules(): Promise<void> {
+    let entries: Map<string, ScheduleEntry[]>;
+    let wanted: Map<string, WantedSchedule>;
     try {
-      const rows = await this.triggersRead
-        .createQueryBuilder('trigger')
-        .comment('@cross-org: poll scheduler reconciles all orgs')
-        .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedDate IS NULL')
-        .where('trigger.kind = :kind', { kind: TriggerKindENUM.POLLING })
-        .andWhere('trigger.enabled = true')
-        .select(['trigger.triggerId', 'trigger.organizationId', 'trigger.config'])
-        .getRawMany<{ trigger_triggerId: string; trigger_organizationId: string; trigger_config: Record<string, unknown> }>();
-
-      activeTriggers = rows.map((r) => ({
-        triggerId: r.trigger_triggerId,
-        organizationId: r.trigger_organizationId,
-        config: r.trigger_config ?? {},
-      }));
+      entries = await this.scheduleEntries();
+      wanted = await this.wantedSchedules();
     } catch (err) {
-      this.logger.error('Failed to load active POLLING triggers for reconciliation', { err, context: 'reconcileRepeatableJobs' });
+      this.logger.error('Failed to load the poll schedules or the active POLLING triggers for reconciliation', { err, context: 'reconcileSchedules' });
       return;
     }
 
-    const activeIds = new Set(activeTriggers.map((t) => t.triggerId));
-
-    // Remove orphaned jobs.
-    let existingJobs: Awaited<ReturnType<Queue['getRepeatableJobs']>>;
-    try {
-      existingJobs = await this.pollQueue.getRepeatableJobs();
-    } catch (err) {
-      this.logger.error('Failed to list repeatable poll jobs', { err });
-      return;
-    }
-
-    for (const job of existingJobs) {
-      const jobTriggerId = job.name;
-      if (!activeIds.has(jobTriggerId)) {
-        try {
-          await this.pollQueue.removeRepeatableByKey(job.key);
-          this.logger.log(`Removed orphaned poll job for triggerId=${jobTriggerId}`);
-        } catch (err) {
-          this.logger.warn('Failed to remove orphaned poll job', { err, triggerId: jobTriggerId });
-        }
+    let changed = 0;
+    for (const triggerId of new Set([...entries.keys(), ...wanted.keys()])) {
+      const found = entries.get(triggerId) ?? [];
+      const every = wanted.get(triggerId)?.every;
+      if (every !== undefined && found.length === 1 && found[0].key === triggerId && Number(found[0].every) === every) continue;
+      changed++;
+      try {
+        await this.syncSchedule(triggerId, found);
+      } catch (err) {
+        this.logger.warn('Failed to correct a poll schedule during reconciliation', { err, triggerId });
       }
     }
 
-    // Add missing jobs.
-    const existingJobNames = new Set(existingJobs.map((j) => j.name));
-    for (const trigger of activeTriggers) {
-      if (!existingJobNames.has(trigger.triggerId)) {
-        try {
-          await this.addRepeatableJob(trigger.triggerId, trigger.organizationId, trigger.config);
-        } catch (err) {
-          this.logger.warn('Failed to add poll job during reconciliation', { err, triggerId: trigger.triggerId });
-        }
-      }
-    }
-
-    this.logger.log(`Poll job reconciliation complete: ${activeTriggers.length} active triggers, ${existingJobs.length} existing jobs`);
+    this.logger.log(`Poll schedule reconciliation complete: ${wanted.size} active triggers, ${entries.size} scheduled, ${changed} corrected`);
   }
 
   /**
-   * Schedule a BullMQ repeatable job for a POLLING trigger.
-   *
-   * W14: BullMQ deduplicates repeatable jobs by (name, every) key.  When the
-   * poll interval changes, the old job persists under the old key — two jobs
-   * fire for the same trigger.  To prevent that, we remove any existing
-   * repeatable job for this triggerId before adding the new one.  The remove
-   * is best-effort: if it fails we log and proceed (the reconciler on next
-   * boot will clean up the orphan).
+   * Makes the schedule of one trigger what the database says now. Whoever changes a
+   * trigger saves it first and then schedules it. So if the answer is still the same
+   * after our change, a later one of theirs comes after ours; if not, we do it again.
+   */
+  async syncSchedule(triggerId: string, found?: ScheduleEntry[]): Promise<void> {
+    let entries = found ?? (await this.scheduleEntries()).get(triggerId) ?? [];
+    let wanted = (await this.wantedSchedules(triggerId)).get(triggerId);
+    for (;;) {
+      await this.applySchedule(triggerId, wanted, entries);
+      const now = (await this.wantedSchedules(triggerId)).get(triggerId);
+      if (now?.every === wanted?.every) return;
+      wanted = now;
+      entries = (await this.scheduleEntries()).get(triggerId) ?? [];
+    }
+  }
+
+  /** The entries in Redis by trigger; more than one while an old one is not converted. */
+  private async scheduleEntries(): Promise<Map<string, ScheduleEntry[]>> {
+    const byTrigger = new Map<string, ScheduleEntry[]>();
+    for (const entry of await this.pollQueue.getJobSchedulers()) {
+      const triggerId = entry?.name;
+      if (triggerId) byTrigger.set(triggerId, [...(byTrigger.get(triggerId) ?? []), entry]);
+    }
+    return byTrigger;
+  }
+
+  /**
+   * The enabled POLLING triggers, or that one, whose flow is not soft-deleted. From the
+   * primary: a replica that is behind would let us remove the schedule of a new trigger.
+   */
+  private async wantedSchedules(triggerId?: string): Promise<Map<string, WantedSchedule>> {
+    const query = this.triggersWrite
+      .createQueryBuilder('trigger')
+      .comment('@cross-org: poll scheduler reconciles all orgs')
+      .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedDate IS NULL')
+      .where('trigger.kind = :kind', { kind: TriggerKindENUM.POLLING })
+      .andWhere('trigger.enabled = true')
+      .select(['trigger.triggerId', 'trigger.organizationId', 'trigger.config']);
+    if (triggerId !== undefined) query.andWhere('trigger.triggerId = :triggerId', { triggerId });
+    const rows = await query.getRawMany<{ trigger_triggerId: string; trigger_organizationId: string; trigger_config: Record<string, unknown> | null }>();
+    return new Map(rows.map((r) => [r.trigger_triggerId, { organizationId: r.trigger_organizationId, every: pollIntervalMs(r.trigger_config ?? {}) }]));
+  }
+
+  /** The new entry comes before the old ones go: a crash between them loses no poll. */
+  private async applySchedule(triggerId: string, wanted: WantedSchedule | undefined, entries: ScheduleEntry[]): Promise<void> {
+    const old = entries.filter((e) => e.key !== triggerId);
+    if (wanted) {
+      const { organizationId, every } = wanted;
+      const startDate = nextPollOf(old, every);
+      await this.pollQueue.upsertJobScheduler(triggerId, { every, ...(startDate === undefined ? {} : { startDate }) }, { name: triggerId, data: { triggerId, organizationId }, opts: { removeOnComplete: { age: 3600 }, removeOnFail: { age: 86400 } } });
+    } else {
+      await this.pollQueue.removeJobScheduler(triggerId);
+    }
+    for (const { key } of old) await this.pollQueue.removeRepeatableByKey(key);
+  }
+
+  /**
+   * Schedule the polls of a POLLING trigger. The first one comes at once. A schedule
+   * with the same interval keeps its rhythm, another interval replaces it.
    */
   async scheduleTrigger(trigger: { triggerId: string; organizationId: string; config: Record<string, unknown> }): Promise<void> {
-    // Remove any pre-existing job for this trigger so an interval change
-    // does not leave a stale job alongside the new one.
-    try {
-      const existing = await this.pollQueue.getRepeatableJobs();
-      const old = existing.find((j) => j.name === trigger.triggerId);
-      if (old) {
-        await this.pollQueue.removeRepeatableByKey(old.key);
-        this.logger.debug(`Removed old poll job before reschedule triggerId=${trigger.triggerId} oldKey=${old.key}`);
-      }
-    } catch (err) {
-      this.logger.warn('Failed to remove old poll job before reschedule — proceeding', { err, triggerId: trigger.triggerId });
-    }
-
-    await this.addRepeatableJob(trigger.triggerId, trigger.organizationId, trigger.config);
-    await this.events.sendMessage('trigger.poll_scheduled', {
-      triggerId: trigger.triggerId,
-      organizationId: trigger.organizationId,
-    });
-    this.logger.log(`Scheduled poll job for triggerId=${trigger.triggerId}`);
+    const { triggerId, organizationId, config } = trigger;
+    await this.applySchedule(triggerId, { organizationId, every: pollIntervalMs(config) }, (await this.scheduleEntries()).get(triggerId) ?? []);
+    await this.events.sendMessage('trigger.poll_scheduled', { triggerId, organizationId });
+    this.logger.log(`Scheduled polls for triggerId=${triggerId}`);
   }
 
   /**
-   * Remove the BullMQ repeatable job for a POLLING trigger.
+   * Remove the schedule of a POLLING trigger, and the poll that waits.
    */
   async unscheduleTrigger(triggerId: string): Promise<void> {
-    const jobs = await this.pollQueue.getRepeatableJobs();
-    const job = jobs.find((j) => j.name === triggerId);
-    if (job) {
-      await this.pollQueue.removeRepeatableByKey(job.key);
-      this.logger.log(`Unscheduled poll job for triggerId=${triggerId}`);
-    }
+    await this.applySchedule(triggerId, undefined, (await this.scheduleEntries()).get(triggerId) ?? []);
     await this.events.sendMessage('trigger.poll_unscheduled', { triggerId });
+    this.logger.log(`Unscheduled polls for triggerId=${triggerId}`);
   }
 
   /**
@@ -375,6 +397,8 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     });
     if (!trigger) {
       this.logger.warn('Poll job fired for unknown or disabled trigger — skipping', { triggerId, organizationId });
+      // Its schedule was left behind, unless the replica is behind.
+      await this.syncSchedule(triggerId).catch((err: unknown) => this.logger.warn('Failed to remove a left-over poll schedule', { err, triggerId }));
       return;
     }
 
@@ -616,14 +640,5 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       this.logger.warn('Could not count the polling triggers of the organization; waiting only briefly', { err, organizationId });
       return MIN_EMPTY_POLL_WAIT_S;
     }
-  }
-
-  private async addRepeatableJob(triggerId: string, organizationId: string, config: Record<string, unknown>): Promise<void> {
-    await this.pollQueue.add(triggerId, { triggerId, organizationId } satisfies PollJobData, {
-      repeat: { every: pollIntervalMs(config) },
-      jobId: `poll:${triggerId}`,
-      removeOnComplete: { age: 3600 },
-      removeOnFail: { age: 86400 },
-    });
   }
 }

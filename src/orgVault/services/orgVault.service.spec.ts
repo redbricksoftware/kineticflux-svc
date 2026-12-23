@@ -766,6 +766,62 @@ describe('OrgVaultService', () => {
       expect(ref.kekVersion).toBe(2);
     });
 
+    /** A vault whose secrets are all under the old key again whenever its row is free, because others write all the time. */
+    const writtenAllTheTime = (n: number) => {
+      const { canaryCiphertext, canaryExpected, kDerived: kOld } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      const vault = h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      const refs = Array.from({ length: n }, (_, i) => h.seedSecretRef(ORG_ID, { secretRefId: `ref-${i}`, kekVersion: 1, wrappedDek: `vault:v1:${i}` }));
+      const inner = packAesGcm(aesGcmEncrypt(Buffer.alloc(32, 0x42), kOld));
+      h.vaultClient.transitDecrypt.mockImplementation(() => Promise.resolve(Buffer.from(inner, 'utf8')));
+      const transaction = h.dataSource.transaction.getMockImplementation() as (work: unknown) => Promise<unknown>;
+      let transactions = 0;
+      h.dataSource.transaction.mockImplementation(async (work: unknown) => {
+        if (++transactions > 1000) throw new Error('it does not end');
+        if (vault.pendingKekVersion) refs.forEach((r, i) => Object.assign(r, { kekVersion: 1, wrappedDek: `vault:v1:${transactions}-${i}` }));
+        return transaction(work);
+      });
+      return { vault, refs };
+    };
+
+    it('works only while the writers wait, once they write faster than it works beside them (svc-934-02)', async () => {
+      // More than the end does at once as long as it gets on beside the writers.
+      const { refs } = writtenAllTheTime(150);
+      await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).resolves.toMatchObject({ kekVersion: 2 });
+      expect(new Set(refs.map((r) => r.kekVersion))).toEqual(new Set([2]));
+    });
+
+    describe('an earlier version of svc is just writing the last secret (svc-934-02)', () => {
+      /** The first `times` attempts to get the lock of the secret fail. Returns how often it was tried, and the pauses. */
+      const busy = (times: number) => {
+        const query = h.dataSource.query.getMockImplementation() as (sql: string, params?: unknown[]) => Promise<unknown>;
+        const seen = { tried: 0, pauses: 0 };
+        h.dataSource.query.mockImplementation((sql, params) => (sql.includes('pg_try_advisory_xact_lock') && ++seen.tried <= times ? Promise.resolve([]) : query(sql, params as unknown[])));
+        const real = setTimeout;
+        jest.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => {
+          if (ms === 100) seen.pauses++;
+          return real(run, ms === 100 ? 0 : ms);
+        }) as typeof setTimeout);
+        return seen;
+      };
+      afterEach(() => jest.restoreAllMocks());
+
+      it('the change waits for it, and does not end without that secret', async () => {
+        const { refs } = writtenAllTheTime(1);
+        const seen = busy(3);
+        await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).resolves.toMatchObject({ kekVersion: 2 });
+        expect(seen).toEqual({ tried: 4, pauses: 3 });
+        expect(refs[0].kekVersion).toBe(2);
+      });
+
+      it('the change gives up in the end, and can be continued', async () => {
+        const { vault } = writtenAllTheTime(1);
+        const seen = busy(Infinity);
+        await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('SECRET_WRITE_IN_PROGRESS') as unknown });
+        expect(seen.tried).toBe(300);
+        expect(vault).toMatchObject({ kekVersion: 1, pendingKekVersion: 2 });
+      });
+    });
+
     it('keeps the writers waiting only for a limited time, lets them in, and keeps what it has done (svc-930-02)', async () => {
       const { canaryCiphertext, canaryExpected, kDerived: kOld } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
       const vault = h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });

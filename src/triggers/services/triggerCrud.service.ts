@@ -134,7 +134,7 @@ export class TriggerCrudService {
     private readonly secretRefs: SecretRefService,
     private readonly events: KFEventEmitterV2,
     private readonly dataSource: DataSource,
-    @Optional() private readonly pollScheduler: TriggerPollScheduler | null = null,
+    private readonly pollScheduler: TriggerPollScheduler,
     @Optional() @InjectRepository(Organization, 'read') private readonly orgRead: Repository<Organization> | null = null,
   ) {}
 
@@ -623,7 +623,7 @@ export class TriggerCrudService {
     }
 
     // Sync POLLING trigger schedule when enabled state changes.
-    if (saved.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
+    if (saved.kind === TriggerKindENUM.POLLING) {
       if (saved.enabled) {
         await this.pollScheduler
           .scheduleTrigger({
@@ -668,7 +668,7 @@ export class TriggerCrudService {
     // Only if nobody decided about it meanwhile.
     const { affected } = await this.triggers.update({ triggerId, organizationId, enabled: false, disabledReason: disabledReason! }, { enabled: true, disabledReason: null, nextFireAt: row.nextFireAt });
     if (!affected) return;
-    if (row.kind === TriggerKindENUM.POLLING) await this.pollScheduler?.scheduleTrigger({ triggerId, organizationId, config: row.config ?? {} });
+    if (row.kind === TriggerKindENUM.POLLING) await this.pollScheduler.scheduleTrigger({ triggerId, organizationId, config: row.config ?? {} });
     await this.events.sendMessage('trigger.updated', { triggerId, organizationId, flowId, actorUserId });
   }
 
@@ -857,7 +857,7 @@ export class TriggerCrudService {
     });
 
     // Remove the repeatable poll job when a POLLING trigger is deleted.
-    if (row.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
+    if (row.kind === TriggerKindENUM.POLLING) {
       await this.pollScheduler.unscheduleTrigger(triggerId).catch((err: unknown) => {
         this.logger.warn('Failed to unschedule poll job after delete', { err, triggerId });
       });

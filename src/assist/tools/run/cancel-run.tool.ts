@@ -13,5 +13,5 @@ export const cancelRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, { 
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
   consequence: 'confirm',
   confirmationSummary: (a) => ({ title: 'Cancel run', detail: `Cancel flow run ${a.flowRunId}.` }),
-  handler: async (args, ctx) => ctx.services.runsCancel.cancel(ctx.organizationId, args.flowRunId),
+  handler: async (args, ctx) => ctx.services.runsCancel.cancel(ctx.organizationId, args.flowRunId, ctx.actorUserId),
 };

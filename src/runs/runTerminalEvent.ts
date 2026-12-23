@@ -9,6 +9,8 @@ import type { RunTerminalEventPayload } from '@kineticflux/shared-dto';
  */
 export interface RunEndedEventPayload extends RunTerminalEventPayload {
   runFinishedSent?: boolean;
+  /** Of `run.cancelled`: who asked for it, or null. */
+  actorUserId?: string | null;
 }
 
 /**

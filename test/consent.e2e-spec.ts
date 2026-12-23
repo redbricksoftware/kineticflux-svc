@@ -15,7 +15,9 @@ import {
   CreateConsentNoticeDTO,
   PendingConsentNoticeDTO,
   PermissionENUM,
+  Role,
   RoleENUM,
+  RoleMembership,
 } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AccessTokenGuard } from '../src/auth/guards/accessToken.guard.js';
@@ -269,6 +271,24 @@ describe('Consent notices (e2e)', () => {
     it('/auth/profile and an admin route are never blocked mid-flow', async () => {
       await request(httpServer(app)).get('/auth/profile').set('Authorization', `Bearer ${member.accessToken}`).expect(200);
       await request(httpServer(app)).get('/admin/consent-notices').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
+    });
+
+    it('staff, who have no role in the org and cannot sign, are not blocked, impersonating or not (svc-045-01)', async () => {
+      const staff = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
+      const as = (method: 'get' | 'post', url: string) => request(httpServer(app))[method](url).set('Authorization', `Bearer ${staff.accessToken}`);
+      try {
+        const { roleId } = await ds.getRepository(Role).findOneByOrFail({ roleENUM: RoleENUM.PLATFORM_ADMIN });
+        await ds.getRepository(RoleMembership).insert({ userId: staff.user.userId, roleId, isActive: true });
+        await as('get', plainUrl(orgA.org.organizationId)).expect(200);
+        await as('get', pendingUrl(orgA.org.organizationId)).expect(200, []);
+        await as('post', '/platform/impersonate').send({ targetUserId: member.user.userId, targetOrgId: orgA.org.organizationId, reason: 'consent e2e (SUP-9004)' }).expect(201);
+        await as('get', plainUrl(orgA.org.organizationId)).expect(200);
+        await as('post', '/platform/impersonate/end').expect(204);
+      } finally {
+        await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [staff.user.userId]);
+        await ds.getRepository(RoleMembership).delete({ userId: staff.user.userId });
+        await deleteBootstrappedUser(ds, staff);
+      }
     });
 
     it("MEMBER's pending shows canSign:false for the ORG-mode notice", async () => {
