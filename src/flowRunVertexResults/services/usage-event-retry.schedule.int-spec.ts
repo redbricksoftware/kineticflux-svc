@@ -116,12 +116,12 @@ describe('UsageEventRetrySchedule.sweep with the org-filter guard armed (real DB
   });
 
   it('has an index for its rows (svc-055-04)', async () => {
-    const [plan] = (await ds.transaction(async (em) => {
+    const [plan] = await ds.transaction(async (em) => {
       await em.query('SET LOCAL enable_seqscan = off');
-      return em.query(
+      return em.query<unknown[]>(
         `EXPLAIN (FORMAT JSON) /* @cross-org: test */ SELECT 1 FROM "flow_run_vertex_results" WHERE "usageEventId" IS NULL AND ("inputTokens" + "outputTokens") > 0 AND "createdAt" > now() - interval '24 hours' ORDER BY "createdAt", "flowRunVertexResultId" LIMIT 200`,
       );
-    })) as unknown[];
+    });
     expect(JSON.stringify(plan)).toContain('usage_retry');
     expect(JSON.stringify(plan)).not.toContain('"Sort"');
   });
