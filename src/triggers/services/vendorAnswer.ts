@@ -12,3 +12,12 @@ const ANSWER_OF: ReadonlyMap<string, () => object> = new Map([['adp.adp_trigger'
 export function vendorAnswerOf(componentId: unknown): object | null {
   return typeof componentId === 'string' ? (ANSWER_OF.get(componentId)?.() ?? null) : null;
 }
+
+/**
+ * Whether this is an event whose type nobody can read here, so that `not selected` would be a guess, and
+ * `success` would lose it for good. ADP keeps it for five days and sends it again. A message without any part
+ * of an event, such as `{}`, is taken for the one with which ADP tests the address.
+ */
+export function isUnreadableEvent(componentId: unknown, body: object, eventType: string | null): boolean {
+  return componentId === 'adp.adp_trigger' && eventType === null && ['meta', 'message', 'events'].some((name) => name in body);
+}

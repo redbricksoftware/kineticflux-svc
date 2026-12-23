@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException, UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
@@ -12,7 +12,7 @@ import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.ex
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
-import { vendorAnswerOf } from './vendorAnswer.js';
+import { isUnreadableEvent, vendorAnswerOf } from './vendorAnswer.js';
 import { bodyHashWithoutAttempt, vendorEventIdOf } from './vendorEventId.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
@@ -776,6 +776,25 @@ export class WebhookIngressService {
     // Before the claims below: after the author has selected this type, the same
     // delivery sent again must start a run.
     if (!triggerAcceptsEvent(publishedVertexData, body, args.headers)) {
+      if (isUnreadableEvent(componentId, body, eventType)) {
+        this.logger.warn(`An event for trigger ${trigger.triggerId} has no type that can be read: refused, so that the vendor sends it again`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
+        const errorMessage = 'The type of the event cannot be read.';
+        await this.recordReject({
+          verified,
+          organizationId: trigger.organizationId,
+          triggerId: trigger.triggerId,
+          flowId: trigger.flowId,
+          result: WebhookDeliveryResultENUM.BAD_REQUEST,
+          status: 422,
+          startedAt,
+          sigHeaderRaw,
+          bodyHash,
+          sourceIp: args.sourceIp,
+          userAgent: args.userAgent,
+          errorMessage,
+        });
+        throw new UnprocessableEntityException({ error: 'unknown_event', message: errorMessage });
+      }
       await this.ignored.ignore({
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,

@@ -145,4 +145,13 @@ describe('ADP deliveries — integration', () => {
     expect(await deliver(2)).toEqual(TAKEN);
     expect(enqueue).toHaveBeenCalledTimes(1);
   });
+
+  it('an event whose type cannot be read is refused, not confirmed as one that is not selected', async () => {
+    const send = (body: object) => ingress.ingress({ flowId: ids.flowId, triggerId, rawBody: Buffer.from(JSON.stringify(body)), headers: { authorization: `Bearer ${SECRET}` }, query: {}, sourceIp: null, userAgent: null });
+    for (const body of [{ meta: { messageId: '0x:41' }, payload: {} }, { message: { items: [] } }, { events: [{ name: 'worker.hire' }] }]) await expect(send(body)).rejects.toMatchObject({ status: 422 });
+    expect(await ds.getRepository(WebhookDelivery).findBy({ triggerId, organizationId: ids.organizationId })).toEqual(Array(3).fill(expect.objectContaining({ result: 'BAD_REQUEST', status: 422 })));
+    expect(await send({})).toMatchObject({ vendorAnswer: { status: 200 } });
+    // It comes again once the type can be read.
+    expect(await deliver(2)).toEqual(TAKEN);
+  });
 });
