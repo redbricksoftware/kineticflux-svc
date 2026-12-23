@@ -158,7 +158,7 @@ describe('The last administrator of an organization (e2e)', () => {
       const [heir, member] = [await person(RoleENUM.MEMBER), await person(RoleENUM.VIEWER)];
       const done = await close(last, [{ organizationId: orgId, email: heir.user.emailOrUserName.toUpperCase() }]).expect(200);
 
-      expect(done.body).toEqual({ userId: last.user.userId, told: 2, notTold: 0, machineAccess: [] });
+      expect(done.body).toEqual({ userId: last.user.userId, told: 2, notTold: 0, machineAccess: [], administersAgainIfReopened: [] });
       expect(await active(last)).toBe(false);
       expect(await owners()).toEqual([heir.user.userId]);
       // Reopening the account does not bring the old administrator back.
@@ -212,6 +212,16 @@ describe('The last administrator of an organization (e2e)', () => {
       await close(last, newOwners, platformAdmin).expect(403);
       await close(last, newOwners, last).expect(403);
       expect([await active(last), await owners()]).toEqual([true, [last.user.userId]]);
+    });
+
+    it('says where the person would administer again if the account is reopened (svc-992-04)', async () => {
+      const [last, heir, coOwner] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER), await person(RoleENUM.MEMBER)];
+      const shared = await newOrg();
+      const { roleId } = await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId: last.roleMembershipId, organizationId: orgId });
+      for (const { user } of [last, coOwner]) await ds.getRepository(RoleMembership).save({ userId: user.userId, organizationId: shared, roleId, isActive: true });
+      const done = await close(last, [{ organizationId: orgId, email: heir.user.emailOrUserName }]).expect(200);
+      expect(done.body).toMatchObject({ administersAgainIfReopened: [shared] });
+      expect(await ds.getRepository(RoleMembership).countBy({ organizationId: shared, userId: last.user.userId, isActive: true })).toBe(1);
     });
 
     it('says which of the organizations a refused new owner was named for', async () => {
