@@ -1,15 +1,16 @@
-import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import { HttpException, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
-import { Job } from 'bullmq';
+import { DelayedError, Job } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
-import { classifyMeteringError, isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
+import { classifyMeteringError, isPermanentTokenSvcError, tokenSvcStatus } from '../../token-svc/tokenSvcErrorClass.js';
 import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
 import { DROPPED_USAGE_REASON, DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import { BULL_WORKER_OPTIONS } from '../../shared/bullWorkerOptions.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
+import { TOO_MANY_REQUESTS } from '../../shared/http/upstreamRetry.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
 export interface UsageRetryJobData {
@@ -27,6 +28,11 @@ export interface UsageRetryJobData {
 
 /** How many submissions one replica has open: with one, a token-svc that hangs lets six through in a minute. */
 const USAGE_CONCURRENCY = 10;
+
+/** Those that token-svc turns away together come back spread over this time, or most of them would only be turned away again. */
+const RATE_LIMIT_SPREAD_MS = 30_000;
+/** A job that still meets the limit after this long uses up attempts, so that it ends. */
+const RATE_LIMIT_PATIENCE_MS = 24 * 60 * 60_000;
 
 /**
  * BullMQ processor for the `usage-retry` queue.
@@ -62,7 +68,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
     this.shutdownCoordinator.register(workerCloseable(this.worker, 'usage-retry'));
   }
 
-  async process(job: Job<UsageRetryJobData>): Promise<void> {
+  async process(job: Job<UsageRetryJobData>, token?: string): Promise<void> {
     const { type, body, orgId, flowRunId, vertexId, eventSeq } = job.data;
 
     if (type === 'llm') {
@@ -106,6 +112,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
           }
           return;
         }
+        await this.waitIfRateLimited(job, token, err);
         await this.keepIfLastAttempt(job, err, () => this.resolveRejectIdempotencyKey(body, flowRunId, vertexId, eventSeq));
         this.countFailedAttempt(type, orgId, err);
         throw err; // transient → let BullMQ retry
@@ -163,6 +170,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
           });
           return;
         }
+        await this.waitIfRateLimited(job, token, err);
         await this.keepIfLastAttempt(job, err, () => this.requireConnectorIdempotencyKey(body, flowRunId, vertexId));
         this.countFailedAttempt(type, orgId, err);
         throw err; // transient → let BullMQ retry
@@ -177,6 +185,18 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
   private countFailedAttempt(type: UsageRetryJobData['type'], orgId: string, err: unknown): void {
     this.meteringEventsCounter.add(1, { status: 'failed', type, org_id: orgId });
     this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type, org_id: orgId });
+  }
+
+  /**
+   * token-svc is there and only asks to slow down: put the job back until it takes it, and
+   * count no attempt. A step with many connector calls lost most of them. (svc-950-04)
+   */
+  private async waitIfRateLimited(job: Job<UsageRetryJobData>, token: string | undefined, err: unknown): Promise<void> {
+    if (tokenSvcStatus(err) !== TOO_MANY_REQUESTS || Date.now() - job.timestamp > RATE_LIMIT_PATIENCE_MS) return;
+    const told = err instanceof HttpException ? (err.getResponse() as { retryAfterSeconds?: number }).retryAfterSeconds : undefined;
+    await job.moveToDelayed(Date.now() + (told ?? 1) * 1_000 + Math.random() * RATE_LIMIT_SPREAD_MS, token);
+    this.meteringEventsCounter.add(1, { status: 'rate_limited', type: job.data.type, org_id: job.data.orgId });
+    throw new DelayedError();
   }
 
   /**
