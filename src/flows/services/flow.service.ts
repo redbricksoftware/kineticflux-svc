@@ -18,6 +18,7 @@ import {
   TemplateReviewStatusENUM,
   TemplateScopeENUM,
   UpdateFlowDTO,
+  User,
   type FlowInterfaceDTO,
   type FlowIoFieldDTO,
   type ValidationError,
@@ -101,6 +102,19 @@ function projectFieldTypes(fields: FlowIoFieldDTO[] | undefined): FlowIoFieldDTO
     }
   });
 }
+
+/** What the editor calls each of these people: a message that asks to talk to somebody needs a name, not an id. */
+async function namesOfUsers(em: EntityManager, userIds: (string | null | undefined)[]): Promise<(userId: string | null | undefined) => string | null> {
+  const ids = [...new Set(userIds.filter((id): id is string => !!id))];
+  const users = ids.length ? await em.find(User, { where: { userId: In(ids) }, select: { userId: true, name: true, emailOrUserName: true } }) : [];
+  const names = new Map(users.map((u) => [u.userId, u.name || u.emailOrUserName]));
+  return (userId) => (userId && names.get(userId)) || null;
+}
+
+type NamedVersion = FlowVersion & { createdByName: string | null };
+
+/** A flow as the editor reads it: with the names of who locked it and who saved the versions. */
+export type FlowForEditor = Flow & { lockedByName: string | null; draftVersion?: NamedVersion | null; publishedVersion?: NamedVersion | null };
 
 @Injectable()
 export class FlowService {
@@ -401,6 +415,15 @@ export class FlowService {
     return flow;
   }
 
+  async findForEditor(organizationId: string, flowId: string): Promise<FlowForEditor> {
+    const flow = await this.findOne(organizationId, flowId);
+    const nameOf = await namesOfUsers(this.flowReadRepo.manager, [flow.lockedByUserId, flow.draftVersion?.createdByUserId, flow.publishedVersion?.createdByUserId]);
+    for (const version of [flow.draftVersion, flow.publishedVersion]) {
+      if (version) Object.assign(version, { createdByName: nameOf(version.createdByUserId) });
+    }
+    return Object.assign(flow, { lockedByName: nameOf(flow.lockedByUserId) }) as FlowForEditor;
+  }
+
   /**
    * Thin wrapper used by feature areas (e.g. AssistService) that consume
    * FlowService through a string-token injection contract. Returns a
@@ -589,6 +612,7 @@ export class FlowService {
           throw new ConflictException({
             code: 'FLOW_LOCKED',
             lockedByUserId: flow.lockedByUserId,
+            lockedByName: (await namesOfUsers(em, [flow.lockedByUserId]))(flow.lockedByUserId),
             lockedAt: flow.lockedAt,
           });
         }
@@ -623,6 +647,7 @@ export class FlowService {
             currentVersionId,
             currentVersionNumber: conflictingVersion?.versionNumber ?? null,
             updatedByUserId: conflictingVersion?.createdByUserId ?? null,
+            updatedByName: (await namesOfUsers(em, [conflictingVersion?.createdByUserId]))(conflictingVersion?.createdByUserId),
             updatedAt: conflictingVersion?.standardFields?.createdDate ?? null,
           });
         }

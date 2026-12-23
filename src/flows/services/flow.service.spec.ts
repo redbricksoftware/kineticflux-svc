@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
-import { CreateFlowDTO, Flow, FlowIoTypeENUM, FlowSecretBinding, FlowVersion, type FlowGraph, SecretRef, Template } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowIoTypeENUM, FlowSecretBinding, FlowVersion, type FlowGraph, SecretRef, Template, User } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, In, type Repository } from 'typeorm';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
@@ -684,6 +684,36 @@ describe('FlowService.update — expectedVersionId optimistic lock', () => {
       updatedByUserId: OTHER_USER,
       updatedAt: createdDate,
     });
+  });
+
+  it('names who saved, or who holds the lock, in the 409 (web-046-06, web-042-09)', async () => {
+    const people = [{ userId: OTHER_USER, name: 'Ada Lovelace', emailOrUserName: 'ada@example.com' }];
+    const stale = buildFlow();
+    const { sut, em } = build(stale);
+    withVersionLookup(em, stale, buildVersion({ createdByUserId: OTHER_USER }));
+    em.find.mockImplementation((entity) => Promise.resolve(entity === User ? people : []));
+    const conflict = await conflictFrom(sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR));
+    expect(conflict.getResponse()).toMatchObject({ updatedByUserId: OTHER_USER, updatedByName: 'Ada Lovelace' });
+
+    const locked = build(buildFlow({ isLocked: true, lockedByUserId: OTHER_USER, lockedAt: new Date() }));
+    locked.em.find.mockImplementation((entity) => Promise.resolve(entity === User ? people : []));
+    const refusal = await conflictFrom(locked.sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR));
+    expect(refusal.getResponse()).toMatchObject({ lockedByUserId: OTHER_USER, lockedByName: 'Ada Lovelace' });
+  });
+
+  it('reads a flow for the editor with the names of its people; null for somebody who is gone', async () => {
+    const flow = buildFlow({ isLocked: true, lockedByUserId: OTHER_USER, draftVersion: buildVersion({ createdByUserId: ACTOR }), publishedVersion: buildVersion({ createdByUserId: 'gone' }) });
+    const { sut, flowReadRepo } = build(flow);
+    const find = jest.fn<Promise<unknown>, unknown[]>().mockResolvedValue([
+      { userId: OTHER_USER, name: '', emailOrUserName: 'ada@example.com' },
+      { userId: ACTOR, name: 'Grace Hopper', emailOrUserName: 'grace@example.com' },
+    ]);
+    Object.assign(flowReadRepo, { manager: { find } });
+
+    const read = await sut.findForEditor(ORG, FLOW_ID);
+
+    expect(read).toMatchObject({ lockedByName: 'ada@example.com', draftVersion: { createdByName: 'Grace Hopper' }, publishedVersion: { createdByName: null } });
+    expect(find).toHaveBeenCalledTimes(1);
   });
 
   it('uses FLOW_VERSION_STALE, never FLOW_VERSION_CONFLICT', async () => {

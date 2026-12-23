@@ -35,7 +35,7 @@ describe('FlowController', () => {
   let controller: FlowController;
   const service = {
     create: jest.fn(),
-    findOne: jest.fn(),
+    findForEditor: jest.fn(),
     update: jest.fn(),
     listForOrg: jest.fn(),
     disable: jest.fn(),
@@ -47,7 +47,7 @@ describe('FlowController', () => {
 
   beforeEach(async () => {
     service.create.mockReset();
-    service.findOne.mockReset();
+    service.findForEditor.mockReset();
     service.update.mockReset();
     service.listForOrg.mockReset();
     service.disable.mockReset();
@@ -130,13 +130,13 @@ describe('FlowController', () => {
   });
 
   describe('GET /:flowId (getOne)', () => {
-    it('delegates to FlowService.findOne', async () => {
+    it('delegates to FlowService.findForEditor', async () => {
       const flow = buildFlow();
-      service.findOne.mockResolvedValueOnce(flow);
+      service.findForEditor.mockResolvedValueOnce(flow);
 
       const result = await controller.getOne(ORG, FLOW_ID);
 
-      expect(service.findOne).toHaveBeenCalledWith(ORG, FLOW_ID);
+      expect(service.findForEditor).toHaveBeenCalledWith(ORG, FLOW_ID);
       expect(result).toBe(flow);
     });
   });
