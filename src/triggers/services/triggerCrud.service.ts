@@ -24,7 +24,7 @@ import { omitUndefined } from '../../shared/omitUndefined.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
 import { type NewSecrets, SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
-import { cronNext, validateScheduleFloor } from './scheduleCron.util.js';
+import { cronNext, isTimeZone, validateScheduleFloor } from './scheduleCron.util.js';
 import {
   CONNECTOR_MANAGED_SIGNATURE_KEYS,
   CONNECTOR_WEBHOOK_TRIGGER_INDEX,
@@ -279,6 +279,8 @@ export class TriggerCrudService {
       nextFireAt = cronNext(cron, timezone, new Date());
     } catch (e) {
       if (e instanceof BadRequestException) throw e;
+      // The parser speaks of an 'unhandled timestamp' then.
+      if (!isTimeZone(timezone)) throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: `'${timezone}' is not a time zone. Use a name such as America/New_York or UTC.`, zone: timezone });
       throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: `Invalid cron/timezone: ${(e as Error).message}` });
     }
 

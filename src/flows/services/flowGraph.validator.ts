@@ -27,7 +27,7 @@ import { validateSync, type ValidationError as ClassValidationError } from 'clas
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
-import { activeWhenMatches, effectiveDropdownAllowed } from './inputAvailability.js';
+import { activeWhenMatches, effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from './activeInputs.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
 
 /**
@@ -150,7 +150,6 @@ export class FlowGraphValidator {
    */
   async validateCompleteness(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
     const errors: ValidationError[] = [];
-    const steps = new Set(graph.nodes.filter((n) => n.type === COMPONENT_NODE_TYPE).map((n) => n.id));
 
     for (const node of graph.nodes) {
       if (node.type !== COMPONENT_NODE_TYPE) continue;
@@ -158,8 +157,7 @@ export class FlowGraphValidator {
       const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
       if (!manifest) continue;
       // Whether the edges themselves are valid is for validateStructure.
-      const wired = new Set(graph.edges.filter((e) => e.target === node.id && steps.has(e.source)).map((e) => e.targetHandle));
-      errors.push(...validateInputCompleteness(node, manifest, wired));
+      errors.push(...validateInputCompleteness(node, manifest, wiredInputsOf(graph, node.id)));
     }
 
     errors.push(...this.validateTemplates(graph));
@@ -471,7 +469,7 @@ function validateInputKeys(node: FlowGraph['nodes'][number], manifest: Component
 }
 
 /** `wired`: the inputs that an edge supplies. The run takes the value of the edge, so the field may be empty. */
-function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO, wired: ReadonlySet<string | null | undefined>): ValidationError[] {
+function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO, wired: WiredInputs): ValidationError[] {
   const errors: ValidationError[] = [];
   const data = (node.data ?? {}) as Record<string, unknown>;
 
@@ -482,7 +480,7 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
     // can't have entered a value, and the runtime won't read it. Matches the
     // semantics of the canvas renderer and prevents stale values left over
     // from a prior `provider` selection from failing validation.
-    if (!activeWhenMatches(input.activeWhen, data)) continue;
+    if (!activeWhenMatches(input.activeWhen, data, manifest.inputs, wired)) continue;
     const value = data[input.name];
     const isMissing = value === undefined || value === '';
     const isRequired = 'required' in input && input.required === true;
@@ -548,7 +546,7 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
         break;
       case InputTypeENUM.DROPDOWN:
       case InputTypeENUM.TAB: {
-        const allowed = effectiveDropdownAllowed(input, data);
+        const allowed = effectiveDropdownAllowed(input, data, manifest.inputs, wired);
         if (allowed === null) break; // loadOptions active — any non-empty string acceptable
         if (!allowed.includes(value as string)) {
           errors.push({
@@ -772,13 +770,14 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
     const manifest = typeof componentId === 'string' ? manifestById.get(componentId) : undefined;
     if (!manifest) continue;
     const data = (node.data ?? {}) as Record<string, unknown>;
+    const wired = wiredInputsOf(graph, node.id);
     for (const input of manifest.inputs) {
       if (input.type !== InputTypeENUM.SECRET && input.type !== InputTypeENUM.SECRET_FILE) continue;
       // Skip stale values left behind on inactive (activeWhen-gated) inputs —
       // e.g. an `anthropicApiKey` value preserved in node.data after the user
       // switched provider to openai. The canvas hides the input, runtime won't
       // read it, and the SecretRef itself may have been deleted independently.
-      if (!activeWhenMatches(input.activeWhen, data)) continue;
+      if (!activeWhenMatches(input.activeWhen, data, manifest.inputs, wired)) continue;
       const v = data[input.name];
       if (typeof v === 'string' && v.length > 0) {
         sites.push({ nodeId: node.id, inputName: input.name, secretRefId: v });

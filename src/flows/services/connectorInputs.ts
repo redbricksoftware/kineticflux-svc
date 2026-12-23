@@ -1,6 +1,6 @@
 import { type InputDefinitionDTO, InputTypeENUM } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { activeWhenMatches, withDefaults } from './inputAvailability.js';
+import { activeWhenMatches } from './activeInputs.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -16,8 +16,7 @@ const inputsByComponent = new Map<string, readonly InputDefinitionDTO[]>(ALL_MAN
  */
 export function connectorInputsOf(data: Record<string, unknown>): { inputName: string; connectorInstanceId: string }[] {
   const inputs = typeof data.componentId === 'string' ? inputsByComponent.get(data.componentId) : undefined;
-  const chosen = withDefaults(inputs ?? [], data);
-  const names = inputs ? inputs.filter((i) => i.type === InputTypeENUM.CONNECTOR_INSTANCE && activeWhenMatches(i.activeWhen, chosen)).map((i) => i.name) : USUAL_NAMES;
+  const names = inputs ? inputs.filter((i) => i.type === InputTypeENUM.CONNECTOR_INSTANCE && activeWhenMatches(i.activeWhen, data, inputs)).map((i) => i.name) : USUAL_NAMES;
   return names.flatMap((inputName) => {
     const value = data[inputName];
     return typeof value === 'string' && UUID_RE.test(value) ? [{ inputName, connectorInstanceId: value.toLowerCase() }] : [];

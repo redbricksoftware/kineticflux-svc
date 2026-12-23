@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import {
@@ -69,7 +69,8 @@ export interface TriggerReconcile {
   secrets: TriggerSecretReveal[];
   events: PendingEmit[];
   /** Steps whose schedule cannot run. Their rows are as before. */
-  invalidSchedules: Array<{ vertexId: string; message: string }>;
+  /** `zone`: the time zone, if it is that which does not exist. */
+  invalidSchedules: Array<{ vertexId: string; message: string; zone?: string }>;
   /** Steps whose trigger a person switched off, or that is off since before reasons were kept. */
   switchedOff: string[];
 }
@@ -275,8 +276,9 @@ export class TriggerSyncService {
         compiled = this.crud.compileAndSeedSchedule(rawConfig, scheduleFloor);
       } catch (err) {
         const { message } = err as Error;
+        const { zone } = err instanceof BadRequestException ? (err.getResponse() as { zone?: string }) : {};
         this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${message}`);
-        invalidSchedules.push({ vertexId, message });
+        invalidSchedules.push({ vertexId, message, ...(zone !== undefined && { zone }) });
         continue;
       }
       const { config, nextFireAt } = compiled;

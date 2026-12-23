@@ -1,5 +1,15 @@
 import { CronExpressionParser } from 'cron-parser';
 
+/** Whether a time zone of this name exists. */
+export function isTimeZone(name: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: name });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Next fire instant strictly after `from`, honouring the IANA tz + DST. Throws on an invalid cron. */
 export function cronNext(cron: string, timezone: string, from: Date): Date {
   const interval = CronExpressionParser.parse(cron, { currentDate: from, tz: timezone || 'UTC' });

@@ -4,7 +4,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { hideSecretsInField, holdsConnection, holdsSentinel, holdsWrittenCredential } from './config-secrets.js';
 import { deepScanForSecret, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
-import { effectiveDropdownAllowed } from '../../../flows/services/inputAvailability.js';
+import { effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from '../../../flows/services/activeInputs.js';
 import type { AssistToolWorkingFlowData } from '../types.js';
 
 const logger = new Logger('ApplySetField');
@@ -72,7 +72,7 @@ function isVarRef(v: unknown): v is { variableName: string } {
  * Coercion is intentionally narrow — only the common LLM type goofs
  * (number↔string, "true"/"false"↔boolean) — to keep silent rewrites visible.
  */
-function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown, data: Record<string, unknown>): unknown {
+function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown, data: Record<string, unknown>, inputs: readonly ManifestInput[], wired: WiredInputs): unknown {
   // VarRef: only valid for SECRET / SECRET_FILE; reject elsewhere so a raw
   // secret reference doesn't leak into a non-secret field.
   if (isVarRef(value)) {
@@ -150,7 +150,7 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
     case InputTypeENUM.DROPDOWN:
     case InputTypeENUM.TAB: {
       // null: the vendor's list is loaded when the user opens the dropdown, so any name can be right.
-      const options = effectiveDropdownAllowed(input as InputDefinitionDTO, data);
+      const options = effectiveDropdownAllowed(input as InputDefinitionDTO, data, inputs as readonly InputDefinitionDTO[], wired);
       const isOption = (v: string) => (options ? options.includes(v) : v.trim() !== '');
       if (typeof value === 'string' && isOption(value)) return value;
       if ((typeof value === 'number' || typeof value === 'boolean') && isOption(String(value))) {
@@ -231,7 +231,7 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
   if (holdsSentinel(args.value)) {
     throw new Error(`${SECRET_REDACTION_SENTINEL} stands for a value that is hidden from you. Leave the field as it is, or ask the user for the value.`);
   }
-  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value, data);
+  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value, data, manifest.inputs, wiredInputsOf(workingFlowData, node.id));
   // DATA_MAPPER_CONFIG: validate the full config shape now (not just at end-of-turn
   // persist) so a malformed config surfaces as a recoverable tool_error this turn.
   if (inputDef.type === InputTypeENUM.DATA_MAPPER_CONFIG) {

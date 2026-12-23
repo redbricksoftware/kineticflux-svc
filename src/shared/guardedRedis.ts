@@ -172,6 +172,9 @@ function mayRepeat(command: Command, scripts: ReadonlyMap<string, string>): bool
 
 const HANDSHAKE: ReadonlySet<string> = new Set(['auth', 'hello', 'select', 'client', 'info', 'readonly']);
 
+/** What changes the channels of a connection. */
+const CHANNEL_COMMANDS: ReadonlySet<string> = new Set(['subscribe', 'unsubscribe', 'psubscribe', 'punsubscribe', 'ssubscribe', 'sunsubscribe']);
+
 const sha1 = (text: string): string => createHash('sha1').update(text).digest('hex');
 
 /**
@@ -234,9 +237,32 @@ export class GuardedRedis extends Redis {
       return command.promise;
     }
     if (!again) this.noteRejection(command);
+    if (this.status === 'connect' && CHANNEL_COMMANDS.has(command.name.toLowerCase())) return this.queueUntilReady(command, stream);
     const result = super.sendCommand(command, stream);
     if (this.commandQueue.peekBack()?.command === command) this.sent.add(command);
     return result;
+  }
+
+  /**
+   * ioredis sends SUBSCRIBE as soon as the connection stands, before its own INFO. The
+   * connection is in subscriber mode then, where ioredis refuses that INFO, so it connects
+   * anew, and it only takes along the channels of a connection that was ready: the new one
+   * was confirmed and is gone (runner-213-01, svc-932-01). An early UNSUBSCRIBE is undone
+   * when ioredis restores the channels of the lost connection.
+   *
+   * So all of them wait, in their order, where every other command waits: in ioredis's
+   * offline queue. It is emptied after those channels are restored, it outlives further
+   * losses, and `maxRetriesPerRequest` and `commandTimeout` count as for the others.
+   */
+  private queueUntilReady(command: Command, stream: Parameters<Redis['sendCommand']>[1]): unknown {
+    if (!this.options.enableOfflineQueue) {
+      command.reject(new Error("Stream isn't writeable and enableOfflineQueue options is false"));
+      return command.promise;
+    }
+    if (typeof this.options.commandTimeout === 'number') command.setTimeout(this.options.commandTimeout);
+    const { offlineQueue } = this as unknown as { offlineQueue: Redis['commandQueue'] };
+    offlineQueue.push({ command, stream, select: this.condition?.select ?? 0 } as Parameters<typeof offlineQueue.push>[0]);
+    return command.promise;
   }
 
   private noteRejection(command: Command): void {
@@ -250,7 +276,7 @@ export class GuardedRedis extends Redis {
   }
 
   /**
-   * ioredis sends some commands (SUBSCRIBE, PUBLISH, MULTI) before it calls the
+   * ioredis sends some commands (PUBLISH, MULTI) before it calls the
    * connection ready. When that one is lost first, it forgets them, and their callers
    * would wait for good.
    */

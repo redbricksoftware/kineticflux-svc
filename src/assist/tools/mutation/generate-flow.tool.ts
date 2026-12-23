@@ -221,7 +221,7 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
     workingFlowData.edges.push(...scratchEdges);
 
     // 7. Setup checklist for the guided credential pass.
-    const setupChecklist = buildSetupChecklist(scratchNodes, components);
+    const setupChecklist = buildSetupChecklist({ nodes: scratchNodes, edges: scratchEdges }, components);
     // 8. Notes delivery (ASSIST-NOTES-1): resolve DB-merged aiSystemPromptNotes
     // for the placed components AFTER the atomic commit, via a non-throwing
     // helper — the flow is already applied, so this read is strictly additive.

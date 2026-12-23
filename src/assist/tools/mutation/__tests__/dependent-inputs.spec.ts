@@ -59,7 +59,7 @@ describe('a dropdown whose options depend on another field', () => {
 });
 
 describe('a connection that another choice makes unused', () => {
-  const missing = (data: Record<string, unknown>) => buildSetupChecklist([step({ componentId: LLM, ...data })], components).map((i) => i.missingConnector?.vendor);
+  const missing = (data: Record<string, unknown>) => buildSetupChecklist({ nodes: [step({ componentId: LLM, ...data })], edges: [] }, components).map((i) => i.missingConnector?.vendor);
 
   it('is not reported as missing', () => {
     expect(missing({ modelSource: 'BYO', provider: 'openai', openaiCredential: CREDENTIAL })).toEqual([]);
@@ -68,7 +68,13 @@ describe('a connection that another choice makes unused', () => {
 
   it('is reported when it is the one that the step uses, also with a choice left at its default', () => {
     expect(missing({ modelSource: 'BYO', provider: 'openai' })).toEqual(['openai']);
-    expect(buildSetupChecklist([step({ componentId: 'core.embedding' })], components).map((i) => i.missingConnector?.vendor)).toEqual(['openai']);
+    expect(buildSetupChecklist({ nodes: [step({ componentId: 'core.embedding' })], edges: [] }, components).map((i) => i.missingConnector?.vendor)).toEqual(['openai']);
+  });
+
+  it('is not asked for when the choice comes over an edge: only the run knows which one it is (svc-940-01)', () => {
+    const nodes = [{ ...step({ componentId: 'generic.manual_trigger' }), id: 'from' }, step({ componentId: 'core.embedding' })];
+    const edges = [{ id: 'e', source: 'from', sourceHandle: 'out', target: nodes[1].id, targetHandle: 'provider' }];
+    expect(buildSetupChecklist({ nodes, edges }, components)).toEqual([]);
   });
 
   it('a complete step makes the flow ready', async () => {

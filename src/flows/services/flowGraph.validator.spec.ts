@@ -19,6 +19,7 @@ import {
   type VertexOutputSampleDTO,
   VertexSampleSourceENUM,
 } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { FlowGraphValidator } from './flowGraph.validator.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
@@ -161,6 +162,9 @@ const node = (id: string, componentId: string, data: Record<string, unknown> = {
   position: { x: 0, y: 0 },
   data: { componentId, ...data },
 });
+
+const UUID = '11111111-1111-4111-8111-111111111111';
+const missing = (errs: readonly { code: string; nodeId?: string }[], nodeId: string) => errs.filter((e) => e.code === 'MISSING_REQUIRED_INPUT' && e.nodeId === nodeId);
 
 const emptyGraph = (): FlowGraph => ({
   nodes: [],
@@ -389,6 +393,49 @@ describe('FlowGraphValidator — per-node component validation', () => {
       expect(gatedMissing).toEqual([]);
       // provider itself must still be flagged
       expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'provider' });
+    });
+
+    // The editor does not store a choice that was left at its default, and the run takes the default (svc-927-01).
+    it('goes by the default of the gating input when none is stored', async () => {
+      const inputs = GATED_MANIFEST.inputs.map((i) => (i.name === 'provider' ? { ...i, required: false, value: 'openai' } : i)) as ComponentManifestDTO['inputs'];
+      const sut = new FlowGraphValidator([{ ...GATED_MANIFEST, inputs: [...inputs, { type: InputTypeENUM.SECRET, name: 'key', displayName: 'Key', activeWhen: { provider: 'openai' } }] }]);
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.gated', { key: 'gone' })];
+      const errs = await sut.validate(g, ORG, buildEntityManager([]));
+      expect(errs).toHaveLength(3);
+      expect(errs).toEqual(
+        expect.arrayContaining([
+          { code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'openaiCredential' },
+          { code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'openaiOrganization' },
+          { code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'key', secretRefId: 'gone' },
+        ]),
+      );
+    });
+
+    // The value of the edge is only known in the run, which does not take the default then (svc-940-01).
+    it.each([
+      ['core.sms-send', { awsSnsCredential: UUID, to: '+1', from: '+2', body: 'Hi' }],
+      ['core.database-query', { mysqlConnection: UUID, sql: 'select 1' }],
+    ])('does not go by the default of a choice that comes over an edge: %s', async (componentId, data) => {
+      const sut = new FlowGraphValidator([GATED_MANIFEST, ...ALL_MANIFESTS.filter((m) => m.componentId === componentId)]);
+      const g = emptyGraph();
+      g.nodes = [node('src', 'test.gated'), node('n', componentId, data)];
+      expect(missing(await sut.validateCompleteness(g, ORG, buildEntityManager([])), 'n')).toHaveLength(1);
+
+      g.edges = [{ id: 'e', source: 'src', target: 'n', sourceHandle: 'out', targetHandle: 'provider' }];
+      expect(missing(await sut.validateCompleteness(g, ORG, buildEntityManager([])), 'n')).toEqual([]);
+    });
+
+    it('does not look for the secret of the default when the choice comes over an edge', async () => {
+      const inputs = [
+        ...GATED_MANIFEST.inputs.map((i) => (i.name === 'provider' ? { ...i, required: false, value: 'openai' } : i)),
+        { type: InputTypeENUM.SECRET, name: 'key', displayName: 'Key', activeWhen: { provider: 'openai' } },
+      ] as ComponentManifestDTO['inputs'];
+      const g = emptyGraph();
+      g.nodes = [node('src', 'test.gated'), node('n', 'test.gated', { key: 'gone' })];
+      g.edges = [{ id: 'e', source: 'src', target: 'n', sourceHandle: 'out', targetHandle: 'provider' }];
+      const errs = await new FlowGraphValidator([{ ...GATED_MANIFEST, inputs }]).validate(g, ORG, buildEntityManager([]));
+      expect(errs.filter((e) => e.code === 'SECRET_REF_NOT_FOUND')).toEqual([]);
     });
   });
 });

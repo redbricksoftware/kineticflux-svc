@@ -1,3 +1,4 @@
+import { activeWhenMatches, wiredInputsOf } from '../../../flows/services/activeInputs.js';
 import { z } from 'zod';
 import type { FlowEdge, FlowNode, ValidationError } from '@kineticflux/shared-dto';
 import { buildSetupChecklist } from './setup-checklist.js';
@@ -72,7 +73,7 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
 
   // 1. Seed setupNeeded from buildSetupChecklist (secrets + connectors).
   const setupByVertex = new Map<string, ReadinessSetupItem>();
-  for (const item of buildSetupChecklist(graph.nodes, components)) {
+  for (const item of buildSetupChecklist(graph, components)) {
     setupByVertex.set(item.vertexId, {
       vertexId: item.vertexId,
       componentId: item.componentId,
@@ -144,8 +145,6 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
   // nothing at run time (e.g. add_node seeds data-mapper with mappings: []).
   // MISSING_REQUIRED_INPUT owns undefined/''; this owns set-but-empty.
   const SKIP_TYPES = new Set(['HANDLE', 'SECRET', 'SECRET_FILE', 'CONNECTOR_INSTANCE', 'TAB']);
-  // Same activeWhen semantics as validateInputCompleteness (flowGraph.validator.ts).
-  const isActive = (input: ScanInput, data: Record<string, unknown>): boolean => !input.activeWhen || Object.entries(input.activeWhen).every(([k, v]) => data[k] === v);
   const isSetButEmpty = (value: unknown, inputType: string): boolean => {
     if (value === undefined || value === '') return false; // MISSING_REQUIRED_INPUT's territory
     if (typeof value === 'string') return value.trim() === '';
@@ -161,8 +160,9 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
     const data = (n.data ?? {}) as Record<string, unknown>;
     const manifest = typeof data.componentId === 'string' ? manifestByComponentId.get(data.componentId) : undefined;
     if (!manifest) continue;
+    const wired = wiredInputsOf(graph, n.id);
     for (const input of manifest.inputs) {
-      if (input.required !== true || SKIP_TYPES.has(input.type) || !isActive(input, data)) continue;
+      if (input.required !== true || SKIP_TYPES.has(input.type) || !activeWhenMatches(input.activeWhen, data, manifest.inputs, wired)) continue;
       if (!isSetButEmpty(data[input.name], input.type)) continue;
       issues.push({
         bucket: 'config',
