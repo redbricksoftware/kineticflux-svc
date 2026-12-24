@@ -1,7 +1,7 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { jest as jestEsm } from '@jest/globals';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
@@ -344,6 +344,32 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
     expect(repo.create).toHaveBeenCalledTimes(2);
     expect(written).toContain('word');
     expect(written).not.toContain('ghp_');
+  });
+
+  it('shows the address nowhere, whoever repeats it (svc-122-05)', async () => {
+    const webhookUrl = 'https://example.com/hooks/T0k3nABC?key=q-secret';
+    const job = (): Job<WebhookDeliveryJobData> => ({ ...failedJob(5), data: makeJob({ webhookUrl }).data }) as Job<WebhookDeliveryJobData>;
+    const logs = [jest.spyOn(Logger.prototype, 'warn').mockImplementation(), jest.spyOn(Logger.prototype, 'error').mockImplementation()];
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+    const errors: unknown[] = [];
+    const attempt = async (): Promise<void> => {
+      await processor.process(job()).catch((err: unknown) => {
+        if (err instanceof UnrecoverableErrorCls) errors.push(err.message);
+        processor.onFailed(job(), err as Error);
+      });
+      await new Promise((r) => setImmediate(r));
+    };
+    respondWith({ ok: false, status: 404, body: '<pre>Cannot POST /hooks/T0k3nABC</pre> key=q-secret' });
+    await attempt();
+    for (const Failure of [SsrfPolicyError, RedirectPolicyError, Error]) {
+      pinned.fetchPinned.mockRejectedValueOnce(new Failure(`no answer from ${webhookUrl}`));
+      await attempt();
+    }
+    const written = JSON.stringify([repo.create.mock.calls, jest.mocked(mockEvents.emit).mock.calls, logs.map((log) => log.mock.calls), errors]);
+    for (const spy of [...logs, random]) spy.mockRestore();
+    expect(written).toContain('Cannot POST [REDACTED]');
+    expect(written).toContain('no answer from [REDACTED]');
+    expect(written).not.toMatch(/T0k3nABC|q-secret/);
   });
 
   it('writes the ERROR row and emits a terminal event once attempts are exhausted', async () => {

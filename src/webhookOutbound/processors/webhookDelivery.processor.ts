@@ -19,6 +19,7 @@ import { BULL_WORKER_OPTIONS } from '../../shared/bullWorkerOptions.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
+import { hideWebhookAddress } from '../services/hideWebhookAddress.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
@@ -230,7 +231,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
           // no excerpt rather than an unbounded read.
           const responseBody = await resp
             .text()
-            .then((t) => cleanAndCut(t, RESPONSE_BODY_CAP))
+            .then((t) => this.shown(t, webhookUrl))
             .catch(() => '');
           return { ok: resp.ok, status: resp.status, responseBody };
         },
@@ -240,18 +241,20 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
       );
     } catch (err) {
       if (err instanceof SsrfPolicyError && !(err instanceof DnsUnavailableError)) {
-        this.log.warn(`webhook SSRF blocked: ${err.message}`);
-        await this.recordError(organizationId, flowId, flowRunId, `SSRF blocked: ${err.message}`);
-        throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${err.message}`);
+        const reason = this.shown(err.message, webhookUrl);
+        this.log.warn(`webhook SSRF blocked: ${reason}`);
+        await this.recordError(organizationId, flowId, flowRunId, `SSRF blocked: ${reason}`);
+        throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${reason}`);
       }
       if (err instanceof RedirectPolicyError) {
         // A webhook receiver that responds with a redirect is a permanent config
         // error (we deliver a signed POST to a fixed URL; a redirect means it is
         // not accepting the delivery directly). Fail closed + non-retryable rather
         // than following it (SSRF) or spamming 5 ERROR rows.
-        this.log.warn(`webhook redirect blocked: ${err.message}`);
-        await this.recordError(organizationId, flowId, flowRunId, `redirect blocked: ${err.message}`);
-        throw new UnrecoverableError(`Webhook URL returned a redirect (not followed): ${err.message}`);
+        const reason = this.shown(err.message, webhookUrl);
+        this.log.warn(`webhook redirect blocked: ${reason}`);
+        await this.recordError(organizationId, flowId, flowRunId, `redirect blocked: ${reason}`);
+        throw new UnrecoverableError(`Webhook URL returned a redirect (not followed): ${reason}`);
       }
       // Transient network failure (DNS unreachable, connection reset, timeout):
       // retryable — keep BullMQ's backoff alive. This is the strongest possible
@@ -259,7 +262,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
       // the breaker; the two permanent classes above deliberately do not, being
       // per-flow config errors rather than anything about the host.
       if (host !== null) await this.breaker.recordFailure(host);
-      this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${(err as Error).message}`);
+      this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${this.shown((err as Error).message, webhookUrl)}`);
       throw err;
     }
 
@@ -379,24 +382,30 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
     const exhausted = err instanceof UnrecoverableError || job.attemptsMade >= maxAttempts;
     if (!exhausted) return;
 
-    const { organizationId, flowId, flowRunId } = job.data;
-    this.log.error(`webhook delivery permanently failed flow=${flowId} run=${flowRunId} attempts=${job.attemptsMade}: ${err.message}`);
+    const { organizationId, flowId, flowRunId, webhookUrl } = job.data;
+    const reason = this.shown(err.message, webhookUrl);
+    this.log.error(`webhook delivery permanently failed flow=${flowId} run=${flowRunId} attempts=${job.attemptsMade}: ${reason}`);
     // Fire-and-forget: this is an event-handler callback, so neither the row
     // write nor the emit may throw out of it.
     void (async () => {
       if (!(err instanceof UnrecoverableError)) {
-        await this.recordError(organizationId, flowId, flowRunId, `delivery abandoned after ${job.attemptsMade.toString()} attempts: ${err.message}`);
+        await this.recordError(organizationId, flowId, flowRunId, `delivery abandoned after ${job.attemptsMade.toString()} attempts: ${reason}`);
       }
       this.events.emit('webhook.outbound.permanently_failed', {
         organizationId,
         flowId,
         flowRunId,
         attempts: job.attemptsMade,
-        reason: cleanAndCut(err.message, RESPONSE_BODY_CAP),
+        reason,
       });
     })().catch((e: unknown) => {
       this.log.error(`failed to finalize permanently-failed webhook delivery: ${e instanceof Error ? e.message : String(e)}`);
     });
+  }
+
+  /** What others may read of an answer or an error: staff see it without being able to edit the flow. */
+  private shown(text: string, webhookUrl: string): string {
+    return cleanAndCut(hideWebhookAddress(text, webhookUrl), RESPONSE_BODY_CAP);
   }
 
   /**
