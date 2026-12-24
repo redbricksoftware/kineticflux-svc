@@ -132,7 +132,7 @@ describe('steps of an older version of their component (D122, runner-161-03)', (
     expect(await ds.getRepository(FlowVersion).countBy({ flowId, organizationId: org.org.organizationId })).toBe(1);
   });
 
-  it.each([0, -1_000_000_000, 1.5, '4', null, [4]])('refuses the version %j of a step before it is moved or saved', async (componentVersion) => {
+  it.each([0, -1_000_000_000, 1.5, 1e300, '4', null, [4]])('refuses the version %j of a step before it is moved or saved', async (componentVersion) => {
     const graph = delay();
     graph.nodes[1].data.componentVersion = componentVersion;
     const refused = [422, { message: 'Flow graph invalid', errors: [{ code: 'INVALID_TYPE', nodeId: 'wait', inputName: 'componentVersion', expected: 'a whole number of at least 1' }] }];

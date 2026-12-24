@@ -1186,7 +1186,7 @@ export class FlowService {
   private refuseNoVersion(graph: FlowGraph): void {
     if (!Array.isArray(graph.nodes)) return; // refused by enforceSizeLimits()
     const errors = graph.nodes
-      .filter((node) => node?.data?.componentVersion !== undefined && !(Number.isInteger(node.data.componentVersion) && Number(node.data.componentVersion) >= 1))
+      .filter((node) => node?.data?.componentVersion !== undefined && !(Number.isSafeInteger(node.data.componentVersion) && Number(node.data.componentVersion) >= 1))
       .map(({ id }) => ({ code: 'INVALID_TYPE', nodeId: id, inputName: 'componentVersion', expected: 'a whole number of at least 1' }));
     if (errors.length > 0) throw new UnprocessableEntityException({ message: 'Flow graph invalid', errors });
   }
