@@ -170,6 +170,7 @@ describe('connector OAuth browser binding', () => {
       assertSignInCanRenew.mockClear();
       statuses.gone = (await post({ connectorInstanceId: GONE })).status;
       statuses.malformed = (await post({ connectorInstanceId: 'x' })).status;
+      statuses.empty = (await post({ connectorInstanceId: null })).status;
       expect({ vendor, built: buildAuthorizeUrl.mock.calls.length }).toEqual({ vendor, built: 0 });
       // In capitals it is the same id; the callback compares it with those of the database.
       statuses.renew = (await post({ connectorInstanceId: CONNECTION.toUpperCase() })).status;
@@ -179,7 +180,7 @@ describe('connector OAuth browser binding', () => {
       assertSignInCanRenew.mockClear();
       statuses.without = (await post(START_BODY[vendor] ? {} : undefined)).status;
       expect({ vendor, checked: assertSignInCanRenew.mock.calls.length, handedOn: buildAuthorizeUrl.mock.lastCall?.at(-1) }).toEqual({ vendor, checked: 0, handedOn: undefined });
-      expect({ vendor, ...statuses }).toEqual({ vendor, gone: 404, malformed: 400, renew: 200, without: 200 });
+      expect({ vendor, ...statuses }).toEqual({ vendor, gone: 404, malformed: 400, empty: 400, renew: 200, without: 200 });
     }
   });
 
