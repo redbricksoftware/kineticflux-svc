@@ -75,6 +75,13 @@ describeVault('the Vault policy of svc', () => {
     await client.write(path, 'two', ctx);
     await expect(client.read(path, ctx)).resolves.toBe('two');
     if (path.startsWith('orgs/')) await client.kvDestroyVersions(path, [1]);
+    if (path.startsWith('connector-apps/')) {
+      // Version 9 does not exist. Afterwards the versions go on where they were.
+      await client.destroyVersions(path, [1, 2, 9], ctx);
+      await expect(client.readWithVersion(path, ctx)).resolves.toMatchObject({ value: null, version: 2 });
+      await expect(client.writeAtVersion(path, 'late', 0, ctx)).resolves.toBeNull();
+      await expect(client.writeAtVersion(path, 'three', 2, ctx)).resolves.toBe(3);
+    }
     await client.kvDeleteMetadata(path, ctx);
     await expect(client.read(path, ctx)).rejects.toThrow();
   });
