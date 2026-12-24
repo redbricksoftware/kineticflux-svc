@@ -52,6 +52,9 @@ export const isForAnyUse = (secret: Pick<SecretRef, 'madeFor'>): boolean => !sec
 /** Whether `reader` may have the value of this secret (svc-944-05). */
 export const mayBeReadBy = (secret: Pick<SecretRef, 'madeFor'>, reader: string): boolean => !secret.madeFor || READERS[secret.madeFor].includes(reader);
 
+/** Whether this text can be the id of a secret. Anything else in a secret field may be a password that was typed there. */
+export const isSecretId = (text: string): boolean => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(text);
+
 /** Which of these secrets are not {@link isForAnyUse}. */
 export async function notForFlows(m: Pick<EntityManager, 'query'>, organizationId: string, secretRefIds: string[]): Promise<Set<string>> {
   if (secretRefIds.length === 0) return new Set();

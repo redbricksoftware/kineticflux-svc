@@ -1,10 +1,11 @@
-import { INestApplication } from '@nestjs/common';
+import { inspect } from 'node:util';
+import { INestApplication, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { FlowSecretBinding, InputTypeENUM, PermissionENUM, RoleENUM, SecretKindENUM, SecretRef, VERTEX_SAMPLE_OUTPUTS_KEY, VertexSampleSourceENUM } from '@kineticflux/shared-dto';
+import { type FlowGraph, FlowSecretBinding, InputTypeENUM, PermissionENUM, RoleENUM, SecretKindENUM, SecretRef, VERTEX_SAMPLE_OUTPUTS_KEY, VertexSampleSourceENUM } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -188,6 +189,31 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     expect(patchRes.body).toEqual({ message: 'One or more secret references are not found in this organization', invalidSecretRefIds: [ref.secretRefId] });
     expect(await ds.getRepository(FlowSecretBinding).countBy({ secretRefId: ref.secretRefId })).toBe(0);
     await ds.getRepository(SecretRef).delete({ secretRefId: ref.secretRefId });
+  });
+
+  describe('a field for a saved secret', () => {
+    const [componentId, name] = ['auth0.auth0_create_user', 'password'];
+    const graphWith = (value: unknown) => ({ nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId, [name]: value } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const send = (method: 'patch' | 'post', path: string, body: object) => request(httpServer(app))[method](`/organizations/${orgA.org.organizationId}/flows${path}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send(body);
+
+    it.each([['Hunter2-typed'], [['Hunter2']], [{ value: 'Hunter2' }], [[]], [42], [false]])('refuses %j without repeating it (svc-1033-01, svc-1036-01)', async (value) => {
+      const said = jest.spyOn(Logger.prototype, 'error');
+      const refused = { status: 422, body: { message: 'One or more secret references are not found in this organization', invalidSecretRefIds: [] } };
+      for (const res of [await send('patch', `/${orgA.flow.flowId}`, { data: graphWith(value) }), await send('post', '', { name: 'typed secret', data: graphWith(value) })]) {
+        expect({ status: res.status, body: res.body as unknown }).toEqual(refused);
+      }
+      expect(inspect(said.mock.calls, { depth: 8 })).not.toContain('Hunter2');
+      said.mockRestore();
+    });
+
+    it('takes an id in capitals, and stores it as the run looks for it (svc-1036-01)', async () => {
+      const { secretRefId } = await ds.getRepository(SecretRef).save({ organizationId: orgA.org.organizationId, name: 'capitals', kind: SecretKindENUM.GENERIC, vaultPath: 'secret/data/capitals', isActive: true });
+      const res = await send('patch', `/${orgA.flow.flowId}`, { data: graphWith(secretRefId.toUpperCase()) });
+      expect(res.status).toBe(200);
+      expect((res.body as { draftVersion: { data: FlowGraph } }).draftVersion.data.nodes[0].data).toMatchObject({ [name]: secretRefId });
+      // As it was before, for the tests that follow.
+      expect((await send('patch', `/${orgA.flow.flowId}`, { data: graphWith('') })).status).toBe(200);
+    });
   });
 
   it('rejects 2-cycle with 422 + CYCLE_DETECTED', async () => {

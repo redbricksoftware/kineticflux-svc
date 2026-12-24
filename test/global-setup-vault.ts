@@ -33,14 +33,24 @@ function testDatabase(): string {
   return name;
 }
 
+/** Stops when none is given: the databases of the tests are dropped and made anew, and the one on localhost:5432 may be somebody's own. */
+export function postgresOfTests(env: NodeJS.ProcessEnv): pg.ClientConfig {
+  if (!env.DB_HOST || !env.DB_PORT) throw new Error('These tests need a Postgres: set DB_HOST and DB_PORT, in .env or for this command. None is taken by default.');
+  return {
+    host: env.DB_HOST,
+    port: Number(env.DB_PORT),
+    user: env.DB_USER ?? 'postgres',
+    password: env.DB_PASSWORD ?? 'postgres',
+  };
+}
+
+/** As for Postgres: the one on localhost:6379 may be somebody's own. */
+export function assertRedisGiven(env: NodeJS.ProcessEnv): void {
+  if (!env.REDIS_URL) throw new Error('These tests need a Redis: set REDIS_URL, in .env or for this command (REDIS_HOST and REDIS_PORT are not read). None is taken by default.');
+}
+
 function adminClient(): pg.Client {
-  return new pg.Client({
-    host: process.env.DB_HOST ?? 'localhost',
-    port: Number(process.env.DB_PORT ?? 5432),
-    user: process.env.DB_USER ?? 'postgres',
-    password: process.env.DB_PASSWORD ?? 'postgres',
-    database: 'postgres',
-  });
+  return new pg.Client({ ...postgresOfTests(process.env), database: 'postgres' });
 }
 
 /**
@@ -88,13 +98,13 @@ async function migrateIntegrationDatabase(): Promise<void> {
 }
 
 export default async function setup(): Promise<void> {
+  assertRedisGiven(process.env);
   // Databases first — needed even when Vault is skipped (KF_E2E_VAULT=skip).
   if (process.env.KF_INT_TIER === '1') await migrateIntegrationDatabase();
   else await createWorkerDatabases();
 
   if (process.env.KF_E2E_VAULT === 'skip') {
-    // Explicit skip — leave env vars unset so suites short-circuit cleanly.
-
+    // Explicit skip: the suites read KF_E2E_VAULT, and useClosedServices() gives every worker an address where no Vault is.
     console.log('[vault-e2e] KF_E2E_VAULT=skip — skipping testcontainer boot; orgVault suites will describe.skip.');
     return;
   }

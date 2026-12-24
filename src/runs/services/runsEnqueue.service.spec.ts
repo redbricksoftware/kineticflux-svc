@@ -1890,6 +1890,35 @@ describe('RunsEnqueueService', () => {
       expect(run.flowRunId).toBe('fr-1');
     });
 
+    describe('a Memory step (runner-003-08, D77)', () => {
+      const data = { ...BYO_LLM_FLOW_DATA, nodes: [{ id: 'n-memory', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.memory' } }] };
+      const flow = { organizationId: 'org-1', flowId: 'flow-1' };
+      const ways: Array<[string, (executionTargetAgentId: string | null) => Promise<unknown>]> = [
+        ['enqueue', () => service.enqueue({ ...flow, triggeredBy: RunTriggerENUM.API })],
+        ['enqueuePartial', () => service.enqueuePartial({ ...flow, targetVertexId: 'n-memory' })],
+        ['enqueueSingleVertex', () => service.enqueueSingleVertex({ ...flow, vertexId: 'n-memory' })],
+        [
+          'kickoffWithinTransaction',
+          (executionTargetAgentId) =>
+            service.kickoffWithinTransaction(mockTransactionEm as unknown as EntityManager, { ...flow, triggeredBy: RunTriggerENUM.TEMPLATE_TEST, priorityTier: RunPriorityTierENUM.DEFAULT, maxRetries: 0, flowSnapshot: data, executionTargetAgentId }),
+        ],
+      ];
+      const start = async (way: (agent: string | null) => Promise<unknown>, agent: string | null) => {
+        flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: agent }));
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data }));
+        return way(agent);
+      };
+
+      it.each(ways)('%s refuses it on an agent and names the step', async (_name, way) => {
+        await expect(start(way, 'agent-1')).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/Memory step "n-memory" works in the cloud only/) as string });
+        expect(mockTransactionEm.save).not.toHaveBeenCalled();
+      });
+
+      it.each(ways)('%s starts it in the cloud', async (_name, way) => {
+        await expect(start(way, null)).resolves.toBeDefined();
+      });
+    });
+
     describe('kickoffWithinTransaction backstop (bypass-path regression)', () => {
       // enqueue()/enqueuePartial() reject BEFORE opening a transaction (asserted
       // above via `mockDataSource.transaction` not being called), but

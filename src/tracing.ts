@@ -3,27 +3,35 @@ import { NodeSDK } from '@opentelemetry/sdk-node';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
-import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { PeriodicExportingMetricReader, createDenyListAttributesProcessor } from '@opentelemetry/sdk-metrics';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { SEMRESATTRS_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
 import { OTLP_TIMEOUT_MS, createOtelShutdownHandler } from './otel-shutdown.js';
+import { withoutSecrets } from './tracing-redaction.js';
 
 export function initTracing(serviceName: string): void {
   if (process.env.OTEL_ENABLED !== 'true') return;
 
   const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? 'http://localhost:4317';
 
+  // Without `baggage`, which would hand the header of whoever called us on to every vendor.
+  process.env.OTEL_PROPAGATORS ??= 'tracecontext';
   const sdk = new NodeSDK({
     resource: resourceFromAttributes({
       [SEMRESATTRS_SERVICE_NAME]: serviceName,
     }),
-    traceExporter: new OTLPTraceExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
+    traceExporter: withoutSecrets(new OTLPTraceExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS })),
     metricReaders: [
       new PeriodicExportingMetricReader({
         exporter: new OTLPMetricExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
         exportIntervalMillis: 60_000,
       }),
     ],
+    // The instrumentation of pg takes the first word of the SQL for it, comments included.
+    views: [{ instrumentName: 'db.client.operation.duration', attributesProcessors: [createDenyListAttributesProcessor(['db.operation.name'])] }],
+    // Unset, the SDK would start an exporter for logs. Our logs do not go this way, and nothing
+    // would take the secrets out of them. (runner-224-02)
+    logRecordProcessors: [],
     instrumentations: [getNodeAutoInstrumentations()],
   });
 

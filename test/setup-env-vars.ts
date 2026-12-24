@@ -16,7 +16,7 @@
 // prior `dotenv/config` setupFiles entry has already populated process.env by the
 // time this module evaluates.
 import './helpers/assertTestDb.js';
-import { useClosedServices } from './helpers/closedServices.js';
+import { useClosedServices, useOneDatabase } from './helpers/closedServices.js';
 import { useTestRedis } from './helpers/testRedis.js';
 
 // ---------------------------------------------------------------------------
@@ -55,8 +55,9 @@ if (!kfIsIntTier && process.env.KF_E2E_SERIAL !== '1') {
 
 process.env.JWT_ACCESS_SECRET ??= 'e2e-access-secret-with-enough-entropy-for-prod-check';
 process.env.JWT_REFRESH_SECRET ??= 'e2e-refresh-secret-with-enough-entropy-for-prod-check';
-// DB_HOST/DB_PORT/etc. all default to localhost/5432/postgres in app.module.ts —
-// matches the local dev DB the pre-flight requires running.
+// DB_HOST and DB_PORT have to be given (.env, or the env of CI): global-setup-vault.ts
+// stops without them, so that nothing falls back to the Postgres on localhost:5432.
+useOneDatabase(process.env);
 // token-svc proxy module (svc/src/token-svc/) — see spec §5.1.
 // Tests mock outbound calls with `nock` against TOKEN_SVC_BASE_URL, so the
 // host string only needs to be a valid URL — it never hits a real service.

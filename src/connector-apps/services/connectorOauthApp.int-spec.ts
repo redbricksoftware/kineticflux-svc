@@ -7,7 +7,7 @@ import { ConnectorOauthApp, uuidv7 } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { type VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ConnectorOauthAppService } from './connectorOauthApp.service.js';
 
@@ -34,6 +34,7 @@ class FakeVault {
     await this.before('write', carryOut);
     return carryOut();
   }
+  readonly kvDeleteMetadata = jest.fn((path: string) => Promise.resolve(void this.paths.delete(path)));
   async destroyVersions(path: string, numbers: number[]) {
     const carryOut = () => this.paths.get(path)?.forEach((version, index) => numbers.includes(index + 1) && (version.value = null));
     await this.before('destroy', carryOut);
@@ -145,6 +146,93 @@ describe('ConnectorOauthAppService — integration', () => {
     await expect(a.upsert(vendor, actor, { clientSecret: 'late' })).rejects.toThrow('timed out');
     late();
     expect([...vault.paths.values()].flat().map(({ value }) => value)).toEqual([null]);
+  });
+
+  describe('a first registration whose answer from Vault is lost', () => {
+    const down = () => Promise.reject(new Error('down'));
+    /** Vault makes the first write, but nobody hears of it. `then` is what else fails from there on. */
+    const loseAnswer = (then: () => void) => {
+      vault.before = (_operation, carryOut) => {
+        carryOut();
+        vault.before = () => wait(1);
+        then();
+        return Promise.reject(new Error('timed out'));
+      };
+    };
+    type Inside = Record<'leaveToDailyPurge' | 'undoVaultWrite', (...args: unknown[]) => Promise<void>>;
+    /** Somebody else is faster than this step of `a`. */
+    const before = (step: keyof Inside, others: () => Promise<void>) => {
+      const inside = a as unknown as Inside;
+      const original = inside[step].bind(a);
+      jest.spyOn(inside, step).mockImplementation(async (...args) => {
+        await others();
+        return original(...args);
+      });
+    };
+    const versionsOf = (vendor: string) => vault.paths.get(`connector-apps/${vendor}`)?.map(({ value }) => value);
+    const rowOf = (vendor: string) => apps().findOne({ where: { vendor }, withDeleted: true });
+
+    it('who registers before the row for the daily job is made stays registered', async () => {
+      const vendor = newVendor();
+      const working = vault.readWithVersion.bind(vault);
+      loseAnswer(() => (vault.readWithVersion = down));
+      before('leaveToDailyPurge', async () => {
+        vault.readWithVersion = working;
+        await b.upsert(vendor, actor, { clientSecret: 'theirs' });
+      });
+      await expect(a.upsert(vendor, actor, { clientSecret: 'mine' })).rejects.toThrow('timed out');
+      await b.purgeDeleted();
+      expect([await apps().existsBy({ vendor }), vault.secretOf(vendor)]).toEqual([true, 'theirs']);
+    });
+
+    it('the path goes only when the policy forbids to destroy versions, otherwise the daily job destroys them', async () => {
+      const [failed, forbidden] = [newVendor(), newVendor()];
+      const refuse = (status: number) => () => (vault.before = (operation) => (operation === 'destroy' ? Promise.reject(new VaultOperationError('no', status)) : wait(1)));
+      loseAnswer(refuse(500));
+      await expect(a.upsert(failed, actor, { clientSecret: 'mine' })).rejects.toThrow('timed out');
+      expect(vault.kvDeleteMetadata).not.toHaveBeenCalled();
+      expect(versionsOf(failed)).toEqual([expect.stringContaining('mine'), '{}']);
+      expect((await rowOf(failed))?.standardFields.deletedDate).toBeInstanceOf(Date);
+
+      loseAnswer(refuse(403));
+      await expect(a.upsert(forbidden, actor, { clientSecret: 'mine' })).rejects.toThrow('timed out');
+      expect(versionsOf(forbidden)).toBeUndefined();
+      expect(await rowOf(forbidden)).toBeNull();
+
+      vault.before = () => wait(1);
+      await b.purgeDeleted();
+      expect(versionsOf(failed)).toEqual([null, null]);
+      expect((await rowOf(failed))?.credentialsVaultPath).toBeNull();
+    });
+
+    it('the daily job destroys what is left also when the row was deleted long ago and could not be brought up to date', async () => {
+      const vendor = newVendor();
+      await b.upsert(vendor, actor, { clientSecret: 'old' });
+      await b.remove(vendor, actor);
+      await apps().update({ vendor }, { credentialsVaultPath: `connector-apps/${vendor}`, standardFields: { deletedDate: new Date(Date.now() - 9 * 86_400_000) } });
+      loseAnswer(() => (vault.before = (operation) => (operation === 'destroy' ? down() : wait(1))));
+      jest.spyOn(a as unknown as Inside, 'leaveToDailyPurge').mockResolvedValue();
+      await expect(a.upsert(vendor, actor, { clientSecret: 'mine' })).rejects.toThrow('timed out');
+      expect(versionsOf(vendor)?.at(-1)).toBe('{}');
+      vault.before = () => wait(1);
+      await b.purgeDeleted();
+      expect(versionsOf(vendor)?.filter((value) => value !== null)).toEqual([]);
+    });
+
+    it('reports no change when the same secret was registered and deleted by somebody else since', async () => {
+      const vendor = newVendor();
+      const emit = jest.fn(() => true);
+      a = new ConnectorOauthAppService(apps(), apps(), vault as unknown as VaultClient, { emit } as unknown as KFEventEmitterV2);
+      loseAnswer(() => undefined);
+      before('undoVaultWrite', async () => {
+        await b.upsert(vendor, actor, { clientSecret: 'mine' });
+        vault.before = (operation) => (operation === 'destroy' ? down() : wait(1));
+        await b.remove(vendor, actor);
+        vault.before = () => wait(1);
+      });
+      await expect(a.upsert(vendor, actor, { clientSecret: 'mine' })).rejects.toThrow('timed out');
+      expect([await apps().existsBy({ vendor }), emit.mock.calls]).toEqual([false, []]);
+    });
   });
 
   it('an older database beside a newer Vault does not remove what is in use elsewhere', async () => {

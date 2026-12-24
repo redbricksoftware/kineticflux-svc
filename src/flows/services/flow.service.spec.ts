@@ -731,6 +731,40 @@ async function conflictFrom(call: Promise<unknown>): Promise<ConflictException> 
   throw new Error('expected the update to reject with ConflictException, but it resolved');
 }
 
+describe('FlowService.update, a Memory step (runner-003-08, D77)', () => {
+  const data = { nodes: [{ id: 'n-memory', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.memory' } }], edges: [] } as never;
+
+  it('is refused when the flow runs on an agent, and the answer names the step', async () => {
+    const { sut, flowVersionService } = build(buildFlow({ executionTargetAgentId: 'agent-1' }));
+    await expect(sut.update(ORG, FLOW_ID, { data }, ACTOR)).rejects.toMatchObject({ status: 422, response: { errors: [{ code: 'MEMORY_ON_PREM_AGENT', nodeId: 'n-memory' }] } });
+    expect(flowVersionService.createNewVersion).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a draft from before', 'published', { draftVersionId: DRAFT_VERSION_ID, publishedVersionId: PUB_VERSION_ID }],
+    ['a flow that is live already', 'published', { draftVersionId: PUB_VERSION_ID, publishedVersionId: PUB_VERSION_ID }],
+    ['an older version', 'reverted', { draftVersionId: DRAFT_VERSION_ID, publishedVersionId: PUB_VERSION_ID }],
+  ])('%s is not %s when the flow runs on an agent', async (_name, was, versions) => {
+    const call = async (agentId: string | null) => {
+      const flow = buildFlow({ executionTargetAgentId: agentId, ...versions });
+      const { sut, em } = build(flow);
+      withVersionLookup(em, flow, buildVersion({ data }));
+      const done = await (was === 'published' ? sut.publish(ORG, FLOW_ID, ACTOR) : sut.revert(ORG, FLOW_ID, PUB_VERSION_ID, ACTOR)).catch((error: unknown) => error);
+      return { done, em };
+    };
+    const { done, em } = await call('agent-1');
+    expect(done).toMatchObject({ status: 422, response: { message: expect.stringMatching(new RegExp(`^The flow was not ${was}\\. .*"n-memory".* Remove the step\\.$`)) as string, errors: [{ code: 'MEMORY_ON_PREM_AGENT', nodeId: 'n-memory' }] } });
+    expect(em.update).not.toHaveBeenCalled();
+    expect((await call(null)).done).toHaveProperty('publishedVersionId');
+  });
+
+  it('is saved when the flow runs in the cloud', async () => {
+    const { sut, flowVersionService } = build(buildFlow());
+    await sut.update(ORG, FLOW_ID, { data }, ACTOR);
+    expect(flowVersionService.createNewVersion).toHaveBeenCalled();
+  });
+});
+
 describe('FlowService.update — expectedVersionId optimistic lock', () => {
   it('throws 409 FLOW_VERSION_STALE when the token does not match the current draft', async () => {
     const flow = buildFlow();

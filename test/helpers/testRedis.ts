@@ -22,7 +22,7 @@ export function setRedisUrl(env: NodeJS.ProcessEnv, redisUrl: string | undefined
  * `worker` keeps parallel jest workers apart from each other.
  */
 export function useTestRedis(env: NodeJS.ProcessEnv, worker?: string): void {
-  setRedisUrl(env, inTestDb(env.REDIS_URL || 'redis://localhost:6379'));
+  setRedisUrl(env, inTestDb(env.REDIS_URL || 'redis://127.0.0.1:9'));
 
   const suffix = worker ? `:w${worker}` : '';
   env.RUN_EVENTS_STREAM_KEY = `kf:run-events:e2e-test${suffix}`;

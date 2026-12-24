@@ -2,9 +2,9 @@ import { AgentSecretsRefusalENUM, AgentStatusENUM, OrgVaultStatusENUM, type Comp
 import { secretInputsOf, type SecretInput } from '@kineticflux/shared-dto/flow-graph/secretInputs';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import type { EntityManager } from 'typeorm';
+import { isSecretId } from '../secretRefs/secretRefNames.js';
 
-const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m]));
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m]));
 
 /** Why an agent does not get the secrets of a run. The message is for the app only: it has names in it. */
 export interface AgentSecretsProblem {
@@ -47,7 +47,7 @@ export async function agentSecretsProblem(em: Pick<EntityManager, 'query'>, orga
   if (state.status !== AgentStatusENUM.ACTIVE || !state.hasKey) return notEnrolled(state.name);
   if (state.vault === OrgVaultStatusENUM.LOCKED) return VAULT_LOCKED_PROBLEM;
 
-  const ids = [...new Set(inputs.map((i) => i.secretRefId).filter((id) => UUID.test(id)))];
+  const ids = [...new Set(inputs.map((i) => i.secretRefId).filter(isSecretId))];
   const rows: Array<{ secretRefId: string; name: string; allowed: boolean }> = await em.query(
     `SELECT "secretRefId", "name", "allowedOnAgents" AND "madeFor" IS NULL AS "allowed" FROM "secret_refs" WHERE "organizationId" = $1 AND "secretRefId" = ANY($2::uuid[]) AND "isActive"`,
     [organizationId, ids],
@@ -56,7 +56,7 @@ export async function agentSecretsProblem(em: Pick<EntityManager, 'query'>, orga
   for (const { nodeId, secretRefId } of inputs) {
     const secret = byId.get(secretRefId.toLowerCase());
     if (!secret) {
-      return { code: AgentSecretsRefusalENUM.SECRET_UNAVAILABLE, message: `Step ${stepName(graph, nodeId)} uses a secret that was deleted or turned off.`, ...(UUID.test(secretRefId) ? { secretRefId } : {}) };
+      return { code: AgentSecretsRefusalENUM.SECRET_UNAVAILABLE, message: `Step ${stepName(graph, nodeId)} uses a secret that was deleted or turned off.`, ...(isSecretId(secretRefId) ? { secretRefId } : {}) };
     }
     if (!secret.allowed) return { code: AgentSecretsRefusalENUM.SECRET_NOT_ALLOWED, message: `Secret ${secret.name} is not allowed on agents. Ask someone who manages secrets.`, secretRefId };
   }

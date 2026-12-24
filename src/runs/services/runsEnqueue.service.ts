@@ -27,6 +27,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { memoryOnAgent } from './memoryOnAgent.js';
 import { assertNotSuspended, ORG_SUSPENDED, runRefusal } from './runAdmission.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -112,15 +113,20 @@ function soleTriggerKeyOf(inputs: object | undefined, graph: FlowGraph): string 
 export const KF_TIER_ON_PREM_MESSAGE = 'This flow uses a KF capability tier on an LLM step, which runs in the cloud only. Set that step to BYO to run on an on-prem agent.';
 
 /**
- * True iff `executionTargetAgentId` targets an on-prem agent AND the graph
- * contains a KF-tier LLM vertex — the one combination no on-prem agent can
- * ever service (KF tiers resolve JIT platform credentials the cloud worker
- * holds). Single predicate shared by every run-creation entry point
- * (enqueue, enqueuePartial, kickoffWithinTransaction, resolvePublishedForTrigger)
- * so the condition can never drift between call sites.
+ * Why the on-prem agent `executionTargetAgentId` cannot run the graph, or null:
+ * a KF-tier LLM vertex (KF tiers resolve JIT platform credentials that only the
+ * cloud worker holds), or a Memory step. Shared by every run-creation entry point
+ * (enqueue, enqueuePartial, enqueueSingleVertex, kickoffWithinTransaction,
+ * resolvePublishedForTrigger) so the condition can never drift between them.
  */
-export function violatesKfTierOnPremGuard(executionTargetAgentId: string | null | undefined, data: FlowGraph): boolean {
-  return Boolean(executionTargetAgentId) && graphHasKfTierLlmVertex(data);
+function whyNotOnAgent(executionTargetAgentId: string | null | undefined, data: FlowGraph): { code: string; message: string } | null {
+  if (executionTargetAgentId && graphHasKfTierLlmVertex(data)) return { code: 'KF_TIER_ON_PREM_AGENT', message: KF_TIER_ON_PREM_MESSAGE };
+  return memoryOnAgent(executionTargetAgentId, data);
+}
+
+function assertRunsOnAgent(executionTargetAgentId: string | null | undefined, data: FlowGraph): void {
+  const refusal = whyNotOnAgent(executionTargetAgentId, data);
+  if (refusal) throw new BadRequestException(refusal.message);
 }
 
 const RECENT_RUN_LIMIT = 10;
@@ -537,9 +543,7 @@ export class RunsEnqueueService {
     // a rejected enqueue never touches the DB. kickoffWithinTransaction below
     // re-checks the same condition as a backstop for callers that reach it
     // directly (TemplateTestRunService, the schedule poller).
-    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
-      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
-    }
+    assertRunsOnAgent(flow.executionTargetAgentId, version.data);
 
     // Artifact destination validation at enqueue time (§13.1 rule 2).
     // Phase 1: no-op because IsDestination rejects LOCAL_FS at the DTO layer.
@@ -675,9 +679,7 @@ export class RunsEnqueueService {
     // Full / single-vertex / schedule / template runs carry a snapshot that already
     // IS the unit of execution, so they validate it whole (unchanged).
     const guardGraph = input.kind === FlowRunKindENUM.PARTIAL && input.targetVertexId ? sliceToUpstreamCone(input.flowSnapshot as FlowGraph, input.targetVertexId) : (input.flowSnapshot as FlowGraph);
-    if (violatesKfTierOnPremGuard(input.executionTargetAgentId, guardGraph)) {
-      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
-    }
+    assertRunsOnAgent(input.executionTargetAgentId, guardGraph);
 
     // Artifact-destination validation (backstop): like the KF-tier guard above,
     // enqueue()/enqueueSingleVertex() already run this before opening a
@@ -866,9 +868,7 @@ export class RunsEnqueueService {
     // roulette F2). kickoffWithinTransaction re-applies the same cone-scoped check as
     // a backstop for callers that reach it directly.
     const executedSubgraph = sliceToUpstreamCone(graphData, input.targetVertexId);
-    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, executedSubgraph)) {
-      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
-    }
+    assertRunsOnAgent(flow.executionTargetAgentId, executedSubgraph);
 
     // Unconditional credits gate — see enqueue() for why it does not ask
     // whether the graph is cost-incurring, and for why a degraded token-svc
@@ -1051,9 +1051,7 @@ export class RunsEnqueueService {
       edges: [],
     };
 
-    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, singleVertexGraph)) {
-      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
-    }
+    assertRunsOnAgent(flow.executionTargetAgentId, singleVertexGraph);
 
     const artifactValidation = await this.artifactValidation.validateForEnqueue(singleVertexGraph, null);
     if (artifactValidation.errors.length > 0) {
@@ -1359,9 +1357,8 @@ export class RunsEnqueueService {
     // other check here) so a misconfigured schedule doesn't roll back the
     // poller's claim transaction; kickoffWithinTransaction still backstops this
     // for any caller that skips resolveScheduledKickoffInput's gate.
-    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
-      return { ok: false, reason: 'KF_TIER_ON_PREM_AGENT' };
-    }
+    const notOnAgent = whyNotOnAgent(flow.executionTargetAgentId, version.data);
+    if (notOnAgent) return { ok: false, reason: notOnAgent.code };
 
     // Artifact-destination guardrail: a scheduled run pointed at a destination
     // the target runner can't service (e.g. LOCAL_FS on a cloud runner) would

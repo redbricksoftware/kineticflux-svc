@@ -455,7 +455,7 @@ describe('FlowGraphValidator — per-node component validation', () => {
         expect.arrayContaining([
           { code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'openaiCredential' },
           { code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'openaiOrganization' },
-          { code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'key', secretRefId: 'gone' },
+          { code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'key', secretRefId: '' },
         ]),
       );
     });
@@ -904,6 +904,14 @@ describe('FlowGraphValidator — secret-ref bindings', () => {
     g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' })];
     const errs = await v.validate(g, ORG, buildEntityManager([{ secretRefId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', organizationId: ORG, isActive: true, vaultPath: 'p' }]));
     expect(errs.find((e) => e.code === 'SECRET_REF_NOT_FOUND')).toBeUndefined();
+  });
+
+  it('does not repeat a text that is no id, nor look for it: it may be a password in the wrong field (svc-1033-01)', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', { sReq: 'ok', sec: 'Hunter2' })];
+    const find = jest.fn(() => Promise.resolve([]));
+    expect(await v.validate(g, ORG, { find } as unknown as EntityManager)).toContainEqual({ code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'sec', secretRefId: '' });
+    expect(find).not.toHaveBeenCalled();
   });
 
   it('SECRET_REF_NOT_FOUND when not in DB', async () => {
