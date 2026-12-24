@@ -55,6 +55,8 @@ describe('openUpgrades', () => {
     status,
     changes: [{ kind: 'changed', input: 'weight', old: 'Hunter2', new: 'Hunter2' }],
     outputs: [],
+    paths: [],
+    missingOutputs: [],
     entries: [],
     questions: [{ input: 'price', about: 'value', reason: 'It may be cents.', old: 'Hunter2', proposed: 'Hunter2' }],
   });

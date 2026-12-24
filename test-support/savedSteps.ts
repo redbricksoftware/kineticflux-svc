@@ -1,13 +1,14 @@
 /** The saved steps of the runner's tests/upgrade/savedGraphs.ts, so that svc and a run are held to the same result (D122). Change both. */
+import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import type { StepUpgrade, UpgradeDecision } from '@kineticflux/runner/upgrade';
+import type { UpgradableEdge, UpgradableGraph, UpgradeDecision, UpgradeStatus } from '@kineticflux/runner/upgrade';
+
+type Values = Record<string, unknown>;
 
 const eventTypes = ALL_MANIFESTS.find(({ componentId }) => componentId === 'zendesk.zendesk_events_trigger')?.inputs.find(({ name }) => name === 'eventTypes');
 const SUPPORTED_EVENT_TYPES = (eventTypes && 'options' in eventTypes ? eventTypes.options : []) as readonly string[];
 
-type Values = Record<string, unknown>;
-
-/** One step as an older version saved it. */
+/** One step as an older version saved it. Data only, so that svc can use the same graphs. */
 export interface SavedStep {
   name: string;
   componentId: string;
@@ -15,7 +16,7 @@ export interface SavedStep {
   values: Values;
   /** The inputs that get their value by a wire, and what it brings. */
   wired?: Values;
-  status: Extract<StepUpgrade['status'], 'upgraded' | 'decide' | 'review'>;
+  status: Extract<UpgradeStatus, 'upgraded' | 'decide' | 'review'>;
   /** With `upgraded`: what `build` gets of these fields; `undefined` is "nothing". */
   gets?: Values;
   /** With `decide`: what a person is asked, and what `build` gets with the answer. */
@@ -38,8 +39,13 @@ const rates = {
 const http = { componentId: 'kineticflux.http_request', values: { method: 'GET', url: 'https://api.example.invalid/x' } };
 const deal = { componentId: 'pipedrive.pipedrive_create_deal', values: { connectorInstanceId, title: 'T' } };
 const github = 'github.github_webhook_trigger';
+const sheets = { connectorInstanceId, spreadsheetId: 's', range: 'A1' };
+const rows = { wired: { values: [['=A1']] } };
+const llm = 'kineticflux.llm';
+const slack = 'slack.slack_events_trigger';
 const zendesk = 'zendesk.zendesk_events_trigger';
 
+/** For each migrator at least one; tests/upgrade/savedGraphs.test.ts fails for one without. */
 export const SAVED_STEPS: readonly SavedStep[] = [
   {
     name: 'a price that may be cents',
@@ -87,6 +93,72 @@ export const SAVED_STEPS: readonly SavedStep[] = [
   { name: 'one event type', componentId: github, from: 1, values: { eventType: 'push' }, status: 'upgraded', gets: { eventTypes: ['push'], eventType: undefined } },
   { name: 'every event', componentId: github, from: 1, values: {}, status: 'upgraded', gets: { eventTypes: [] } },
 
+  {
+    name: 'a connection of their own',
+    componentId: llm,
+    from: 2,
+    values: { provider: 'openai', model: 'gpt-6.1-terra', openaiCredential: CONNECTION },
+    status: 'upgraded',
+    gets: { modelSource: 'BYO', provider: 'openai', openaiCredential: CONNECTION },
+  },
+  { name: 'nothing of their own', componentId: llm, from: 2, values: {}, status: 'upgraded', gets: { modelSource: 'KF_TIER' } },
+  { name: 'the managed models, chosen, and a connection left over', componentId: llm, from: 3, values: { modelSource: 'KF_TIER', anthropicCredential: CONNECTION }, status: 'upgraded', gets: { modelSource: 'KF_TIER' } },
+  {
+    name: 'a key in the step',
+    componentId: llm,
+    from: 1,
+    values: { provider: 'openai', model: 'gpt-6.1-terra', apiKey: 'in-the-step' },
+    status: 'decide',
+    asks: { input: 'openaiCredential', answer: { value: CONNECTION }, gets: { modelSource: 'BYO', openaiCredential: CONNECTION, apiKey: undefined } },
+  },
+  {
+    name: 'an address in the step',
+    componentId: llm,
+    from: 1,
+    values: { provider: 'ollama', model: 'llama3', baseUrl: 'http://ollama.invalid' },
+    status: 'decide',
+    asks: { input: 'ollamaConnection', answer: { value: CONNECTION }, gets: { modelSource: 'BYO', ollamaConnection: CONNECTION, model: 'llama3', baseUrl: undefined } },
+  },
+  {
+    // Without the question the live step would run with the managed models.
+    name: 'a connection of their own, and a model that is gone',
+    componentId: llm,
+    from: 2,
+    values: { anthropicCredential: CONNECTION, model: 'claude-gone' },
+    status: 'decide',
+    asks: { input: 'model', answer: { value: 'claude-sonnet-5-6' }, gets: { modelSource: 'BYO', model: 'claude-sonnet-5-6' } },
+  },
+
+  {
+    name: 'no choice of how to write',
+    componentId: 'google.gsheets_update_values',
+    from: 1,
+    values: sheets,
+    ...rows,
+    status: 'decide',
+    asks: { input: 'valueInputOption', proposed: 'RAW', answer: { value: 'USER_ENTERED' }, gets: { valueInputOption: 'USER_ENTERED' } },
+  },
+  { name: 'a choice of how to write', componentId: 'google.gsheets_update_values', from: 1, values: { ...sheets, valueInputOption: 'USER_ENTERED' }, ...rows, status: 'upgraded', gets: { valueInputOption: 'USER_ENTERED' } },
+  { name: 'no choice, made when RAW was the default', componentId: 'google.gsheets_update_values', from: 2, values: sheets, ...rows, status: 'upgraded', gets: { valueInputOption: 'RAW' } },
+  {
+    name: 'no choice of how to write',
+    componentId: 'google.gsheets_append_values',
+    from: 1,
+    values: sheets,
+    ...rows,
+    status: 'decide',
+    asks: { input: 'valueInputOption', proposed: 'RAW', answer: { keep: true }, gets: { valueInputOption: 'RAW' } },
+  },
+
+  { name: 'the output with another name', componentId: 'constantcontact.constantcontact_list_campaigns', from: 1, values: { connectorInstanceId, limit: 5 }, status: 'upgraded', gets: { limit: 5 } },
+
+  { name: 'no limit', componentId: 'snowflake.snowflake-query', from: 1, values: { connectorInstanceId, query: 'SELECT 1' }, status: 'upgraded', gets: { maxRows: 100_000 } },
+  { name: 'a limit', componentId: 'snowflake.snowflake-query', from: 1, values: { connectorInstanceId, query: 'SELECT 1', maxRows: 5 }, status: 'upgraded', gets: { maxRows: 5 } },
+  { name: 'made with the limit', componentId: 'snowflake.snowflake-query', from: 2, values: { connectorInstanceId, query: 'SELECT 1' }, status: 'upgraded', gets: { maxRows: 10_000 } },
+
+  { name: 'every event', componentId: slack, from: 1, values: {}, status: 'upgraded', gets: {} },
+  { name: 'the payload one level too deep', componentId: github, from: 2, values: { eventTypes: ['push'] }, status: 'upgraded', gets: { eventTypes: ['push'] } },
+
   { name: 'no choice of who gets mail', ...calendar, from: 1, status: 'upgraded', gets: { sendUpdates: 'externalOnly', attendees: 'a@example.invalid' } },
   { name: 'a choice of who gets mail', ...calendar, values: { ...calendar.values, sendUpdates: 'none' }, from: 2, status: 'upgraded', gets: { sendUpdates: 'none' } },
 
@@ -127,3 +199,29 @@ export const SAVED_STEPS: readonly SavedStep[] = [
   },
   { name: 'a name that nobody knows', componentId: zendesk, from: 2, values: { eventTypes: ['ticket.sold'] }, status: 'review' },
 ];
+
+const position = { x: 0, y: 0 };
+
+/** The step between one that brings values, and one that reads it by a wire and by an expression. */
+export function savedGraph({ componentId, from, values, wired = {} }: SavedStep, output: string): UpgradableGraph {
+  const edge = (source: string, sourceHandle: string, target: string, targetHandle: string): UpgradableEdge => ({ id: `${source}-${target}-${targetHandle}`, source, sourceHandle, target, targetHandle }) as UpgradableEdge;
+  const step = {
+    id: 'step',
+    type: COMPONENT_NODE_TYPE,
+    position,
+    data: {
+      componentId,
+      componentVersion: from,
+      ...Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)),
+      errorPolicy: { onError: 'stop' },
+      __sampleOutputs: [{ outputName: output, value: 1 }],
+    },
+  };
+  const reader = { id: 'reader', type: COMPONENT_NODE_TYPE, position, data: { componentId: 'test.reader', componentVersion: 1, text: `got {{step.${output}}}` } };
+  const source = { id: 'src', type: COMPONENT_NODE_TYPE, position, data: { componentId: 'test.source', componentVersion: 1 } };
+  const inputs = Object.keys(wired);
+  return {
+    nodes: inputs.length > 0 ? [source, step, reader] : [step, reader],
+    edges: [...inputs.map((input) => edge('src', input, 'step', input)), edge('step', output, 'reader', 'any')],
+  };
+}
