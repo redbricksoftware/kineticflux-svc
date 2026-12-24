@@ -104,6 +104,8 @@ type Materialise<C extends MaterialiseContext> = (ctx: C) => ResolvedConnectorCr
  * `hasApp` is false when this deployment has no OAuth app for the vendor: then the stored token is all there is.
  * `refreshTokenDays`: how long a refresh token lives that nothing uses. Before that, SignInRenewalSchedule renews it.
  * Only for a vendor that says so, and that gives the full time again with each renewal.
+ * `useSignIn`: for secrets that svc does not renew. Uses the refresh token once, so that its time begins again, and
+ * says whether it did; the refresh token must stay the same.
  * `storedTokenFits` is for tokens that end earlier than their expiry says, because the connection was changed.
  */
 export type MaterialiserEntry =
@@ -113,6 +115,7 @@ export type MaterialiserEntry =
       readonly hasApp?: () => boolean;
       readonly renewalMarginMs?: number;
       readonly refreshTokenDays?: number;
+      readonly useSignIn?: (secret: Record<string, unknown>, deps: MaterialiserDeps) => Promise<boolean>;
       readonly storedTokenFits?: (secret: SecretOfInstance) => boolean;
       readonly materialise: Materialise<RenewingMaterialiseContext>;
     });

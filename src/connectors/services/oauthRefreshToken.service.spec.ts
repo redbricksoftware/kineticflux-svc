@@ -111,6 +111,23 @@ describe('OauthRefreshTokenService', () => {
     expect(body).toMatchObject({ client_id: 'client-id', client_secret: 'client-secret-value' });
   });
 
+  it('Pinterest: Basic, and a new refresh token; an older app keeps the one it has (svc-1030-01)', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(200, { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 2_592_000 })).mockResolvedValueOnce(answer(200, { access_token: 'new-access' }));
+    await expect(service.refresh('pinterest', OPTS)).resolves.toEqual({ accessToken: 'new-access', refreshToken: 'new-refresh', expiresInSec: 2_592_000 });
+    const { url, headers } = sent();
+    expect(url).toBe('https://api.pinterest.com/v5/oauth/token');
+    expect(headers.Authorization).toMatch(/^Basic /);
+    await expect(service.refresh('pinterest', OPTS)).resolves.toMatchObject({ refreshToken: OPTS.refreshToken, expiresInSec: 30 * 86_400 });
+  });
+
+  it('LinkedIn: client credentials in the body, 60 days (svc-1030-01)', async () => {
+    fetchSpy.mockResolvedValue(answer(200, { access_token: 'new-access', refresh_token: 'same' }));
+    await expect(service.refresh('linkedin', OPTS)).resolves.toEqual({ accessToken: 'new-access', refreshToken: 'same', expiresInSec: 60 * 86_400 });
+    const { url, body } = sent();
+    expect(url).toBe('https://www.linkedin.com/oauth/v2/accessToken');
+    expect(body).toMatchObject({ grant_type: 'refresh_token', client_id: 'client-id', client_secret: 'client-secret-value' });
+  });
+
   it('uses the documented lifetime when the answer has none', () => {
     expect(oauthExpiresInSec('docusign', undefined)).toBe(28_800);
     expect(oauthExpiresInSec('airtable', undefined)).toBe(3600);

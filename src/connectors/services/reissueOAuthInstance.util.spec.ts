@@ -28,7 +28,15 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
     eventSource: 'vendor-oauth',
   };
 
-  const EXISTING = () => ({ connectorInstanceId: 'inst-1', connectorId: 'conn-1', name: 'Renamed', secretRefId: 'old-ref', enabled: false, metadata: { oauthAccountId: 'acct' }, secretRef: { secretRefId: 'old-ref', name: 'Vendor OAuth — acct', madeFor: SecretMadeForENUM.OAUTH, isActive: true } });
+  const EXISTING = () => ({
+    connectorInstanceId: 'inst-1',
+    connectorId: 'conn-1',
+    name: 'Renamed',
+    secretRefId: 'old-ref',
+    enabled: false,
+    metadata: { oauthAccountId: 'acct' },
+    secretRef: { secretRefId: 'old-ref', name: 'Vendor OAuth — acct', madeFor: SecretMadeForENUM.OAUTH, isActive: true },
+  });
 
   function makeDeps() {
     const em = {
@@ -54,7 +62,7 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
 
     expect(secretRefService.reissueActive).toHaveBeenCalledWith('org-1', { name: PARAMS.secretName, kind: SecretKindENUM.GENERIC, value: PARAMS.secretValue, madeFor: SecretMadeForENUM.OAUTH }, 'user-1', expect.any(Function));
     // Existing instance repointed at the new ref, re-enabled, metadata replaced.
-    expect(em.save).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: 'inst-1', secretRefId: 'new-ref', enabled: true, metadata: { subdomain: 'acct', oauthAccountId: 'acct' } }));
+    expect(em.save).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: 'inst-1', secretRefId: 'new-ref', enabled: true, metadata: { subdomain: 'acct', oauthAccountId: 'acct' }, lastTestStatus: null, lastTestedAt: null }));
     expect(events.emit).toHaveBeenCalledWith('connector_instance.updated', expect.objectContaining({ organizationId: 'org-1', connectorInstanceId: 'inst-1', actorUserId: 'user-1', source: 'vendor-oauth' }));
     expect(result.connectorInstanceId).toBe('inst-1');
   });

@@ -123,7 +123,7 @@ export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInst
     // The loaded `secretRef` is replaced along with its id: TypeORM saves the object, not the id, when they differ.
     const saved: ConnectorInstance[] = [];
     for (const instance of own) {
-      Object.assign(instance, { secretRef: secret, secretRefId, authType: params.authType, enabled: true, metadata });
+      Object.assign(instance, { secretRef: secret, secretRefId, authType: params.authType, enabled: true, metadata, lastTestStatus: null, lastTestedAt: null });
       saved.push(await em.save(instance));
     }
     const isNew = own.length === 0;

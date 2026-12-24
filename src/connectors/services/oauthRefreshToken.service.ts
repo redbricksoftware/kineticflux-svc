@@ -1,9 +1,9 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
-import { TransientMintError } from '../internal/mintErrorClassifier.js';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /** Vendors whose refresh grant is the plain RFC 6749 one at a fixed URL. */
-export type OauthRefreshVendor = 'airtable' | 'linear' | 'docusign' | 'docusign-demo' | 'ringcentral' | 'ringcentral-sandbox' | 'adroll' | 'outreach';
+export type OauthRefreshVendor = 'airtable' | 'linear' | 'docusign' | 'docusign-demo' | 'ringcentral' | 'ringcentral-sandbox' | 'adroll' | 'outreach' | 'pinterest' | 'linkedin';
 
 interface RefreshEndpoint {
   readonly label: string;
@@ -33,6 +33,10 @@ const REFRESH_ENDPOINTS: Readonly<Record<OauthRefreshVendor, RefreshEndpoint>> =
   adroll: { label: 'AdRoll', url: 'https://services.adroll.com/auth/token', clientAuth: 'body', defaultExpirySec: 24 * 60 * 60 },
   // https://developers.outreach.io/api/oauth: 2 hours. A new one at most every 60 seconds for a user, otherwise 429.
   outreach: { label: 'Outreach', url: 'https://api.outreach.io/oauth/token', clientAuth: 'body', defaultExpirySec: 2 * 60 * 60 },
+  // https://developers.pinterest.com/docs/getting-started/set-up-authentication-and-authorization/: 30 days. Older apps can have a refresh token that stays the same.
+  pinterest: { label: 'Pinterest', url: 'https://api.pinterest.com/v5/oauth/token', clientAuth: 'basic', defaultExpirySec: 30 * 24 * 60 * 60, mayKeepRefreshToken: true },
+  // https://learn.microsoft.com/en-us/linkedin/shared/authentication/programmatic-refresh-tokens: 60 days; the refresh token ends a year after the sign-in, however often it is used.
+  linkedin: { label: 'LinkedIn', url: 'https://www.linkedin.com/oauth/v2/accessToken', clientAuth: 'body', defaultExpirySec: 60 * 24 * 60 * 60, mayKeepRefreshToken: true },
 };
 
 export interface OauthRefreshResult {
@@ -83,7 +87,7 @@ export class OauthRefreshTokenService {
       if (resp.status >= 500 || resp.status === 429 || resp.status === 409) {
         throw new TransientMintError(`${label} token endpoint returned HTTP ${resp.status}`);
       }
-      throw new BadRequestException(`${label} refused to renew the access token — reconnect this connection.`);
+      throw mintErrorForStatus(resp.status, `${label} refused to renew the access token — reconnect this connection.`, answer);
     }
 
     const refreshToken = answer.refresh_token ?? (mayKeepRefreshToken ? opts.refreshToken : undefined);

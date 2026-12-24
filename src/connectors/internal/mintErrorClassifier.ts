@@ -20,9 +20,24 @@ export class TransientMintError extends ServiceUnavailableException {
   }
 }
 
-/** The error for a refusal by a token endpoint: transient when a later try can succeed. */
-export function mintErrorForStatus(status: number, message: string): TransientMintError | BadRequestException {
-  return status >= 500 || status === 429 || status === 408 ? new TransientMintError(message) : new BadRequestException(message);
+/** The stored sign-in is over at the vendor, so that only a person can renew it. */
+export class SignInEndedException extends BadRequestException {}
+
+/**
+ * The error for a refusal by a token endpoint: transient when a later try can succeed. `answer` is the body of a
+ * refused renewal. Only `invalid_grant` speaks of the sign-in (RFC 6749, 5.2); any other refusal can be a mistake
+ * of ours, such as a wrong secret of our app, and ends when that is corrected.
+ */
+export function mintErrorForStatus(status: number, message: string, answer?: unknown): TransientMintError | BadRequestException {
+  if (status >= 500 || status === 429 || status === 408) return new TransientMintError(message);
+  const isOver = typeof answer === 'object' && answer !== null && (answer as { error?: unknown }).error === 'invalid_grant';
+  return isOver ? new SignInEndedException(message) : new BadRequestException(message);
+}
+
+/** Whether this, or what it was made from, is a {@link SignInEndedException}. */
+export function isSignInEnded(err: unknown): boolean {
+  for (let at = err; at instanceof Error; at = at.cause) if (at instanceof SignInEndedException) return true;
+  return false;
 }
 
 /**

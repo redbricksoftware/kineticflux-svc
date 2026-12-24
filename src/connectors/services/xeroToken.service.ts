@@ -99,9 +99,9 @@ export class XeroTokenService {
       if (refreshToken) errorDesc = errorDesc.split(refreshToken).join('[redacted]');
       this.logger.warn(`XeroTokenService: token endpoint returned HTTP ${resp.status}: ${errorDesc}`);
       if (resp.status === 400 || resp.status === 401) {
-        throw new BadRequestException(`Xero token refresh failed — the connection must be re-authorized.`);
+        throw mintErrorForStatus(resp.status, `Xero token refresh failed — the connection must be re-authorized.`, body);
       }
-      throw mintErrorForStatus(resp.status, `Xero token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Xero token endpoint returned an error (${resp.status}) — verify the connection and try again.`, body);
     }
 
     const tokenBody = body as XeroTokenResponse;

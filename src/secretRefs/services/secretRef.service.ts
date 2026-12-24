@@ -435,6 +435,20 @@ export class SecretRefService {
   }
 
   /** The row, its audit entry and the claim on its path. */
+  /** `valueChangedAt` is when a sign-in was last renewed: here at the vendor, without a new value (D125). */
+  async restartAge(organizationId: string, secretRefId: string): Promise<void> {
+    await this.dataSource.query(`UPDATE "secret_refs" SET "valueChangedAt" = now() WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
+  }
+
+  /** For a new secret with the refresh token of another one: that token is no younger now (D125). */
+  async takeAgeOf(em: EntityManager, organizationId: string, secretRefId: string, fromSecretRefId: string): Promise<void> {
+    await em.query(`UPDATE "secret_refs" s SET "valueChangedAt" = old."valueChangedAt" FROM "secret_refs" old WHERE s."secretRefId" = $1 AND s."organizationId" = $3 AND old."secretRefId" = $2 AND old."organizationId" = $3`, [
+      secretRefId,
+      fromSecretRefId,
+      organizationId,
+    ]);
+  }
+
   private async insertPrepared(em: EntityManager, organizationId: string, { secretRefId, dto, orgVault, encrypted, vaultPath }: PreparedSecret, actorUserId: string): Promise<SecretRef> {
     if (!(await this.vaultUnchanged(em, orgVault, organizationId)) || !(await this.values.claim(em, organizationId, vaultPath))) throw new PreparedForAnotherVault();
     const row = { secretRefId, organizationId, name: dto.name, kind: dto.kind, madeFor: dto.madeFor ?? null, vaultPath, isActive: true, allowedOnAgents: dto.allowedOnAgents === true && !dto.madeFor };
