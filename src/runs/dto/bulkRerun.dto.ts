@@ -20,7 +20,7 @@ export class RerunFailedRequestDTO {
   @IsDateString()
   until?: string;
 
-  @ApiPropertyOptional({ description: 'The `next` of the answer before, to go on behind the runs that it looked at. `since` and `until` are then those of the first request.', type: String })
+  @ApiPropertyOptional({ description: 'The `next` of the answer before, to go on behind the runs that it looked at. `since` and `until` are then not read: those of the first request stay.', type: String })
   @IsOptional()
   @IsString()
   @MaxLength(500)

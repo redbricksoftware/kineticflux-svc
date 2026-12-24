@@ -202,6 +202,25 @@ describe('RunsBulkRerunService', () => {
         expect(askedFor()).toEqual(expect.arrayContaining([until.toISOString(), timeOf(last), all[last]]));
       });
 
+      it('rerun-failed goes on where it stopped, though 24 hours ago is later by then', async () => {
+        foundFailed(rowsOf(ids(500)));
+        const { next } = await failed();
+        buckets.clear();
+        foundFailed([]);
+        await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01T12:00:00Z'), until, 'user-1', next!);
+        const [, , , , asked] = askedFor();
+        expect(new Date(asked as string).getTime()).toBeLessThanOrEqual(new Date(timeOf(ORG_RUN_RATE_LIMIT_PER_MIN - 1)).getTime());
+      });
+
+      it('replays what each run got, in its conversation (svc-095-05)', async () => {
+        const [run] = rowsOf(ids(1));
+        const talk = { inputs: { hook: { body: 1 } }, sessionId: 's-1', principalId: 'p-1' };
+        mockRepo.find.mockResolvedValue([{ ...run, ...talk }]);
+        await service.rerunBulk('org-1', [run.flowRunId], 'user-1');
+        expect(mockEnqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ ...talk, replay: true }));
+        expect(mockRepo.find).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ sessionId: true, principalId: true }) as object }));
+      });
+
       it('rerun-failed goes on behind runs that were refused (svc-971-01)', async () => {
         foundFailed(rowsOf(ids(500)));
         mockEnqueue.enqueue.mockRejectedValue(new Error('no'));

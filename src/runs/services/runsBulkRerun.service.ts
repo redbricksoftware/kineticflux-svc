@@ -20,6 +20,9 @@ function codeOf(err: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+/** One request starts no more, however many new runs a minute the installation allows. */
+const MOST_RERUNS_PER_REQUEST = 500;
+
 /** The last run that was looked at, and the end of the time window. */
 const encodeNext = ({ at, flowRunId }: RunPosition, until: string): string => Buffer.from(JSON.stringify([at, flowRunId, until])).toString('base64url');
 
@@ -168,8 +171,10 @@ export class RunsBulkRerunService {
 
     // The end of the first request stays: a rerun that fails meanwhile is not to be rerun again and again.
     const end = from?.until ?? until.toISOString();
-    const found = await failedRunsToRerun(this.runsReadRepo, { organizationId, flowId, since, until: end, limit: ORG_RUN_RATE_LIMIT_PER_MIN + 1, after: from });
-    const more = Math.min(found.length, ORG_RUN_RATE_LIMIT_PER_MIN) - 1;
+    // So does its beginning: all that is left lies behind `after`. By now 24 hours ago is later, and would leave some out without a word.
+    const most = Math.min(ORG_RUN_RATE_LIMIT_PER_MIN, MOST_RERUNS_PER_REQUEST);
+    const found = await failedRunsToRerun(this.runsReadRepo, { organizationId, flowId, since: from?.at ?? since, until: end, limit: most + 1, after: from });
+    const more = Math.min(found.length, most) - 1;
     const taken = found.slice(0, 1 + (more > 0 ? await this.upTo(organizationId, more) : 0));
     const next = taken.length < found.length ? encodeNext(taken[taken.length - 1], end) : null;
 

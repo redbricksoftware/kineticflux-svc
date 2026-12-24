@@ -360,6 +360,22 @@ export class RunsEnqueueService {
     private readonly payloadOffload: PayloadOffloadService,
   ) {}
 
+  /**
+   * What a trigger brought belongs to its vertex. When the flow has that trigger no more, nobody would read
+   * it, and the rerun would go on with nothing. The graph of the original run says what the key names.
+   */
+  private async assertTriggerStillThere(input: EnqueueRunInput, graph: FlowGraph): Promise<void> {
+    const [key, ...others] = Object.keys(input.inputs ?? {});
+    if (key === undefined || others.length > 0 || !input.parentFlowRunId || graph.nodes.some((n) => n.id === key)) return;
+    const original = await this.runsReadRepo.findOne({ where: { flowRunId: input.parentFlowRunId, organizationId: input.organizationId }, select: { flowRunId: true, flowSnapshot: true } });
+    if (!original?.flowSnapshot || soleTriggerKeyOf(input.inputs, original.flowSnapshot) === null) return;
+    throw new ConflictException({
+      code: 'RUN_TRIGGER_GONE',
+      message: 'The data of this run came in through a trigger that the flow no longer has. Rerun it in its original version, or without its data.',
+      vertexId: key,
+    });
+  }
+
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {
     const org = await this.orgReadRepo.findOne({
       where: { organizationId: input.organizationId },
@@ -448,6 +464,7 @@ export class RunsEnqueueService {
     // describes THAT vertex's contract: validating a webhook body against it
     // would 422 the delivery (any required field) or strip it to `{}`, and the
     // re-key would then hand the webhook's own vertex nothing at all.
+    if (input.replay) await this.assertTriggerStillThere(input, version.data);
     const firedVertexId = input.triggerVertexId ?? (input.replay ? soleTriggerKeyOf(input.inputs, version.data) : null);
     const firedFlowInputTrigger = firedVertexId == null || firedVertexId === flowInputTriggerVertexId;
 

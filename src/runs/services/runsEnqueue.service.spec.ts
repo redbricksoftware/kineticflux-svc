@@ -179,7 +179,7 @@ function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string
 describe('RunsEnqueueService', () => {
   let service: RunsEnqueueService;
   let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'create' | 'save'>>;
-  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'createQueryBuilder'>>;
+  let runsReadRepo: { createQueryBuilder: jest.Mock; findOne: jest.Mock };
   // previewReuse now builds a QueryBuilder (to addSelect the select:false
   // vertexConfigHashes + result columns — H5). Drive its result via getMany.
   let recentRunsGetMany: jest.Mock<Promise<FlowRun[]>, []>;
@@ -263,6 +263,7 @@ describe('RunsEnqueueService', () => {
       getMany: recentRunsGetMany,
     };
     runsReadRepo = {
+      findOne: jest.fn(),
       createQueryBuilder: jest.fn().mockReturnValue(recentRunsQb),
     };
     orgReadRepo = {
@@ -494,6 +495,22 @@ describe('RunsEnqueueService', () => {
 
         await service.enqueue({ ...rerun, inputs: { [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD } });
         expect(savedFlowRun().inputs).toEqual({ [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD });
+      });
+
+      it.each([true, false])('refuses to replay the data of a trigger that is gone, whether another one is there (%s) or none', async (hasOther) => {
+        const isGone = { id: 'gone', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } };
+        const { data } = buildBothTriggersVersion();
+        flowVersionReadRepo.findOne.mockResolvedValue(buildBothTriggersVersion({ data: { ...data, nodes: data.nodes.filter((n) => hasOther || n.id !== WEBHOOK_TRIGGER_VERTEX) }, flowInterface: null }));
+        const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, replay: true, parentFlowRunId: 'run-0', inputs: { gone: WEBHOOK_PAYLOAD } };
+
+        runsReadRepo.findOne.mockResolvedValue({ flowRunId: 'run-0', flowSnapshot: { nodes: [isGone], edges: [] } });
+        await expect(service.enqueue(rerun)).rejects.toMatchObject({ status: 409, response: { code: 'RUN_TRIGGER_GONE', vertexId: 'gone' } });
+        expect(mockTransactionEm.save).not.toHaveBeenCalled();
+
+        // `gone` is only the name of a field: the run was started with that.
+        runsReadRepo.findOne.mockResolvedValue({ flowRunId: 'run-0', flowSnapshot: data });
+        await service.enqueue(rerun);
+        expect(mockTransactionEm.save).toHaveBeenCalled();
       });
 
       it('replays a call of the flow as one', async () => {

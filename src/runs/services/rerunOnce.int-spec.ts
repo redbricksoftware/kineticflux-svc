@@ -21,7 +21,7 @@ describe('a rerun that is to happen once (real Postgres)', () => {
     }).initialize();
     await ds.query(`CREATE SCHEMA ${SCHEMA}`);
     await ds.query(
-      `CREATE TABLE "flow_runs" ("organizationId" uuid, "parentFlowRunId" uuid, "triggeredBy" text, "flowRunId" uuid DEFAULT gen_random_uuid(), "enqueuedAt" timestamptz DEFAULT clock_timestamp(), "flowId" uuid, "status" text, "kind" text DEFAULT 'FULL')`,
+      `CREATE TABLE "flow_runs" ("organizationId" uuid, "parentFlowRunId" uuid, "triggeredBy" text, "flowRunId" uuid DEFAULT gen_random_uuid(), "enqueuedAt" timestamptz DEFAULT clock_timestamp(), "flowId" uuid, "status" text, "kind" text DEFAULT 'FULL', "rootFlowRunId" uuid)`,
     );
   });
   afterAll(async () => {
@@ -65,6 +65,24 @@ describe('a rerun that is to happen once (real Postgres)', () => {
     expect(await next()).toEqual([late]);
     await ds.query(INSERT, [ORG, late, 'MANUAL']);
     expect(await next()).toEqual([late]);
+  });
+
+  it('leaves out a run of a chain in which a later one succeeded', async () => {
+    const flowId = randomUUID();
+    const add = async (minute: number, status: string, root: string | null = null, kind = 'FULL') => {
+      const id = randomUUID();
+      const at = new Date(Date.UTC(2026, 11, 22, 10, minute));
+      await ds.query(`INSERT INTO "flow_runs" ("organizationId", "flowRunId", "enqueuedAt", "flowId", "status", "kind", "rootFlowRunId") VALUES ($1, $2, $3, $4, $5, $6, $7)`, [ORG, id, at, flowId, status, kind, root]);
+      return id;
+    };
+    const done = await add(1, 'FAILED');
+    await add(2, 'FAILED', done);
+    await add(3, 'SUCCEEDED', done);
+    const again = await add(4, 'FAILED', done);
+    const partly = await add(5, 'FAILED');
+    await add(6, 'SUCCEEDED', partly, 'PARTIAL');
+    const found = await failedRunsToRerun(ds, { organizationId: ORG, flowId, since: new Date(0), until: new Date(Date.UTC(2027, 0)), limit: 10 });
+    expect(found.map((r) => r.flowRunId)).toEqual([again, partly]);
   });
 
   it('a second request waits for the first one, and then creates nothing', async () => {

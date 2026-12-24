@@ -57,7 +57,10 @@ export class RunsController {
   @ApiOkResponse({ type: RerunResponseDTO, description: 'The newly-enqueued rerun.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body, or NO_ORIGINAL_INPUTS (inputMode=ORIGINAL but the source run stored no inputs).' })
   @ApiNotFoundResponse({ description: 'Source flow run not found in this organization, or its flow has been deleted.' })
-  @ApiResponse({ status: 409, description: 'Gate failure: RUN_NOT_TERMINAL, PARTIAL_RUN_NOT_RERUNNABLE, FLOW_REQUIRES_INPUT, FLOW_NOT_PUBLISHED, or ORIGINAL_VERSION_UNAVAILABLE.' })
+  @ApiResponse({
+    status: 409,
+    description: 'Gate failure: RUN_NOT_TERMINAL, PARTIAL_RUN_NOT_RERUNNABLE, FLOW_REQUIRES_INPUT, FLOW_NOT_PUBLISHED, ORIGINAL_VERSION_UNAVAILABLE, or RUN_TRIGGER_GONE (the flow no longer has the trigger that the stored inputs came in through).',
+  })
   @ApiResponse({ status: 429, description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED).' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
   // SECURITY (SVC-SEC-049/208): single rerun reaches the same BullMQ enqueue
