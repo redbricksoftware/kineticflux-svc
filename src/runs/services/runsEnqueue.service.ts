@@ -39,6 +39,7 @@ import { assertNotRerun, lockForRerun } from './rerunOnce.js';
 import { RunAlreadyExistsError } from '../exceptions/runAlreadyExists.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { withDeadline } from '../../shared/withDeadline.js';
+import { liveGraph } from '../../flows/liveGraph.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 import { deriveFlowInputSchema } from '../../flows/services/flowInterfaceSchema.util.js';
 import { sliceToUpstreamCone } from '../upstreamCone.util.js';
@@ -85,9 +86,12 @@ const LLM_MANIFEST_MODEL_SOURCE_DEFAULT: string | undefined = (() => {
  * on-prem agent, where `build()` hard-fails (no `tierModelResolver`). We therefore
  * fall back to the manifest default when the key is absent:
  * `data.modelSource ?? <manifest default>`.
+ *
+ * The step is read as the run has it, moved to the live version (D122): one from before
+ * `modelSource` existed that has a connection of its own runs with BYO.
  */
 export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
-  for (const n of data.nodes ?? []) {
+  for (const n of liveGraph(data).graph.nodes ?? []) {
     if (n.type !== COMPONENT_NODE_TYPE) continue;
     const d = n.data;
     if (!d || d['componentId'] !== LLM_COMPONENT_ID) continue;

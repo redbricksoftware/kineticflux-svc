@@ -273,7 +273,23 @@ export const SAVED_STEPS: readonly SavedStep[] = [
     status: 'upgraded',
     gets: { modelSource: 'BYO', provider: 'openai', openaiCredential: CONNECTION },
   },
-  { name: 'nothing of their own', componentId: llm, from: 2, values: {}, status: 'upgraded', gets: { modelSource: 'KF_TIER' } },
+  {
+    name: 'nothing of their own',
+    componentId: llm,
+    from: 2,
+    values: {},
+    status: 'decide',
+    asks: { input: 'modelSource', answer: { value: 'KF_TIER' }, gets: { modelSource: 'KF_TIER' } },
+  },
+  {
+    // Version 1 could be published like this: the address of Ollama had a default, and nothing was saved.
+    name: 'Ollama at its default address',
+    componentId: llm,
+    from: 1,
+    values: { provider: 'ollama', model: 'llama3' },
+    status: 'decide',
+    asks: { input: 'modelSource', answer: { value: 'KF_TIER' }, gets: { modelSource: 'KF_TIER' } },
+  },
   { name: 'the managed models, chosen, and a connection left over', componentId: llm, from: 3, values: { modelSource: 'KF_TIER', anthropicCredential: CONNECTION }, status: 'upgraded', gets: { modelSource: 'KF_TIER' } },
   {
     name: 'a key in the step',
