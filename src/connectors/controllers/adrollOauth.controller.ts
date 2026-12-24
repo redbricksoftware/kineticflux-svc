@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AdrollOauthService } from '../services/adrollOauth.service.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthStartDTO } from './oauthStart.dto.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
@@ -71,8 +72,8 @@ export class AdrollOauthController extends BaseOauthController {
   @ApiServiceUnavailableResponse({
     description: 'Deployment has not configured ADROLL_CLIENT_ID/SECRET.',
   })
-  start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
-    return { authorizeUrl: this.adrollOauth.buildAuthorizeUrl(orgId, user.sub) };
+  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body?: OauthStartDTO): Promise<{ authorizeUrl: string }> {
+    return { authorizeUrl: this.adrollOauth.buildAuthorizeUrl(orgId, user.sub, await this.connectionToRenew(orgId, 'adroll', body)) };
   }
 
   /**

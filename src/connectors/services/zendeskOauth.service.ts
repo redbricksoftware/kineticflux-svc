@@ -90,14 +90,14 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
    * is embedded in both the URL host and the state payload so the callback
    * knows which Zendesk tenant to exchange the code against.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string, subdomain: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, subdomain: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
     if (!subdomain || !ZENDESK_SUBDOMAIN_RE.test(subdomain)) {
       throw new BadRequestException({ code: 'ZENDESK_OAUTH_SUBDOMAIN_INVALID', message: `Invalid Zendesk subdomain "${subdomain}". Must match ^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$` });
     }
 
-    const state = this.mintSubdomainState({ organizationId, userId, subdomain });
+    const state = this.mintSubdomainState({ organizationId, userId, subdomain, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('ZENDESK_OAUTH_CLIENT_ID')!,
       redirect_uri: this.envOr('ZENDESK_OAUTH_REDIRECT_URI')!,
@@ -142,6 +142,7 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: payload.subdomain.toLowerCase(), storedAs: { subdomain: payload.subdomain } },
         secretName: `Zendesk OAuth — ${payload.subdomain.toLowerCase()}`,
@@ -158,8 +159,8 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
 
   // ─── State token helpers ──────────────────────────────────────────────────
 
-  private mintSubdomainState(input: { organizationId: string; userId: string; subdomain: string }): string {
-    return this.signState({ ...this.makeBaseStatePayload(input.organizationId, input.userId), subdomain: input.subdomain });
+  private mintSubdomainState(input: { organizationId: string; userId: string; subdomain: string; connectorInstanceId?: string }): string {
+    return this.signState({ ...this.makeBaseStatePayload(input.organizationId, input.userId), connectorInstanceId: input.connectorInstanceId, subdomain: input.subdomain });
   }
 
   /**

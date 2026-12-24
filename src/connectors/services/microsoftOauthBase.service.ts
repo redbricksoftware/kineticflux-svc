@@ -18,6 +18,8 @@ export interface MicrosoftOauthStatePayload {
   userId: string;
   nonce: string;
   expiresAt: number;
+  /** The connection to renew. Without it, also in a state of an older svc: the one of whichever account it is. */
+  connectorInstanceId?: string;
 }
 
 /**
@@ -135,10 +137,11 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
    * the base fields; subclasses that need extras (Dynamics → dataverseUrl)
    * override and merge.
    */
-  protected makeBaseStatePayload(organizationId: string, userId: string): MicrosoftOauthStatePayload {
+  protected makeBaseStatePayload(organizationId: string, userId: string, connectorInstanceId?: string): MicrosoftOauthStatePayload {
     return {
       organizationId,
       userId,
+      connectorInstanceId,
       nonce: randomBytes(16).toString('hex'),
       expiresAt: Date.now() + STATE_TTL_MS,
     };
@@ -218,6 +221,7 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: accountId },
         secretName: `${this.resource.displayName} OAuth — ${accountId}`,

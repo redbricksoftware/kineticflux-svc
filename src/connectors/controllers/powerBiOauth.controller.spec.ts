@@ -62,19 +62,19 @@ describe('PowerBiOauthController', () => {
   });
 
   describe('start', () => {
-    it('delegates to powerBiOauth.buildAuthorizeUrl with orgId + user.sub', () => {
+    it('delegates to powerBiOauth.buildAuthorizeUrl with orgId + user.sub', async () => {
       const { ctrl, svc } = build();
-      const result = ctrl.start(ORG, { sub: USER } as unknown as RequestUser);
-      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER);
+      const result = await ctrl.start(ORG, { sub: USER } as unknown as RequestUser);
+      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, undefined);
       expect(result.authorizeUrl).toContain('login.microsoftonline.com');
     });
 
-    it('propagates ServiceUnavailableException when not configured', () => {
+    it('propagates ServiceUnavailableException when not configured', async () => {
       const { ctrl, svc } = build();
       svc.buildAuthorizeUrl.mockImplementation(() => {
         throw new ServiceUnavailableException('not configured');
       });
-      expect(() => ctrl.start(ORG, { sub: USER } as unknown as RequestUser)).toThrow(ServiceUnavailableException);
+      await expect(ctrl.start(ORG, { sub: USER } as unknown as RequestUser)).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('declares a 5/min/IP throttle so OAuth-start cannot be flooded', () => {

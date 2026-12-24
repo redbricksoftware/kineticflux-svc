@@ -22,6 +22,7 @@ import {
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, EntityManager, In, Not, QueryFailedError, Repository } from 'typeorm';
+import { SignInAgainRefusedException } from './signInAgainRefused.exception.js';
 import { ConnectorStatusENUM, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
@@ -288,6 +289,16 @@ export class ConnectorInstanceService {
     });
     if (!row) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
     return row;
+  }
+
+  /**
+   * Before the user goes to the vendor to sign in again for this connection (svc-1037-01): it must be one of
+   * this vendor, in this organization, whose credentials came from a sign-in.
+   */
+  async assertSignInCanRenew(organizationId: string, connectorInstanceId: string, vendor: string): Promise<void> {
+    const row = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId, connector: { vendor } }, relations: { secretRef: true } });
+    if (!row) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    if (row.secretRef?.madeFor !== SecretMadeForENUM.OAUTH) throw new SignInAgainRefusedException('SIGN_IN_ACCOUNT_UNKNOWN');
   }
 
   /** A row that this request has written: the replica can still have the old one, or none. */

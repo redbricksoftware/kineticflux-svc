@@ -94,7 +94,7 @@ describe('Dynamics365OauthController', () => {
       const body = Object.assign(new Dynamics365StartDTO(), { dataverseUrl: 'https://yourorg.crm.dynamics.com' });
       const result = await ctrl.start(ORG, { sub: USER } as unknown as RequestUser, body);
       expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://yourorg.crm.dynamics.com', 'dataverseUrl');
-      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, 'https://yourorg.crm.dynamics.com');
+      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, 'https://yourorg.crm.dynamics.com', undefined);
       expect(result.authorizeUrl).toContain('login.microsoftonline.com');
     });
 

@@ -1,7 +1,10 @@
-import { HttpStatus, UseInterceptors } from '@nestjs/common';
+import { HttpStatus, Inject, UseInterceptors } from '@nestjs/common';
 import type { Response } from 'express';
 import { getCspNonce } from '../../httpHardening.js';
+import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
+import { SignInAgainRefusedException } from '../services/signInAgainRefused.exception.js';
 import { clearBrowserBinding, isStartedByThisBrowser, OauthBrowserBindingInterceptor } from './oauthBrowserBinding.js';
+import type { OauthStartDTO } from './oauthStart.dto.js';
 import { buildOauthCloseHtml, sanitizeOauthError } from './oauthTargetOrigin.js';
 
 /**
@@ -40,6 +43,19 @@ export type OauthCallbackResult = { connectorInstanceId: string } & Record<strin
  */
 @UseInterceptors(OauthBrowserBindingInterceptor)
 export abstract class BaseOauthController {
+  @Inject(ConnectorInstanceService)
+  private readonly connections!: ConnectorInstanceService;
+
+  /**
+   * The connection that this sign-in is to renew, if /start names one (svc-1037-01). From here on only the
+   * signed state carries it; `reissueOAuthSecretAndUpsertInstance` looks again when the user is back.
+   */
+  protected async connectionToRenew(organizationId: string, vendor: string, body: OauthStartDTO | undefined): Promise<string | undefined> {
+    if (!body?.connectorInstanceId) return undefined;
+    await this.connections.assertSignInCanRenew(organizationId, body.connectorInstanceId, vendor);
+    return body.connectorInstanceId;
+  }
+
   /** Uniform deployment-config probe response shape. */
   protected statusResponse(configured: boolean): { configured: boolean } {
     return { configured };
@@ -103,10 +119,11 @@ export abstract class BaseOauthController {
         .type('text/html')
         .send(buildOauthCloseHtml(messageType, { ok: true, instanceId: connectorInstanceId }, extras, title, nonce));
     } catch (err: unknown) {
+      const refusal = err instanceof SignInAgainRefusedException ? { code: err.code, ...err.of } : {};
       res
         .status(HttpStatus.OK)
         .type('text/html')
-        .send(buildOauthCloseHtml(messageType, { ok: false, message: sanitizeOauthError(err) }, undefined, title, nonce));
+        .send(buildOauthCloseHtml(messageType, { ok: false, message: sanitizeOauthError(err), ...refusal }, undefined, title, nonce));
     }
   }
 }

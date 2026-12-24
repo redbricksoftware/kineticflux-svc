@@ -62,8 +62,8 @@ export class ShopifyOauthController extends BaseOauthController {
   @ApiBody({ type: ShopifyOauthStartDTO })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured SHOPIFY_OAUTH_CLIENT_ID/SECRET.' })
-  start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: ShopifyOauthStartDTO, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
-    return { authorizeUrl: this.shopifyOauth.buildAuthorizeUrl(orgId, user.sub, body.shop) };
+  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: ShopifyOauthStartDTO, @CurrentUser() user: RequestUser): Promise<{ authorizeUrl: string }> {
+    return { authorizeUrl: this.shopifyOauth.buildAuthorizeUrl(orgId, user.sub, body.shop, await this.connectionToRenew(orgId, 'shopify', body)) };
   }
 
   /**

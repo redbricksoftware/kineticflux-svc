@@ -73,10 +73,10 @@ describe('MicrosoftOauthController (svc-12-F1)', () => {
   });
 
   describe('start', () => {
-    it('delegates to service.buildAuthorizeUrl', () => {
+    it('delegates to service.buildAuthorizeUrl', async () => {
       const { ctrl, svc } = build();
-      const result = ctrl.start(ORG, { sub: USER } as unknown as RequestUser);
-      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER);
+      const result = await ctrl.start(ORG, { sub: USER } as unknown as RequestUser);
+      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, undefined);
       expect(result.authorizeUrl).toContain('login.microsoftonline.com');
     });
 

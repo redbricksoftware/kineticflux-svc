@@ -65,10 +65,10 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
    * cross-org user can't redeem someone else's code, and to a 10-minute
    * window so a stolen state can't be replayed indefinitely.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('SLACK_CLIENT_ID')!,
       scope: REQUESTED_BOT_SCOPES.join(','),
@@ -122,6 +122,7 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: exchange.team.id, storedAs: { workspaceId: exchange.team.id } },
         secretName,

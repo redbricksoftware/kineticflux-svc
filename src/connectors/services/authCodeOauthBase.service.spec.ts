@@ -77,6 +77,14 @@ describe('AuthCodeOauthBaseService', () => {
     expect(svc.claimedKeys[0]).toBe(`kf:oauth:testvendor:state:${payload.nonce}`);
   });
 
+  it('svc-1037-01: carries the connection to renew, and reads a state of an older svc that has none', async () => {
+    const svc = new TestOauthService();
+    const renewing = (svc as unknown as { mintState(input: object): string }).mintState({ organizationId: ORG, userId: USER, connectorInstanceId: 'ci-1' });
+    expect((await svc.pubVerify(renewing)).connectorInstanceId).toBe('ci-1');
+    const older = signRaw({ organizationId: ORG, userId: USER, nonce: 'n', expiresAt: Date.now() + 60_000 });
+    expect((await svc.pubVerify(older)).connectorInstanceId).toBeUndefined();
+  });
+
   it('rejects a tampered signature with OAUTH_STATE_INVALID (timing-safe compare)', async () => {
     const svc = new TestOauthService();
     const good = svc.pubMint(ORG, USER);

@@ -438,6 +438,7 @@ describe('SecretRef CRUD (e2e)', () => {
           {
             organizationId: orgId(),
             userId: by(),
+            renews: undefined,
             connectorId: await connectorIdOf('notion'),
             account: { id: accountId },
             secretName: `Notion OAuth — W (${accountId})`,

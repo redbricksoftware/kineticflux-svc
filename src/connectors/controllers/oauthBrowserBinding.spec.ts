@@ -1,4 +1,4 @@
-import { Controller, Get, type INestApplication, type Type } from '@nestjs/common';
+import { Controller, Get, type INestApplication, NotFoundException, type Type, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import type { Application } from 'express';
@@ -10,6 +10,8 @@ import { OAUTH_CALLBACK_PATH_PATTERN, oauthCallbackCspMiddleware } from '../../h
 import { collectRoutes, guardsOf, type RouteEntry } from '../../../test-support/routeTable.js';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const CONNECTION = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const GONE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
 /** What each vendor's /start wants in its body, where it wants anything. */
 const START_BODY: Record<string, Record<string, unknown>> = {
@@ -30,6 +32,8 @@ describe('connector OAuth browser binding', () => {
   let callbacks: RouteEntry[];
   let mintedStates = 0;
   const completed = jest.fn((_code: string, _state: string) => Promise.resolve({ connectorInstanceId: 'ci-1' }));
+  const buildAuthorizeUrl = jest.fn((..._args: unknown[]) => nextUrl().authorizeUrl);
+  const assertSignInCanRenew = jest.fn((_org: string, id: string, _vendor: string) => (id === GONE ? Promise.reject(new NotFoundException()) : Promise.resolve()));
   const vendorOf = (path: string): string => path.split('/')[2];
   const nextUrl = (): { authorizeUrl: string } => ({ authorizeUrl: `https://vendor.test/authorize?client_id=x&state=state-${++mintedStates}.sig` });
 
@@ -38,7 +42,8 @@ describe('connector OAuth browser binding', () => {
     callbacks = routes.filter((r) => OAUTH_CALLBACK_PATH_PATTERN.test(r.path));
     const moduleRef = await Test.createTestingModule({ controllers: callbacks.map((c) => c.controller as Type) })
       .useMocker(() => ({
-        buildAuthorizeUrl: () => nextUrl().authorizeUrl,
+        buildAuthorizeUrl,
+        assertSignInCanRenew,
         completeCallback: completed,
         isConfigured: () => true,
       }))
@@ -56,6 +61,7 @@ describe('connector OAuth browser binding', () => {
     (app.getHttpAdapter().getInstance() as Application).set('trust proxy', 1);
     app.use(oauthCallbackCspMiddleware());
     app.use(cookieParser());
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
   });
   afterAll(() => app.close());
@@ -149,6 +155,30 @@ describe('connector OAuth browser binding', () => {
       const { state, setCookie } = await start(vendor);
       const res = await finish(vendor, state, [setCookie]);
       expect({ vendor, exchanged: completed.mock.calls.length, ok: res.text.includes('"ok":true') }).toEqual({ vendor, exchanged: 1, ok: true });
+    }
+  });
+
+  it('svc-1037-01: every vendor takes the connection to renew, checks it for its own connector and hands it on', async () => {
+    for (const { path } of callbacks) {
+      const vendor = vendorOf(path);
+      const post = (more: object | undefined) =>
+        request(server())
+          .post(`/organizations/${ORG}/connectors/${vendor}/oauth/start`)
+          .send(more && { ...START_BODY[vendor], ...more });
+      const statuses: Record<string, number> = {};
+      buildAuthorizeUrl.mockClear();
+      assertSignInCanRenew.mockClear();
+      statuses.gone = (await post({ connectorInstanceId: GONE })).status;
+      statuses.malformed = (await post({ connectorInstanceId: 'x' })).status;
+      expect({ vendor, built: buildAuthorizeUrl.mock.calls.length }).toEqual({ vendor, built: 0 });
+      statuses.renew = (await post({ connectorInstanceId: CONNECTION })).status;
+      expect(assertSignInCanRenew).toHaveBeenLastCalledWith(ORG, CONNECTION, vendor);
+      expect({ vendor, handedOn: buildAuthorizeUrl.mock.lastCall?.at(-1) }).toEqual({ vendor, handedOn: CONNECTION });
+
+      assertSignInCanRenew.mockClear();
+      statuses.without = (await post(START_BODY[vendor] ? {} : undefined)).status;
+      expect({ vendor, checked: assertSignInCanRenew.mock.calls.length, handedOn: buildAuthorizeUrl.mock.lastCall?.at(-1) }).toEqual({ vendor, checked: 0, handedOn: undefined });
+      expect({ vendor, ...statuses }).toEqual({ vendor, gone: 404, malformed: 400, renew: 200, without: 200 });
     }
   });
 

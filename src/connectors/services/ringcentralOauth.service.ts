@@ -108,10 +108,10 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
    * Mints an HMAC-signed state token (embedding environment) and returns the
    * RingCentral authorize URL for the requested environment.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string, environment: RingcentralEnvironment): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, environment: RingcentralEnvironment, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintRcState({ organizationId, userId, environment });
+    const state = this.mintRcState({ organizationId, userId, environment, connectorInstanceId });
     const baseUrl = this.platformBaseUrl(environment);
     const params = new URLSearchParams({
       response_type: 'code',
@@ -173,6 +173,7 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: userKey, storedAs: { environment, accountId, extensionId } },
         secretName: `RingCentral OAuth — ${userKey}`,
@@ -189,8 +190,8 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
 
   // ─── State token helpers ──────────────────────────────────────────────────
 
-  private mintRcState(input: { organizationId: string; userId: string; environment: RingcentralEnvironment }): string {
-    return this.signState({ ...this.makeBaseStatePayload(input.organizationId, input.userId), environment: input.environment });
+  private mintRcState(input: { organizationId: string; userId: string; environment: RingcentralEnvironment; connectorInstanceId?: string }): string {
+    return this.signState({ ...this.makeBaseStatePayload(input.organizationId, input.userId), connectorInstanceId: input.connectorInstanceId, environment: input.environment });
   }
 
   /**

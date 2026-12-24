@@ -50,8 +50,8 @@ export class MicrosoftOauthService extends MicrosoftOauthBaseService {
   /**
    * Mints an HMAC-signed state token and builds the Microsoft authorize URL.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
-    return this.buildAuthorizeUrlForState(this.makeBaseStatePayload(organizationId, userId));
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
+    return this.buildAuthorizeUrlForState(this.makeBaseStatePayload(organizationId, userId, connectorInstanceId));
   }
 
   protected redirectUri(): string | undefined {

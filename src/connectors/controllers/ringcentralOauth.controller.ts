@@ -62,9 +62,9 @@ export class RingcentralOauthController extends BaseOauthController {
     schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] },
   })
   @ApiServiceUnavailableResponse({ description: 'RINGCENTRAL_OAUTH_* env vars not configured.' })
-  start(@Param('orgId', ParseUUIDPipe) _orgId: string, @Body() dto: RingcentralStartDto, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
+  async start(@Param('orgId', ParseUUIDPipe) _orgId: string, @Body() dto: RingcentralStartDto, @CurrentUser() user: RequestUser): Promise<{ authorizeUrl: string }> {
     return {
-      authorizeUrl: this.ringcentralOauth.buildAuthorizeUrl(_orgId, user.sub, dto.environment),
+      authorizeUrl: this.ringcentralOauth.buildAuthorizeUrl(_orgId, user.sub, dto.environment, await this.connectionToRenew(_orgId, 'ringcentral', dto)),
     };
   }
 

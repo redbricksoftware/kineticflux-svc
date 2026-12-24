@@ -68,21 +68,21 @@ describe('RingcentralOauthController', () => {
   });
 
   describe('start', () => {
-    it('delegates to ringcentralOauth.buildAuthorizeUrl with orgId, user.sub, environment', () => {
+    it('delegates to ringcentralOauth.buildAuthorizeUrl with orgId, user.sub, environment', async () => {
       const { ctrl, svc } = build();
       const dto = Object.assign(new RingcentralStartDto(), { environment: 'production' as const });
-      const result = ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser);
-      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, 'production');
+      const result = await ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser);
+      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, 'production', undefined);
       expect(result.authorizeUrl).toContain('platform.ringcentral.com');
     });
 
-    it('propagates ServiceUnavailableException when not configured', () => {
+    it('propagates ServiceUnavailableException when not configured', async () => {
       const { ctrl, svc } = build();
       svc.buildAuthorizeUrl.mockImplementation(() => {
         throw new ServiceUnavailableException('not configured');
       });
       const dto = Object.assign(new RingcentralStartDto(), { environment: 'sandbox' as const });
-      expect(() => ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser)).toThrow(ServiceUnavailableException);
+      await expect(ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser)).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('declares a 5/min/IP throttle so OAuth-start cannot be flooded', () => {

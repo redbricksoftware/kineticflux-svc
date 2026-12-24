@@ -98,10 +98,10 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
    * Mints a fresh HMAC-signed state token and returns the LinkedIn authorize URL.
    * Default scopes: openid profile email w_member_social.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       response_type: 'code',
       client_id: this.envOr('LINKEDIN_OAUTH_CLIENT_ID')!,
@@ -163,6 +163,7 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: personId, storedAs: { personId } },
         secretName: `LinkedIn OAuth — ${personId}`,

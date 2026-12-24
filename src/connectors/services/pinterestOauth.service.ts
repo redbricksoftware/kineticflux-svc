@@ -96,10 +96,10 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
    * Default scopes: user_accounts:read,boards:read,boards:write,pins:read,pins:write
    * Note: Pinterest uses comma-delimited scopes, NOT space-delimited.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('PINTEREST_OAUTH_CLIENT_ID')!,
       redirect_uri: this.envOr('PINTEREST_OAUTH_REDIRECT_URI')!,
@@ -166,6 +166,7 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: accountId },
         secretName: `Pinterest OAuth — ${username} (${accountId})`,

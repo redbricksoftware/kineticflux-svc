@@ -73,7 +73,7 @@ export class Dynamics365OauthController extends BaseOauthController {
         message: 'dataverseUrl must not resolve to a loopback / private / link-local / metadata address',
       });
     }
-    return { authorizeUrl: this.dynamics365Oauth.buildAuthorizeUrl(orgId, user.sub, body.dataverseUrl) };
+    return { authorizeUrl: this.dynamics365Oauth.buildAuthorizeUrl(orgId, user.sub, body.dataverseUrl, await this.connectionToRenew(orgId, 'dynamics365', body)) };
   }
 
   @Get('connectors/dynamics365/oauth/callback')

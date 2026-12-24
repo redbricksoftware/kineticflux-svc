@@ -96,10 +96,10 @@ export class SquareOauthService extends AuthCodeOauthBaseService {
   }
 
   /** Mints a fresh HMAC-signed state token and returns the Square authorize URL. */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('SQUARE_CLIENT_ID')!,
       redirect_uri: this.envOr('SQUARE_OAUTH_REDIRECT_URI')!,
@@ -162,6 +162,7 @@ export class SquareOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: tokens.merchantId, storedAs: { merchantId: tokens.merchantId } },
         secretName: `Square OAuth — ${label} (${tokens.merchantId})`,
