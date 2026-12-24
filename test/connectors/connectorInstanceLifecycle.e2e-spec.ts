@@ -254,7 +254,7 @@ describe('connector instance lifecycle (e2e)', () => {
     it('a new client secret does not make the refresh token younger', async () => {
       const id = '11111111-2222-4333-8444-555555555555';
       const credsJson = { tenantId: id, clientId: id, clientSecret: 'secret-one-0123456789', accessToken: 'x'.repeat(40), refreshToken: 'refresh-of-day-0-0123456789' };
-      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'client secret changed', credsJson }, actor);
+      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'client secret changed', credsJson } as never, actor);
       const secretRefId = async () => (await reload(connectorInstanceId)).instance.secretRefId;
       const first = await secretRefId();
       await ds.query(`UPDATE "secret_refs" SET "valueChangedAt" = now() - interval '50 days' WHERE "secretRefId" = $1 AND "organizationId" = $2`, [first, orgId]);
