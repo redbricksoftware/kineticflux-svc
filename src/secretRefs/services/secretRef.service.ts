@@ -1090,6 +1090,9 @@ export class SecretRefService {
         await m.update(SecretRef, { secretRefId, organizationId }, { isActive: false });
         return false;
       }
+      // The foreign key would take only the secret from a deleted flow, and that one, brought back, would send
+      // its messages unsigned (svc-122-05).
+      await m.query(`UPDATE "flows" SET "webhookUrl" = NULL, "webhookSecretRefId" = NULL WHERE "organizationId" = $1 AND "webhookSecretRefId" = $2 AND "deletedDate" IS NOT NULL`, [organizationId, secretRefId]);
       await this.values.discard(m, organizationId, row.vaultPath, !isPhase2Ref(row));
       await m.remove(SecretRef, row);
       return true;

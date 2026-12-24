@@ -578,6 +578,21 @@ describe('SecretRef CRUD (e2e)', () => {
       }
     });
 
+    it('a deleted flow whose signing secret is deleted tells nobody when it comes back, in place of unsigned (svc-122-05)', async () => {
+      const orgId = org.org.organizationId;
+      const { secretRefId } = await app.get(SecretRefService).create(orgId, { name: 'signs the webhook', kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId);
+      const [{ flowId }] = await ds.query<Array<{ flowId: string }>>(`INSERT INTO "flows" ("organizationId", "name", "webhookUrl", "webhookSecretRefId", "deletedDate") VALUES ($1, 'gone', 'https://hooks.example.com/', $2, now()) RETURNING "flowId"`, [
+        orgId,
+        secretRefId,
+      ]);
+      try {
+        await app.get(SecretRefService).softDelete(orgId, secretRefId, userEdit.user.userId);
+        expect(await ds.query(`SELECT "webhookUrl", "webhookSecretRefId" FROM "flows" WHERE "flowId" = $1 AND "organizationId" = $2`, [flowId, orgId])).toEqual([{ webhookUrl: null, webhookSecretRefId: null }]);
+      } finally {
+        await ds.query(`DELETE FROM "flows" WHERE "flowId" = $1 AND "organizationId" = $2`, [flowId, orgId]);
+      }
+    });
+
     it('a person who uses Ollama now keeps that when their old key is deleted (svc-951-05)', async () => {
       const orgId = org.org.organizationId;
       const { secretRefId } = await app.get(SecretRefService).create(orgId, { name: '__assist_user_key__old', kind: SecretKindENUM.API_KEY, value: 'v' }, userEdit.user.userId);

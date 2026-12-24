@@ -4,7 +4,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { type FlowGraph, FlowRun, FlowRunVertexResult, PermissionENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
+import { Flow, type FlowGraph, FlowRun, FlowRunVertexResult, PermissionENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import type { Redis } from 'ioredis';
 import { AppModule } from '../src/app.module.js';
 import { RUN_EVENTS_STREAM_KEY } from '../src/runEvents/runEvents.constants.js';
@@ -35,6 +35,7 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     'sample of a run': 'sampletok-31k',
     'plain value in a sample': 'sample-plain-8u',
     'step whose component is gone': 'unk-key-55q',
+    'address of the webhook of the flow': 'hook-addr-66r',
     'input of the run': 'in-key-93q',
     'result of the run': 'res-tok-17w',
     'seed output': 'seed-tok-64r',
@@ -117,6 +118,7 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     const seeded = await seedOrgAndFlow(ds, { flowGraph: graph() });
     orgId = seeded.org.organizationId;
     const flowId = seeded.flow.flowId;
+    await ds.getRepository(Flow).update({ flowId, organizationId: orgId }, { webhookUrl: `https://hooks.example.com/${CREDENTIALS['address of the webhook of the flow']}` });
     const all = Object.values(PermissionENUM);
     editor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
     viewer = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.VIEWER);
@@ -293,7 +295,7 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
   it('they are still there for an editor, and the rest of an answer is there for a viewer', async () => {
     const run = `/organizations/${orgId}/runs/${ids.flowRunId}`;
     const inEditorsAnswers = (await Promise.all([`/organizations/${orgId}/flows/${ids.flowId}`, run, `${run}/vertices/${HTTP}/input`, `${run}/vertex-results/${HTTP}/payload`].map((path) => get(editor, path)))).map(({ text }) => leaksIn(text));
-    expect(inEditorsAnswers[0]).toHaveLength(11);
+    expect(inEditorsAnswers[0]).toHaveLength(12);
     expect(inEditorsAnswers[1]).toHaveLength(17);
     expect(inEditorsAnswers[2]).toEqual(['Authorization header', 'field that the manifest no longer has', 'plain field that the manifest no longer has', 'sample of a run', 'plain value in a sample']);
     expect(inEditorsAnswers[3]).toEqual(['payload into a step', 'payload out of a step', 'JSON text into a step', 'JSON text out of a step']);

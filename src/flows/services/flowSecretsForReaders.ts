@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { componentInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import { type ActingRequest, actingUserOf, evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { hideInError, isRow } from '../../shared/hideInError.js';
 
 const SERVES_TEMPLATES = 'servesTemplates';
@@ -61,6 +62,8 @@ export function withoutFlowSecrets(answer: unknown, manifests: Manifests, aboutR
     if (!isRow(value)) return value;
     if (isStep(value)) return { ...value, data: hideSecretsInStep(value.data, inputsOf) };
     const shown = (name: string, part: unknown): unknown => {
+      // Whoever knows such an address can often post there: a token is part of it (svc-122-05).
+      if (name === 'webhookUrl' && typeof part === 'string' && typeof value.flowId === 'string') return SECRET_REDACTION_SENTINEL;
       if (!aboutRuns) return visit(part);
       if (name === 'input' && isRow(part)) return received(part, value.componentId, (input) => (value.wiredInputs as string[] | undefined)?.includes(input) ?? false);
       if (name === 'inputPayload' && isRow(part)) return received(part, value.componentId, () => true);

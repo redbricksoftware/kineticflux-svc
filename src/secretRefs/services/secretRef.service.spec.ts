@@ -2124,6 +2124,26 @@ describe('SecretRefService', () => {
       expect(h.events.sendMessage).not.toHaveBeenCalled();
     });
 
+    it.each(['23503', '23001'])('in use by something that is not asked for here: the foreign key refuses it (%s, svc-099-05)', async (code) => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+      const failure = (sqlState: string) => Object.assign(new QueryFailedError('DELETE', [], new Error('violates a foreign key')), { code: sqlState });
+      h.em.remove.mockRejectedValueOnce(failure(code));
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toMatchObject({ status: 409, response: { code: 'SECRET_IN_USE' } });
+      // Any other failure stays what it is.
+      h.em.remove.mockRejectedValueOnce(failure('57014'));
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toBeInstanceOf(QueryFailedError);
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('asks for both secrets of a trigger, also the one for polling (svc-101-09)', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+      await h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID);
+      const asked = h.dataSource.query.mock.calls.map(([sql]) => String(sql)).find((sql) => sql.includes('AS "trigger"'));
+      expect(asked).toMatch(/"signingSecretRefId" = \$1 OR "pollingSecretRefId" = \$1/);
+    });
+
     it('the Assist key of a person who has left: whoever manages the Assist of the organization can delete it (svc-944-01)', async () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue({ ...makeRef(), madeFor: SecretMadeForENUM.ASSIST_USER });
       h.repos.bindingRepo.count.mockResolvedValue(0);

@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { Flow, FlowVersion, Organization, User, type FlowGraph } from '@kineticflux/shared-dto';
+import { Flow, FlowVersion, Organization, SecretKindENUM, SecretMadeForENUM, SecretRef, User, type FlowGraph } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { FlowService } from './flow.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -279,5 +279,81 @@ describe('FlowService.update — post-commit event emission (roulette-F2, real P
     expect(flow.name).toBe('committed name');
     const versionCount = await versionRepo.count({ where: { flowId } });
     expect(versionCount).toBe(2); // v1 seed + the new draft
+  });
+});
+
+describe('FlowService — the webhook that is told of the end of the runs (svc-122-05, real Postgres)', () => {
+  // An address in place of a name, so that no DNS is asked.
+  const URL = 'https://8.8.8.8/hook';
+  let otherOrgId: string;
+  const secretOf = async (organizationId: string, fields: Partial<SecretRef> = {}): Promise<string> => {
+    const name = `hook-${randomUUID()}`;
+    return (await ds.getRepository(SecretRef).save({ organizationId, name, kind: SecretKindENUM.API_KEY, vaultPath: `orgs/${organizationId}/${name}`, ...fields })).secretRefId;
+  };
+  const stored = async (flowId: string) => {
+    const { webhookUrl, webhookSecretRefId } = await flowRepo.findOneByOrFail({ flowId, organizationId: orgId });
+    return [webhookUrl, webhookSecretRefId];
+  };
+
+  beforeAll(async () => {
+    const name = `webhook-other-${randomUUID().slice(0, 8)}`;
+    ({ organizationId: otherOrgId } = await orgRepo.save(orgRepo.create({ name, slug: name })));
+  });
+  afterAll(async () => {
+    await ds.query(`DELETE FROM "flows" WHERE "organizationId" = $1`, [orgId]);
+    await ds.query(`DELETE FROM "secret_refs" WHERE "organizationId" = ANY($1)`, [[orgId, otherOrgId]]);
+    await ds.query(`DELETE FROM "organizations" WHERE "organizationId" = $1`, [otherOrgId]);
+  });
+
+  it('is stored with a new flow and with a change, stays when a change does not name it, and goes with null', async () => {
+    const { sut, events } = makeSut();
+    const secret = await secretOf(orgId);
+    const { flowId } = await sut.create(orgId, { name: 'tells', webhookUrl: URL, webhookSecretRefId: secret }, userId);
+    expect(await stored(flowId)).toEqual([URL, secret]);
+    await sut.update(orgId, flowId, { name: 'tells still' }, userId);
+    expect(await stored(flowId)).toEqual([URL, secret]);
+    await sut.update(orgId, flowId, { webhookSecretRefId: null }, userId);
+    expect(await stored(flowId)).toEqual([URL, null]);
+    events.sendMessage.mockClear();
+    await sut.update(orgId, flowId, { webhookUrl: null, data: EMPTY_GRAPH }, userId);
+    expect(await stored(flowId)).toEqual([null, null]);
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.updated', expect.objectContaining({ flowId }));
+  });
+
+  it('is refused with a private address, and with a secret that is not for flows of this organization', async () => {
+    const { sut } = makeSut();
+    const flowId = await seedFlow('asks', new Date());
+    const secrets = [randomUUID(), await secretOf(otherOrgId), await secretOf(orgId, { isActive: false }), await secretOf(orgId, { madeFor: SecretMadeForENUM.CONNECTION })];
+    for (const [webhook, code] of [[{ webhookUrl: 'https://10.0.0.7/' }, 'CONNECTOR_HOST_NOT_ALLOWED'], ...secrets.map((webhookSecretRefId) => [{ webhookSecretRefId }, 'WEBHOOK_SECRET_NOT_USABLE'] as const)] as const) {
+      await expect(sut.update(orgId, flowId, webhook, userId)).rejects.toMatchObject({ response: { code } });
+      await expect(sut.create(orgId, { name: 'refused', ...webhook }, userId)).rejects.toMatchObject({ response: { code } });
+    }
+    expect(await stored(flowId)).toEqual([null, null]);
+    expect(await flowRepo.countBy({ organizationId: orgId })).toBe(1);
+  });
+
+  it('waits for whoever is just deleting the secret', async () => {
+    const flowId = await seedFlow('late', new Date());
+    const secretRefId = await secretOf(orgId);
+    const other = ds.createQueryRunner();
+    await other.startTransaction();
+    try {
+      await other.query(`UPDATE "secret_refs" SET "isActive" = false WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, orgId]);
+      await other.query(`SELECT 1 FROM "secret_refs" WHERE "secretRefId" = $1 AND "organizationId" = $2 FOR UPDATE`, [secretRefId, orgId]);
+      const failure = makeSut()
+        .sut.update(orgId, flowId, { webhookSecretRefId: secretRefId }, userId)
+        .then(
+          () => null,
+          (err: unknown) => err,
+        );
+      const waits = async () => (await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND "wait_event_type" = 'Lock' AND "query" LIKE '%"secret_refs"%'`)).length > 0;
+      for (let i = 0; i < 250 && !(await waits()); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await waits()).toBe(true);
+      await other.commitTransaction();
+      expect(await failure).toMatchObject({ response: { code: 'WEBHOOK_SECRET_NOT_USABLE' } });
+    } finally {
+      if (other.isTransactionActive) await other.rollbackTransaction();
+      await other.release();
+    }
   });
 });
