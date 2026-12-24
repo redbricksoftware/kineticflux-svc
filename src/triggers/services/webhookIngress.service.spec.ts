@@ -1984,7 +1984,7 @@ describe('WebhookIngressService — oversize body is the oracle-closed uniform 4
       delivery,
     });
     await svc.ingress({ ...baseArgs, rawBody: OVERSIZE }).catch(() => {});
-    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE, status: 413 }));
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ verified: false, result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE, status: 413 }));
   });
 
   describe('from a sender that has the secret (svc-1025-01)', () => {
@@ -2002,7 +2002,7 @@ describe('WebhookIngressService — oversize body is the oracle-closed uniform 4
       const err: unknown = await svc.ingress({ ...baseArgs, rawBody: OVERSIZE }).catch((e: unknown) => e);
       expect(enqueue).not.toHaveBeenCalled();
       expect(delivery.record).toHaveBeenCalledTimes(1);
-      expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE, status: 413 }));
+      expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ verified: (err as HttpException).getStatus() === 413, result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE, status: 413 }));
       return (err as HttpException).getStatus();
     };
 
