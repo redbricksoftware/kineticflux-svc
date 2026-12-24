@@ -112,6 +112,32 @@ describe('ConnectorOauthAppService — integration', () => {
     expect(vault.secretOf(vendor)).toBe('new');
   });
 
+  it('somebody registers between the delete and its purge: the new secrets stay', async () => {
+    const vendor = newVendor();
+    await a.upsert(vendor, actor, { clientSecret: 'old' });
+    const inside = a as unknown as { purgeIfDeleted: (...args: unknown[]) => Promise<void> };
+    const purge = inside.purgeIfDeleted.bind(a);
+    jest.spyOn(inside, 'purgeIfDeleted').mockImplementation(async (...args) => {
+      await b.upsert(vendor, actor, { clientSecret: 'new' });
+      return purge(...args);
+    });
+    await a.remove(vendor, actor);
+    expect([await apps().existsBy({ vendor }), vault.secretOf(vendor)]).toEqual([true, 'new']);
+  });
+
+  it('what the undo of a first registration could not destroy is found by the daily job, and the vendor can be registered again', async () => {
+    const [left, again] = [newVendor(), newVendor()];
+    vault.before = (operation) => (operation === 'destroy' ? Promise.reject(new Error('down')) : wait(1));
+    for (const vendor of [left, again]) await expect(a.upsert(vendor, actor, { clientSecret: 's', redirectUri: 'x\u0000y' })).rejects.toThrow();
+    vault.before = () => wait(1);
+    expect(vault.paths.get(`connector-apps/${left}`)?.[0].value).toContain('"s"');
+    await b.upsert(again, actor, { clientSecret: 'again' });
+    await b.purgeDeleted();
+    expect(vault.paths.get(`connector-apps/${left}`)?.map(({ value }) => value)).toEqual([null, null]);
+    expect(await apps().existsBy({ vendor: left })).toBe(false);
+    expect(vault.secretOf(again)).toBe('again');
+  });
+
   it('a first registration that Vault stores late does not come back after it was undone', async () => {
     const vendor = newVendor();
     let late = (): void => undefined;

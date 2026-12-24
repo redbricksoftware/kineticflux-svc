@@ -3,6 +3,8 @@ import type { MaterialiserDeps, RenewingMaterialiseContext } from './context.js'
 import { parseEpochMs, ReconnectException, throwClassifiedMintError, TOKEN_EXPIRY_SAFETY_MS } from './helpers.js';
 import { isTransientMintError, SignInEndedException } from '../mintErrorClassifier.js';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 interface RefreshClient {
   clientId: string;
   clientSecret: string;
@@ -14,6 +16,8 @@ interface VendorOfTokens {
   /** Prefix of the variables with the OAuth app of this deployment: `<prefix>_CLIENT_ID` and `<prefix>_CLIENT_SECRET`. */
   readonly appEnv: string;
   readonly safetyMs?: number;
+  /** How long an access token lives, where that is weeks: without a stored expiry it can outlive a refresh token that is refused. */
+  readonly accessTokenDays?: number;
   readonly refresh?: (deps: MaterialiserDeps, client: RefreshClient) => Promise<{ accessToken: string; refreshToken: string; expiresInSec: number }>;
 }
 
@@ -33,8 +37,8 @@ const VENDORS: Readonly<Record<OauthRefreshVendor | 'jira' | 'quickbooks' | 'xer
   'ringcentral-sandbox': RINGCENTRAL,
   outreach: { label: 'Outreach', appEnv: 'OUTREACH_OAUTH' },
   adroll: { label: 'AdRoll', appEnv: 'ADROLL' },
-  pinterest: { label: 'Pinterest', appEnv: 'PINTEREST_OAUTH' },
-  linkedin: { label: 'LinkedIn', appEnv: 'LINKEDIN_OAUTH' },
+  pinterest: { label: 'Pinterest', appEnv: 'PINTEREST_OAUTH', accessTokenDays: 30 },
+  linkedin: { label: 'LinkedIn', appEnv: 'LINKEDIN_OAUTH', accessTokenDays: 60 },
   jira: { label: 'Jira', appEnv: 'JIRA_OAUTH', refresh: (deps, client) => deps.jiraToken.refresh(client) },
   quickbooks: { label: 'QuickBooks', appEnv: 'QUICKBOOKS_OAUTH', refresh: (deps, client) => deps.quickbooksToken.refresh(client) },
   xero: { label: 'Xero', appEnv: 'XERO_OAUTH', refresh: (deps, client) => deps.xeroToken.refresh(client) },
@@ -50,7 +54,7 @@ export const hasAppOf = (vendor: keyof typeof VENDORS) => (): boolean => Boolean
  * new pair goes back to the vault. Only the access token may leave svc.
  */
 export async function refreshedAccessToken(vendor: keyof typeof VENDORS, ctx: RenewingMaterialiseContext): Promise<string> {
-  const { label, appEnv, safetyMs = TOKEN_EXPIRY_SAFETY_MS, refresh } = VENDORS[vendor];
+  const { label, appEnv, safetyMs = TOKEN_EXPIRY_SAFETY_MS, accessTokenDays, refresh } = VENDORS[vendor];
   const { connectorInstanceId, parsed, deps } = ctx;
   const { accessToken, refreshToken } = parsed;
   // Nobody can type these tokens in: they come from the vendor's sign-in page.
@@ -74,10 +78,17 @@ export async function refreshedAccessToken(vendor: keyof typeof VENDORS, ctx: Re
   }
 
   const client = { clientId, clientSecret, refreshToken };
+  // A connection made before the expiry was stored has the tokens of its sign-in still.
+  const mayStillBeGood = expiresAt === undefined && accessTokenDays !== undefined && now < (ctx.secretRef.standardFields?.updatedDate?.getTime() ?? 0) + accessTokenDays * DAY_MS;
   const refreshed = await (refresh ? refresh(deps, client) : deps.oauthRefreshToken.refresh(vendor as OauthRefreshVendor, client)).catch((err: unknown) => {
     if (isTransientMintError(err)) throwClassifiedMintError(label, connectorInstanceId, err);
+    if (mayStillBeGood) return null;
     throw new ReconnectException(`${label} token mint failed for ConnectorInstance ${connectorInstanceId}: ${err instanceof Error ? err.message : String(err)}`, again, err instanceof SignInEndedException ? { cause: err } : undefined);
   });
+  if (!refreshed) {
+    deps.logger.warn(`${label} refused to renew the sign-in of ConnectorInstance ${connectorInstanceId}; its access token may still be valid and is used`);
+    return accessToken;
+  }
   const value = JSON.stringify({ ...parsed, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken, accessTokenExpiresAt: now + refreshed.expiresInSec * 1000 });
   try {
     await deps.secretRefService.update(ctx.instance.organizationId, ctx.secretRef.secretRefId, { value }, 'system-oauth-refresh');

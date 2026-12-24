@@ -2,7 +2,7 @@
 import { config as loadEnv } from 'dotenv';
 loadEnv();
 
-import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorInstance, ConnectorStatusENUM, Organization, OrganizationVault, SecretAccessLog, SecretKindENUM, SecretRef, uuidv7 } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorInstance, ConnectorStatusENUM, CredentialTestStatusENUM, Organization, OrganizationVault, SecretAccessLog, SecretKindENUM, SecretRef, uuidv7 } from '@kineticflux/shared-dto';
 import type { Redis } from 'ioredis';
 import { DataSource, In } from 'typeorm';
 import { ENTITIES } from '../../../app.module.js';
@@ -20,6 +20,7 @@ import type { SecretAccessLogService } from '../../../secretRefs/services/secret
 import type { ConnectorInstanceInternalService } from '../connectorInstanceInternal.service.js';
 import { ShutdownCoordinator } from '../../../shared/shutdownCoordinator.js';
 import { SignInEndedException } from '../mintErrorClassifier.js';
+import { markSignInRefused, unmarkSignInRefused } from './signInRefusal.js';
 import { SignInRenewalSchedule } from './signInRenewal.schedule.js';
 
 const NOW = new Date('2026-06-30T12:00:00Z');
@@ -170,17 +171,45 @@ describe('SignInRenewalSchedule — integration', () => {
     expect(await due()).toHaveLength(1);
   });
 
-  it('marks the connections of a sign-in that is over, and no other (svc-1030-02)', async () => {
+  const marked = async (connectorInstanceId: string) => {
+    const { lastTestStatus, lastTestedAt, metadata } = await ds.getRepository(ConnectorInstance).findOneOrFail({ where: { organizationId, connectorInstanceId } });
+    return { lastTestStatus, lastTestedAt, metadata };
+  };
+
+  it('marks the connection of a sign-in that is over, and next time tries another one with the same secret first (svc-1030-02)', async () => {
     const shared = await secret(daysAgo(25));
-    const ids = [await connection('over', 'linear', LINEAR_OAUTH2, shared), await connection('over too', 'linear', LINEAR_OAUTH2, shared), await connection('good', 'linear', LINEAR_OAUTH2, await secret(daysAgo(25)))];
-    for (const name of ['over', 'over too']) over.add(name);
+    const ids = [
+      await connection('over', 'linear', LINEAR_OAUTH2, shared, { metadata: { workspace: 'w' } }),
+      await connection('of the same secret', 'linear', LINEAR_OAUTH2, shared),
+      await connection('good', 'linear', LINEAR_OAUTH2, await secret(daysAgo(25))),
+    ];
+    over.add('over');
     expect(await due()).toEqual(['good']);
-    const rows = await ds.getRepository(ConnectorInstance).find({ where: { organizationId, connectorInstanceId: In(ids) }, order: { name: 'ASC' } });
-    expect(rows.map(({ name, lastTestStatus, lastTestedAt }) => [name, lastTestStatus, lastTestedAt !== null])).toEqual([
-      ['good', null, false],
-      ['over', 'FAILED', true],
-      ['over too', 'FAILED', true],
-    ]);
+    const [first, second, good] = await Promise.all(ids.map(marked));
+    expect(first).toEqual({ lastTestStatus: 'FAILED', lastTestedAt: expect.any(Date) as unknown, metadata: { workspace: 'w', signInRefusedAt: first.lastTestedAt?.toISOString() } });
+    expect([second, good].map(({ lastTestStatus }) => lastTestStatus)).toEqual([null, null]);
+    expect(await due()).toEqual(['good', 'of the same secret']);
+  });
+
+  it('a renewal that works takes the mark away, but not the result of a test that a person made since', async () => {
+    const instances = ds.getRepository(ConnectorInstance);
+    const secretRefId = await secret(daysAgo(25));
+    const refused = async (name: string) => {
+      const connectorInstanceId = await connection(name, 'linear', LINEAR_OAUTH2, secretRefId, { metadata: { workspace: 'w' } });
+      await markSignInRefused(instances, { connectorInstanceId, organizationId, secretRefId });
+      return connectorInstanceId;
+    };
+    const [renewedOne, testedSince, untouched] = [await refused('1'), await refused('2'), await refused('3')];
+    const byPerson = await connection('4', 'linear', LINEAR_OAUTH2, secretRefId, { lastTestStatus: CredentialTestStatusENUM.FAILED, lastTestedAt: new Date(5_000) });
+    await instances.update({ organizationId, connectorInstanceId: testedSince }, { lastTestedAt: new Date(5_000) });
+    for (const connectorInstanceId of [renewedOne, testedSince, byPerson]) await unmarkSignInRefused(instances, { connectorInstanceId, organizationId });
+    expect(await marked(renewedOne)).toEqual({ lastTestStatus: null, lastTestedAt: null, metadata: { workspace: 'w' } });
+    expect(await marked(testedSince)).toEqual({ lastTestStatus: 'FAILED', lastTestedAt: new Date(5_000), metadata: { workspace: 'w' } });
+    expect(await marked(byPerson)).toEqual({ lastTestStatus: 'FAILED', lastTestedAt: new Date(5_000), metadata: null });
+    expect((await marked(untouched)).lastTestStatus).toBe('FAILED');
+    // Somebody has entered other credentials while the vendor was asked.
+    await markSignInRefused(instances, { connectorInstanceId: renewedOne, organizationId, secretRefId: uuidv7() });
+    expect((await marked(renewedOne)).lastTestStatus).toBeNull();
   });
 
   it('a new secret has its age, and a new name does not make it younger', async () => {

@@ -926,7 +926,7 @@ export class VaultClient {
           errorReason: `Vault ${result.status}`,
           ts: new Date(),
         });
-        throw new InternalServerErrorException(`Vault auth failed (${result.status})`);
+        throw new VaultOperationError(`Vault auth failed (${result.status})`, result.status);
       }
       await recordAccess({
         ...ctx,

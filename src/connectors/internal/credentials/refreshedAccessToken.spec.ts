@@ -6,14 +6,14 @@ import { refreshedAccessToken } from './refreshedAccessToken.js';
 
 const MINUTE = 60 * 1000;
 
-function ctxOf(parsed: Record<string, unknown>) {
+function ctxOf(parsed: Record<string, unknown>, ageDays = 0) {
   const refresh = jest.fn().mockResolvedValue({ accessToken: 'new-access', refreshToken: 'new-refresh', expiresInSec: 3600 });
   const update = jest.fn().mockResolvedValue(undefined);
   const logger = { warn: jest.fn(), error: jest.fn() };
   const ctx = {
     connectorInstanceId: 'inst-1',
     instance: { organizationId: 'org-1' },
-    secretRef: { secretRefId: 'ref-1' },
+    secretRef: { secretRefId: 'ref-1', standardFields: { updatedDate: new Date(Date.now() - ageDays * 24 * 60 * MINUTE) } },
     parsed: { accessToken: 'old-access', refreshToken: 'old-refresh', ...parsed },
     deps: { logger, secretRefService: { update }, oauthRefreshToken: { refresh }, jiraToken: { refresh }, quickbooksToken: { refresh }, xeroToken: { refresh }, zoomToken: { refresh } },
   } as unknown as RenewingMaterialiseContext;
@@ -83,6 +83,21 @@ describe('refreshedAccessToken', () => {
       expect(err).toBeInstanceOf(ReconnectException);
       expect(isSignInEnded(err)).toBe(isOver);
     }
+  });
+
+  it.each([
+    ['linkedin', {}, 59, 'old-access'],
+    ['linkedin', {}, 61, 'refused'],
+    ['linkedin', { accessTokenExpiresAt: 1 }, 1, 'refused'],
+    ['pinterest', {}, 29, 'old-access'],
+    ['pinterest', {}, 31, 'refused'],
+    ['airtable', {}, 0, 'refused'],
+  ] as const)('%s refuses the refresh token, %o is known of the access token, which was stored %s days ago: %s (svc-1030-01)', async (vendor, parsed, ageDays, expected) => {
+    Object.assign(process.env, { LINKEDIN_OAUTH_CLIENT_ID: 'id', LINKEDIN_OAUTH_CLIENT_SECRET: 's', PINTEREST_OAUTH_CLIENT_ID: 'id', PINTEREST_OAUTH_CLIENT_SECRET: 's' });
+    const { ctx, refresh, update } = ctxOf(parsed, ageDays);
+    refresh.mockRejectedValue(new BadRequestException('invalid_request'));
+    expect(await refreshedAccessToken(vendor, ctx).catch((err: unknown) => (err instanceof ReconnectException ? 'refused' : err))).toBe(expected);
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('a failed write does not fail the run, but is an error in the log', async () => {
