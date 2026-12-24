@@ -6,10 +6,12 @@ import {
   type ComponentManifestDTO,
   type ComponentNodeData,
   DataMapperConfigDTO,
+  FIELD_REF_REGEX,
   FlowGraph,
   type FlowGraphWarning,
   type InputDefinitionDTO,
   InputTypeENUM,
+  PATH_REGEX,
   RESERVED_NODE_DATA_KEYS,
   SecretRef,
   type SecretRefRow,
@@ -27,6 +29,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { activeWhenMatches, mayBecomeActive, effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from './activeInputs.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
@@ -934,22 +937,38 @@ function validateComponentConfig(node: FlowGraph['nodes'][number], manifest: Com
   }));
 }
 
+/** Which paths a run could not read. class-validator only says that one of the list is wrong. */
+function unreadableEntries(e: ClassValidationError): string {
+  if (!['bindings', 'path', 'sourcePath', 'targetPath', 'scope'].includes(e.property)) return '';
+  const entries: unknown[] = Array.isArray(e.value) ? e.value : [e.value];
+  const isReadable = (entry: unknown): boolean => typeof entry === 'string' && (e.constraints?.isBindings ? PATH_REGEX : FIELD_REF_REGEX).test(entry);
+  return entries
+    .filter((entry) => typeof entry === 'string' && (!Array.isArray(e.value) || !isReadable(entry)))
+    .slice(0, 5)
+    .map((entry) => JSON.stringify(cleanAndCut(entry as string, 512, '…')))
+    .join(', ');
+}
+
 interface FlatError {
   path: string;
   message: string;
 }
 
-function flattenClassValidatorErrors(errs: ClassValidationError[], parentPath: string[] = []): FlatError[] {
+/** `owner`: the name of the dynamic field, which a person knows, unlike its number in the path. */
+function flattenClassValidatorErrors(errs: ClassValidationError[], parentPath: string[] = [], owner = ''): FlatError[] {
   const out: FlatError[] = [];
   for (const e of errs) {
     const path = [...parentPath, e.property];
     if (e.constraints) {
+      const found = unreadableEntries(e);
+      const details = [owner && `dynamic field "${owner}"`, found && `found: ${found}`].filter(Boolean).join('; ');
       for (const message of Object.values(e.constraints)) {
-        out.push({ path: path.join('.'), message });
+        out.push({ path: path.join('.'), message: details ? `${message} (${details})` : message });
       }
     }
     if (e.children && e.children.length > 0) {
-      out.push(...flattenClassValidatorErrors(e.children, path));
+      const name = parentPath.at(-1) === 'dynamicFields' ? (e.value as { name?: unknown } | null | undefined)?.name : undefined;
+      out.push(...flattenClassValidatorErrors(e.children, path, typeof name === 'string' ? cleanAndCut(name, 128, '…') : owner));
     }
   }
   return out;
