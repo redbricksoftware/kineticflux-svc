@@ -17,6 +17,16 @@ const ALLOWLIST = new Set([
   // endpoint configured by the org, not attacker-controlled input.
   'GHSA-r67j-r569-jrwp', // thrift uncontrolled recursion
   'GHSA-526f-jxpj-jmg2', // thrift path traversal / request+response splitting
+  // domutils <=4.0.2, accepted by the owner on 2026-12-24. It comes in by two ways: html-to-text of
+  // the runner, which only takes the parser and serializer, and mjml, which runs at build time
+  // on our own mail templates (src/mail/scripts/compile-mjml.js). Neither reads untrusted HTML with
+  // the functions named below. Remove these when both take the fixed major.
+  'GHSA-42h4-gpjh-8xhf', // domutils removeSubsets, CPU
+  'GHSA-qx47-vpjg-465w', // domutils find and findAll, CPU
+  'GHSA-f3vc-4w2g-4762', // domutils text extraction, call stack
+  'GHSA-5pwf-qwq7-cwxj', // domutils findOne, existsOne and getElementById, call stack
+  'GHSA-pvqx-4ghw-x6gp', // domutils comparing positions, CPU
+  'GHSA-67qx-9g9r-35qr', // domutils getFeed, memory
 ]);
 
 const SEVERITIES = new Set(['high', 'critical']);
