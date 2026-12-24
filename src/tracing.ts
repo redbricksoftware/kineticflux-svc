@@ -7,6 +7,7 @@ import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { SEMRESATTRS_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
 import { OTLP_TIMEOUT_MS, createOtelShutdownHandler } from './otel-shutdown.js';
+import { withoutSecrets } from './tracing-redaction.js';
 
 export function initTracing(serviceName: string): void {
   if (process.env.OTEL_ENABLED !== 'true') return;
@@ -17,7 +18,7 @@ export function initTracing(serviceName: string): void {
     resource: resourceFromAttributes({
       [SEMRESATTRS_SERVICE_NAME]: serviceName,
     }),
-    traceExporter: new OTLPTraceExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
+    traceExporter: withoutSecrets(new OTLPTraceExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS })),
     metricReaders: [
       new PeriodicExportingMetricReader({
         exporter: new OTLPMetricExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
