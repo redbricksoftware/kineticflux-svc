@@ -171,7 +171,8 @@ describe('connector OAuth browser binding', () => {
       statuses.gone = (await post({ connectorInstanceId: GONE })).status;
       statuses.malformed = (await post({ connectorInstanceId: 'x' })).status;
       expect({ vendor, built: buildAuthorizeUrl.mock.calls.length }).toEqual({ vendor, built: 0 });
-      statuses.renew = (await post({ connectorInstanceId: CONNECTION })).status;
+      // In capitals it is the same id; the callback compares it with those of the database.
+      statuses.renew = (await post({ connectorInstanceId: CONNECTION.toUpperCase() })).status;
       expect(assertSignInCanRenew).toHaveBeenLastCalledWith(ORG, CONNECTION, vendor);
       expect({ vendor, handedOn: buildAuthorizeUrl.mock.lastCall?.at(-1) }).toEqual({ vendor, handedOn: CONNECTION });
 

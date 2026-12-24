@@ -339,6 +339,40 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
       }
     });
 
+    it.each([
+      ['for that connection', true],
+      ['for whichever has the account', false],
+    ])('the connection is deleted at the very moment of the callback, of a sign-in %s', async (_name, renews) => {
+      const { organization, remove } = await otherOrg();
+      const deletion = ds.createQueryRunner();
+      try {
+        const first = await connect(VENDORS.jira, 1, 'a-1', organization);
+        const { secretRefId } = await ds.getRepository(SecretRef).findOneByOrFail({ organizationId: organization });
+        let committed: Promise<void> | undefined;
+        // As ConnectorInstanceService.delete: the connection is gone, and its secret goes in a transaction of its own.
+        const meanwhile = async () => {
+          await ds.getRepository(ConnectorInstance).delete({ connectorInstanceId: first, organizationId: organization });
+          await deletion.startTransaction();
+          const [{ pid }] = await deletion.manager.query<Array<{ pid: number }>>(`SELECT pg_backend_pid() AS pid`);
+          await deletion.query(`DELETE FROM "secret_refs" WHERE "secretRefId" = $1`, [secretRefId]);
+          committed = (async () => {
+            const waits = async () => (await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, [pid])).length > 0;
+            for (let i = 0; i < 200 && !(await waits()); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+            expect(await waits()).toBe(true);
+            await deletion.commitTransaction();
+          })();
+        };
+        const again = connect(VENDORS.jira, 1, 'a-2', organization, renews ? first : undefined, meanwhile);
+        if (renews) await expect(again).rejects.toMatchObject({ response: { code: 'SIGN_IN_CONNECTION_GONE' } });
+        else expect(await stored(await again, organization)).toMatchObject({ token: 'a-2', ref: { isActive: true } });
+        await committed;
+      } finally {
+        if (deletion.isTransactionActive) await deletion.rollbackTransaction();
+        await deletion.release();
+        await remove();
+      }
+    });
+
     it('over HTTP: start checks the connection, the state carries it, and the popup says whose it is', async () => {
       const { organization, remove } = await otherOrg();
       const server = app.getHttpServer() as Parameters<typeof request>[0];

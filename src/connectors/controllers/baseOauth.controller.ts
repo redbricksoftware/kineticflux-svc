@@ -51,9 +51,11 @@ export abstract class BaseOauthController {
    * signed state carries it; `reissueOAuthSecretAndUpsertInstance` looks again when the user is back.
    */
   protected async connectionToRenew(organizationId: string, vendor: string, body: OauthStartDTO | undefined): Promise<string | undefined> {
-    if (!body?.connectorInstanceId) return undefined;
-    await this.connections.assertSignInCanRenew(organizationId, body.connectorInstanceId, vendor);
-    return body.connectorInstanceId;
+    // In small letters, as the database gives them to compare.
+    const connectorInstanceId = body?.connectorInstanceId?.toLowerCase();
+    if (!connectorInstanceId) return undefined;
+    await this.connections.assertSignInCanRenew(organizationId, connectorInstanceId, vendor);
+    return connectorInstanceId;
   }
 
   /** Uniform deployment-config probe response shape. */
