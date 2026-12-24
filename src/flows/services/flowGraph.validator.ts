@@ -16,6 +16,7 @@ import {
   ValidationError,
   VERTEX_SAMPLE_OUTPUTS_KEY,
 } from '@kineticflux/shared-dto';
+import { MAX_ARTIFACT_EXPIRY_SECONDS, MIN_ARTIFACT_EXPIRY_SECONDS } from '@kineticflux/shared-dto/run-artifact/dto/destination.dto';
 import { findDeadSteps, joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
 import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
 import { readJsonTemplate } from '@kineticflux/shared-dto/template-expressions/jsonTemplate';
@@ -158,6 +159,7 @@ export class FlowGraphValidator {
       if (!manifest) continue;
       // Whether the edges themselves are valid is for validateStructure.
       errors.push(...validateInputCompleteness(node, manifest, wiredInputsOf(graph, node.id)));
+      errors.push(...validateArtifactExpiry(node, manifest));
     }
 
     errors.push(...this.validateTemplates(graph));
@@ -866,6 +868,40 @@ function validateErrorPolicy(node: FlowGraph['nodes'][number]): ValidationError[
   if (p.waitBetweenTriesMs !== undefined && typeof p.waitBetweenTriesMs !== 'number') return fail('waitBetweenTriesMs must be a number');
   if (p.onError !== undefined && p.onError !== 'stop' && p.onError !== 'continue') return fail("onError must be 'stop' or 'continue'");
   return [];
+}
+
+/** The manifest does not say which input is a destination, and this is the only component that has one. */
+const ARTIFACT_COMPONENT_ID = 'kineticflux.record_artifact';
+
+/** svc takes no artifact that expires later, and by then the run has uploaded the file (shared-dto-011-02). */
+function validateArtifactExpiry(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
+  if (manifest.componentId !== ARTIFACT_COMPONENT_ID) return [];
+  const destination = objectOrJson((node.data as Record<string, unknown> | undefined)?.destination);
+  const seconds = destination?.expirySeconds;
+  if (seconds === undefined || typeof seconds === 'string') return []; // Not set, or a template: the run knows its value.
+  if (Number.isInteger(seconds) && Number(seconds) >= MIN_ARTIFACT_EXPIRY_SECONDS && Number(seconds) <= MAX_ARTIFACT_EXPIRY_SECONDS) return [];
+  return [
+    {
+      code: 'INVALID_COMPONENT_CONFIG',
+      nodeId: node.id,
+      componentId: manifest.componentId,
+      field: 'destination.expirySeconds',
+      message: `expirySeconds must be a whole number of seconds from ${MIN_ARTIFACT_EXPIRY_SECONDS} to ${MAX_ARTIFACT_EXPIRY_SECONDS} (30 days)`,
+    },
+  ];
+}
+
+/** The value of a data input: an object, or its JSON as somebody typed it. */
+function objectOrJson(value: unknown): Record<string, unknown> | null {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return null; // Text with templates in it, or no JSON. That is for the other checks.
+    }
+  }
+  return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
 }
 
 function validateComponentConfig(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {

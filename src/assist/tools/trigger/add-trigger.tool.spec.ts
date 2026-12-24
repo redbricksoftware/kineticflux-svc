@@ -134,9 +134,11 @@ describe('add_trigger tool', () => {
 
   it.each([
     ['minutes', 90, false],
-    ['minutes', 59, true],
+    ['minutes', 59, false],
+    ['minutes', 30, true],
     ['hourly', 24, false],
-    ['hourly', 23, true],
+    ['hourly', 23, false],
+    ['hourly', 12, true],
   ])('takes only an interval that the save can compile: %s/%d → %s (svc-017-02)', (frequency, interval, ok) => {
     expect(addTriggerTool.inputSchema.safeParse({ componentId: 'generic.schedule_trigger', schedule: { frequency, interval } }).success).toBe(ok);
   });
