@@ -37,6 +37,12 @@ function componentsWith(manifests: TestManifest[]) {
 }
 
 describe('buildReadinessReport', () => {
+  it('says why the update of an older step needs an answer (D122)', () => {
+    const open = { code: 'COMPONENT_UPGRADE' as const, nodeId: 't', componentId: 'generic.webhook_trigger', from: 1, to: 2, status: 'decide' as const, questions: [], message: 'price: It may be cents.' };
+    const r = buildReadinessReport({ nodes: [node('t', 'generic.webhook_trigger')], edges: [] }, components, [open]);
+    expect(r).toMatchObject({ ready: false, issues: [{ bucket: 'config', code: 'COMPONENT_UPGRADE', vertexId: 't', detail: 'price: It may be cents.' }] });
+  });
+
   it('is ready when there is one trigger, no setup, no issues', () => {
     const nodes = [node('t', 'generic.webhook_trigger')];
     const r = buildReadinessReport({ nodes, edges: [] }, components, []);

@@ -2048,7 +2048,7 @@ describe('FlowService.collectReadiness', () => {
     const result = await sut.collectReadiness(ORG, graph);
 
     expect(validator.validate).toHaveBeenCalledWith(graph, ORG, MANAGER);
-    expect(result).toBe(errors);
+    expect(result).toEqual(errors);
   });
 });
 

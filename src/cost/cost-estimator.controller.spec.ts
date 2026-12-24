@@ -106,6 +106,17 @@ describe('CostEstimatorController', () => {
     });
   });
 
+  it('estimates an older LLM step with the own provider that its run goes on with, not with the managed models (D122, D136)', async () => {
+    flowRepo.findOne.mockResolvedValue({ flowId: 'f1' });
+    svc.propagate.mockReturnValue({ missingSampleVertexIds: [] });
+    const data = { componentId: 'kineticflux.llm', componentVersion: 2, provider: 'openai', openaiCredential: '11111111-1111-4111-8111-111111111111', model: 'gpt-6-luna' };
+    const flowData: FlowGraph = { nodes: [{ id: 'llm', type: 'component', position: { x: 0, y: 0 }, data }], edges: [] };
+    await ctrl.estimate('o1', 'f1', { flowData, sampleSizesByVertexId: {} });
+    const moved = expect.objectContaining({ nodes: [expect.objectContaining({ data: expect.objectContaining({ modelSource: 'BYO' }) as unknown })] }) as unknown;
+    expect(svc.propagate).toHaveBeenCalledWith(moved, {});
+    expect(svc.estimate).toHaveBeenCalledWith(expect.objectContaining({ flowData: moved }), expect.anything());
+  });
+
   describe('getSampleSizes', () => {
     it('returns empty record when no successful run exists', async () => {
       flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1' });

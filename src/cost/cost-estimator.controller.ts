@@ -8,6 +8,7 @@ import { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateSampleSize
 import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator.js';
+import { liveGraph } from '../flows/liveGraph.js';
 import { CostEstimatorService } from './cost-estimator.service.js';
 import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 
@@ -34,12 +35,15 @@ export class CostEstimatorController {
   async estimate(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CostEstimateRequestDTO): Promise<CostEstimateResponseDTO> {
     await this.assertFlowInOrg(orgId, flowId);
 
+    // What a run makes of older steps: one with an own provider does not cost credits. (D122)
+    const flowData = liveGraph(body.flowData).graph;
     // Server-side merge: fetch per-Loop array lengths from the last successful run
     // and inject into the estimate input. The web client doesn't send these — the
     // server derives them from FlowRun.result.outputs via FlowSampleSizesService.
-    const sample = await this.flowSampleSizesService.compute(orgId, flowId, body.flowData);
+    const sample = await this.flowSampleSizesService.compute(orgId, flowId, flowData);
     const inputWithArrayLengths = {
       ...body,
+      flowData,
       sampleArrayLengthsByLoopVertexId: sample.sampleArrayLengthsByLoopVertexId,
       atLimitVertexIds: sample.atLimitVertexIds.filter((id) => body.sampleSizesByVertexId[id] === sample.sampleSizesByVertexId[id]),
     };

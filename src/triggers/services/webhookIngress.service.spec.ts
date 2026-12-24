@@ -327,6 +327,8 @@ describe('WebhookIngressService — an event that the trigger does not accept st
     ['without the setting', { componentId: 'adp.adp_trigger' }],
     ['without a selected type', { componentId: 'adp.adp_trigger', event_types: [] }],
     ['with this type selected', { componentId: 'adp.adp_trigger', event_types: ['New Hire'] }],
+    // It ignored everything. Its run stops before the first step with the question of the runner, so that nobody misses the new meaning. (D136)
+    ['of version 3 without a selected type', { componentId: 'adp.adp_trigger', componentVersion: 3, event_types: [] }],
   ])('starts a run for an ADP event %s', async (_name, step) => {
     const { enqueue, made } = await deliver(step, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] });
     expect(enqueue).toHaveBeenCalledTimes(1);

@@ -1,3 +1,4 @@
+import type { ComponentUpgradeError } from '../../../flows/liveGraph.js';
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { ValidationError } from '@kineticflux/shared-dto';
@@ -6,7 +7,7 @@ import { buildReadinessReport, ReadinessReportSchema, type ReadinessReport } fro
 
 // Local structural views of the facades this tool needs (ctx.services.* are typed `unknown`).
 interface FlowsReadinessLike {
-  collectReadiness(organizationId: string, graph: AssistToolWorkingFlowData): Promise<ValidationError[]>;
+  collectReadiness(organizationId: string, graph: AssistToolWorkingFlowData): Promise<(ValidationError | ComponentUpgradeError)[]>;
 }
 interface ComponentsLike {
   listManifests: () => Array<{ componentId: string; displayName: string; inputs: Array<{ name: string; type: string; required?: boolean; displayName?: string; vendor?: string }> }>;
