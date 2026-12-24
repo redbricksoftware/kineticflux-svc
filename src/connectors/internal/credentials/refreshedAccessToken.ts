@@ -53,7 +53,13 @@ export const hasAppOf = (vendor: keyof typeof VENDORS) => (): boolean => Boolean
  * or when its expiry is unknown (connections made before the expiry was stored). The
  * new pair goes back to the vault. Only the access token may leave svc.
  */
-export async function refreshedAccessToken(vendor: keyof typeof VENDORS, ctx: RenewingMaterialiseContext): Promise<string> {
+export const refreshedAccessToken = async (vendor: keyof typeof VENDORS, ctx: RenewingMaterialiseContext): Promise<string> => (await refreshedTokenUntil(vendor, ctx)).accessToken;
+
+/**
+ * Also until when the token is good, as an ISO time. The others are renewed so early that the runner never keeps one
+ * for too long; for RingCentral it has to know (runner-014-02).
+ */
+export async function refreshedTokenUntil(vendor: keyof typeof VENDORS, ctx: RenewingMaterialiseContext): Promise<{ accessToken: string; expiresAt?: string }> {
   const { label, appEnv, safetyMs = TOKEN_EXPIRY_SAFETY_MS, accessTokenDays, refresh } = VENDORS[vendor];
   const { connectorInstanceId, parsed, deps } = ctx;
   const { accessToken, refreshToken } = parsed;
@@ -68,13 +74,14 @@ export async function refreshedAccessToken(vendor: keyof typeof VENDORS, ctx: Re
 
   const now = Date.now();
   const expiresAt = parseEpochMs(parsed.accessTokenExpiresAt);
-  if (expiresAt !== undefined && now < expiresAt - safetyMs) return accessToken;
+  // From `safetyMs` before its end the next one to ask may renew it, which can end this one.
+  if (expiresAt !== undefined && now < expiresAt - safetyMs) return { accessToken, expiresAt: new Date(expiresAt - safetyMs).toISOString() };
 
   const clientId = process.env[`${appEnv}_CLIENT_ID`];
   const clientSecret = process.env[`${appEnv}_CLIENT_SECRET`];
   if (!clientId || !clientSecret) {
     deps.logger.warn(`${label} token refresh skipped for ConnectorInstance ${connectorInstanceId}: ${appEnv}_CLIENT_ID/${appEnv}_CLIENT_SECRET not configured — serving stored token (may be stale)`);
-    return accessToken;
+    return { accessToken, ...(expiresAt === undefined ? {} : { expiresAt: new Date(expiresAt).toISOString() }) };
   }
 
   const client = { clientId, clientSecret, refreshToken };
@@ -87,14 +94,15 @@ export async function refreshedAccessToken(vendor: keyof typeof VENDORS, ctx: Re
   });
   if (!refreshed) {
     deps.logger.warn(`${label} refused to renew the sign-in of ConnectorInstance ${connectorInstanceId}; its access token may still be valid and is used`);
-    return accessToken;
+    return { accessToken };
   }
-  const value = JSON.stringify({ ...parsed, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken, accessTokenExpiresAt: now + refreshed.expiresInSec * 1000 });
+  const newEnd = now + refreshed.expiresInSec * 1000;
+  const value = JSON.stringify({ ...parsed, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken, accessTokenExpiresAt: newEnd });
   try {
     await deps.secretRefService.update(ctx.instance.organizationId, ctx.secretRef.secretRefId, { value }, 'system-oauth-refresh');
   } catch (err) {
     // This run still has a valid token, so it goes on. The stored refresh token is spent.
     deps.logger.error(`${label} token refresh could not be stored for ConnectorInstance ${connectorInstanceId} — the rotated refresh token was lost and this connection may need to be reconnected: ${(err as Error).message}`);
   }
-  return refreshed.accessToken;
+  return { accessToken: refreshed.accessToken, expiresAt: new Date(refreshed.expiresInSec * 1000 > safetyMs ? newEnd - safetyMs : newEnd).toISOString() };
 }

@@ -298,6 +298,16 @@ describe('RunInspectorService', () => {
       });
     });
 
+    it('leaves out what was too large to keep, and says so (svc-1028-04)', async () => {
+      const note = { truncated: true, note: 'Too large to keep for the run history (2000000 bytes).' };
+      const latest = (output: unknown) => {
+        qb.getOne.mockResolvedValueOnce({ flowRunId: 'fr-2', finishedAt: null, enqueuedAt: null, result: { outputs: { 'v-1': output } } });
+        return service.getLatestVertexOutput('org-1', 'flow-1', 'v-1');
+      };
+      expect(await latest({ body: note, status: 200 })).toEqual({ flowRunId: 'fr-2', output: { status: 200 }, capturedAt: null, notKept: { everything: false, fields: ['body'] } });
+      expect(await latest(note)).toEqual({ flowRunId: 'fr-2', output: null, capturedAt: null, notKept: { everything: true, fields: [] } });
+    });
+
     it('falls back to enqueuedAt when finishedAt is null', async () => {
       qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-3',

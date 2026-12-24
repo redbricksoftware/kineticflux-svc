@@ -147,9 +147,7 @@ describe('WebhookOutboundDispatcherService', () => {
     expect(backoff.delay).toBeGreaterThanOrEqual(1500);
     expect(backoff.delay).toBeLessThan(2500);
 
-    // SECURITY (audit W10): the dispatched event must emit a sanitized URL
-    // (origin+pathname only) — never the raw webhookUrl which may contain
-    // userinfo or query-string credentials.
+    // Of the address only the host: the path is a credential too (svc-122-05).
     const deliveryId = (jobData as { deliveryId: string }).deliveryId;
     expect(mockEvents.emit).toHaveBeenCalledWith(
       'webhook.outbound.dispatched',
@@ -158,35 +156,23 @@ describe('WebhookOutboundDispatcherService', () => {
         flowId: 'f1',
         flowRunId: 'r1',
         organizationId: 'org1',
-        webhookUrl: 'https://example.com/hook', // origin+pathname, no credentials
+        webhookHost: 'example.com',
       }),
     );
   });
 
-  it('strips credentials from webhookUrl in dispatched event', async () => {
-    mockFlowRepo.findOne.mockResolvedValue({
-      webhookUrl: 'https://user:pass@example.com/hook?token=secret',
-      webhookSecretRefId: null,
-    });
+  it.each([
+    ['https://user:pass@example.com:8443/hooks/T0k3n?token=secret', 'example.com:8443'],
+    ['not an address', null],
+  ])('puts only the host of the address in the event: %s (svc-122-05)', async (webhookUrl, webhookHost) => {
+    mockFlowRepo.findOne.mockResolvedValue({ webhookUrl, webhookSecretRefId: null });
     mockFlowRunRepo.findOne.mockResolvedValue(null);
+    await service.dispatchIfConfigured('run.completed', { flowId: 'f1', organizationId: 'org1', flowRunId: 'r1' });
 
-    await service.dispatchIfConfigured('run.completed', {
-      flowId: 'f1',
-      organizationId: 'org1',
-      flowRunId: 'r1',
-    });
-
-    // The job payload still carries the full URL (needed for the actual fetch).
-    const [, jobData] = mockQueue.add.mock.calls[0];
-    expect((jobData as { webhookUrl: string }).webhookUrl).toBe('https://user:pass@example.com/hook?token=secret');
-
-    // The event payload must NOT include userinfo or query params.
-    expect(mockEvents.emit).toHaveBeenCalledWith(
-      'webhook.outbound.dispatched',
-      expect.objectContaining({
-        webhookUrl: 'https://example.com/hook', // sanitized: no user:pass, no ?token=
-      }),
-    );
+    // The job has all of it, for the request.
+    expect((mockQueue.add.mock.calls[0][1] as { webhookUrl: string }).webhookUrl).toBe(webhookUrl);
+    const [[, event]] = jest.mocked(mockEvents.emit).mock.calls as unknown as [[string, Record<string, unknown>]];
+    expect(event).toEqual({ deliveryId: expect.any(String) as string, flowId: 'f1', flowRunId: 'r1', organizationId: 'org1', webhookHost });
   });
 
   describe('SVC-BUG-059 — the event name is authoritative for status, the row is enrichment only', () => {

@@ -2,7 +2,7 @@ import { BadRequestException, ServiceUnavailableException } from '@nestjs/common
 import { ReconnectException } from './helpers.js';
 import { isSignInEnded, SignInEndedException, TransientMintError } from '../mintErrorClassifier.js';
 import type { RenewingMaterialiseContext } from './context.js';
-import { refreshedAccessToken } from './refreshedAccessToken.js';
+import { refreshedAccessToken, refreshedTokenUntil } from './refreshedAccessToken.js';
 
 const MINUTE = 60 * 1000;
 
@@ -131,6 +131,18 @@ describe('refreshedAccessToken', () => {
     await expect(refreshedAccessToken(vendor, ending.ctx)).resolves.toBe('new-access');
     expect(ending.refresh).toHaveBeenCalledTimes(1);
     expect((ending.refresh.mock.calls as unknown[][])[0].at(-1)).toEqual({ clientId: 'id-2', clientSecret: 'secret-2', refreshToken: 'old-refresh' });
+  });
+
+  it.each([
+    ['until svc may renew it, which ends it', 8, 'id', 'old-access', 3],
+    ['a new one the same', 4, 'id', 'new-access', 55],
+    ['until its end when svc cannot renew it', 4, '', 'old-access', 4],
+  ])('says how long a token of RingCentral is good: %s (runner-014-02)', async (_name, minutes, clientId, accessToken, good) => {
+    Object.assign(process.env, { RINGCENTRAL_OAUTH_CLIENT_ID: clientId, RINGCENTRAL_OAUTH_CLIENT_SECRET: 'secret' });
+    const now = Date.now();
+    const until = await refreshedTokenUntil('ringcentral', ctxOf({ accessTokenExpiresAt: now + minutes * MINUTE }).ctx);
+    expect(until.accessToken).toBe(accessToken);
+    expect(Math.round((Date.parse(until.expiresAt ?? '') - now) / MINUTE)).toBe(good);
   });
 
   it('RingCentral ends the old token at once, so it is renewed late', async () => {

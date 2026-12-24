@@ -40,9 +40,10 @@ export function isHarmless(kind: Kind, value: unknown): boolean {
 const ORDINARY = new Set(
   `a an the not no nor too very also only still now currently always never being been to of in on at by for from with without and or but if as so than that this it its your you we our
   wrong incorrect invalid valid missing absent empty blank null undefined unknown required optional mandatory weak strong short long old new same different correct ok okay right bad good
-  unauthorized unsupported unavailable available stale inactive active disabled enabled unset set sent kept lost gone read used here there case-sensitive plain encoded base64 hidden ${SECRET_REDACTION_SENTINEL.toLowerCase()}`.split(/\s+/),
+  unauthorized unsupported unavailable available stale inactive active disabled enabled unset set sent kept lost gone read used here there case-sensitive plain encoded base64 hidden
+  get post put patch delete ${SECRET_REDACTION_SENTINEL.toLowerCase()}`.split(/\s+/),
 );
-const isOrdinary = (word: string): boolean => ORDINARY.has(word.toLowerCase()) || /^[a-z]+(?:ed|ing|en|ly|able|ible)$/i.test(word);
+export const isOrdinary = (word: string): boolean => ORDINARY.has(word.toLowerCase()) || /^[a-z]+(?:ed|ing|en|ly|able|ible)$/i.test(word);
 /** Has more than small letters in it, as credentials have and words have not. */
 const isMixed = (word: string): boolean => /[^a-z]/.test(word.slice(1));
 
