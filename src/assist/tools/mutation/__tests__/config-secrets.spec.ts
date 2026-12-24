@@ -118,7 +118,7 @@ const ORDINARY: Record<string, string[]> = {
 };
 
 /** What main refused by its name in headers and passes now. */
-const LET_THROUGH = ['continuationToken', 'issueKey', 'nextContinuationToken', 'nextPageToken', 'nextToken', 'next_page_token', 'pageToken', 'partitionKey', 'projectKey', 'routingKey'];
+const LET_THROUGH = ['continuationToken', 'issueKey', 'nextContinuationToken', 'nextPageToken', 'nextToken', 'next_page_token', 'pageToken', 'partitionKey', 'partitionKeyType', 'projectKey', 'routingKey'];
 
 const TOKEN_OF_SLACK = SECRETS['Slack bot'];
 const CREDENTIAL_ID = '3f0c2a4e-6d1b-4c8f-9a57-2e9d1b7c4a10';
