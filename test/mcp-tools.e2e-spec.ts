@@ -307,7 +307,7 @@ describe('MCP tools (e2e)', () => {
 
   it('a wait ends when the client leaves', async () => {
     const running = await saveRun(a, { status: RunStatusENUM.RUNNING, finishedAt: null, error: null, result: null });
-    const looks = jest.spyOn(app.get(RunsQueryService), 'get');
+    const looks = jest.spyOn(app.get(RunsQueryService), 'getStatus');
     try {
       const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/mcp', headers: { authorization: `Bearer ${reader.accessToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' } });
       req.on('error', () => undefined);
