@@ -503,7 +503,8 @@ export class SecretRefService {
       const live: unknown[] = await em.query(`SELECT 1 FROM "organizations" WHERE "organizationId" = $1 AND "deletedDate" IS NULL FOR SHARE`, [organizationId]);
       if (live.length === 0) throw new NotFoundException('Organization not found');
       // The prior ACTIVE ref for this exact (org, name) slot — the columns of the partial unique index.
-      const prior = await em.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true } });
+      // Locked, so that one that is being deleted counts as gone, and none can be deleted before it is marked below.
+      const prior = await em.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true }, lock: { mode: 'pessimistic_write' } });
       const taken = prior !== null && prior.madeFor !== dto.madeFor;
       if (prior && !taken) await this.markInactive(em, organizationId, prior.secretRefId, actorUserId);
       return inTransaction(em, (await secrets.create('it', taken)).ref);
