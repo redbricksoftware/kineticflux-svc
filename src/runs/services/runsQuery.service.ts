@@ -7,7 +7,7 @@ import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
 import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto.js';
 import { billableCompute, type ComputeAttempt } from '../billableCompute.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
-import { newestRerunsOf, STATUSES_FOR_BULK_RERUN } from './rerunOnce.js';
+import { rerunsInPlaceOf, STATUSES_FOR_BULK_RERUN } from './rerunOnce.js';
 import { LIST_ERRORS_SQL, type ListedError, shortErrorOf } from './listErrors.js';
 import { hasRequiredInterfaceInputs, hasStoredInputs } from './rerunGates.js';
 import { TERMINAL_STATUSES_ALL } from './runsRerun.service.js';
@@ -209,7 +209,7 @@ export class RunsQueryService {
   private async attachWasRerun(organizationId: string, rows: ListedRun[]): Promise<void> {
     const failed = rows.filter((r) => STATUSES_FOR_BULK_RERUN.includes(r.status));
     if (failed.length === 0) return;
-    const reruns = await newestRerunsOf(
+    const reruns = await rerunsInPlaceOf(
       this.runsReadRepo,
       organizationId,
       failed.map((r) => r.flowRunId),

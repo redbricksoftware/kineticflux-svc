@@ -6,7 +6,7 @@ import { FlowRun, FlowRunKindENUM, RunPriorityTierENUM, RunStatusENUM } from '@k
 // Mock @kineticflux/runner to avoid ESM transitive resolution issues
 jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [], augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m }));
 
-import { RunsBulkRerunService } from './runsBulkRerun.service.js';
+import { rerunsPerRequest, RunsBulkRerunService } from './runsBulkRerun.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { RunAlreadyRerunError } from './rerunOnce.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
@@ -99,7 +99,7 @@ describe('RunsBulkRerunService', () => {
     });
 
     /** What the search for failed runs finds. */
-    const foundFailed = (rows: Array<{ flowRunId: string }>) => mockRepo.query.mockImplementation((_sql: string, params: unknown[]) => Promise.resolve(rows.slice(0, params[7] as number).map((r, i) => ({ flowRunId: r.flowRunId, at: timeOf(i) }))));
+    const foundFailed = (rows: Array<{ flowRunId: string }>) => mockRepo.query.mockImplementation((_sql: string, params: unknown[]) => Promise.resolve(rows.slice(0, params[6] as number).map((r, i) => ({ flowRunId: r.flowRunId, at: timeOf(i) }))));
     const timeOf = (i: number) => `2026-01-01T10:00:00.${String(i).padStart(6, '0')}Z`;
 
     describe('rerunFailed — floor debit closes the free-replay gap (fix round 2)', () => {
@@ -200,6 +200,10 @@ describe('RunsBulkRerunService', () => {
         const last = ORG_RUN_RATE_LIMIT_PER_MIN - 1;
         expect(await service.rerunFailed('org-1', 'flow-1', since, new Date('2026-06-01'), 'user-1', first.next!)).toMatchObject({ accepted: [`new-${all[0]}`], next: null });
         expect(askedFor()).toEqual(expect.arrayContaining([until.toISOString(), timeOf(last), all[last]]));
+      });
+
+      it('one request starts at most 500, however many the installation allows', () => {
+        expect([60, 500, 100_000].map(rerunsPerRequest)).toEqual([60, 500, 500]);
       });
 
       it('rerun-failed goes on where it stopped, though 24 hours ago is later by then', async () => {

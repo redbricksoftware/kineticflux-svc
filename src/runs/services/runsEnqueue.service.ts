@@ -727,7 +727,7 @@ export class RunsEnqueueService {
     }
 
     if (input.triggeredBy === RunTriggerENUM.MANUAL_RERUN && input.parentFlowRunId) {
-      await lockForRerun(em, input.parentFlowRunId);
+      await lockForRerun(em, input.rootFlowRunId ?? input.parentFlowRunId);
       if (input.rerunOnce) await assertNotRerun(em, input.organizationId, input.parentFlowRunId);
     }
 
