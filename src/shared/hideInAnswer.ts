@@ -311,7 +311,7 @@ function afterNames(text: string): Place[] {
 
 /** Of a credential, also where nothing of the kind follows that `NAME` asks for: `It uses the key …`. */
 const WORD_FOR_CREDENTIAL = new RegExp(
-  `${PASSWORDS}|${OTHERS}|(?<![a-z])(?:keys?|jwts?|auth(?:entication)?|signatures?|log-?ins?|sign-?ins?|sign in|log in)(?![a-z])|schlüssel|zugangsdaten|signatur|anmeld|jeton|(?<!\\p{L})clés?(?!\\p{L})|(?<![a-z])(?:clave|llave|chiave|chave|sleutel|klucz|nyckel)|ключ|токен|密钥|令牌|キー`,
+  `${PASSWORDS}|${OTHERS}|(?<![a-z])(?:keys?|jwts?|auth(?:entication)?|signatures?|log-?ins?|sign-?ins?|sign in|log in|pat|hmac)(?![a-z])|schlüssel|zugangsdaten|geheimnis|segreto|segredo|hemlighet|signatur|anmeld|jeton|(?<!\\p{L})clés?(?!\\p{L})|(?<![a-z])(?:clave|llave|chiave|chave|sleutel|klucz|nyckel)|ключ|токен|密钥|令牌|キー`,
   'iu',
 );
 /** The number of a version, a file or a thing in a flow, which is as random. */
@@ -354,10 +354,14 @@ function besideWords(text: string): Place[] {
   });
 }
 
+/** Digits between capitals, as in base32 and in upper-case hex: `isMadeOfWords` takes each run of them for a word. */
+const isCapitalsAndDigits = (word: string): boolean => /^[A-Z0-9]+$/.test(word) && /[A-Z]\d+[A-Z]/.test(word);
+/** So few signs that some of them do not count as random. */
+const isHex = (word: string): boolean => /^(?:[0-9a-f]{32,}|[0-9A-F]{32,})$/.test(word) && /\d/.test(word) && /[a-f]/i.test(word);
 const randomWords = (line: string): Place[] =>
   [...line.matchAll(/[A-Za-z0-9][A-Za-z0-9+/_~.-]{31,}={0,2}/g)].flatMap(({ index, 0: run }): Place[] => {
     const [word] = splitTrailing(run, '.~-');
-    const isRandom = secretKind(word) !== null && !isMadeOfWords(word) && !isPlaceholder(word);
+    const isRandom = (isHex(word) || (secretKind(word) !== null && (!isMadeOfWords(word) || isCapitalsAndDigits(word)))) && !isPlaceholder(word);
     return !isRandom || (/^[0-9a-f]+$/i.test(word) && NUMBER_OF_VERSION.test(line.slice(Math.max(0, index - 20), index))) ? [] : [[index, index + word.length]];
   });
 
