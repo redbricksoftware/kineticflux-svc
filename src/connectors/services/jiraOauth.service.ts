@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -63,6 +63,7 @@ interface JiraAccessibleResource {
 export class JiraOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'jira';
   protected readonly stateSecretEnvVar = 'JIRA_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['JIRA_OAUTH_CLIENT_ID', 'JIRA_OAUTH_CLIENT_SECRET', 'JIRA_OAUTH_STATE_SECRET', 'JIRA_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -89,7 +90,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
    * button. See the Zendesk pattern for the deployment-gate rationale.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('JIRA_OAUTH_CLIENT_ID') && this.envOr('JIRA_OAUTH_CLIENT_SECRET') && this.envOr('JIRA_OAUTH_STATE_SECRET') && this.envOr('JIRA_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(JiraOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -143,11 +144,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'jira' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps Jira at startup.
-      throw new BadRequestException({ code: 'JIRA_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'jira', 'JIRA_CONNECTOR_NOT_SEEDED');
 
     // Fetch the cloud ID from the accessible-resources endpoint.
     // Validated as UUID
@@ -267,11 +264,6 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
   }
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'JIRA_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Jira OAuth. Set JIRA_OAUTH_CLIENT_ID, JIRA_OAUTH_CLIENT_SECRET, JIRA_OAUTH_STATE_SECRET, and JIRA_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(JiraOauthService.REQUIRED_OAUTH_ENV, 'JIRA_OAUTH_NOT_CONFIGURED', 'This deployment has not configured Jira OAuth. Set JIRA_OAUTH_CLIENT_ID, JIRA_OAUTH_CLIENT_SECRET, JIRA_OAUTH_STATE_SECRET, and JIRA_OAUTH_REDIRECT_URI.');
   }
 }

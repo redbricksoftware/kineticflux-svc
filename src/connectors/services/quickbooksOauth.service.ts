@@ -58,6 +58,7 @@ interface QuickbooksOAuthTokenResponse {
 export class QuickbooksOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'quickbooks';
   protected readonly stateSecretEnvVar = 'QUICKBOOKS_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['QUICKBOOKS_OAUTH_CLIENT_ID', 'QUICKBOOKS_OAUTH_CLIENT_SECRET', 'QUICKBOOKS_OAUTH_STATE_SECRET', 'QUICKBOOKS_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -79,7 +80,7 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
    * The web modal calls this to decide whether to show the "Connect with QuickBooks" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('QUICKBOOKS_OAUTH_CLIENT_ID') && this.envOr('QUICKBOOKS_OAUTH_CLIENT_SECRET') && this.envOr('QUICKBOOKS_OAUTH_STATE_SECRET') && this.envOr('QUICKBOOKS_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(QuickbooksOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -147,11 +148,7 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'quickbooks' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps QuickBooks at startup.
-      throw new BadRequestException({ code: 'QUICKBOOKS_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'quickbooks', 'QUICKBOOKS_CONNECTOR_NOT_SEEDED');
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret

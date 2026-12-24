@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -59,6 +59,7 @@ const SQUARE_OAUTH_SCOPES = ['MERCHANT_PROFILE_READ', 'PAYMENTS_READ', 'PAYMENTS
 export class SquareOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'square';
   protected readonly stateSecretEnvVar = 'SQUARE_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['SQUARE_CLIENT_ID', 'SQUARE_CLIENT_SECRET', 'SQUARE_OAUTH_STATE_SECRET', 'SQUARE_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -92,7 +93,7 @@ export class SquareOauthService extends AuthCodeOauthBaseService {
    * button. SQUARE_ENVIRONMENT is deliberately NOT required — it defaults.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('SQUARE_CLIENT_ID') && this.envOr('SQUARE_CLIENT_SECRET') && this.envOr('SQUARE_OAUTH_STATE_SECRET') && this.envOr('SQUARE_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(SquareOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /** Mints a fresh HMAC-signed state token and returns the Square authorize URL. */
@@ -147,10 +148,7 @@ export class SquareOauthService extends AuthCodeOauthBaseService {
     // component asks for one explicitly in that case).
     const primary = await this.fetchPrimaryLocation(environment, tokens.accessToken);
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'square' } });
-    if (!connector) {
-      throw new BadRequestException({ code: 'SQUARE_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'square', 'SQUARE_CONNECTOR_NOT_SEEDED');
 
     const label = primary?.name ?? tokens.merchantId;
 
@@ -210,11 +208,6 @@ export class SquareOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'SQUARE_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Square OAuth. Set SQUARE_CLIENT_ID, SQUARE_CLIENT_SECRET, SQUARE_OAUTH_STATE_SECRET, and SQUARE_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(SquareOauthService.REQUIRED_OAUTH_ENV, 'SQUARE_OAUTH_NOT_CONFIGURED', 'This deployment has not configured Square OAuth. Set SQUARE_CLIENT_ID, SQUARE_CLIENT_SECRET, SQUARE_OAUTH_STATE_SECRET, and SQUARE_OAUTH_REDIRECT_URI.');
   }
 }

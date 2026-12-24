@@ -41,6 +41,7 @@ interface OutreachTokenResponse {
 export class OutreachOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'outreach';
   protected readonly stateSecretEnvVar = 'OUTREACH_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['OUTREACH_OAUTH_CLIENT_ID', 'OUTREACH_OAUTH_CLIENT_SECRET', 'OUTREACH_OAUTH_STATE_SECRET', 'OUTREACH_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -57,7 +58,7 @@ export class OutreachOauthService extends AuthCodeOauthBaseService {
   }
 
   isConfigured(): boolean {
-    return Boolean(this.envOr('OUTREACH_OAUTH_CLIENT_ID') && this.envOr('OUTREACH_OAUTH_CLIENT_SECRET') && this.envOr('OUTREACH_OAUTH_STATE_SECRET') && this.envOr('OUTREACH_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(OutreachOauthService.REQUIRED_OAUTH_ENV);
   }
 
   buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
@@ -78,8 +79,7 @@ export class OutreachOauthService extends AuthCodeOauthBaseService {
     const tokens = await this.exchangeCode(code);
     const account = this.accountOf(tokens.accessToken);
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'outreach' } });
-    if (!connector) throw new BadRequestException({ code: 'OUTREACH_CONNECTOR_NOT_SEEDED' });
+    const connector = await this.requireConnector(this.connectorRead, 'outreach', 'OUTREACH_CONNECTOR_NOT_SEEDED');
 
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, events: this.events },

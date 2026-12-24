@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -71,6 +71,7 @@ const REFRESH_TOKEN_SEC = 365 * 24 * 60 * 60;
 export class LinkedinOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'linkedin';
   protected readonly stateSecretEnvVar = 'LINKEDIN_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['LINKEDIN_OAUTH_CLIENT_ID', 'LINKEDIN_OAUTH_CLIENT_SECRET', 'LINKEDIN_OAUTH_STATE_SECRET', 'LINKEDIN_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -91,7 +92,7 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
    * The web modal calls this to decide whether to show the "Connect with LinkedIn" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('LINKEDIN_OAUTH_CLIENT_ID') && this.envOr('LINKEDIN_OAUTH_CLIENT_SECRET') && this.envOr('LINKEDIN_OAUTH_STATE_SECRET') && this.envOr('LINKEDIN_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(LinkedinOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -141,11 +142,7 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
     // Fetch member identity from OIDC userinfo endpoint.
     const personId = await this.fetchPersonId(tokens.access_token);
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'linkedin' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps LinkedIn at startup.
-      throw new BadRequestException({ code: 'LINKEDIN_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'linkedin', 'LINKEDIN_CONNECTOR_NOT_SEEDED');
 
     // 1) SecretRef carrying accessToken (+ optional refreshToken).
     // Standard sign-in does not issue refresh tokens; MDP partners may receive one.
@@ -281,11 +278,10 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'LINKEDIN_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured LinkedIn OAuth. Set LINKEDIN_OAUTH_CLIENT_ID, LINKEDIN_OAUTH_CLIENT_SECRET, LINKEDIN_OAUTH_STATE_SECRET, and LINKEDIN_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      LinkedinOauthService.REQUIRED_OAUTH_ENV,
+      'LINKEDIN_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured LinkedIn OAuth. Set LINKEDIN_OAUTH_CLIENT_ID, LINKEDIN_OAUTH_CLIENT_SECRET, LINKEDIN_OAUTH_STATE_SECRET, and LINKEDIN_OAUTH_REDIRECT_URI.',
+    );
   }
 }

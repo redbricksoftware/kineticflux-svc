@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -66,6 +66,7 @@ interface AdrollAdvertisablesResponse {
 export class AdrollOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'adroll';
   protected readonly stateSecretEnvVar = 'ADROLL_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['ADROLL_CLIENT_ID', 'ADROLL_CLIENT_SECRET', 'ADROLL_OAUTH_STATE_SECRET', 'ADROLL_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -88,7 +89,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
    * The web modal calls this to decide whether to show the "Connect with AdRoll" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('ADROLL_CLIENT_ID') && this.envOr('ADROLL_CLIENT_SECRET') && this.envOr('ADROLL_OAUTH_STATE_SECRET') && this.envOr('ADROLL_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(AdrollOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -139,10 +140,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'adroll' } });
-    if (!connector) {
-      throw new BadRequestException({ code: 'ADROLL_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'adroll', 'ADROLL_CONNECTOR_NOT_SEEDED');
 
     // Discover the primary advertisable EID via the NextRoll API.
     const { advertisableEid, advertisableName } = await this.fetchPrimaryAdvertisable(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId, renews: payload.connectorInstanceId });
@@ -195,25 +193,14 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       client_secret: clientSecret,
     });
 
-    const resp = await fetchNoRedirect('https://services.adroll.com/auth/token', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<AdrollOAuthTokenResponse>({
+      url: 'https://services.adroll.com/auth/token',
+      body,
+      vendorLabel: 'adroll',
+      errorCode: 'ADROLL_OAUTH_EXCHANGE_FAILED',
+      warnMessage: (status) => `AdRoll /auth/token returned HTTP ${status}`,
+      errorMessage: (status) => `AdRoll token endpoint returned HTTP ${status}`,
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`AdRoll /auth/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'ADROLL_OAUTH_EXCHANGE_FAILED',
-        message: `AdRoll token endpoint returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as AdrollOAuthTokenResponse;
   }
 
   /**
@@ -276,11 +263,6 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'ADROLL_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured AdRoll OAuth. Set ADROLL_CLIENT_ID, ADROLL_CLIENT_SECRET, ADROLL_OAUTH_STATE_SECRET, and ADROLL_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(AdrollOauthService.REQUIRED_OAUTH_ENV, 'ADROLL_OAUTH_NOT_CONFIGURED', 'This deployment has not configured AdRoll OAuth. Set ADROLL_CLIENT_ID, ADROLL_CLIENT_SECRET, ADROLL_OAUTH_STATE_SECRET, and ADROLL_OAUTH_REDIRECT_URI.');
   }
 }

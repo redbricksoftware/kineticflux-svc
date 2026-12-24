@@ -1,5 +1,8 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Repository } from 'typeorm';
+import type { Connector } from '@kineticflux/shared-dto';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { resolveConnectorAppEnv } from '../../connector-apps/connectorAppConfig.store.js';
 
 /**
@@ -281,5 +284,57 @@ export abstract class AuthCodeOauthBaseService<S extends AuthCodeOauthStatePaylo
    */
   protected envRaw(name: string): string | undefined {
     return process.env[name];
+  }
+
+  // ─── Shared config / token-exchange / connector-lookup helpers ────────────
+
+  protected areEnvVarsSet(names: readonly string[]): boolean {
+    return names.every((name) => Boolean(this.envOr(name)));
+  }
+
+  protected requireConfiguredVars(names: readonly string[], code: string, message?: string): void {
+    if (!this.areEnvVarsSet(names)) {
+      throw new ServiceUnavailableException(message ? { code, message } : { code });
+    }
+  }
+
+  protected async requireConnector(connectorRead: Repository<Connector>, vendor: string, notSeededCode: string): Promise<Connector> {
+    const connector = await connectorRead.findOne({ where: { vendor } });
+    if (!connector) {
+      throw new BadRequestException({ code: notSeededCode });
+    }
+    return connector;
+  }
+
+  protected async exchangeTokenForm<T>(opts: {
+    url: string;
+    body: URLSearchParams;
+    headers?: Record<string, string>;
+    vendorLabel: string;
+    errorCode: string;
+    errorMessage?: (status: number) => string;
+    warnMessage?: (status: number) => string;
+    timeoutMs?: number;
+  }): Promise<T> {
+    const resp = await fetchNoRedirect(opts.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+        ...opts.headers,
+      },
+      body: opts.body.toString(),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+    });
+
+    if (!resp.ok) {
+      this.logger.warn(opts.warnMessage ? opts.warnMessage(resp.status) : `${opts.vendorLabel} token endpoint returned HTTP ${resp.status}`);
+      throw new BadRequestException({
+        code: opts.errorCode,
+        message: opts.errorMessage ? opts.errorMessage(resp.status) : `${opts.vendorLabel} token endpoint returned HTTP ${resp.status}`,
+      });
+    }
+
+    return (await resp.json()) as T;
   }
 }

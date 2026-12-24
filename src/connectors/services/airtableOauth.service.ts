@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'node:crypto';
@@ -62,6 +62,7 @@ const AIRTABLE_OAUTH_SCOPES = 'data.records:read data.records:write schema.bases
 export class AirtableOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'airtable';
   protected readonly stateSecretEnvVar = 'AIRTABLE_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['AIRTABLE_OAUTH_CLIENT_ID', 'AIRTABLE_OAUTH_CLIENT_SECRET', 'AIRTABLE_OAUTH_STATE_SECRET', 'AIRTABLE_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -83,7 +84,7 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
    * Airtable" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('AIRTABLE_OAUTH_CLIENT_ID') && this.envOr('AIRTABLE_OAUTH_CLIENT_SECRET') && this.envOr('AIRTABLE_OAUTH_STATE_SECRET') && this.envOr('AIRTABLE_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(AirtableOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -170,10 +171,7 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'airtable' } });
-    if (!connector) {
-      throw new BadRequestException({ code: 'AIRTABLE_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'airtable', 'AIRTABLE_CONNECTOR_NOT_SEEDED');
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -252,11 +250,10 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'AIRTABLE_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Airtable OAuth. Set AIRTABLE_OAUTH_CLIENT_ID, AIRTABLE_OAUTH_CLIENT_SECRET, AIRTABLE_OAUTH_STATE_SECRET, and AIRTABLE_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      AirtableOauthService.REQUIRED_OAUTH_ENV,
+      'AIRTABLE_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured Airtable OAuth. Set AIRTABLE_OAUTH_CLIENT_ID, AIRTABLE_OAUTH_CLIENT_SECRET, AIRTABLE_OAUTH_STATE_SECRET, and AIRTABLE_OAUTH_REDIRECT_URI.',
+    );
   }
 }

@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -76,6 +76,7 @@ function authEventIdOf(accessToken: string): unknown {
 export class XeroOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'xero';
   protected readonly stateSecretEnvVar = 'XERO_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['XERO_OAUTH_CLIENT_ID', 'XERO_OAUTH_CLIENT_SECRET', 'XERO_OAUTH_STATE_SECRET', 'XERO_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -99,7 +100,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
    * The web modal calls this to decide whether to show the "Connect with Xero" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('XERO_OAUTH_CLIENT_ID') && this.envOr('XERO_OAUTH_CLIENT_SECRET') && this.envOr('XERO_OAUTH_STATE_SECRET') && this.envOr('XERO_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(XeroOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -151,11 +152,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'xero' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps Xero at startup.
-      throw new BadRequestException({ code: 'XERO_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'xero', 'XERO_CONNECTOR_NOT_SEEDED');
 
     // Fetch the tenant ID from the Xero connections endpoint.
     const { tenantId, tenantName } = await this.fetchTenant(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId, renews: payload.connectorInstanceId });
@@ -294,11 +291,6 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
   }
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'XERO_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Xero OAuth. Set XERO_OAUTH_CLIENT_ID, XERO_OAUTH_CLIENT_SECRET, XERO_OAUTH_STATE_SECRET, and XERO_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(XeroOauthService.REQUIRED_OAUTH_ENV, 'XERO_OAUTH_NOT_CONFIGURED', 'This deployment has not configured Xero OAuth. Set XERO_OAUTH_CLIENT_ID, XERO_OAUTH_CLIENT_SECRET, XERO_OAUTH_STATE_SECRET, and XERO_OAUTH_REDIRECT_URI.');
   }
 }

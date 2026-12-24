@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -66,6 +66,7 @@ const BASELINE_SCOPES: ReadonlyArray<string> = ['openid', 'email'];
 export class GoogleOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'google';
   protected readonly stateSecretEnvVar = 'GOOGLE_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_OAUTH_STATE_SECRET', 'GOOGLE_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -88,7 +89,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
    * (vs. the BYO JSON-paste form fallback).
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('GOOGLE_CLIENT_ID') && this.envOr('GOOGLE_CLIENT_SECRET') && this.envOr('GOOGLE_OAUTH_STATE_SECRET') && this.envOr('GOOGLE_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(GoogleOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -145,10 +146,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
     }
     const grantedScopes = (tokens.scope ?? '').split(/\s+/).filter(Boolean);
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'google' } });
-    if (!connector) {
-      throw new BadRequestException({ code: 'GOOGLE_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'google', 'GOOGLE_CONNECTOR_NOT_SEEDED');
 
     // SecretRef carries the vault-resident half of the Google envelope.
     // Naming includes the email so a re-connect of the same account produces
@@ -317,11 +315,6 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'GOOGLE_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Google OAuth. See docs/deployment/google-oauth-setup.md.',
-      });
-    }
+    this.requireConfiguredVars(GoogleOauthService.REQUIRED_OAUTH_ENV, 'GOOGLE_OAUTH_NOT_CONFIGURED', 'This deployment has not configured Google OAuth. See docs/deployment/google-oauth-setup.md.');
   }
 }

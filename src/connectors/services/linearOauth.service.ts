@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -48,6 +48,7 @@ interface LinearOAuthTokenResponse {
 export class LinearOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'linear';
   protected readonly stateSecretEnvVar = 'LINEAR_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['LINEAR_OAUTH_CLIENT_ID', 'LINEAR_OAUTH_CLIENT_SECRET', 'LINEAR_OAUTH_STATE_SECRET', 'LINEAR_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -71,7 +72,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
    * button. See the Jira pattern for the deployment-gate rationale.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('LINEAR_OAUTH_CLIENT_ID') && this.envOr('LINEAR_OAUTH_CLIENT_SECRET') && this.envOr('LINEAR_OAUTH_STATE_SECRET') && this.envOr('LINEAR_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(LinearOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -122,11 +123,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'linear' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps Linear at startup.
-      throw new BadRequestException({ code: 'LINEAR_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'linear', 'LINEAR_CONNECTOR_NOT_SEEDED');
 
     const workspace = await this.fetchWorkspace(tokens.access_token);
 
@@ -209,11 +206,10 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'LINEAR_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Linear OAuth. Set LINEAR_OAUTH_CLIENT_ID, LINEAR_OAUTH_CLIENT_SECRET, LINEAR_OAUTH_STATE_SECRET, and LINEAR_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      LinearOauthService.REQUIRED_OAUTH_ENV,
+      'LINEAR_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured Linear OAuth. Set LINEAR_OAUTH_CLIENT_ID, LINEAR_OAUTH_CLIENT_SECRET, LINEAR_OAUTH_STATE_SECRET, and LINEAR_OAUTH_REDIRECT_URI.',
+    );
   }
 }

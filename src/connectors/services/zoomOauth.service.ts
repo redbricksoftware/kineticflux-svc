@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -66,6 +66,7 @@ interface ZoomUsersMeResponse {
 export class ZoomOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'zoom';
   protected readonly stateSecretEnvVar = 'ZOOM_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['ZOOM_OAUTH_CLIENT_ID', 'ZOOM_OAUTH_CLIENT_SECRET', 'ZOOM_OAUTH_STATE_SECRET', 'ZOOM_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -87,7 +88,7 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
    * The web modal calls this to decide whether to show the "Connect with Zoom" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('ZOOM_OAUTH_CLIENT_ID') && this.envOr('ZOOM_OAUTH_CLIENT_SECRET') && this.envOr('ZOOM_OAUTH_STATE_SECRET') && this.envOr('ZOOM_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(ZoomOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -142,11 +143,7 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
     // Fetch the userId and accountId from the Zoom users/me endpoint.
     const { userId, accountId } = await this.fetchUserIdentity(tokens.access_token);
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'zoom' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps Zoom at startup.
-      throw new BadRequestException({ code: 'ZOOM_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'zoom', 'ZOOM_CONNECTOR_NOT_SEEDED');
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -265,11 +262,6 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
   }
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'ZOOM_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Zoom OAuth. Set ZOOM_OAUTH_CLIENT_ID, ZOOM_OAUTH_CLIENT_SECRET, ZOOM_OAUTH_STATE_SECRET, and ZOOM_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(ZoomOauthService.REQUIRED_OAUTH_ENV, 'ZOOM_OAUTH_NOT_CONFIGURED', 'This deployment has not configured Zoom OAuth. Set ZOOM_OAUTH_CLIENT_ID, ZOOM_OAUTH_CLIENT_SECRET, ZOOM_OAUTH_STATE_SECRET, and ZOOM_OAUTH_REDIRECT_URI.');
   }
 }

@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -48,6 +48,7 @@ interface DocusignAccount {
 export class DocusignOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'docusign';
   protected readonly stateSecretEnvVar = 'DOCUSIGN_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['DOCUSIGN_OAUTH_CLIENT_ID', 'DOCUSIGN_OAUTH_CLIENT_SECRET', 'DOCUSIGN_OAUTH_STATE_SECRET', 'DOCUSIGN_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -68,7 +69,7 @@ export class DocusignOauthService extends AuthCodeOauthBaseService {
   }
 
   isConfigured(): boolean {
-    return Boolean(this.envOr('DOCUSIGN_OAUTH_CLIENT_ID') && this.envOr('DOCUSIGN_OAUTH_CLIENT_SECRET') && this.envOr('DOCUSIGN_OAUTH_STATE_SECRET') && this.envOr('DOCUSIGN_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(DocusignOauthService.REQUIRED_OAUTH_ENV);
   }
 
   buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
@@ -107,8 +108,7 @@ export class DocusignOauthService extends AuthCodeOauthBaseService {
 
     const { accountId, accountName, baseUrl, userId } = this.accountOf(await this.ask(`${AUTH_HOST[environment]}/oauth/userinfo`, { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } }));
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'docusign' } });
-    if (!connector) throw new BadRequestException({ code: 'DOCUSIGN_CONNECTOR_NOT_SEEDED' });
+    const connector = await this.requireConnector(this.connectorRead, 'docusign', 'DOCUSIGN_CONNECTOR_NOT_SEEDED');
 
     // A token acts as one user in the account, so each of them is a connection of its own.
     const saved = await reissueOAuthSecretAndUpsertInstance(
@@ -166,11 +166,10 @@ export class DocusignOauthService extends AuthCodeOauthBaseService {
   }
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'DOCUSIGN_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured the sign-in with DocuSign. Set DOCUSIGN_OAUTH_CLIENT_ID, DOCUSIGN_OAUTH_CLIENT_SECRET, DOCUSIGN_OAUTH_STATE_SECRET, and DOCUSIGN_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      DocusignOauthService.REQUIRED_OAUTH_ENV,
+      'DOCUSIGN_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured the sign-in with DocuSign. Set DOCUSIGN_OAUTH_CLIENT_ID, DOCUSIGN_OAUTH_CLIENT_SECRET, DOCUSIGN_OAUTH_STATE_SECRET, and DOCUSIGN_OAUTH_REDIRECT_URI.',
+    );
   }
 }

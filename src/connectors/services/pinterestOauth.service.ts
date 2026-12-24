@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -68,6 +68,7 @@ interface PinterestUserAccountResponse {
 export class PinterestOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'pinterest';
   protected readonly stateSecretEnvVar = 'PINTEREST_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['PINTEREST_OAUTH_CLIENT_ID', 'PINTEREST_OAUTH_CLIENT_SECRET', 'PINTEREST_OAUTH_STATE_SECRET', 'PINTEREST_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -88,7 +89,7 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
    * The web modal calls this to decide whether to show the "Connect with Pinterest" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('PINTEREST_OAUTH_CLIENT_ID') && this.envOr('PINTEREST_OAUTH_CLIENT_SECRET') && this.envOr('PINTEREST_OAUTH_STATE_SECRET') && this.envOr('PINTEREST_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(PinterestOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -145,11 +146,7 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
     // Fetch account identity from /v5/user_account.
     const { id: accountId, username } = await this.fetchAccount(tokens.access_token);
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'pinterest' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps Pinterest at startup.
-      throw new BadRequestException({ code: 'PINTEREST_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'pinterest', 'PINTEREST_CONNECTOR_NOT_SEEDED');
 
     // 1) SecretRef carrying accessToken + refreshToken.
     const secretValue = JSON.stringify({
@@ -279,11 +276,10 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'PINTEREST_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Pinterest OAuth. Set PINTEREST_OAUTH_CLIENT_ID, PINTEREST_OAUTH_CLIENT_SECRET, PINTEREST_OAUTH_STATE_SECRET, and PINTEREST_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      PinterestOauthService.REQUIRED_OAUTH_ENV,
+      'PINTEREST_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured Pinterest OAuth. Set PINTEREST_OAUTH_CLIENT_ID, PINTEREST_OAUTH_CLIENT_SECRET, PINTEREST_OAUTH_STATE_SECRET, and PINTEREST_OAUTH_REDIRECT_URI.',
+    );
   }
 }

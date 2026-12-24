@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -54,6 +54,7 @@ interface NotionOAuthTokenResponse {
 export class NotionOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'notion';
   protected readonly stateSecretEnvVar = 'NOTION_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['NOTION_OAUTH_CLIENT_ID', 'NOTION_OAUTH_CLIENT_SECRET', 'NOTION_OAUTH_STATE_SECRET', 'NOTION_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -77,7 +78,7 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
    * button. See the Zendesk pattern for the deployment-gate rationale.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('NOTION_OAUTH_CLIENT_ID') && this.envOr('NOTION_OAUTH_CLIENT_SECRET') && this.envOr('NOTION_OAUTH_STATE_SECRET') && this.envOr('NOTION_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(NotionOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -125,11 +126,7 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
       throw new BadRequestException({ code: 'NOTION_OAUTH_NO_WORKSPACE_ID', message: 'Notion did not say which workspace was connected. Try connecting again.' });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'notion' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps Notion at startup.
-      throw new BadRequestException({ code: 'NOTION_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'notion', 'NOTION_CONNECTOR_NOT_SEEDED');
 
     // 1) SecretRef carrying the OAuth access token. Notion tokens are permanent.
     const workspaceName = tokens.workspace_name ?? 'Notion workspace';
@@ -205,11 +202,10 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'NOTION_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Notion OAuth. Set NOTION_OAUTH_CLIENT_ID, NOTION_OAUTH_CLIENT_SECRET, NOTION_OAUTH_STATE_SECRET, and NOTION_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      NotionOauthService.REQUIRED_OAUTH_ENV,
+      'NOTION_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured Notion OAuth. Set NOTION_OAUTH_CLIENT_ID, NOTION_OAUTH_CLIENT_SECRET, NOTION_OAUTH_STATE_SECRET, and NOTION_OAUTH_REDIRECT_URI.',
+    );
   }
 }

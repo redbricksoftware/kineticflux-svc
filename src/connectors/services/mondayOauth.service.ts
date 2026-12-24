@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -92,6 +92,7 @@ interface MondayMeResponse {
 export class MondayOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'monday';
   protected readonly stateSecretEnvVar = 'MONDAY_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['MONDAY_OAUTH_CLIENT_ID', 'MONDAY_OAUTH_CLIENT_SECRET', 'MONDAY_OAUTH_STATE_SECRET', 'MONDAY_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -114,7 +115,7 @@ export class MondayOauthService extends AuthCodeOauthBaseService {
    * whether to show the "Connect with monday.com" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('MONDAY_OAUTH_CLIENT_ID') && this.envOr('MONDAY_OAUTH_CLIENT_SECRET') && this.envOr('MONDAY_OAUTH_STATE_SECRET') && this.envOr('MONDAY_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(MondayOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /** Mints a fresh HMAC-signed state token and returns the monday authorize URL. */
@@ -152,10 +153,7 @@ export class MondayOauthService extends AuthCodeOauthBaseService {
 
     const { accountId, accountName, userId } = await this.fetchMe(tokens.accessToken);
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'monday' } });
-    if (!connector) {
-      throw new BadRequestException({ code: 'MONDAY_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'monday', 'MONDAY_CONNECTOR_NOT_SEEDED');
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -260,11 +258,10 @@ export class MondayOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'MONDAY_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured monday.com OAuth. Register the app under /admin/connector-apps, or set MONDAY_OAUTH_CLIENT_ID, MONDAY_OAUTH_CLIENT_SECRET, MONDAY_OAUTH_STATE_SECRET, and MONDAY_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      MondayOauthService.REQUIRED_OAUTH_ENV,
+      'MONDAY_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured monday.com OAuth. Register the app under /admin/connector-apps, or set MONDAY_OAUTH_CLIENT_ID, MONDAY_OAUTH_CLIENT_SECRET, MONDAY_OAUTH_STATE_SECRET, and MONDAY_OAUTH_REDIRECT_URI.',
+    );
   }
 }

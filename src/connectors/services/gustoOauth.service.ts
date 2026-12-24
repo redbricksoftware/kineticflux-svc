@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -57,6 +57,7 @@ interface GustoTokenInfoResponse {
 export class GustoOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'gusto';
   protected readonly stateSecretEnvVar = 'GUSTO_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['GUSTO_CLIENT_ID', 'GUSTO_CLIENT_SECRET', 'GUSTO_OAUTH_STATE_SECRET', 'GUSTO_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -90,7 +91,7 @@ export class GustoOauthService extends AuthCodeOauthBaseService {
    * button. GUSTO_ENVIRONMENT is deliberately NOT required — it defaults.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('GUSTO_CLIENT_ID') && this.envOr('GUSTO_CLIENT_SECRET') && this.envOr('GUSTO_OAUTH_STATE_SECRET') && this.envOr('GUSTO_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(GustoOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /** Mints a fresh HMAC-signed state token and returns the Gusto authorize URL. */
@@ -131,10 +132,7 @@ export class GustoOauthService extends AuthCodeOauthBaseService {
 
     const { companyUuid, scope } = await this.fetchTokenInfo(environment, tokens.accessToken);
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'gusto' } });
-    if (!connector) {
-      throw new BadRequestException({ code: 'GUSTO_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'gusto', 'GUSTO_CONNECTOR_NOT_SEEDED');
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -225,11 +223,6 @@ export class GustoOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'GUSTO_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Gusto OAuth. Set GUSTO_CLIENT_ID, GUSTO_CLIENT_SECRET, GUSTO_OAUTH_STATE_SECRET, and GUSTO_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(GustoOauthService.REQUIRED_OAUTH_ENV, 'GUSTO_OAUTH_NOT_CONFIGURED', 'This deployment has not configured Gusto OAuth. Set GUSTO_CLIENT_ID, GUSTO_CLIENT_SECRET, GUSTO_OAUTH_STATE_SECRET, and GUSTO_OAUTH_REDIRECT_URI.');
   }
 }

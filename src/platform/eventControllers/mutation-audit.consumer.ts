@@ -217,6 +217,10 @@ export class MutationAuditConsumer {
     return { actorUserId: uid, actorRole: role as PlatformAuditActorRole };
   }
 
+  private record(actor: { actorUserId: string; actorRole: PlatformAuditActorRole }, action: string, targetOrgId: string | null, targetResourceType: string, targetResourceId: string | null, metadata: PlatformAuditLog['metadata'] = null): Promise<void> {
+    return this.write({ ...actor, action, targetOrgId, targetResourceType, targetResourceId, metadata });
+  }
+
   /**
    * Actor resolver for events whose payload `userId` field is the TARGET of the
    * mutation (the user being created / updated / granted / revoked), NOT the
@@ -236,147 +240,65 @@ export class MutationAuditConsumer {
 
   @OnEvent('flow.created')
   async onFlowCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { basedOnTemplateId: p['basedOnTemplateId'] ?? null },
-    });
+    return this.record(this.actor(p), 'flow.created', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), { basedOnTemplateId: p['basedOnTemplateId'] ?? null });
   }
 
   @OnEvent('flow.updated')
   async onFlowUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'flow.updated', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']));
   }
 
   @OnEvent('flow.draft.updated')
   async onFlowDraftUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.draft.updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { flowVersionId: p['flowVersionId'] ?? null, versionNumber: p['versionNumber'] ?? null },
-    });
+    return this.record(this.actor(p), 'flow.draft.updated', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), { flowVersionId: p['flowVersionId'] ?? null, versionNumber: p['versionNumber'] ?? null });
   }
 
   @OnEvent('flow.published')
   async onFlowPublished(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.published',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { flowVersionId: p['flowVersionId'] ?? null, versionNumber: p['versionNumber'] ?? null },
-    });
+    return this.record(this.actor(p), 'flow.published', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), { flowVersionId: p['flowVersionId'] ?? null, versionNumber: p['versionNumber'] ?? null });
   }
 
   @OnEvent('flow.reverted')
   async onFlowReverted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.reverted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { fromVersionId: p['fromVersionId'] ?? null, toVersionId: p['toVersionId'] ?? null, versionNumber: p['versionNumber'] ?? null },
+    return this.record(this.actor(p), 'flow.reverted', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), {
+      fromVersionId: p['fromVersionId'] ?? null,
+      toVersionId: p['toVersionId'] ?? null,
+      versionNumber: p['versionNumber'] ?? null,
     });
   }
 
   @OnEvent('flow.disabled')
   async onFlowDisabled(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.disabled',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'flow.disabled', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']));
   }
 
   @OnEvent('flow.enabled')
   async onFlowEnabled(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.enabled',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'flow.enabled', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']));
   }
 
   @OnEvent('flow.deleted')
   async onFlowDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.deleted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { deletedAt: p['deletedAt'] ?? null },
-    });
+    return this.record(this.actor(p), 'flow.deleted', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), { deletedAt: p['deletedAt'] ?? null });
   }
 
   @OnEvent('flow_secret_binding.created')
   async onFlowSecretBindingCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow_secret_binding.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      // flowVersionId (DTO-ARCH-002): bindings are version-scoped, so the audit
-      // row must say WHICH version's binding set changed — a draft-only change
-      // and a published-version change are materially different events.
-      metadata: { secretRefId: p['secretRefId'] ?? null, nodeId: p['nodeId'] ?? null, fieldPath: p['fieldPath'] ?? null, flowVersionId: p['flowVersionId'] ?? null },
+    return this.record(this.actor(p), 'flow_secret_binding.created', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), {
+      secretRefId: p['secretRefId'] ?? null,
+      nodeId: p['nodeId'] ?? null,
+      fieldPath: p['fieldPath'] ?? null,
+      flowVersionId: p['flowVersionId'] ?? null,
     });
   }
 
   @OnEvent('flow_secret_binding.deleted')
   async onFlowSecretBindingDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow_secret_binding.deleted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      // flowVersionId (DTO-ARCH-002): bindings are version-scoped, so the audit
-      // row must say WHICH version's binding set changed — a draft-only change
-      // and a published-version change are materially different events.
-      metadata: { secretRefId: p['secretRefId'] ?? null, nodeId: p['nodeId'] ?? null, fieldPath: p['fieldPath'] ?? null, flowVersionId: p['flowVersionId'] ?? null },
+    return this.record(this.actor(p), 'flow_secret_binding.deleted', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), {
+      secretRefId: p['secretRefId'] ?? null,
+      nodeId: p['nodeId'] ?? null,
+      fieldPath: p['fieldPath'] ?? null,
+      flowVersionId: p['flowVersionId'] ?? null,
     });
   }
 
@@ -385,44 +307,21 @@ export class MutationAuditConsumer {
   /** Main connector-instance service emits 'connector_instance.*' (underscore). */
   @OnEvent('connector_instance.created')
   async onConnectorInstanceCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'connector_instance.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'connector_instance',
-      targetResourceId: asStringOrNull(p['connectorInstanceId']),
-      metadata: { connectorId: p['connectorId'] ?? null, name: p['name'] ?? null, source: p['source'] ?? null },
+    return this.record(this.actor(p), 'connector_instance.created', asStringOrNull(p['organizationId']), 'connector_instance', asStringOrNull(p['connectorInstanceId']), {
+      connectorId: p['connectorId'] ?? null,
+      name: p['name'] ?? null,
+      source: p['source'] ?? null,
     });
   }
 
   @OnEvent('connector_instance.updated')
   async onConnectorInstanceUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'connector_instance.updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'connector_instance',
-      targetResourceId: asStringOrNull(p['connectorInstanceId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'connector_instance.updated', asStringOrNull(p['organizationId']), 'connector_instance', asStringOrNull(p['connectorInstanceId']));
   }
 
   @OnEvent('connector_instance.deleted')
   async onConnectorInstanceDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'connector_instance.deleted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'connector_instance',
-      targetResourceId: asStringOrNull(p['connectorInstanceId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'connector_instance.deleted', asStringOrNull(p['organizationId']), 'connector_instance', asStringOrNull(p['connectorInstanceId']));
   }
 
   // ─── connector_app.* ────────────────────────────────────────────────────────
@@ -438,62 +337,24 @@ export class MutationAuditConsumer {
    */
   @OnEvent('connector_app.updated')
   async onConnectorAppUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'connector_app.updated',
-      targetOrgId: null,
-      targetResourceType: 'connector_app',
-      // The vendor slug is the row's natural key — `/^[a-z0-9][a-z0-9_-]{0,63}$/`,
-      // well inside the column's 128 chars.
-      targetResourceId: asStringOrNull(p['vendor']),
-      metadata: { changedFields: asStringArrayOrNull(p['changedFields']) },
-    });
+    return this.record(this.actor(p), 'connector_app.updated', null, 'connector_app', asStringOrNull(p['vendor']), { changedFields: asStringArrayOrNull(p['changedFields']) });
   }
 
   @OnEvent('connector_app.deleted')
   async onConnectorAppDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'connector_app.deleted',
-      targetOrgId: null,
-      targetResourceType: 'connector_app',
-      targetResourceId: asStringOrNull(p['vendor']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'connector_app.deleted', null, 'connector_app', asStringOrNull(p['vendor']));
   }
 
   // ─── trigger.* ──────────────────────────────────────────────────────────────
 
   @OnEvent('trigger.created')
   async onTriggerCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'trigger.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'trigger',
-      targetResourceId: asStringOrNull(p['triggerId']),
-      metadata: { flowId: p['flowId'] ?? null },
-    });
+    return this.record(this.actor(p), 'trigger.created', asStringOrNull(p['organizationId']), 'trigger', asStringOrNull(p['triggerId']), { flowId: p['flowId'] ?? null });
   }
 
   @OnEvent('trigger.updated')
   async onTriggerUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'trigger.updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'trigger',
-      targetResourceId: asStringOrNull(p['triggerId']),
-      metadata: { flowId: p['flowId'] ?? null },
-    });
+    return this.record(this.actor(p), 'trigger.updated', asStringOrNull(p['organizationId']), 'trigger', asStringOrNull(p['triggerId']), { flowId: p['flowId'] ?? null });
   }
 
   /**
@@ -507,151 +368,56 @@ export class MutationAuditConsumer {
    */
   @OnEvent('trigger.signing_secret_set')
   async onTriggerSigningSecretSet(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'trigger.signing_secret_set',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'trigger',
-      targetResourceId: asStringOrNull(p['triggerId']),
-      metadata: { flowId: p['flowId'] ?? null },
-    });
+    return this.record(this.actor(p), 'trigger.signing_secret_set', asStringOrNull(p['organizationId']), 'trigger', asStringOrNull(p['triggerId']), { flowId: p['flowId'] ?? null });
   }
 
   @OnEvent('trigger.deleted')
   async onTriggerDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'trigger.deleted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'trigger',
-      targetResourceId: asStringOrNull(p['triggerId']),
-      metadata: { flowId: p['flowId'] ?? null },
-    });
+    return this.record(this.actor(p), 'trigger.deleted', asStringOrNull(p['organizationId']), 'trigger', asStringOrNull(p['triggerId']), { flowId: p['flowId'] ?? null });
   }
 
   @OnEvent('trigger.disabled')
   async onTriggerDisabled(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'trigger.disabled',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'trigger',
-      targetResourceId: asStringOrNull(p['triggerId']),
-      metadata: { flowId: p['flowId'] ?? null, reason: p['reason'] ?? null },
-    });
+    return this.record(this.actor(p), 'trigger.disabled', asStringOrNull(p['organizationId']), 'trigger', asStringOrNull(p['triggerId']), { flowId: p['flowId'] ?? null, reason: p['reason'] ?? null });
   }
 
   // ─── secretref.* ────────────────────────────────────────────────────────────
 
   @OnEvent('secretref.created')
   async onSecretRefCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'secretref.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'secret_ref',
-      targetResourceId: asStringOrNull(p['secretRefId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'secretref.created', asStringOrNull(p['organizationId']), 'secret_ref', asStringOrNull(p['secretRefId']));
   }
 
   @OnEvent('secretref.updated')
   async onSecretRefUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'secretref.updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'secret_ref',
-      targetResourceId: asStringOrNull(p['secretRefId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'secretref.updated', asStringOrNull(p['organizationId']), 'secret_ref', asStringOrNull(p['secretRefId']));
   }
 
   @OnEvent('secretref.deleted')
   async onSecretRefDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'secretref.deleted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'secret_ref',
-      targetResourceId: asStringOrNull(p['secretRefId']),
-      metadata: { hardDeleted: p['hardDeleted'] ?? null },
-    });
+    return this.record(this.actor(p), 'secretref.deleted', asStringOrNull(p['organizationId']), 'secret_ref', asStringOrNull(p['secretRefId']), { hardDeleted: p['hardDeleted'] ?? null });
   }
 
   // ─── run.* ──────────────────────────────────────────────────────────────────
 
   @OnEvent('run.enqueued')
   async onRunEnqueued(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'run.enqueued',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow_run',
-      targetResourceId: asStringOrNull(p['flowRunId']),
-      metadata: { flowVersionId: p['flowVersionId'] ?? null, mode: p['mode'] ?? null },
-    });
+    return this.record(this.actor(p), 'run.enqueued', asStringOrNull(p['organizationId']), 'flow_run', asStringOrNull(p['flowRunId']), { flowVersionId: p['flowVersionId'] ?? null, mode: p['mode'] ?? null });
   }
 
   @OnEvent('run.partial_enqueued')
   async onRunPartialEnqueued(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'run.partial_enqueued',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow_run',
-      targetResourceId: asStringOrNull(p['flowRunId']),
-      metadata: { targetVertexId: p['targetVertexId'] ?? null },
-    });
+    return this.record(this.actor(p), 'run.partial_enqueued', asStringOrNull(p['organizationId']), 'flow_run', asStringOrNull(p['flowRunId']), { targetVertexId: p['targetVertexId'] ?? null });
   }
 
   @OnEvent('run.single_vertex_enqueued')
   async onRunSingleVertexEnqueued(p: Record<string, unknown>): Promise<void> {
-    // Audited like its run.enqueued / run.partial_enqueued siblings rather than
-    // skip-listed: a single-vertex test run is interactive and user-initiated
-    // (the editor's "test this node"), and it really executes the component —
-    // outbound HTTP, LLM spend, connector side effects. Exactly the kind of
-    // action the platform audit trail exists to record.
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'run.single_vertex_enqueued',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow_run',
-      targetResourceId: asStringOrNull(p['flowRunId']),
-      metadata: { targetVertexId: p['targetVertexId'] ?? null },
-    });
+    return this.record(this.actor(p), 'run.single_vertex_enqueued', asStringOrNull(p['organizationId']), 'flow_run', asStringOrNull(p['flowRunId']), { targetVertexId: p['targetVertexId'] ?? null });
   }
 
   @OnEvent('run.cancelled')
   async onRunCancelled(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'run.cancelled',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow_run',
-      targetResourceId: asStringOrNull(p['flowRunId']),
-      metadata: { flowId: p['flowId'] ?? null, flowName: p['flowName'] ?? null },
-    });
+    return this.record(this.actor(p), 'run.cancelled', asStringOrNull(p['organizationId']), 'flow_run', asStringOrNull(p['flowRunId']), { flowId: p['flowId'] ?? null, flowName: p['flowName'] ?? null });
   }
 
   // ─── artifact.files_left ────────────────────────────────────────────────────
@@ -663,15 +429,12 @@ export class MutationAuditConsumer {
    */
   @OnEvent('artifact.files_left')
   async onArtifactFilesLeft(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'artifact.files_left',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'connector_instance',
-      targetResourceId: asStringOrNull(p['connectorInstanceId']),
-      metadata: { bucket: p['bucket'] ?? null, endpoint: p['endpoint'] ?? null, files: p['files'] ?? null, bucketKeys: asStringArrayOrNull(p['bucketKeys']), partition: p['partition'] ?? null },
+    return this.record(this.actor(p), 'artifact.files_left', asStringOrNull(p['organizationId']), 'connector_instance', asStringOrNull(p['connectorInstanceId']), {
+      bucket: p['bucket'] ?? null,
+      endpoint: p['endpoint'] ?? null,
+      files: p['files'] ?? null,
+      bucketKeys: asStringArrayOrNull(p['bucketKeys']),
+      partition: p['partition'] ?? null,
     });
   }
 
@@ -685,18 +448,10 @@ export class MutationAuditConsumer {
    */
   @OnEvent('step_trace.flushed')
   async onStepTraceFlushed(p: Record<string, unknown>): Promise<void> {
-    await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
-      action: 'step_trace.flushed',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'run_artifact',
-      targetResourceId: asStringOrNull(p['runId']),
-      metadata: {
-        blockCount: p['blockCount'] ?? null,
-        sizeBytes: p['sizeBytes'] ?? null,
-        flowId: p['flowId'] ?? null,
-      },
+    return this.record({ actorUserId: SYSTEM_ACTOR_USER_ID, actorRole: SYSTEM_ACTOR_ROLE }, 'step_trace.flushed', asStringOrNull(p['organizationId']), 'run_artifact', asStringOrNull(p['runId']), {
+      blockCount: p['blockCount'] ?? null,
+      sizeBytes: p['sizeBytes'] ?? null,
+      flowId: p['flowId'] ?? null,
     });
   }
 
@@ -704,116 +459,44 @@ export class MutationAuditConsumer {
 
   @OnEvent('alert.created')
   async onAlertCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'alert.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'alert',
-      targetResourceId: asStringOrNull(p['alertId']),
-      metadata: { kind: p['kind'] ?? null, severity: p['severity'] ?? null, source: p['source'] ?? null, sourceId: p['sourceId'] ?? null },
-    });
+    return this.record(this.actor(p), 'alert.created', asStringOrNull(p['organizationId']), 'alert', asStringOrNull(p['alertId']), { kind: p['kind'] ?? null, severity: p['severity'] ?? null, source: p['source'] ?? null, sourceId: p['sourceId'] ?? null });
   }
 
   @OnEvent('alert.merged')
   async onAlertMerged(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'alert.merged',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'alert',
-      targetResourceId: asStringOrNull(p['alertId']),
-      metadata: { kind: p['kind'] ?? null, count: p['count'] ?? null },
-    });
+    return this.record(this.actor(p), 'alert.merged', asStringOrNull(p['organizationId']), 'alert', asStringOrNull(p['alertId']), { kind: p['kind'] ?? null, count: p['count'] ?? null });
   }
 
   @OnEvent('alert.resolved')
   async onAlertResolved(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'alert.resolved',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'alert',
-      targetResourceId: asStringOrNull(p['alertId']),
-      metadata: { kind: p['kind'] ?? null, via: p['via'] ?? null, recoveryAlertId: p['recoveryAlertId'] ?? null },
-    });
+    return this.record(this.actor(p), 'alert.resolved', asStringOrNull(p['organizationId']), 'alert', asStringOrNull(p['alertId']), { kind: p['kind'] ?? null, via: p['via'] ?? null, recoveryAlertId: p['recoveryAlertId'] ?? null });
   }
 
   // ─── pro_service_quote.* ────────────────────────────────────────────────────
 
   @OnEvent('pro_service_quote.submitted')
   async onProServiceQuoteSubmitted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'pro_service_quote.submitted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'pro_service_quote',
-      targetResourceId: asStringOrNull(p['quoteId']),
-      metadata: { flowId: p['flowId'] ?? null },
-    });
+    return this.record(this.actor(p), 'pro_service_quote.submitted', asStringOrNull(p['organizationId']), 'pro_service_quote', asStringOrNull(p['quoteId']), { flowId: p['flowId'] ?? null });
   }
 
   @OnEvent('pro_service_quote.closed')
   async onProServiceQuoteClosed(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'pro_service_quote.closed',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'pro_service_quote',
-      targetResourceId: asStringOrNull(p['quoteId']),
-      metadata: { closeReason: p['closeReason'] ?? null, closedByUserId: p['closedByUserId'] ?? null },
-    });
+    return this.record(this.actor(p), 'pro_service_quote.closed', asStringOrNull(p['organizationId']), 'pro_service_quote', asStringOrNull(p['quoteId']), { closeReason: p['closeReason'] ?? null, closedByUserId: p['closedByUserId'] ?? null });
   }
 
   @OnEvent('pro_service_quote.notes_updated')
   async onProServiceQuoteNotesUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'pro_service_quote.notes_updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'pro_service_quote',
-      targetResourceId: asStringOrNull(p['quoteId']),
-      metadata: { field: p['field'] ?? null },
-    });
+    return this.record(this.actor(p), 'pro_service_quote.notes_updated', asStringOrNull(p['organizationId']), 'pro_service_quote', asStringOrNull(p['quoteId']), { field: p['field'] ?? null });
   }
 
   @OnEvent('pro_service_quote.in_progress')
   async onProServiceQuoteInProgress(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'pro_service_quote.in_progress',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'pro_service_quote',
-      targetResourceId: asStringOrNull(p['quoteId']),
-      metadata: { assignedAdminUserId: p['assignedAdminUserId'] ?? null },
-    });
+    return this.record(this.actor(p), 'pro_service_quote.in_progress', asStringOrNull(p['organizationId']), 'pro_service_quote', asStringOrNull(p['quoteId']), { assignedAdminUserId: p['assignedAdminUserId'] ?? null });
   }
 
   @OnEvent('pro_service_quote.assigned')
   async onProServiceQuoteAssigned(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'pro_service_quote.assigned',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'pro_service_quote',
-      targetResourceId: asStringOrNull(p['quoteId']),
-      metadata: { assignedAdminUserId: p['assignedAdminUserId'] ?? null },
-    });
+    return this.record(this.actor(p), 'pro_service_quote.assigned', asStringOrNull(p['organizationId']), 'pro_service_quote', asStringOrNull(p['quoteId']), { assignedAdminUserId: p['assignedAdminUserId'] ?? null });
   }
 
   // ─── token_webhook.* ────────────────────────────────────────────────────────
@@ -824,27 +507,20 @@ export class MutationAuditConsumer {
    */
   @OnEvent('token_webhook.alert.received')
   async onTokenWebhookAlertReceived(p: Record<string, unknown>): Promise<void> {
-    await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
-      action: 'token_webhook.alert.received',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'token_budget',
-      targetResourceId: null,
-      metadata: { periodKey: p['periodKey'] ?? null, thresholdKind: p['thresholdKind'] ?? null, spentCredits: p['spentCredits'] ?? null, allotmentCredits: p['allotmentCredits'] ?? null },
+    return this.record({ actorUserId: SYSTEM_ACTOR_USER_ID, actorRole: SYSTEM_ACTOR_ROLE }, 'token_webhook.alert.received', asStringOrNull(p['organizationId']), 'token_budget', null, {
+      periodKey: p['periodKey'] ?? null,
+      thresholdKind: p['thresholdKind'] ?? null,
+      spentCredits: p['spentCredits'] ?? null,
+      allotmentCredits: p['allotmentCredits'] ?? null,
     });
   }
 
   @OnEvent('token_webhook.billing.received')
   async onTokenWebhookBillingReceived(p: Record<string, unknown>): Promise<void> {
-    await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
-      action: 'token_webhook.billing.received',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'token_budget',
-      targetResourceId: null,
-      metadata: { currency: p['currency'] ?? null, period: p['period'] ?? null, totalCents: p['totalCents'] ?? null },
+    return this.record({ actorUserId: SYSTEM_ACTOR_USER_ID, actorRole: SYSTEM_ACTOR_ROLE }, 'token_webhook.billing.received', asStringOrNull(p['organizationId']), 'token_budget', null, {
+      currency: p['currency'] ?? null,
+      period: p['period'] ?? null,
+      totalCents: p['totalCents'] ?? null,
     });
   }
 
@@ -861,129 +537,48 @@ export class MutationAuditConsumer {
    */
   @OnEvent('token_svc.org.created')
   async onTokenSvcOrgCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.org.created',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']),
-      metadata: { name: p['name'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.org.created', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']), { name: p['name'] ?? null });
   }
 
   @OnEvent('token_svc.org.updated')
   async onTokenSvcOrgUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.org.updated',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'token_svc.org.updated', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
   }
 
   @OnEvent('token_svc.api_key.issued')
   async onTokenSvcApiKeyIssued(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.api_key.issued',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'token_api_key',
-      targetResourceId: asStringOrNull(p['keyId']),
-      metadata: { keyPrefix: p['keyPrefix'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.api_key.issued', asStringOrNull(p['orgId']), 'token_api_key', asStringOrNull(p['keyId']), { keyPrefix: p['keyPrefix'] ?? null });
   }
 
   @OnEvent('token_svc.api_key.revoked')
   async onTokenSvcApiKeyRevoked(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.api_key.revoked',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'token_api_key',
-      targetResourceId: asStringOrNull(p['keyId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'token_svc.api_key.revoked', asStringOrNull(p['orgId']), 'token_api_key', asStringOrNull(p['keyId']));
   }
 
   @OnEvent('token_svc.webhooks.updated')
   async onTokenSvcWebhooksUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.webhooks.updated',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'token_svc.webhooks.updated', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
   }
 
   /** GAP: no orgId in payload — token_svc LLM/model entries are global. */
   @OnEvent('token_svc.llm.created')
   async onTokenSvcLlmCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.llm.created',
-      targetOrgId: null,
-      targetResourceType: 'token_llm',
-      targetResourceId: asStringOrNull(p['llmId']),
-      metadata: { slug: p['slug'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.llm.created', null, 'token_llm', asStringOrNull(p['llmId']), { slug: p['slug'] ?? null });
   }
 
   @OnEvent('token_svc.model.created')
   async onTokenSvcModelCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.model.created',
-      targetOrgId: null,
-      targetResourceType: 'token_model',
-      targetResourceId: asStringOrNull(p['modelId']),
-      metadata: { llmId: p['llmId'] ?? null, slug: p['slug'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.model.created', null, 'token_model', asStringOrNull(p['modelId']), { llmId: p['llmId'] ?? null, slug: p['slug'] ?? null });
   }
 
   @OnEvent('token_svc.model_price.set')
   async onTokenSvcModelPriceSet(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.model_price.set',
-      targetOrgId: null,
-      targetResourceType: 'token_model',
-      targetResourceId: asStringOrNull(p['modelId']),
-      metadata: { priceId: p['priceId'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.model_price.set', null, 'token_model', asStringOrNull(p['modelId']), { priceId: p['priceId'] ?? null });
   }
 
   @OnEvent('token_svc.billing_export.triggered')
   async onTokenSvcBillingExportTriggered(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.billing_export.triggered',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']),
-      metadata: { period: p['period'] ?? null, runId: p['runId'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.billing_export.triggered', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']), { period: p['period'] ?? null, runId: p['runId'] ?? null });
   }
 
   /**
@@ -996,16 +591,7 @@ export class MutationAuditConsumer {
    */
   @OnEvent('token_svc.credit_grant.created')
   async onTokenSvcCreditGrantCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.credit_grant.created',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'credit_grant',
-      targetResourceId: asStringOrNull(p['grantId']),
-      metadata: { amountCredits: p['amountCredits'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.credit_grant.created', asStringOrNull(p['orgId']), 'credit_grant', asStringOrNull(p['grantId']), { amountCredits: p['amountCredits'] ?? null });
   }
 
   /**
@@ -1020,72 +606,27 @@ export class MutationAuditConsumer {
    */
   @OnEvent('token_svc.credit_peg.set')
   async onTokenSvcCreditPegSet(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.credit_peg.set',
-      targetOrgId: null,
-      targetResourceType: 'credit_peg',
-      targetResourceId: asStringOrNull(p['pegId']),
-      metadata: { creditValueMicroCents: p['creditValueMicroCents'] ?? null, effectiveFrom: p['effectiveFrom'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.credit_peg.set', null, 'credit_peg', asStringOrNull(p['pegId']), { creditValueMicroCents: p['creditValueMicroCents'] ?? null, effectiveFrom: p['effectiveFrom'] ?? null });
   }
 
   @OnEvent('token_svc.tier_rate.created')
   async onTokenSvcTierRateCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.tier_rate.created',
-      targetOrgId: null,
-      targetResourceType: 'tier_credit_rate',
-      targetResourceId: asStringOrNull(p['rateId']),
-      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.tier_rate.created', null, 'tier_credit_rate', asStringOrNull(p['rateId']), { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null });
   }
 
   @OnEvent('token_svc.tier_rate.draft_updated')
   async onTokenSvcTierRateDraftUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.tier_rate.draft_updated',
-      targetOrgId: null,
-      targetResourceType: 'tier_credit_rate',
-      targetResourceId: asStringOrNull(p['rateId']),
-      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, fields: p['fields'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.tier_rate.draft_updated', null, 'tier_credit_rate', asStringOrNull(p['rateId']), { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, fields: p['fields'] ?? null });
   }
 
   @OnEvent('token_svc.tier_rate.draft_deleted')
   async onTokenSvcTierRateDraftDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.tier_rate.draft_deleted',
-      targetOrgId: null,
-      targetResourceType: 'tier_credit_rate',
-      targetResourceId: asStringOrNull(p['rateId']),
-      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.tier_rate.draft_deleted', null, 'tier_credit_rate', asStringOrNull(p['rateId']), { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null });
   }
 
   @OnEvent('token_svc.tier_rate.published')
   async onTokenSvcTierRatePublished(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.tier_rate.published',
-      targetOrgId: null,
-      targetResourceType: 'tier_credit_rate',
-      targetResourceId: asStringOrNull(p['rateId']),
-      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, blendedMarginBps: p['blendedMarginBps'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.tier_rate.published', null, 'tier_credit_rate', asStringOrNull(p['rateId']), { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, blendedMarginBps: p['blendedMarginBps'] ?? null });
   }
 
   // ─── componentaimetadata.* ──────────────────────────────────────────────────
@@ -1096,177 +637,82 @@ export class MutationAuditConsumer {
    */
   @OnEvent('componentaimetadata.upserted')
   async onComponentAiMetadataUpserted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'componentaimetadata.upserted',
-      targetOrgId: null,
-      targetResourceType: 'component_ai_metadata',
-      targetResourceId: asStringOrNull(p['componentId']),
-      metadata: { summarySource: p['summarySource'] ?? null, notesSource: p['notesSource'] ?? null },
-    });
+    return this.record(this.actor(p), 'componentaimetadata.upserted', null, 'component_ai_metadata', asStringOrNull(p['componentId']), { summarySource: p['summarySource'] ?? null, notesSource: p['notesSource'] ?? null });
   }
 
   @OnEvent('componentaimetadata.removed')
   async onComponentAiMetadataRemoved(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'componentaimetadata.removed',
-      targetOrgId: null,
-      targetResourceType: 'component_ai_metadata',
-      targetResourceId: asStringOrNull(p['componentId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'componentaimetadata.removed', null, 'component_ai_metadata', asStringOrNull(p['componentId']));
   }
 
   // ─── assist.* ───────────────────────────────────────────────────────────────
 
   @OnEvent('assist.conversation.created')
   async onAssistConversationCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.conversation.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'assist_conversation',
-      targetResourceId: asStringOrNull(p['conversationId']),
-      metadata: { flowId: p['flowId'] ?? null },
-    });
+    return this.record(this.actor(p), 'assist.conversation.created', asStringOrNull(p['organizationId']), 'assist_conversation', asStringOrNull(p['conversationId']), { flowId: p['flowId'] ?? null });
   }
 
   @OnEvent('assist.conversation.reset')
   async onAssistConversationReset(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.conversation.reset',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'assist_conversation',
-      targetResourceId: asStringOrNull(p['conversationId']),
-      metadata: { flowId: p['flowId'] ?? null },
-    });
+    return this.record(this.actor(p), 'assist.conversation.reset', asStringOrNull(p['organizationId']), 'assist_conversation', asStringOrNull(p['conversationId']), { flowId: p['flowId'] ?? null });
   }
 
   @OnEvent('assist.message.created')
   async onAssistMessageCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.message.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'assist_conversation',
-      targetResourceId: asStringOrNull(p['conversationId']),
-      metadata: { messageId: p['messageId'] ?? null, role: p['role'] ?? null },
-    });
+    return this.record(this.actor(p), 'assist.message.created', asStringOrNull(p['organizationId']), 'assist_conversation', asStringOrNull(p['conversationId']), { messageId: p['messageId'] ?? null, role: p['role'] ?? null });
   }
 
   @OnEvent('assist.message.completed')
   async onAssistMessageCompleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.message.completed',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'assist_conversation',
-      targetResourceId: asStringOrNull(p['messageId']),
-      metadata: { inputTokens: p['inputTokens'] ?? null, outputTokens: p['outputTokens'] ?? null, costUsd: p['costUsd'] ?? null, modelId: p['modelId'] ?? null },
+    return this.record(this.actor(p), 'assist.message.completed', asStringOrNull(p['organizationId']), 'assist_conversation', asStringOrNull(p['messageId']), {
+      inputTokens: p['inputTokens'] ?? null,
+      outputTokens: p['outputTokens'] ?? null,
+      costUsd: p['costUsd'] ?? null,
+      modelId: p['modelId'] ?? null,
     });
   }
 
   @OnEvent('assist.flow.mutated')
   async onAssistFlowMutated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.flow.mutated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { conversationId: p['conversationId'] ?? null, vertexCount: p['vertexCount'] ?? null, edgeCount: p['edgeCount'] ?? null },
+    return this.record(this.actor(p), 'assist.flow.mutated', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), {
+      conversationId: p['conversationId'] ?? null,
+      vertexCount: p['vertexCount'] ?? null,
+      edgeCount: p['edgeCount'] ?? null,
     });
   }
 
   // FU-9: a one-click Assist undo is audited distinctly from a forward mutation.
   @OnEvent('assist.flow.reverted')
   async onAssistFlowReverted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.flow.reverted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { conversationId: p['conversationId'] ?? null, vertexCount: p['vertexCount'] ?? null, edgeCount: p['edgeCount'] ?? null },
+    return this.record(this.actor(p), 'assist.flow.reverted', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), {
+      conversationId: p['conversationId'] ?? null,
+      vertexCount: p['vertexCount'] ?? null,
+      edgeCount: p['edgeCount'] ?? null,
     });
   }
 
   @OnEvent('assist.secret.created_from_form')
   async onAssistSecretCreatedFromForm(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.secret.created_from_form',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'secret_ref',
-      targetResourceId: asStringOrNull(p['secretRefId']),
-      metadata: { flowId: p['flowId'] ?? null },
-    });
+    return this.record(this.actor(p), 'assist.secret.created_from_form', asStringOrNull(p['organizationId']), 'secret_ref', asStringOrNull(p['secretRefId']), { flowId: p['flowId'] ?? null });
   }
 
   // ─── assist config (assist.platform_config / assist.org_config / assist.mode) ─
 
   @OnEvent('assist.platform_config.updated')
   async onAssistPlatformConfigUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.platform_config.updated',
-      targetOrgId: null,
-      targetResourceType: 'assist_platform_config',
-      targetResourceId: asStringOrNull(p['assistPlatformConfigId']),
-      metadata: { provider: p['provider'] ?? null, modelId: p['modelId'] ?? null, rotatedKey: p['rotatedKey'] ?? null },
-    });
+    return this.record(this.actor(p), 'assist.platform_config.updated', null, 'assist_platform_config', asStringOrNull(p['assistPlatformConfigId']), { provider: p['provider'] ?? null, modelId: p['modelId'] ?? null, rotatedKey: p['rotatedKey'] ?? null });
   }
 
   @OnEvent('assist.org_config.updated')
   async onAssistOrgConfigUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.org_config.updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'assist_org_config',
-      targetResourceId: null,
-      metadata: { provider: p['provider'] ?? null, modelId: p['modelId'] ?? null, rotatedKey: p['rotatedKey'] ?? null },
-    });
+    return this.record(this.actor(p), 'assist.org_config.updated', asStringOrNull(p['organizationId']), 'assist_org_config', null, { provider: p['provider'] ?? null, modelId: p['modelId'] ?? null, rotatedKey: p['rotatedKey'] ?? null });
   }
 
   @OnEvent('assist.mode.changed')
   async onAssistModeChanged(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.mode.changed',
-      // SVC-BUG-012: route both values through asStringOrNull (like every other handler)
-      // so a non-string orgId can't slip past the guard via the `as string` cast and hit
-      // a UUID column, whose DB error would be swallowed by write() and drop the audit row.
-      targetOrgId: asStringOrNull(p['orgId']) ?? asStringOrNull(p['organizationId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']) ?? asStringOrNull(p['organizationId']),
-      metadata: { from: p['from'] ?? null, to: p['to'] ?? null },
+    return this.record(this.actor(p), 'assist.mode.changed', asStringOrNull(p['orgId']) ?? asStringOrNull(p['organizationId']), 'organization', asStringOrNull(p['orgId']) ?? asStringOrNull(p['organizationId']), {
+      from: p['from'] ?? null,
+      to: p['to'] ?? null,
     });
   }
 
@@ -1278,36 +724,15 @@ export class MutationAuditConsumer {
    */
   @OnEvent('assist.byo_policy.changed')
   async onAssistByoPolicyChanged(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    const orgId = asStringOrNull(p['organizationId']) ?? asStringOrNull(p['orgId']);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'assist.byo_policy.changed',
-      targetOrgId: orgId,
-      targetResourceType: 'organization',
-      targetResourceId: orgId,
-      metadata: { from: p['from'] ?? null, to: p['to'] ?? null },
-    });
+    const orgId = asStringOrNull(p['organizationId']);
+    return this.record(this.actor(p), 'assist.byo_policy.changed', orgId, 'organization', orgId, { from: p['from'] ?? null, to: p['to'] ?? null });
   }
 
   // ─── mcp.tool.invoked ───────────────────────────────────────────────────────
 
   @OnEvent('mcp.tool.invoked')
   async onMcpToolInvoked(p: Record<string, unknown>): Promise<void> {
-    // Use the shared actor() helper so the role reflects the real caller's role
-    // (threaded by the MCP server from the request principal) rather than always
-    // stamping SUPER_ADMIN for what may be an ordinary org-user invocation.
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'mcp.tool.invoked',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'mcp_tool',
-      targetResourceId: null,
-      metadata: { toolName: p['toolName'] ?? null, outcome: p['outcome'] ?? null, durationMs: p['durationMs'] ?? null },
-    });
+    return this.record(this.actor(p), 'mcp.tool.invoked', asStringOrNull(p['organizationId']), 'mcp_tool', null, { toolName: p['toolName'] ?? null, outcome: p['outcome'] ?? null, durationMs: p['durationMs'] ?? null });
   }
 
   // ─── mcp_server.tool.invoked ─────────────────────────────────────────────────
@@ -1362,15 +787,10 @@ export class MutationAuditConsumer {
   /** `userId` is whose connection it was; the actor is that same person or an admin of the organization. */
   @OnEvent('oauth.consent.revoked')
   async onOauthConsentRevoked(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actorStrict(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'oauth.consent.revoked',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'oauth_consent',
-      targetResourceId: asStringOrNull(p['consentGrantId']),
-      metadata: { userId: p['userId'] ?? null, clientId: p['clientId'] ?? null, mcpServerId: p['mcpServerId'] ?? null },
+    return this.record(this.actorStrict(p), 'oauth.consent.revoked', asStringOrNull(p['organizationId']), 'oauth_consent', asStringOrNull(p['consentGrantId']), {
+      userId: p['userId'] ?? null,
+      clientId: p['clientId'] ?? null,
+      mcpServerId: p['mcpServerId'] ?? null,
     });
   }
 
@@ -1385,21 +805,12 @@ export class MutationAuditConsumer {
    */
   @OnEvent('membership.grant_blocked')
   async onMembershipGrantBlocked(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'membership.grant_blocked',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'role_membership',
-      targetResourceId: asStringOrNull(p['targetUserId']),
-      metadata: {
-        attemptedRoleENUM: p['attemptedRoleENUM'] ?? null,
-        operation: p['operation'] ?? null,
-        blockedPermissions: p['blockedPermissions'] ?? null,
-        reason: p['reason'] ?? null,
-        roleMembershipId: p['roleMembershipId'] ?? null,
-      },
+    return this.record(this.actor(p), 'membership.grant_blocked', asStringOrNull(p['organizationId']), 'role_membership', asStringOrNull(p['targetUserId']), {
+      attemptedRoleENUM: p['attemptedRoleENUM'] ?? null,
+      operation: p['operation'] ?? null,
+      blockedPermissions: p['blockedPermissions'] ?? null,
+      reason: p['reason'] ?? null,
+      roleMembershipId: p['roleMembershipId'] ?? null,
     });
   }
 
@@ -1443,181 +854,71 @@ export class MutationAuditConsumer {
 
   @OnEvent('platform_setting.updated')
   async onPlatformSettingUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actorStrict(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'platform_setting.updated',
-      targetOrgId: null,
-      targetResourceType: 'platform_setting',
-      targetResourceId: asStringOrNull(p['key']),
-      metadata: { oldValue: p['oldValue'] ?? null, newValue: p['newValue'] ?? null },
-    });
+    return this.record(this.actorStrict(p), 'platform_setting.updated', null, 'platform_setting', asStringOrNull(p['key']), { oldValue: p['oldValue'] ?? null, newValue: p['newValue'] ?? null });
   }
 
   // ─── user.platform_role.* (SVC-SEC-134 — highest-privilege grants) ───────────
 
   @OnEvent('user.platform_role.granted')
   async onUserPlatformRoleGranted(p: Record<string, unknown>): Promise<void> {
-    // actorStrict: `userId` here is the GRANTEE (target), not the granting admin.
-    const { actorUserId, actorRole } = this.actorStrict(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'user.platform_role.granted',
-      targetOrgId: null,
-      targetResourceType: 'user',
-      targetResourceId: asStringOrNull(p['userId']),
-      metadata: { roleENUM: p['roleENUM'] ?? null, roleMembershipId: p['roleMembershipId'] ?? null },
-    });
+    return this.record(this.actorStrict(p), 'user.platform_role.granted', null, 'user', asStringOrNull(p['userId']), { roleENUM: p['roleENUM'] ?? null, roleMembershipId: p['roleMembershipId'] ?? null });
   }
 
   @OnEvent('user.platform_role.revoked')
   async onUserPlatformRoleRevoked(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actorStrict(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'user.platform_role.revoked',
-      targetOrgId: null,
-      targetResourceType: 'user',
-      targetResourceId: asStringOrNull(p['userId']),
-      metadata: { roleMembershipId: p['roleMembershipId'] ?? null, roleId: p['roleId'] ?? null },
-    });
+    return this.record(this.actorStrict(p), 'user.platform_role.revoked', null, 'user', asStringOrNull(p['userId']), { roleMembershipId: p['roleMembershipId'] ?? null, roleId: p['roleId'] ?? null });
   }
 
   // ─── role.* (SVC-SEC-134 — RBAC edits) ───────────────────────────────────────
 
   @OnEvent('role.created')
   async onRoleCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'role.created',
-      targetOrgId: null,
-      targetResourceType: 'role',
-      targetResourceId: asStringOrNull(p['roleId']),
-      metadata: { name: p['name'] ?? null },
-    });
+    return this.record(this.actor(p), 'role.created', null, 'role', asStringOrNull(p['roleId']), { name: p['name'] ?? null });
   }
 
   @OnEvent('role.updated')
   async onRoleUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'role.updated',
-      targetOrgId: null,
-      targetResourceType: 'role',
-      targetResourceId: asStringOrNull(p['roleId']),
-      metadata: { name: p['name'] ?? null, description: p['description'] ?? null },
-    });
+    return this.record(this.actor(p), 'role.updated', null, 'role', asStringOrNull(p['roleId']), { name: p['name'] ?? null, description: p['description'] ?? null });
   }
 
   @OnEvent('role.deleted')
   async onRoleDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'role.deleted',
-      targetOrgId: null,
-      targetResourceType: 'role',
-      targetResourceId: asStringOrNull(p['roleId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'role.deleted', null, 'role', asStringOrNull(p['roleId']));
   }
 
   @OnEvent('role.permissions.updated')
   async onRolePermissionsUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'role.permissions.updated',
-      targetOrgId: null,
-      targetResourceType: 'role',
-      targetResourceId: asStringOrNull(p['roleId']),
-      metadata: { permissionIds: p['permissionIds'] ?? null },
-    });
+    return this.record(this.actor(p), 'role.permissions.updated', null, 'role', asStringOrNull(p['roleId']), { permissionIds: p['permissionIds'] ?? null });
   }
 
   // ─── user.* (admin user management) ──────────────────────────────────────────
 
   @OnEvent('user.created')
   async onUserCreated(p: Record<string, unknown>): Promise<void> {
-    // actorStrict: `userId` is the newly-created user (target), not the admin.
-    const { actorUserId, actorRole } = this.actorStrict(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'user.created',
-      targetOrgId: null,
-      targetResourceType: 'user',
-      targetResourceId: asStringOrNull(p['userId']),
-      metadata: { emailOrUserName: p['emailOrUserName'] ?? null, mustChangePassword: p['mustChangePassword'] ?? null },
-    });
+    return this.record(this.actorStrict(p), 'user.created', null, 'user', asStringOrNull(p['userId']), { emailOrUserName: p['emailOrUserName'] ?? null, mustChangePassword: p['mustChangePassword'] ?? null });
   }
 
   @OnEvent('user.set_password_link.sent')
   async onUserSetPasswordLinkSent(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actorStrict(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'user.set_password_link.sent',
-      targetOrgId: null,
-      targetResourceType: 'user',
-      targetResourceId: asStringOrNull(p['userId']),
-      metadata: { setPasswordLinkSent: p['setPasswordLinkSent'] ?? null },
-    });
+    return this.record(this.actorStrict(p), 'user.set_password_link.sent', null, 'user', asStringOrNull(p['userId']), { setPasswordLinkSent: p['setPasswordLinkSent'] ?? null });
   }
 
   @OnEvent('user.updated')
   async onUserUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actorStrict(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'user.updated',
-      targetOrgId: null,
-      targetResourceType: 'user',
-      targetResourceId: asStringOrNull(p['userId']),
-      metadata: { isAccountActive: p['isAccountActive'] ?? null },
-    });
+    return this.record(this.actorStrict(p), 'user.updated', null, 'user', asStringOrNull(p['userId']), { isAccountActive: p['isAccountActive'] ?? null });
   }
 
   // ─── organization.* (platform-admin org lifecycle) ───────────────────────────
 
   @OnEvent('organization.created')
   async onOrganizationCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'organization.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['organizationId']),
-      metadata: { name: p['name'] ?? null, slug: p['slug'] ?? null },
-    });
+    return this.record(this.actor(p), 'organization.created', asStringOrNull(p['organizationId']), 'organization', asStringOrNull(p['organizationId']), { name: p['name'] ?? null, slug: p['slug'] ?? null });
   }
 
   // SVC-SEC-052: cross-org run-settings patch (updatedByUserId threaded).
   @OnEvent('organization.run_settings_updated')
   async onOrganizationRunSettingsUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'organization.run_settings_updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['organizationId']),
-      metadata: { runsMinScheduleIntervalSeconds: p['runsMinScheduleIntervalSeconds'] ?? null },
-    });
+    return this.record(this.actor(p), 'organization.run_settings_updated', asStringOrNull(p['organizationId']), 'organization', asStringOrNull(p['organizationId']), { runsMinScheduleIntervalSeconds: p['runsMinScheduleIntervalSeconds'] ?? null });
   }
 
   // ─── flow (platform-admin / retention) ───────────────────────────────────────
@@ -1625,403 +926,154 @@ export class MutationAuditConsumer {
   /** Retention cron hard-delete — no interactive actor (SYSTEM). */
   @OnEvent('flow.hard_deleted')
   async onFlowHardDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.hard_deleted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { deletedAt: p['deletedAt'] ?? null, retentionDays: p['retentionDays'] ?? null },
-    });
+    return this.record(this.actor(p), 'flow.hard_deleted', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']), { deletedAt: p['deletedAt'] ?? null, retentionDays: p['retentionDays'] ?? null });
   }
 
   // SVC-SEC-051: cross-org platform flow restore (restoredByUserId threaded).
   @OnEvent('flow.restored')
   async onFlowRestored(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'flow.restored',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'flow',
-      targetResourceId: asStringOrNull(p['flowId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'flow.restored', asStringOrNull(p['organizationId']), 'flow', asStringOrNull(p['flowId']));
   }
 
   // ─── tier_registry.* (platform-admin tier authoring) ─────────────────────────
 
   @OnEvent('tier_registry.draft_created')
   async onTierRegistryDraftCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'tier_registry.draft_created',
-      targetOrgId: null,
-      targetResourceType: 'tier_registry',
-      targetResourceId: asStringOrNull(p['id']),
-      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
-    });
+    return this.record(this.actor(p), 'tier_registry.draft_created', null, 'tier_registry', asStringOrNull(p['id']), { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null });
   }
 
   @OnEvent('tier_registry.draft_updated')
   async onTierRegistryDraftUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'tier_registry.draft_updated',
-      targetOrgId: null,
-      targetResourceType: 'tier_registry',
-      targetResourceId: asStringOrNull(p['id']),
-      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, fields: p['fields'] ?? null },
-    });
+    return this.record(this.actor(p), 'tier_registry.draft_updated', null, 'tier_registry', asStringOrNull(p['id']), { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, fields: p['fields'] ?? null });
   }
 
   @OnEvent('tier_registry.draft_deleted')
   async onTierRegistryDraftDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'tier_registry.draft_deleted',
-      targetOrgId: null,
-      targetResourceType: 'tier_registry',
-      targetResourceId: asStringOrNull(p['id']),
-      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
-    });
+    return this.record(this.actor(p), 'tier_registry.draft_deleted', null, 'tier_registry', asStringOrNull(p['id']), { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null });
   }
 
   @OnEvent('tier_registry.published')
   async onTierRegistryPublished(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'tier_registry.published',
-      targetOrgId: null,
-      targetResourceType: 'tier_registry',
-      targetResourceId: asStringOrNull(p['id']),
-      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
-    });
+    return this.record(this.actor(p), 'tier_registry.published', null, 'tier_registry', asStringOrNull(p['id']), { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null });
   }
 
   @OnEvent('tier_registry.model_capabilities.updated')
   async onTierRegistryModelCapabilitiesUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'tier_registry.model_capabilities.updated',
-      targetOrgId: null,
-      targetResourceType: 'tier_registry',
-      targetResourceId: null,
-      metadata: { provider: p['provider'] ?? null, modelSlug: p['modelSlug'] ?? null },
-    });
+    return this.record(this.actor(p), 'tier_registry.model_capabilities.updated', null, 'tier_registry', null, { provider: p['provider'] ?? null, modelSlug: p['modelSlug'] ?? null });
   }
 
   // ─── agent.* (actor nested under `actor.userId`) ─────────────────────────────
 
   @OnEvent('agent.created')
   async onAgentCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'agent.created', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']));
   }
 
   @OnEvent('agent.deleted')
   async onAgentDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.deleted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'agent.deleted', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']));
   }
 
   /** Unauthenticated agent self-registration — no user actor (SYSTEM). */
   @OnEvent('agent.registered')
   async onAgentRegistered(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.registered',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: { sourceIp: p['sourceIp'] ?? null, ...(p['keyFingerprint'] === undefined ? {} : { keyFingerprint: p['keyFingerprint'] }) },
+    return this.record(this.actor(p), 'agent.registered', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']), {
+      sourceIp: p['sourceIp'] ?? null,
+      ...(p['keyFingerprint'] === undefined ? {} : { keyFingerprint: p['keyFingerprint'] }),
     });
   }
 
   @OnEvent('agent.registration_token_regenerated')
   async onAgentRegistrationTokenRegenerated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.registration_token_regenerated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'agent.registration_token_regenerated', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']));
   }
 
   @OnEvent('agent.revoked')
   async onAgentRevoked(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.revoked',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'agent.revoked', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']));
   }
 
   @OnEvent('agent.enrolment_code_created')
   async onAgentEnrolmentCodeCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.enrolment_code_created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'agent.enrolment_code_created', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']));
   }
 
   @OnEvent('agent.key_enrolled')
   async onAgentKeyEnrolled(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.key_enrolled',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: { keyFingerprint: p['keyFingerprint'] ?? null },
-    });
+    return this.record(this.actor(p), 'agent.key_enrolled', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']), { keyFingerprint: p['keyFingerprint'] ?? null });
   }
 
   @OnEvent('agent.key_removed')
   async onAgentKeyRemoved(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.key_removed',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: { keyFingerprint: p['keyFingerprint'] ?? null },
-    });
+    return this.record(this.actor(p), 'agent.key_removed', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']), { keyFingerprint: p['keyFingerprint'] ?? null });
   }
 
   @OnEvent('agent.secret_delivery_changed')
   async onAgentSecretDeliveryChanged(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.secret_delivery_changed',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['organizationId']),
-      metadata: { enabled: p['enabled'] === true },
-    });
+    return this.record(this.actor(p), 'agent.secret_delivery_changed', asStringOrNull(p['organizationId']), 'organization', asStringOrNull(p['organizationId']), { enabled: p['enabled'] === true });
   }
 
   @OnEvent('agent.secrets_refused')
   async onAgentSecretsRefused(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.secrets_refused',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: { count: p['count'] ?? null, code: p['code'] ?? null },
-    });
+    return this.record(this.actor(p), 'agent.secrets_refused', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']), { count: p['count'] ?? null, code: p['code'] ?? null });
   }
 
   @OnEvent('agent.sessionrotated')
   async onAgentSessionRotated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'agent.sessionrotated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'agent',
-      targetResourceId: asStringOrNull(p['agentId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'agent.sessionrotated', asStringOrNull(p['organizationId']), 'agent', asStringOrNull(p['agentId']));
   }
 
   // ─── template.* (SVC-SEC-168 — cross-org moderation + lifecycle) ─────────────
 
   @OnEvent('template.approved')
   async onTemplateApproved(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.approved',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'template.approved', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']));
   }
 
   @OnEvent('template.rejected')
   async onTemplateRejected(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.rejected',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: { reason: p['reason'] ?? null },
-    });
+    return this.record(this.actor(p), 'template.rejected', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']), { reason: p['reason'] ?? null });
   }
 
   @OnEvent('template.suspended')
   async onTemplateSuspended(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.suspended',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: { trigger: p['trigger'] ?? null },
-    });
+    return this.record(this.actor(p), 'template.suspended', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']), { trigger: p['trigger'] ?? null });
   }
 
   @OnEvent('template.reinstated')
   async onTemplateReinstated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.reinstated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'template.reinstated', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']));
   }
 
   /** Community publish trigger — payload carries no actor (SYSTEM). */
   @OnEvent('template.community_published')
   async onTemplateCommunityPublished(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.community_published',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: { mode: p['mode'] ?? null },
-    });
+    return this.record(this.actor(p), 'template.community_published', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']), { mode: p['mode'] ?? null });
   }
 
   @OnEvent('template.created')
   async onTemplateCreated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: { scope: p['scope'] ?? null, name: p['name'] ?? null },
-    });
+    return this.record(this.actor(p), 'template.created', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']), { scope: p['scope'] ?? null, name: p['name'] ?? null });
   }
 
   @OnEvent('template.updated')
   async onTemplateUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.updated',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: { scope: p['scope'] ?? null },
-    });
+    return this.record(this.actor(p), 'template.updated', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']), { scope: p['scope'] ?? null });
   }
 
   @OnEvent('template.archived')
   async onTemplateArchived(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.archived',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'template.archived', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']));
   }
 
   @OnEvent('template.unarchived')
   async onTemplateUnarchived(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.unarchived',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'template.unarchived', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']));
   }
 
   @OnEvent('template.deleted')
   async onTemplateDeleted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'template.deleted',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'template',
-      targetResourceId: asStringOrNull(p['templateId']),
-      metadata: { scope: p['scope'] ?? null },
-    });
+    return this.record(this.actor(p), 'template.deleted', asStringOrNull(p['organizationId']), 'template', asStringOrNull(p['templateId']), { scope: p['scope'] ?? null });
   }
 
   // ─── token_svc.* billing policy (real actor — SVC-SEC-141 CLOSED) ──────────
@@ -2031,71 +1083,26 @@ export class MutationAuditConsumer {
   // `token_svc.credit_policy.updated`, OrgTokenSvcController (svc-111-05).
   @OnEvent('token_svc.billing_plan.updated')
   async onTokenSvcBillingPlanUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.billing_plan.updated',
-      targetOrgId: null,
-      targetResourceType: 'token_billing_plan',
-      targetResourceId: asStringOrNull(p['key']),
-      metadata: { key: p['key'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.billing_plan.updated', null, 'token_billing_plan', asStringOrNull(p['key']), { key: p['key'] ?? null });
   }
 
   @OnEvent('token_svc.credit_policy.updated')
   async onTokenSvcCreditPolicyUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.credit_policy.updated',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']),
-      metadata: { platformFieldsTouched: p['platformFieldsTouched'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.credit_policy.updated', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']), { platformFieldsTouched: p['platformFieldsTouched'] ?? null });
   }
 
   @OnEvent('token_svc.enterprise_terms.updated')
   async onTokenSvcEnterpriseTermsUpdated(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.enterprise_terms.updated',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'token_svc.enterprise_terms.updated', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
   }
 
   @OnEvent('token_svc.enterprise_plan.ended')
   async onTokenSvcEnterprisePlanEnded(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.enterprise_plan.ended',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']),
-      metadata: null,
-    });
+    return this.record(this.actor(p), 'token_svc.enterprise_plan.ended', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
   }
 
   @OnEvent('token_svc.promo_code.minted')
   async onTokenSvcPromoCodeMinted(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'token_svc.promo_code.minted',
-      targetOrgId: null,
-      targetResourceType: 'token_promo_code',
-      targetResourceId: asStringOrNull(p['code']),
-      metadata: { code: p['code'] ?? null },
-    });
+    return this.record(this.actor(p), 'token_svc.promo_code.minted', null, 'token_promo_code', asStringOrNull(p['code']), { code: p['code'] ?? null });
   }
 }

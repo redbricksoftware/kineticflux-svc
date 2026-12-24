@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -44,6 +44,7 @@ interface IntercomOAuthTokenResponse {
 export class IntercomOauthService extends AuthCodeOauthBaseService {
   protected readonly statePrefix = 'intercom';
   protected readonly stateSecretEnvVar = 'INTERCOM_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['INTERCOM_OAUTH_CLIENT_ID', 'INTERCOM_OAUTH_CLIENT_SECRET', 'INTERCOM_OAUTH_STATE_SECRET', 'INTERCOM_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -68,7 +69,7 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
    * — the response is deployment-wide identical for every org.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('INTERCOM_OAUTH_CLIENT_ID') && this.envOr('INTERCOM_OAUTH_CLIENT_SECRET') && this.envOr('INTERCOM_OAUTH_STATE_SECRET') && this.envOr('INTERCOM_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(IntercomOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -110,11 +111,7 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'intercom' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps Intercom at startup.
-      throw new BadRequestException({ code: 'INTERCOM_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'intercom', 'INTERCOM_CONNECTOR_NOT_SEEDED');
 
     // Reissue the OAuth SecretRef and repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -204,11 +201,10 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'INTERCOM_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Intercom OAuth. Set INTERCOM_OAUTH_CLIENT_ID, INTERCOM_OAUTH_CLIENT_SECRET, INTERCOM_OAUTH_STATE_SECRET, and INTERCOM_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      IntercomOauthService.REQUIRED_OAUTH_ENV,
+      'INTERCOM_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured Intercom OAuth. Set INTERCOM_OAUTH_CLIENT_ID, INTERCOM_OAUTH_CLIENT_SECRET, INTERCOM_OAUTH_STATE_SECRET, and INTERCOM_OAUTH_REDIRECT_URI.',
+    );
   }
 }

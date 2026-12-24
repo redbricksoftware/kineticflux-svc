@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -59,6 +59,7 @@ const ZENDESK_SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePayload> {
   protected readonly statePrefix = 'zendesk';
   protected readonly stateSecretEnvVar = 'ZENDESK_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['ZENDESK_OAUTH_CLIENT_ID', 'ZENDESK_OAUTH_CLIENT_SECRET', 'ZENDESK_OAUTH_STATE_SECRET', 'ZENDESK_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -81,7 +82,7 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
    * Zendesk" button. See spec §3 "Feature gate".
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('ZENDESK_OAUTH_CLIENT_ID') && this.envOr('ZENDESK_OAUTH_CLIENT_SECRET') && this.envOr('ZENDESK_OAUTH_STATE_SECRET') && this.envOr('ZENDESK_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(ZendeskOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -126,11 +127,7 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
       throw new BadRequestException({ code: 'ZENDESK_OAUTH_EXCHANGE_FAILED', message: 'Zendesk OAuth failed. Ensure you granted all requested permissions and try again.' });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'zendesk' } });
-    if (!connector) {
-      // Should never happen — connector seed bootstraps Zendesk at startup.
-      throw new BadRequestException({ code: 'ZENDESK_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'zendesk', 'ZENDESK_CONNECTOR_NOT_SEEDED');
 
     // Reissue the OAuth SecretRef and repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -203,8 +200,6 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({ code: 'ZENDESK_OAUTH_NOT_CONFIGURED', message: 'This deployment has not configured Zendesk OAuth. See docs/superpowers/specs/2026-05-23-zendesk-oauth2-design.md.' });
-    }
+    this.requireConfiguredVars(ZendeskOauthService.REQUIRED_OAUTH_ENV, 'ZENDESK_OAUTH_NOT_CONFIGURED', 'This deployment has not configured Zendesk OAuth. See docs/superpowers/specs/2026-05-23-zendesk-oauth2-design.md.');
   }
 }

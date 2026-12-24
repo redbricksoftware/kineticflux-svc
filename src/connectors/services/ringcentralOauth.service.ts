@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -85,6 +85,7 @@ interface RingcentralExtensionResponse {
 export class RingcentralOauthService extends AuthCodeOauthBaseService<RingcentralStatePayload> {
   protected readonly statePrefix = 'ringcentral';
   protected readonly stateSecretEnvVar = 'RINGCENTRAL_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['RINGCENTRAL_OAUTH_CLIENT_ID', 'RINGCENTRAL_OAUTH_CLIENT_SECRET', 'RINGCENTRAL_OAUTH_STATE_SECRET', 'RINGCENTRAL_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -101,7 +102,7 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
   }
 
   isConfigured(): boolean {
-    return Boolean(this.envOr('RINGCENTRAL_OAUTH_CLIENT_ID') && this.envOr('RINGCENTRAL_OAUTH_CLIENT_SECRET') && this.envOr('RINGCENTRAL_OAUTH_STATE_SECRET') && this.envOr('RINGCENTRAL_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(RingcentralOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -158,10 +159,7 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
     // The token acts as one extension (user) of the account, and sandbox and production number theirs apart.
     const userKey = `${environment}/${accountId}/${extensionId}`;
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'ringcentral' } });
-    if (!connector) {
-      throw new BadRequestException({ code: 'RINGCENTRAL_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'ringcentral', 'RINGCENTRAL_CONNECTOR_NOT_SEEDED');
 
     // Vault: accessToken + refreshToken (both sensitive)
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
@@ -303,11 +301,10 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'RINGCENTRAL_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured RingCentral OAuth. Set RINGCENTRAL_OAUTH_CLIENT_ID, RINGCENTRAL_OAUTH_CLIENT_SECRET, RINGCENTRAL_OAUTH_STATE_SECRET, and RINGCENTRAL_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      RingcentralOauthService.REQUIRED_OAUTH_ENV,
+      'RINGCENTRAL_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured RingCentral OAuth. Set RINGCENTRAL_OAUTH_CLIENT_ID, RINGCENTRAL_OAUTH_CLIENT_SECRET, RINGCENTRAL_OAUTH_STATE_SECRET, and RINGCENTRAL_OAUTH_REDIRECT_URI.',
+    );
   }
 }

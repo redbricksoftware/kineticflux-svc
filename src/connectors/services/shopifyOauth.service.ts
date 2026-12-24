@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -51,6 +51,7 @@ const SHOPIFY_SHOP_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.myshopify\.com$/;
 export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePayload> {
   protected readonly statePrefix = 'shopify';
   protected readonly stateSecretEnvVar = 'SHOPIFY_OAUTH_STATE_SECRET';
+  private static readonly REQUIRED_OAUTH_ENV = ['SHOPIFY_OAUTH_CLIENT_ID', 'SHOPIFY_OAUTH_CLIENT_SECRET', 'SHOPIFY_OAUTH_STATE_SECRET', 'SHOPIFY_OAUTH_REDIRECT_URI'] as const;
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -73,7 +74,7 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
    * Shopify" button.
    */
   isConfigured(): boolean {
-    return Boolean(this.envOr('SHOPIFY_OAUTH_CLIENT_ID') && this.envOr('SHOPIFY_OAUTH_CLIENT_SECRET') && this.envOr('SHOPIFY_OAUTH_STATE_SECRET') && this.envOr('SHOPIFY_OAUTH_REDIRECT_URI'));
+    return this.areEnvVarsSet(ShopifyOauthService.REQUIRED_OAUTH_ENV);
   }
 
   /**
@@ -146,10 +147,7 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
       });
     }
 
-    const connector = await this.connectorRead.findOne({ where: { vendor: 'shopify' } });
-    if (!connector) {
-      throw new BadRequestException({ code: 'SHOPIFY_CONNECTOR_NOT_SEEDED' });
-    }
+    const connector = await this.requireConnector(this.connectorRead, 'shopify', 'SHOPIFY_CONNECTOR_NOT_SEEDED');
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -265,11 +263,10 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private requireConfigured(): void {
-    if (!this.isConfigured()) {
-      throw new ServiceUnavailableException({
-        code: 'SHOPIFY_OAUTH_NOT_CONFIGURED',
-        message: 'This deployment has not configured Shopify OAuth. Set SHOPIFY_OAUTH_CLIENT_ID, SHOPIFY_OAUTH_CLIENT_SECRET, SHOPIFY_OAUTH_STATE_SECRET, and SHOPIFY_OAUTH_REDIRECT_URI.',
-      });
-    }
+    this.requireConfiguredVars(
+      ShopifyOauthService.REQUIRED_OAUTH_ENV,
+      'SHOPIFY_OAUTH_NOT_CONFIGURED',
+      'This deployment has not configured Shopify OAuth. Set SHOPIFY_OAUTH_CLIENT_ID, SHOPIFY_OAUTH_CLIENT_SECRET, SHOPIFY_OAUTH_STATE_SECRET, and SHOPIFY_OAUTH_REDIRECT_URI.',
+    );
   }
 }
