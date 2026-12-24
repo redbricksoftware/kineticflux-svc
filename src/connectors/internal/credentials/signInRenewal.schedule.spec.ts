@@ -18,14 +18,14 @@ const START = Date.parse('2026-03-01T00:00:00Z');
 const HOUR = 3_600_000;
 
 describe('SignInRenewalSchedule (D125)', () => {
-  function build(due: Array<{ id: string; vendor: string; days?: number }>) {
+  function build(due: Array<{ id: string; vendor: string }>) {
     let now = START;
     const marks = new Map<string, number>();
     const redis = {
       mget: (keys: string[]) => Promise.resolve(keys.map((key) => ((marks.get(key) ?? 0) > now ? '1' : null))),
       set: (key: string, _value: string, _ex: string, seconds: number) => Promise.resolve(void marks.set(key, now + seconds * 1_000)),
     };
-    const rows = due.map(({ id, vendor, days = 30 }) => ({ connectorInstanceId: id, organizationId: 'org', secretRefId: `secret-${id}`, vendor, days }));
+    const rows = due.map(({ id, vendor }) => ({ connectorInstanceId: id, organizationId: 'org', secretRefId: `secret-${id}`, vendor }));
     const query = jest.fn((_sql: string, [, , after]: [string, Date, number]) => Promise.resolve([...new Set(rows.map(({ vendor }) => vendor))].flatMap((name) => rows.filter(({ vendor }) => vendor === name).slice(after, after + 500))));
     const update = jest.fn().mockResolvedValue({ affected: 1 });
     const shutdown = new ShutdownCoordinator();
@@ -80,7 +80,7 @@ describe('SignInRenewalSchedule (D125)', () => {
     expect(await at(1)).toEqual(['a']);
   });
 
-  it('a sign-in that is over is not asked for again before its time is over, is shown in the list, and does not stop the next connection', async () => {
+  it('a sign-in that is over is shown in the list, is asked for again after a day, and does not stop the next connection', async () => {
     const { at, keepSignIn, warn, update } = build([
       { id: 'a', vendor: 'linear' },
       { id: 'b', vendor: 'linear' },
@@ -88,19 +88,19 @@ describe('SignInRenewalSchedule (D125)', () => {
     const over = new ReconnectException('of the connection', 'again', { cause: new SignInEndedException('secret detail') });
     keepSignIn.mockImplementation(({ connectorInstanceId }) => (connectorInstanceId === 'a' ? Promise.reject(over) : Promise.resolve()));
     expect(await at(0)).toEqual(['a', 'b']);
-    expect(await at(9 * 24)).toEqual(['b']);
-    expect(await at(10 * 24)).toEqual(['a', 'b']);
+    expect(await at(23)).toEqual([]);
+    expect(await at(24)).toEqual(['a', 'b']);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('sign in again'), { connectorInstanceId: 'a', organizationId: 'org', vendor: 'linear', status: 400 });
     expect(JSON.stringify(warn.mock.calls)).not.toContain('secret detail');
-    // Every connection with this secret (svc-1030-02).
+    // Only the one that was tried: another one with this secret can have the right client ID (svc-1030-02).
     expect(update.mock.calls[0]).toEqual([
-      { organizationId: 'org', secretRefId: 'secret-a' },
-      { lastTestStatus: 'FAILED', lastTestedAt: expect.any(Date) as unknown },
+      { connectorInstanceId: 'a', organizationId: 'org', secretRefId: 'secret-a' },
+      { lastTestStatus: 'FAILED', lastTestedAt: expect.any(Date) as unknown, metadata: expect.any(Function) as unknown },
     ]);
   });
 
   it('another refusal, such as of our own app, is no fault of the sign-in: again the next day, and no mark', async () => {
-    const { at, keepSignIn, update } = build([{ id: 'a', vendor: 'outreach', days: 14 }]);
+    const { at, keepSignIn, update } = build([{ id: 'a', vendor: 'outreach' }]);
     keepSignIn.mockRejectedValue(new BadRequestException('invalid_client'));
     expect(await at(0)).toEqual(['a']);
     expect(await at(23)).toEqual([]);
@@ -133,6 +133,7 @@ describe('SignInRenewalSchedule (D125)', () => {
       XERO_OAUTH2: 60,
       ZOOM_OAUTH2: 90,
     });
+    expect(ALL_MATERIALISER_ENTRIES.filter((entry) => 'refreshTokenDays' in entry && !entry.renewsStoredToken)).toEqual([]);
     // These do not end for want of use, or no renewal prolongs them. The last three sign in with a client secret.
     const others = ALL_MATERIALISER_ENTRIES.filter((entry) => entry.renewsStoredToken && !entry.refreshTokenDays).map(({ authType, vendor }) => vendor ?? authType);
     expect(others.sort()).toEqual(['GUSTO_OAUTH2', 'LINKEDIN_OAUTH2', 'SQUARE_OAUTH2', 'greenhouse', 'helpscout', 'zuora']);
@@ -146,7 +147,7 @@ describe('SignInRenewalSchedule (D125)', () => {
         providers: [
           SignInRenewalSchedule,
           ShutdownCoordinator,
-          { provide: getDataSourceToken(), useValue: { query: () => Promise.resolve(['a', 'b'].map((id) => ({ connectorInstanceId: id, organizationId: 'o', secretRefId: id, vendor: 'linear', days: 30 }))) } },
+          { provide: getDataSourceToken(), useValue: { query: () => Promise.resolve(['a', 'b'].map((id) => ({ connectorInstanceId: id, organizationId: 'o', secretRefId: id, vendor: 'linear' }))) } },
           { provide: getRepositoryToken(ConnectorInstance), useValue: { findOne: ({ where }: { where: ConnectorInstance }) => Promise.resolve(where) } },
           { provide: IB_REDIS_CLIENT, useValue: { mget: () => Promise.resolve([null, null]), set: () => Promise.resolve('OK') } },
           { provide: RedisLeaderLockService, useValue: { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } },

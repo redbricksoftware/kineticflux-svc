@@ -29,7 +29,7 @@ interface OutreachTokenResponse {
 
 /**
  * Outreach's sign-in (authorization code). An access token lasts two hours, a refresh token 14 days, and each
- * renewal gives a new one, so a connection that nothing uses for 14 days has to be made again.
+ * renewal gives a new one. One that no run uses is renewed in time by SignInRenewalSchedule (D125).
  * https://developers.outreach.io/api/oauth, https://developers.outreach.io/api/getting-started
  *
  * The connection has the type API_KEY, as one with a pasted token: the steps ask for that type, and get

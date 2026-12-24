@@ -1499,6 +1499,23 @@ describe('ConnectorInstanceService', () => {
       await built.svc.update(ORG_A, INSTANCE_ID, { ...dto, credsJson: { apiKey: 'lin_api_0123456789abcdef' } }, ACTOR);
       expect(callArg<ConnectorInstance>(built.instanceWrite.save).lastTestStatus).toBe(expected);
     });
+
+    it.each<[string, object, string | undefined, CredentialTestStatusENUM | null]>([
+      ['another name', { name: 'new' }, '2026-01-01T00:00:00.000Z', CredentialTestStatusENUM.FAILED],
+      ['other metadata', { metadata: { workspace: 'x', signInRefusedAt: 'of the client' } }, '2026-01-01T00:00:00.000Z', CredentialTestStatusENUM.FAILED],
+      ['a test by a person', { lastTestStatus: CredentialTestStatusENUM.FAILED }, undefined, CredentialTestStatusENUM.FAILED],
+      ['new credentials', { credsJson: { apiKey: 'lin_api_0123456789abcdef' } }, undefined, null],
+    ])('the mark of a refused renewal, after %s (svc-1030-02)', async (_name, dto, refusedAt, status) => {
+      const connector = buildSftpConnector({ vendor: 'linear', authType: AT.LINEAR_API_KEY, allowedAuthTypes: [AT.LINEAR_API_KEY] });
+      const signInRefusedAt = '2026-01-01T00:00:00.000Z';
+      const built = build(
+        [{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType: AT.LINEAR_API_KEY, metadata: { signInRefusedAt }, lastTestStatus: CredentialTestStatusENUM.FAILED, lastTestedAt: new Date(signInRefusedAt) }],
+        [connector],
+      );
+      await built.svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+      const saved = callArg<ConnectorInstance>(built.instanceWrite.save);
+      expect([saved.metadata?.signInRefusedAt, saved.lastTestStatus]).toEqual([refusedAt, status]);
+    });
   });
 
   it('a test uses the credentials of the way that the runs use, also when the stored authMode says another (runner-044-01)', async () => {
