@@ -580,7 +580,7 @@ describe('RunsQueryService', () => {
       getRawMany: jest.fn<Promise<[]>, []>().mockResolvedValue([]),
     };
     runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>).mockReturnValueOnce(chain as unknown as SelectQueryBuilder<FlowRun>);
-    runsReadRepo.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'b' }, { flowRunId: 'd' }] : []));
+    runsReadRepo.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"rerunFlowRunId"') ? [{ flowRunId: 'b' }, { flowRunId: 'd' }] : []));
 
     expect((await service.list('org-1', {})).map((r) => r.wasRerun)).toEqual([undefined, true, false, true]);
   });

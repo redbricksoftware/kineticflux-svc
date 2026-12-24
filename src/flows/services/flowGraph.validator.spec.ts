@@ -1028,6 +1028,45 @@ describe('FlowGraphValidator — per-component config validation', () => {
     expect(err.message).toContain('forbidden');
   });
 
+  // A flow that ran before may hold such an entry, and then no change of it can be saved: say which one it is.
+  it.each([
+    [
+      'a template',
+      {
+        dynamicFields: [
+          {
+            id: 'd1',
+            name: 'Total',
+            scope: '$',
+            outputType: 'string',
+            kind: 'template',
+            template: {
+              tokens: [
+                { kind: 'literal', value: 'x' },
+                { kind: 'fieldRef', path: '$dynamic.a.b' },
+              ],
+            },
+          },
+        ],
+      },
+      'dynamicFields.0.template.tokens.1.path',
+      '(dynamic field "Total"; found: "$dynamic.a.b")',
+    ],
+    [
+      'the prompt of a field',
+      { dynamicFields: [{ id: 'd1', name: 'Total', scope: '$', outputType: 'string', kind: 'llm', llm: { prompt: 'p', bindings: ['$.a', '$dynamic.a.b', '$.a b'] } }] },
+      'dynamicFields.0.llm.bindings',
+      '(dynamic field "Total"; found: "$dynamic.a.b", "$.a b")',
+    ],
+    ['the AI mode', { mode: 'ai', ai: { prompt: 'p', bindings: ['$.a', '$dynamic.a'] } }, 'ai.bindings', '(found: "$dynamic.a")'],
+    ['a mapping', { mappings: [{ id: 'm1', scope: '$', sourcePath: '$.a b', targetPath: '$.b', transforms: [] }] }, 'mappings.0.sourcePath', '(found: "$.a b")'],
+  ])('names the step, the field and the entry of %s that a run cannot read', async (_, change, field, found) => {
+    const g = emptyGraph();
+    g.nodes = [dataMapperNode('n1', { ...validConfig, ...change })];
+    const errs = await new FlowGraphValidator([DATA_MAPPER_MANIFEST]).validate(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([expect.objectContaining({ code: 'INVALID_COMPONENT_CONFIG', nodeId: 'n1', field, message: expect.stringContaining(found) as string })]);
+  });
+
   it('rejects a Data Mapper node with missing required config field', async () => {
     const v = new FlowGraphValidator([DATA_MAPPER_MANIFEST]);
     const g = emptyGraph();

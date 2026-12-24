@@ -95,8 +95,8 @@ describe('credentials that only the structure of a text gives away', () => {
   });
 
   it('are hidden behind a name of any length (svc-1019-02)', () => {
-    const name = `${'abc_'.repeat(200)}secrets`;
-    for (const text of [`{"${name}":{"crm":"${SECRET}"}}`, `{"${name}":["${SECRET}"]}`, `{"${name}":"${SECRET}"}`]) expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
+    for (const name of [`${'abc_'.repeat(200)}secrets`, `${'abc.'.repeat(80)}secrets`])
+      for (const text of [`{"${name}":{"crm":"${SECRET}"}}`, `{"${name}":["${SECRET}"]}`, `{"${name}":"${SECRET}"}`]) expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
   });
 
   it('are hidden on both sides of an address without quotes, which is no comment', () => {
