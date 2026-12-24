@@ -39,6 +39,7 @@ import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
 import { assertZuoraUrl } from '../utils/zuoraUrl.util.js';
 import { assertSecretsForNewAddress, changedAddress } from '../utils/newAddress.util.js';
+import type { CredentialSchemaDTO } from '@kineticflux/shared-dto/connectors/credential-schema.dto';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch, withoutUnchosenFields } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
@@ -172,14 +173,18 @@ function rethrowInstanceNameCollision(err: unknown, name: string): never {
 /** Written by the token refresh, which renews the token at the next run when it is absent. */
 const TOKEN_EXPIRY_KEY = 'accessTokenExpiresAt';
 
+/** What a sign-in puts into the vault, under names that the form of the vendor may not have. */
+const TOKENS_OF_SIGN_IN = new Set(['accessToken', 'accessTokenFor', 'refreshToken']);
+
 /**
- * For a vault envelope that gets new credentials: the known expiry belonged to the old ones. So did the refresh
- * token of a sign-in when somebody enters a token instead: the next run would put the old account's back (runner-104-03).
+ * What the form of the vendor does not have, for a vault envelope that gets new credentials: the known expiry
+ * belonged to the old ones. So did the tokens of a sign-in when somebody enters a token instead: they would stay
+ * usable, and the next run could put the old account back (runner-104-03, runner-044-01).
  */
-function withoutOldToken(vault: Record<string, unknown>, authType: ConnectorAuthTypeENUM, supplied: Record<string, unknown>): Record<string, unknown> {
-  const { [TOKEN_EXPIRY_KEY]: _expiry, refreshToken, ...rest } = vault;
-  const isEntered = authType === ConnectorAuthTypeENUM.API_KEY && supplied.accessToken !== undefined && !isCredsFieldRemoval(supplied.accessToken);
-  return refreshToken === undefined || isEntered ? rest : { ...rest, refreshToken };
+function withoutOldToken(vault: Record<string, unknown>, authType: ConnectorAuthTypeENUM, schema: CredentialSchemaDTO | null, supplied: Record<string, unknown>): Record<string, unknown> {
+  const { [TOKEN_EXPIRY_KEY]: _expiry, ...rest } = vault;
+  const isEntered = !authType.endsWith('_OAUTH2') && schema?.fields.some((f) => isVaultField(f) && supplied[f.key] !== undefined && !isCredsFieldRemoval(supplied[f.key]));
+  return isEntered ? Object.fromEntries(Object.entries(rest).filter(([key]) => !TOKENS_OF_SIGN_IN.has(key))) : rest;
 }
 
 /**
@@ -827,7 +832,7 @@ export class ConnectorInstanceService {
         // txn block below so old.isActive=false and new INSERT land atomically
         // (the partial unique index would otherwise reject the new INSERT).
         const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, mergedAuthType, mergedCredsJson);
-        pendingRotation = { vaultJson: { ...withoutOldToken(storedVault.undeclared, mergedAuthType, credsJsonPatch), ...vaultJson } };
+        pendingRotation = { vaultJson: { ...withoutOldToken(storedVault.undeclared, mergedAuthType, schema, credsJsonPatch), ...vaultJson } };
         instance.metadata = { ...storedMetadata.undeclared, ...metadata };
       }
     }
@@ -874,7 +879,7 @@ export class ConnectorInstanceService {
         }
         storedVaultJson = existingEnvelope;
         const storedVault = this.storedCreds(connector, effectiveAuthType, existingEnvelope);
-        undeclaredVault = withoutOldToken(storedVault.undeclared, effectiveAuthType, supplied.credsJson);
+        undeclaredVault = withoutOldToken(storedVault.undeclared, effectiveAuthType, this.connectorRegistry.tryGetSchema(connector.vendor), supplied.credsJson);
         effectiveCredsJson = { ...storedMetadata.declared, ...storedVault.declared, ...supplied.credsJson };
       }
       ({ authType: effectiveAuthType, creds: effectiveCredsJson } = this.resolveAuthMode(connector, {
