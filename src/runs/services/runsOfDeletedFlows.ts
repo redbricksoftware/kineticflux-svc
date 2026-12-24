@@ -52,8 +52,8 @@ const CLAIM_LEASE = '5 minutes';
  * their events and then calls `announced`, or `unclaim` for those it did not get to.
  * Not one transaction: it would hold a connection while the listeners need theirs.
  */
-export function claimAnnouncements(em: EntityManager, limit: number): Promise<CancelledRun[]> {
-  return em.query<CancelledRun[]>(
+export function claimAnnouncements(em: EntityManager, limit: number): Promise<Array<CancelledRun & { agentId: string | null }>> {
+  return em.query<Array<CancelledRun & { agentId: string | null }>>(
     `/* @cross-org: runs of every organization wait to be announced */
      WITH claimed AS (
        UPDATE "pending_run_cancel_events" SET "claimedAt" = now() WHERE "flowRunId" IN (
@@ -62,7 +62,8 @@ export function claimAnnouncements(em: EntityManager, limit: number): Promise<Ca
           ORDER BY "createdAt" LIMIT $1 FOR UPDATE SKIP LOCKED)
        RETURNING "flowRunId", "organizationId", "flowId", "flowName"
      )
-     SELECT "flowRunId", "organizationId", "flowId", "flowName" FROM claimed`,
+     SELECT c."flowRunId", c."organizationId", c."flowId", c."flowName", r."executionTargetAgentId" AS "agentId"
+       FROM claimed c LEFT JOIN "flow_runs" r ON r."flowRunId" = c."flowRunId" AND r."organizationId" = c."organizationId"`,
     [limit],
   );
 }

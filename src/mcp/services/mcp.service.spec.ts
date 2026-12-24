@@ -3,6 +3,7 @@ import type { Request } from 'express';
 import { AssistToolNameENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { ASSIST_TOOLS } from '../../assist/tools/registry.js';
 import type { AssistToolContext } from '../../assist/tools/types.js';
+import type { RunsQueryService } from '../../runs/services/runsQuery.service.js';
 import { McpService } from './mcp.service.js';
 import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN, type McpToolServices } from './mcp-tool-dispatcher.service.js';
 import { McpAuditService } from './mcp-audit.service.js';
@@ -66,7 +67,7 @@ describe('McpService', () => {
       componentAiMetadata: { resolveForComponent: () => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null }), resolveForComponents: () => Promise.resolve(new Map()) },
       connectorInstances: { listForOrg: () => Promise.resolve([]), authTypeChoicesByVendor: () => Promise.resolve([]) },
       connectorRegistry: { getSchema: () => ({ vendor: 'slack', testable: true, fields: [] }) },
-      runsQuery: { list: () => Promise.resolve([run]), get: () => Promise.resolve(run) } as never,
+      runsQuery: { list: () => Promise.resolve([run]), getStatus: () => Promise.resolve({ ...run, hasError: false }) } satisfies { [name in keyof RunsQueryService]?: unknown } as never,
       runInspector: { getError: () => Promise.resolve({ message: 'boom' }), getVertexOutput: () => Promise.resolve({}) } as never,
     };
     const notInMcp = (what: string) => () => {

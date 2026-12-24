@@ -143,25 +143,26 @@ describe('runEventForLiveView (runner-255-01)', () => {
     }
   });
 
+  /** `value`, and how many of its entries were read so far. A clock measures the other work on the machine, too. */
+  const counted = <T extends object>(value: T): { value: T; reads: () => number } => {
+    let reads = 0;
+    const get = (target: T, key: string | symbol): unknown => {
+      if (typeof key === 'string' && key !== 'length') reads += 1;
+      return Reflect.get(target, key);
+    };
+    return { value: new Proxy(value, { get }), reads: () => reads };
+  };
+
   it.each([
     ['names', () => Object.fromEntries(Array.from({ length: 1_000_000 }, (_, i) => [`n${i}`, i]))],
-    ['numbers in a list', () => Array.from({ length: 5_000_000 }, (_, i) => i)],
-  ])('does not read millions of %s to the end (svc-1016-07)', (_, make) => {
-    const event = eventOf({ type: 'tool-result', output: make() });
-    const raw = JSON.stringify(event);
-    const parsed = JSON.parse(raw) as object;
-    const started = performance.now();
-    runEventForLiveView(raw, parsed);
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
-
-  it('is quick for a block of 50 MB (svc-1016-07)', () => {
-    const rows = Array.from({ length: 50_000 }, (_, id) => ({ id, text: kb(1), secret: 'x' }));
-    const event = eventOf({ type: 'tool-result', output: { rows, text: kb(1_024) } });
-    const raw = JSON.stringify(event);
-    const started = performance.now();
-    runEventForLiveView(raw, event);
-    // Masking all of it takes seconds.
-    expect(performance.now() - started).toBeLessThan(500);
+    ['numbers in a list', () => Array.from({ length: 1_000_000 }, (_, i) => i)],
+    ['rows', () => Array.from({ length: 1_000_000 }, (_, i) => ({ i, secret: 'x' }))],
+  ])('does not read a million %s to the end (svc-1016-07)', (_, make) => {
+    const output = counted<object>(make());
+    const event = eventOf({ type: 'tool-result', output: output.value });
+    const shown = runEventForLiveView('x'.repeat(LIMIT + 1), event);
+    expect(shown).toContain('shortened');
+    expect(output.reads()).toBeGreaterThan(1_000);
+    expect(output.reads()).toBeLessThan(500_000);
   });
 });

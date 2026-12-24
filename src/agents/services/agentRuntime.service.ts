@@ -46,6 +46,8 @@ import { PlatformSettingsService } from '../../platform-settings/services/platfo
 import { withStorableText } from '../../shared/storableText.js';
 import { buildRunAssignedPayload, type RunAssignedPayload } from './runAssigned.payload.js';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
+import { announceAgentChange } from '../agentChanges.js';
 import { withValidMasks } from '../../runs/maskedOutputs.util.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { agentSecretsProblem, notEnrolled, secretsOf } from '../agentSecretsPolicy.js';
@@ -172,14 +174,16 @@ export class AgentRuntimeService {
   // ---------------------------------------------------------------------------
 
   private async resolveRunOrg(flowRunId: string, agentCtx: AgentContext): Promise<string> {
-    const flowRun = await this.flowRunsRead.findOne({
-      where: {
-        flowRunId,
-        executionTargetAgentId: agentCtx.agentId,
-        organizationId: agentCtx.organizationId,
-      },
-      select: { flowRunId: true, organizationId: true },
-    });
+    const flowRun = await findWithReplicaFallback('agent_run_owner', this.flowRunsRead, this.flowRuns, (repo) =>
+      repo.findOne({
+        where: {
+          flowRunId,
+          executionTargetAgentId: agentCtx.agentId,
+          organizationId: agentCtx.organizationId,
+        },
+        select: { flowRunId: true, organizationId: true },
+      }),
+    );
     if (!flowRun) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
@@ -346,6 +350,7 @@ export class AgentRuntimeService {
         organizationId: true,
         inputs: true,
         enqueueNonce: true,
+        offloadedInputsKey: true,
         timeoutSeconds: true,
         attempt: true,
         maxRetries: true,
@@ -362,9 +367,9 @@ export class AgentRuntimeService {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
 
-    const flow = await this.flowsRead.findOne({
-      where: { flowId: flowRun.flowId, organizationId: agentCtx.organizationId },
-    });
+    const itsFlow = { where: { flowId: flowRun.flowId, organizationId: agentCtx.organizationId } };
+    // A flow can be new too, and the agent takes a 404 as final.
+    const flow = (await this.flowsRead.findOne(itsFlow)) ?? (await this.ds.manager.findOne(Flow, itsFlow));
     if (!flow) {
       throw new NotFoundException(`Flow ${flowRun.flowId} not found`);
     }
@@ -527,6 +532,8 @@ export class AgentRuntimeService {
     };
     const { affected } = await this.flowRuns.update(mine, { ...end, finishedAt: new Date() });
     if (!affected) return;
+    // Its slot is on the server that has the stream of the agent.
+    await announceAgentChange(this.ds, { kind: 'run_ended', agentId: agentCtx.agentId, flowRunId });
     const run = await this.flowRuns.findOne({
       where: { flowRunId, organizationId: agentCtx.organizationId },
       select: { flowRunId: true, organizationId: true, flowId: true, actorUserId: true, flow: { flowId: true, name: true } },
@@ -609,7 +616,9 @@ export class AgentRuntimeService {
   // ---------------------------------------------------------------------------
 
   async applyTerminal(flowRunId: string, agentCtx: AgentContext, dto: RunTerminalDto): Promise<void> {
-    const flowRun = await this.flowRunsRead.findOne({
+    // From the primary, as in getSnapshot: the agent does not report again after a 404, and the state of a
+    // moment ago would decide about another attempt (svc-003-06).
+    const flowRun = await this.flowRuns.findOne({
       where: {
         flowRunId,
         executionTargetAgentId: agentCtx.agentId,
@@ -718,6 +727,7 @@ export class AgentRuntimeService {
         flowRunId,
         organizationId: flowRun.organizationId,
       });
+      await announceAgentChange(this.ds, { kind: 'run_ended', agentId: agentCtx.agentId, flowRunId });
       return;
     }
 
@@ -792,6 +802,7 @@ export class AgentRuntimeService {
         actorUserId: by.actorUserId,
       }),
     );
+    await announceAgentChange(this.ds, { kind: 'run_ended', agentId: agentCtx.agentId, flowRunId });
   }
 
   // ---------------------------------------------------------------------------
@@ -835,10 +846,12 @@ export class AgentRuntimeService {
     }
     // Ownership check: resolves the real orgId from the DB; throws 404 if the
     // run doesn't exist or isn't assigned to this agent's org + agentId.
-    const flowRun = await this.flowRunsRead.findOne({
-      where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId },
-      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
-    });
+    const flowRun = await findWithReplicaFallback('agent_artifacts_run', this.flowRunsRead, this.flowRuns, (repo) =>
+      repo.findOne({
+        where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId },
+        select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
+      }),
+    );
     if (!flowRun) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }

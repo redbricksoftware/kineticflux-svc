@@ -81,6 +81,24 @@ describe('credentials that only the structure of a text gives away', () => {
       expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
   });
 
+  it('are hidden where the text begins within its first text (svc-1019-02)', () => {
+    for (const text of [`X-Api-Key","val":"${SECRET}"}]`, `Api-Key","${SECRET}"]]`, `--password","${SECRET}"]`, `${SECRET}","key":"X-Api-Key"}]`, `secret","key":"X-Api-Key","val":"${SECRET}`, `X-Api-Key\\",\\"val\\":\\"${SECRET}\\"}]"}`])
+      expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
+    for (const text of [`Status","value":"open","n":1}`, `open","id","closed"]`, `The customer said "no", "maybe" and "later".`]) expect(hidden(text)).toBe(text);
+  });
+
+  it('are hidden behind a row that was closed before its value (svc-1019-02)', () => {
+    for (const value of [`"${SECRET}"`, `["${SECRET}"]`, `{"a":"${SECRET}"}`]) {
+      const text = `[{"key":"X-Api-Key"},"val":${value}}]`;
+      expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
+    }
+  });
+
+  it('are hidden behind a name of any length (svc-1019-02)', () => {
+    for (const name of [`${'abc_'.repeat(200)}secrets`, `${'abc.'.repeat(80)}secrets`])
+      for (const text of [`{"${name}":{"crm":"${SECRET}"}}`, `{"${name}":["${SECRET}"]}`, `{"${name}":"${SECRET}"}`]) expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
+  });
+
   it('are hidden on both sides of an address without quotes, which is no comment', () => {
     for (const text of [`{"val":"${SECRET}","u":https://a.example.com/x,"key":"X-Api-Key"}`, `{"key":"X-Api-Key","u":https://a.example.com/x,"val":"${SECRET}"}`]) expect([text, hidden(text)]).toEqual([text, expect.not.stringContaining(SECRET)]);
   });

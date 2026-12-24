@@ -117,7 +117,7 @@ export function jsonPartsOf(text: string): JsonPart[] | null {
   return null;
 }
 
-const NAME = /(?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{0,99})(\\{0,16}["'`])?(?:\0\0)?\]?[ \t]{0,32}(=>|:(?!:)|=(?![=~>]))[ \t]{0,32}/g;
+const NAME = /(?<![A-Za-z0-9_-]|[^\s;"'`]\.)([A-Za-z][A-Za-z0-9_.-]{0,99})(\\{0,16}["'`])?(?:\0\0)?\]?[ \t]{0,32}(=>|:(?!:)|=(?![=~>]))[ \t]{0,32}/g;
 const OPENING = /\\{0,16}["'`]/y;
 const SCHEME = /(?:bearer|basic|token|digest|api-?key)[ \t]{1,3}/iy;
 const WORD = /(?:\[REDACTED\]|[^\s"'`<>&;,}\]])+/y;
@@ -241,8 +241,11 @@ function placesAfterNames(text: string, { isCredential, isWritten }: Rules): Pla
     for (; nextLine <= m.index; nextLine = startAfter(nextLine)) line = nextLine;
     const at = m.index + all.length;
     const quote = read(OPENING, at);
-    if (quote) add(at + quote.length, text.slice(at + quote.length, endOfQuoted(text, at + quote.length, quote)), name);
-    else add(at, valueAt(at, { name, nameEnd, sign, before: text.charAt(m.index - 1), isLine: m.index - line <= LONGEST_LEAD && LEAD.test(text.slice(line, m.index)) }), name);
+    if (quote) {
+      const value = text.slice(at + quote.length, endOfQuoted(text, at + quote.length, quote));
+      // It closes a text, as in `input("Password: ")`: up to the next quotation mark there is no value.
+      if (!/^[),;\]}](?:[\s),;\]}.:]*$|[^\r\n]*[\r\n])/.test(value)) add(at + quote.length, value, name);
+    } else add(at, valueAt(at, { name, nameEnd, sign, before: text.charAt(m.index - 1), isLine: m.index - line <= LONGEST_LEAD && LEAD.test(text.slice(line, m.index)) }), name);
   }
   return places;
 }

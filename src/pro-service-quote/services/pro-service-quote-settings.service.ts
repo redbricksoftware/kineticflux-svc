@@ -68,7 +68,7 @@ export class ProServiceQuoteSettingsService implements OnApplicationBootstrap {
     if (dto.defaultRateHighPerHour !== undefined) row.defaultRateHighPerHour = dto.defaultRateHighPerHour;
     if (dto.webhookUrl !== undefined) row.webhookUrl = dto.webhookUrl;
     if (dto.webhookSecret !== undefined) {
-      row.webhookSecretEncrypted = encryptSecret(dto.webhookSecret, process.env.PRO_SERVICE_WEBHOOK_KEY!);
+      row.webhookSecretEncrypted = dto.webhookSecret === null ? null : encryptSecret(dto.webhookSecret, process.env.PRO_SERVICE_WEBHOOK_KEY!);
     }
     row.updatedByUserId = actorUserId;
     return this.settingsRepo.save(row);

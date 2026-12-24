@@ -37,11 +37,9 @@ import { RunsReconcilerService } from './services/runsReconciler.service.js';
 import { RunsRerunService } from './services/runsRerun.service.js';
 import { VertexRunService } from './services/vertexRun.service.js';
 
-const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
-// Writer-only: RunsReconcilerService flips orphaned
-// BUILDING rows to CANCELLED. No read-replica repo is needed (write-only path),
-// so this is registered on the default connection only.
-const WRITER_ONLY_ENTITIES = [FlowRunVertexResult];
+// FlowRunVertexResult: RunsReconcilerService flips orphaned BUILDING rows to CANCELLED, and
+// RunInspectorService reads the outputs of the vertices.
+const ENTITIES = [Flow, FlowRun, FlowRunVertexResult, FlowVersion, Organization];
 // Read-only: RunsQueryService.list's hasDiagnosis badge (AUTODIAG task 5) only
 // ever reads FlowDiagnosis (a raw grouped query, never writes it here) — the
 // writer-side FlowDiagnosis repo lives in FlowDiagnosisModule.
@@ -56,7 +54,7 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     // time-debit to token-svc at run terminal, and FlowComputeSweepSchedule
     // re-drives whatever that missed — hence SchedulerRegistry.
     TokenSvcModule,
-    TypeOrmModule.forFeature([...ENTITIES, ...WRITER_ONLY_ENTITIES]),
+    TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature([...ENTITIES, ...READ_ONLY_ENTITIES], 'read'),
     BullModule.registerQueue({ name: RUN_QUEUE_BY_TIER.DEFAULT }, { name: RUN_QUEUE_BY_TIER.HIGH }, { name: RUN_QUEUE_BY_TIER.LOW }),
   ],

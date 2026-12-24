@@ -1036,6 +1036,45 @@ describe('FlowGraphValidator — per-component config validation', () => {
     expect(err.message).toContain('forbidden');
   });
 
+  // A flow that ran before may hold such an entry, and then no change of it can be saved: say which one it is.
+  it.each([
+    [
+      'a template',
+      {
+        dynamicFields: [
+          {
+            id: 'd1',
+            name: 'Total',
+            scope: '$',
+            outputType: 'string',
+            kind: 'template',
+            template: {
+              tokens: [
+                { kind: 'literal', value: 'x' },
+                { kind: 'fieldRef', path: '$dynamic.a.b' },
+              ],
+            },
+          },
+        ],
+      },
+      'dynamicFields.0.template.tokens.1.path',
+      '(dynamic field "Total"; found: "$dynamic.a.b")',
+    ],
+    [
+      'the prompt of a field',
+      { dynamicFields: [{ id: 'd1', name: 'Total', scope: '$', outputType: 'string', kind: 'llm', llm: { prompt: 'p', bindings: ['$.a', '$dynamic.a.b', '$.a b'] } }] },
+      'dynamicFields.0.llm.bindings',
+      '(dynamic field "Total"; found: "$dynamic.a.b", "$.a b")',
+    ],
+    ['the AI mode', { mode: 'ai', ai: { prompt: 'p', bindings: ['$.a', '$dynamic.a'] } }, 'ai.bindings', '(found: "$dynamic.a")'],
+    ['a mapping', { mappings: [{ id: 'm1', scope: '$', sourcePath: '$.a b', targetPath: '$.b', transforms: [] }] }, 'mappings.0.sourcePath', '(found: "$.a b")'],
+  ])('names the step, the field and the entry of %s that a run cannot read', async (_, change, field, found) => {
+    const g = emptyGraph();
+    g.nodes = [dataMapperNode('n1', { ...validConfig, ...change })];
+    const errs = await new FlowGraphValidator([DATA_MAPPER_MANIFEST]).validate(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([expect.objectContaining({ code: 'INVALID_COMPONENT_CONFIG', nodeId: 'n1', field, message: expect.stringContaining(found) as string })]);
+  });
+
   it('rejects a Data Mapper node with missing required config field', async () => {
     const v = new FlowGraphValidator([DATA_MAPPER_MANIFEST]);
     const g = emptyGraph();
@@ -2164,5 +2203,22 @@ describe('FlowGraphValidator.findWarnings — steps that can never run (D26)', (
 
   it('says nothing when the result and the failure can arrive together', () => {
     expect(validator.findWarnings(graph('b'))).toEqual([]);
+  });
+});
+
+describe('how long an artifact is kept (shared-dto-011-02)', () => {
+  const manifest: ComponentManifestDTO = { ...FULL_MANIFEST, componentId: 'kineticflux.record_artifact', inputs: [{ type: InputTypeENUM.DATA, name: 'destination', displayName: 'Destination', required: true }] };
+  const check = (destination: unknown) =>
+    new FlowGraphValidator([manifest]).validateCompleteness({ nodes: [{ id: 'a', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: manifest.componentId, destination } }], edges: [] }, ORG, buildEntityManager([]));
+  const s3 = (expirySeconds?: unknown) => ({ kind: 'S3', connectorInstanceId: 'c', bucketKey: 'k', expirySeconds });
+
+  it.each([undefined, 1, 2_592_000, '{{form.seconds}}'])('%j is fine', async (seconds) => {
+    expect(await check(s3(seconds))).toEqual([]);
+  });
+
+  it.each([7_776_000, 0, 1.5, null])('%j is refused on publish, not after the upload', async (seconds) => {
+    const refused = [expect.objectContaining({ code: 'INVALID_COMPONENT_CONFIG', field: 'destination.expirySeconds' })];
+    expect(await check(s3(seconds))).toEqual(refused);
+    expect(await check(JSON.stringify(s3(seconds)))).toEqual(refused);
   });
 });

@@ -1,4 +1,4 @@
-import { CronExpressionParser } from 'cron-parser';
+import { CronExpression, CronExpressionParser, CronFieldCollection } from 'cron-parser';
 
 /** Whether a time zone of this name exists. */
 export function isTimeZone(name: string): boolean {
@@ -16,45 +16,108 @@ export function cronNext(cron: string, timezone: string, from: Date): Date {
   return interval.next().toDate();
 }
 
-/** Observe at most ~400 days / 10k fires when looking for the true minimum gap. */
-const FLOOR_CHECK_WINDOW_MS = 400 * 24 * 60 * 60 * 1000;
-const FLOOR_CHECK_MAX_ITERS = 10_000;
+const DAY_SECONDS = 24 * 60 * 60;
+const HOUR_MS = 60 * 60 * 1000;
+/** Has each day of a year, and each change of the clocks in it. */
+const FLOOR_CHECK_DAYS = 400;
+
+/** With the offset of the zone as `GMT-05:00`. */
+const offsetFormat = (timezone: string): Intl.DateTimeFormat => new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'longOffset' });
+
+/** In milliseconds. */
+function offsetOf(format: Intl.DateTimeFormat, at: number): number {
+  const [, sign, hours, minutes, seconds = '0'] = /GMT([+-])(\d+):(\d+)(?::(\d+))?/.exec(format.formatToParts(at).find(({ type }) => type === 'timeZoneName')?.value ?? '') ?? [];
+  return hours === undefined ? 0 : (sign === '-' ? -1 : 1) * ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
+}
 
 /**
- * Floor check: walk consecutive fires and reject if ANY consecutive gap is below
- * `floorSeconds`. Unlike a fixed-K sample, this scans a bounded window (≈400 days
- * or 10k fires, whichever comes first) so an unevenly-spaced cron whose small gap
- * falls outside the first few fires is still caught. Early-exits on the first
- * sub-floor gap, so dense/abusive crons reject immediately while sparse legitimate
- * crons walk the window cheaply. Works for 5- and 6-field crons (cron-parser
- * auto-detects the optional seconds field). Returns `minGapSeconds` for the
- * user-facing rejection message; when fewer than 2 fires land in the window the
- * schedule is sparser than the window (trivially ok) and the window length in
- * seconds is reported as a non-Infinity sentinel.
+ * The last fire at or before `at`, by the clocks as they are then. Not `prev()` in the zone itself: it does not
+ * find 1 March from April when the clocks of the zone change at midnight, as in Nuuk (svc-115-05).
+ */
+function lastFireBefore(cron: string, timezone: string, at: number): number {
+  const offset = offsetOf(offsetFormat(timezone), at);
+  return (
+    CronExpressionParser.parse(cron, { currentDate: new Date(at + offset + 1), tz: 'UTC' })
+      .prev()
+      .getTime() - offset
+  );
+}
+
+/** The instants between `from` and `to` at which the clocks of the zone change, to the minute. */
+function clockChanges(timezone: string, from: number, to: number): number[] {
+  const format = offsetFormat(timezone);
+  const changes: number[] = [];
+  // Every five days: no zone changes there and back in less.
+  const step = 5 * 24 * HOUR_MS;
+  for (let start = from, before = offsetOf(format, from); start < to; start += step) {
+    const after = offsetOf(format, start + step);
+    if (after === before) continue;
+    let [low, high] = [start, start + step];
+    while (high - low > 60_000) {
+      const middle = (low + high) / 2;
+      if (offsetOf(format, middle) === before) low = middle;
+      else high = middle;
+    }
+    changes.push(high);
+    before = after;
+  }
+  return changes;
+}
+
+/**
+ * Whether two fires of the schedule are ever closer than `floorSeconds`, and the smallest gap that was found.
  *
- * The window is anchored to the FIRST fire after `now` — it spans
- * [first_fire, first_fire + 400d], not [now, now + 400d]. For sparse crons this
- * is a benign over-observation (we may walk slightly past 400d of wall-clock from
- * `now`), never an under-observation, so no sub-floor gap is ever missed.
+ * A schedule has the same times on each of its days. So the gaps are those between the times of a day, the one
+ * from the last to the first of the next day if there are two such days in a row, and those around a change of
+ * the clocks, where an hour is missing. Only the last are walked fire by fire: to walk them all took 0.4 s for
+ * a schedule that runs each hour, in which svc did nothing else (svc-115-05).
  *
- * The 10k-iteration cap is cheap — each `interval.next()` is sub-millisecond — so
- * this is safe to call synchronously in the REST create/update path. `now` is
- * injectable purely to make the fire phase deterministic in tests.
+ * For 5 and 6 fields. `now` is only for tests.
  */
 export function validateScheduleFloor(cron: string, timezone: string, floorSeconds: number, now: Date = new Date()): { ok: boolean; minGapSeconds: number } {
-  const interval = CronExpressionParser.parse(cron, { currentDate: now, tz: timezone || 'UTC' });
-  const start = interval.next().toDate();
-  const deadline = start.getTime() + FLOOR_CHECK_WINDOW_MS;
-  let prev = start;
-  let minGap = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < FLOOR_CHECK_MAX_ITERS; i++) {
-    const next = interval.next().toDate();
-    if (next.getTime() > deadline) break;
-    const gap = (next.getTime() - prev.getTime()) / 1000;
-    if (gap < floorSeconds) return { ok: false, minGapSeconds: Math.floor(gap) };
-    if (gap < minGap) minGap = gap;
-    prev = next;
+  const tz = timezone || 'UTC';
+  const { fields } = CronExpressionParser.parse(cron, { currentDate: now, tz });
+  let minGap = FLOOR_CHECK_DAYS * DAY_SECONDS;
+  /** Whether that is the end of it. */
+  const isBelow = (gap: number): boolean => {
+    minGap = Math.min(minGap, gap);
+    return gap < floorSeconds;
+  };
+  const found = () => ({ ok: minGap >= floorSeconds, minGapSeconds: Math.floor(minGap) });
+
+  let first = -1;
+  let last = -1;
+  for (const hour of fields.hour.values)
+    for (const minute of fields.minute.values)
+      for (const second of fields.second.values) {
+        const time = (hour * 60 + minute) * 60 + second;
+        if (last >= 0 && isBelow(time - last)) return found();
+        if (first < 0) first = time;
+        last = time;
+      }
+
+  const daily = CronExpression.fieldsToExpression(CronFieldCollection.from(fields, { second: [0], minute: [0], hour: [0] }), { currentDate: now, tz: 'UTC' });
+  const firstDay = daily.next().getTime();
+  const until = firstDay + FLOOR_CHECK_DAYS * 24 * HOUR_MS;
+  for (let day = firstDay; day < until;) {
+    const next = daily.next().getTime();
+    if (isBelow((next - day) / 1000 - last + first)) return found();
+    // No gap is smaller than that to the very next day.
+    if (next - day === 24 * HOUR_MS) break;
+    day = next;
   }
-  const reported = Number.isFinite(minGap) ? Math.floor(minGap) : Math.floor(FLOOR_CHECK_WINDOW_MS / 1000);
-  return { ok: true, minGapSeconds: reported };
+
+  // A schedule has no smaller gap.
+  if (minGap === 1) return found();
+  for (const change of clockChanges(tz, now.getTime(), until)) {
+    const from = Math.floor((change - 1.5 * HOUR_MS) / 1000) * 1000;
+    const fires = CronExpressionParser.parse(cron, { currentDate: new Date(from), tz });
+    // From the last fire before to the first behind.
+    for (let before = lastFireBefore(cron, tz, from); before <= change + 1.5 * HOUR_MS;) {
+      const next = fires.next().getTime();
+      if (isBelow((next - before) / 1000)) return found();
+      before = next;
+    }
+  }
+  return found();
 }

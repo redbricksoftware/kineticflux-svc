@@ -54,7 +54,7 @@ export function withoutFlowSecrets(answer: unknown, manifests: Manifests, aboutR
   const received = (input: Row, componentId: unknown, isWired: (name: string) => boolean): Row => {
     const own = hideSecretsInStep({ componentId, ...input }, inputsOf);
     const declared = new Map(inputsOf.get(componentId as string)?.map((i) => [i.name, i]));
-    return Object.fromEntries(Object.entries(input).map(([name, value]) => [name, !isWired(name) ? own[name] : declared.has(name) ? hideSecretsInField(declared.get(name), value).hidden : hideSecretsInValue(value, name)]));
+    return Object.fromEntries(Object.entries(input).map(([name, value]) => [name, !isWired(name) ? own[name] : declared.has(name) ? hideSecretsInField(declared.get(name), value, { byPlace: true }).hidden : hideSecretsInValue(value, name)]));
   };
   const visit = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(visit);

@@ -1048,7 +1048,7 @@ describe('FlowService.publish', () => {
     const secrets = [{ vertexId: 'v1', signingSecret: 'once' }];
     triggerSync.rebuildForFlow.mockResolvedValue({ secrets, events: [], invalidSchedules: [], switchedOff: [] });
     expect((await sut.publish(ORG, FLOW_ID, ACTOR)).triggerSecrets).toEqual(secrets);
-    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), expect.anything(), ORG, FLOW_ID, version.data, ACTOR);
+    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), expect.anything(), ORG, FLOW_ID, version.data, ACTOR, expect.not.objectContaining({ isFirstPublish: true }));
   });
 
   const VERSIONS = [
@@ -1068,7 +1068,7 @@ describe('FlowService.publish', () => {
     const secrets = [{ vertexId: 'v1', signingSecret: 'once' }];
     triggerSync.rebuildForFlow.mockResolvedValue({ secrets, events: [{ via: 'send', name: 'trigger.created', payload: { triggerId: 't1' } }], invalidSchedules: [], switchedOff: [] });
     expect((await sut.publish(ORG, FLOW_ID, ACTOR)).triggerSecrets).toEqual(secrets);
-    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), expect.anything(), ORG, FLOW_ID, version.data, ACTOR);
+    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), expect.anything(), ORG, FLOW_ID, version.data, ACTOR, expect.not.objectContaining({ isFirstPublish: true }));
     expect(events.sendMessage).toHaveBeenCalledWith('trigger.created', { triggerId: 't1' });
   });
 
@@ -1333,7 +1333,16 @@ describe('FlowService.revert', () => {
 
     await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
 
-    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), expect.anything(), ORG, FLOW_ID, revertedGraph, ACTOR);
+    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), expect.anything(), ORG, FLOW_ID, revertedGraph, ACTOR, { isFirstPublish: false });
+  });
+
+  it.each(['publish', 'revert'] as const)('the first %s says so to the triggers (svc-115-07)', async (action) => {
+    const flow = buildFlow({ publishedVersionId: null, draftVersionId: DRAFT_VERSION_ID });
+    const { sut, em, triggerSync } = build(flow);
+    const version = buildVersion({ flowVersionId: DRAFT_VERSION_ID });
+    em.findOne.mockImplementation((cls) => Promise.resolve(cls === FlowVersion ? version : flow));
+    await (action === 'publish' ? sut.publish(ORG, FLOW_ID, ACTOR) : sut.revert(ORG, FLOW_ID, DRAFT_VERSION_ID, ACTOR));
+    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), expect.anything(), ORG, FLOW_ID, version.data, ACTOR, { isFirstPublish: true });
   });
 
   it('refuses a version with a schedule that cannot run, like publish (svc-924-05)', async () => {

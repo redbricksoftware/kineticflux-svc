@@ -6,16 +6,19 @@ import {
   type ComponentManifestDTO,
   type ComponentNodeData,
   DataMapperConfigDTO,
+  FIELD_REF_REGEX,
   FlowGraph,
   type FlowGraphWarning,
   type InputDefinitionDTO,
   InputTypeENUM,
+  PATH_REGEX,
   RESERVED_NODE_DATA_KEYS,
   SecretRef,
   type SecretRefRow,
   ValidationError,
   VERTEX_SAMPLE_OUTPUTS_KEY,
 } from '@kineticflux/shared-dto';
+import { MAX_ARTIFACT_EXPIRY_SECONDS, MIN_ARTIFACT_EXPIRY_SECONDS } from '@kineticflux/shared-dto/run-artifact/dto/destination.dto';
 import { findDeadSteps, joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
 import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
 import { readJsonTemplate } from '@kineticflux/shared-dto/template-expressions/jsonTemplate';
@@ -26,6 +29,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { activeWhenMatches, mayBecomeActive, effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from './activeInputs.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
@@ -159,6 +163,7 @@ export class FlowGraphValidator {
       if (!manifest) continue;
       // Whether the edges themselves are valid is for validateStructure.
       errors.push(...validateInputCompleteness(node, manifest, wiredInputsOf(graph, node.id)));
+      errors.push(...validateArtifactExpiry(node, manifest));
     }
 
     errors.push(...this.validateTemplates(graph));
@@ -870,6 +875,40 @@ function validateErrorPolicy(node: FlowGraph['nodes'][number]): ValidationError[
   return [];
 }
 
+/** The manifest does not say which input is a destination, and this is the only component that has one. */
+const ARTIFACT_COMPONENT_ID = 'kineticflux.record_artifact';
+
+/** svc takes no artifact that expires later, and by then the run has uploaded the file (shared-dto-011-02). */
+function validateArtifactExpiry(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
+  if (manifest.componentId !== ARTIFACT_COMPONENT_ID) return [];
+  const destination = objectOrJson((node.data as Record<string, unknown> | undefined)?.destination);
+  const seconds = destination?.expirySeconds;
+  if (seconds === undefined || typeof seconds === 'string') return []; // Not set, or a template: the run knows its value.
+  if (Number.isInteger(seconds) && Number(seconds) >= MIN_ARTIFACT_EXPIRY_SECONDS && Number(seconds) <= MAX_ARTIFACT_EXPIRY_SECONDS) return [];
+  return [
+    {
+      code: 'INVALID_COMPONENT_CONFIG',
+      nodeId: node.id,
+      componentId: manifest.componentId,
+      field: 'destination.expirySeconds',
+      message: `expirySeconds must be a whole number of seconds from ${MIN_ARTIFACT_EXPIRY_SECONDS} to ${MAX_ARTIFACT_EXPIRY_SECONDS} (30 days)`,
+    },
+  ];
+}
+
+/** The value of a data input: an object, or its JSON as somebody typed it. */
+function objectOrJson(value: unknown): Record<string, unknown> | null {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return null; // Text with templates in it, or no JSON. That is for the other checks.
+    }
+  }
+  return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+}
+
 function validateComponentConfig(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
   const configClass = CONFIG_CLASS_BY_COMPONENT_ID.get(manifest.componentId);
   if (!configClass) return [];
@@ -900,22 +939,38 @@ function validateComponentConfig(node: FlowGraph['nodes'][number], manifest: Com
   }));
 }
 
+/** Which paths a run could not read. class-validator only says that one of the list is wrong. */
+function unreadableEntries(e: ClassValidationError): string {
+  if (!['bindings', 'path', 'sourcePath', 'targetPath', 'scope'].includes(e.property)) return '';
+  const entries: unknown[] = Array.isArray(e.value) ? e.value : [e.value];
+  const isReadable = (entry: unknown): boolean => typeof entry === 'string' && (e.constraints?.isBindings ? PATH_REGEX : FIELD_REF_REGEX).test(entry);
+  return entries
+    .filter((entry) => typeof entry === 'string' && (!Array.isArray(e.value) || !isReadable(entry)))
+    .slice(0, 5)
+    .map((entry) => JSON.stringify(cleanAndCut(entry as string, 512, '…')))
+    .join(', ');
+}
+
 interface FlatError {
   path: string;
   message: string;
 }
 
-function flattenClassValidatorErrors(errs: ClassValidationError[], parentPath: string[] = []): FlatError[] {
+/** `owner`: the name of the dynamic field, which a person knows, unlike its number in the path. */
+function flattenClassValidatorErrors(errs: ClassValidationError[], parentPath: string[] = [], owner = ''): FlatError[] {
   const out: FlatError[] = [];
   for (const e of errs) {
     const path = [...parentPath, e.property];
     if (e.constraints) {
+      const found = unreadableEntries(e);
+      const details = [owner && `dynamic field "${owner}"`, found && `found: ${found}`].filter(Boolean).join('; ');
       for (const message of Object.values(e.constraints)) {
-        out.push({ path: path.join('.'), message });
+        out.push({ path: path.join('.'), message: details ? `${message} (${details})` : message });
       }
     }
     if (e.children && e.children.length > 0) {
-      out.push(...flattenClassValidatorErrors(e.children, path));
+      const name = parentPath.at(-1) === 'dynamicFields' ? (e.value as { name?: unknown } | null | undefined)?.name : undefined;
+      out.push(...flattenClassValidatorErrors(e.children, path, typeof name === 'string' ? cleanAndCut(name, 128, '…') : owner));
     }
   }
   return out;

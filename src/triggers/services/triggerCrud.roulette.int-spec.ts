@@ -269,6 +269,32 @@ describe('FlowService on real secrets (svc-928-02, svc-919-08, real Postgres)', 
   });
 });
 
+describe('update (real Postgres)', () => {
+  it('waits for another change of the trigger, and keeps it (svc-116-02)', async () => {
+    const { triggerId } = await crud.create(orgId, flowId, { vertexId: 'v-both', kind: TriggerKindENUM.WEBHOOK }, userId);
+    const where = { triggerId, organizationId: orgId };
+    const other = ds.createQueryRunner();
+    await other.startTransaction();
+    try {
+      const { config } = await triggerRepo.findOneByOrFail(where);
+      await other.manager.update(Trigger, where, { config: { ...config, maxBodyBytes: 4_321 } });
+      const patched = crud.update(orgId, flowId, triggerId, { config: { captureBody: false } }, userId).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      const isWaiting = async () => (await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND "wait_event_type" = 'Lock' AND "query" LIKE '%"triggers"%'`)).length > 0;
+      for (let i = 0; i < 250 && !(await isWaiting()); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await isWaiting()).toBe(true);
+      await other.commitTransaction();
+      expect(await patched).toBeNull();
+      expect((await triggerRepo.findOneByOrFail(where)).config).toMatchObject({ maxBodyBytes: 4_321, captureBody: false });
+    } finally {
+      if (other.isTransactionActive) await other.rollbackTransaction();
+      await other.release();
+    }
+  });
+});
+
 // ─── 2-4: DELETE → POST on the same vertex ───────────────────────────────────
 
 describe('softDelete — the vertex is released for a fresh trigger (roulette 2-4, real Postgres)', () => {
@@ -333,6 +359,88 @@ describe('softDelete — the vertex is released for a fresh trigger (roulette 2-
     const live = await triggerRepo.find({ where: { organizationId: orgId, flowId } });
     expect(live).toHaveLength(1);
     expect(live[0].triggerId).not.toBe(created.triggerId);
+  });
+});
+
+// ─── a change of the row between the read and the write ──────────────────────
+
+describe('a change that comes in between is kept (svc-116-02, real Postgres)', () => {
+  /** `change` happens after the request has read the row, and before it begins to write. */
+  const crudWith = (change: () => Promise<unknown>): TriggerCrudService => {
+    const repository = Object.assign(Object.create(triggerRepo) as Repository<Trigger>, {
+      findOne: async (options: Parameters<typeof triggerRepo.findOne>[0]) => {
+        const row = await triggerRepo.findOne(options);
+        await change();
+        return row;
+      },
+    });
+    return new TriggerCrudService(repository, triggerRepo, flowRepo, realSecretRefService, events as unknown as KFEventEmitterV2, ds, {} as unknown as TriggerPollScheduler, orgRepo);
+  };
+  const live = (triggerId: string) => triggerRepo.findOneOrFail({ where: { triggerId, organizationId: orgId }, withDeleted: true });
+
+  it('a PATCH of the name, against a new secret and other event types', async () => {
+    const { triggerId } = await crud.create(orgId, flowId, { vertexId: 'v-between', kind: TriggerKindENUM.WEBHOOK }, userId);
+    let rotated: string | null = null;
+    await crudWith(async () => {
+      rotated = (await crud.update(orgId, flowId, triggerId, { rotateSecret: true, config: { eventTypes: ['paid'] } }, userId)).signingSecretRefId;
+    }).update(orgId, flowId, triggerId, { name: 'renamed', config: { maxBodyBytes: 1000 } }, userId);
+    expect(await live(triggerId)).toMatchObject({ name: 'renamed', signingSecretRefId: rotated, config: { eventTypes: ['paid'], maxBodyBytes: 1000 } });
+  });
+
+  it('two rotations at once leave one secret, and none that belongs to no trigger', async () => {
+    const { triggerId } = await crud.create(orgId, flowId, { vertexId: 'v-rotate2', kind: TriggerKindENUM.WEBHOOK }, userId);
+    await crudWith(() => crud.update(orgId, flowId, triggerId, { rotateSecret: true }, userId)).update(orgId, flowId, triggerId, { rotateSecret: true }, userId);
+    const row = await live(triggerId);
+    const refs = await secretRefRepo.find({ where: { organizationId: orgId } });
+    expect(refs.map((ref) => ref.secretRefId).sort()).toEqual([row.signingSecretRefId, row.pollingSecretRefId].sort());
+  });
+
+  it('a secret of the vendor, against a new name', async () => {
+    const { triggerId } = await crud.create(orgId, flowId, { vertexId: 'v-vendor', kind: TriggerKindENUM.WEBHOOK }, userId);
+    await triggerRepo.update({ triggerId, organizationId: orgId }, { config: { signatureStrategy: 'HMAC_SHA256', secretProvenance: 'VENDOR_MINTED' } });
+    await crudWith(() => triggerRepo.update({ triggerId, organizationId: orgId }, { name: 'meanwhile', config: { signatureStrategy: 'HMAC_SHA256', secretProvenance: 'VENDOR_MINTED', eventTypes: ['paid'] } })).setSigningSecret(
+      orgId,
+      flowId,
+      triggerId,
+      'of the vendor',
+      userId,
+    );
+    expect(await live(triggerId)).toMatchObject({ name: 'meanwhile', config: { eventTypes: ['paid'] } });
+  });
+
+  it('a deletion leaves the rest of the row alone, and a PATCH after it finds nothing', async () => {
+    const { triggerId } = await crud.create(orgId, flowId, { vertexId: 'v-del', kind: TriggerKindENUM.WEBHOOK }, userId);
+    const patch = crudWith(() => crudWith(() => triggerRepo.update({ triggerId, organizationId: orgId }, { name: 'meanwhile' })).softDelete(orgId, flowId, triggerId, userId)).update(orgId, flowId, triggerId, { enabled: true }, userId);
+    await expect(patch).rejects.toThrow(/not found/i);
+    expect(await live(triggerId)).toMatchObject({ name: 'meanwhile', enabled: false });
+  });
+
+  it('a save of the flow keeps the time that the poller sets meanwhile', async () => {
+    const graph = (overlapPolicy: string): FlowGraph => ({
+      ...webhookGraph([]),
+      nodes: [{ id: 'v-poll', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.schedule_trigger', mode: 'cron', cron: '0 9 * * *', timezone: 'UTC', overlapPolicy } }],
+    });
+    const save = (overlapPolicy: string, afterRead?: () => Promise<unknown>) =>
+      realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, (em, secrets) => {
+        const find = em.find.bind(em);
+        jest.spyOn(em, 'find').mockImplementation(async (...args: Parameters<typeof em.find>) => {
+          const rows = await find(...args);
+          await afterRead?.();
+          return rows;
+        });
+        return sync.rebuildForFlow(em, secrets, orgId, flowId, graph(overlapPolicy), userId);
+      });
+    await save('SKIP');
+    const [{ triggerId }] = await allTriggerRows();
+    const next = new Date('2030-01-01T09:00:00Z');
+    let polled: Promise<unknown> | undefined;
+    await save('ALLOW', () => {
+      polled = triggerRepo.update({ triggerId, organizationId: orgId }, { nextFireAt: next });
+      // Time for it to be written, unless it has to wait for the save.
+      return new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await polled;
+    expect(await live(triggerId)).toMatchObject({ nextFireAt: next, config: { overlapPolicy: 'ALLOW' } });
   });
 });
 

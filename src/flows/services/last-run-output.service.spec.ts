@@ -84,6 +84,14 @@ describe('LastRunOutputService', () => {
     expect(dto.outputJson).toBeNull();
   });
 
+  it('does not give the note about an output that was too large as the output', async () => {
+    const run: Partial<FlowRun> = { flowRunId: RUN_ID, finishedAt: new Date('2026-05-24T12:00:00Z') };
+    const outputOf = async (outputPayload: Record<string, unknown>) => (await (await buildService(run, { outputPayload })).svc.getLastRunOutput(ORG, FLOW_ID, VERTEX_ID)).outputJson;
+    const note = { truncated: true, note: 'Too large to keep for the run history (99 bytes).' };
+    expect(await outputOf(note)).toBeNull();
+    expect(await outputOf({ ...note, rows: [] })).toEqual({ ...note, rows: [] });
+  });
+
   it('filters the result query by organizationId', async () => {
     const fakeRun: Partial<FlowRun> = { flowRunId: RUN_ID, finishedAt: new Date('2026-05-24T12:00:00Z') };
     const fakeResult: Partial<FlowRunVertexResult> = { flowRunVertexResultId: 'vr-1', outputPayload: {} };

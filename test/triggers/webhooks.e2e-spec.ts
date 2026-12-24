@@ -399,14 +399,28 @@ describe('Webhook ingress (e2e)', () => {
 
     it('names the event that came last when an accepted row is used again (svc-1006-05)', async () => {
       const t = await shopify([]);
-      await t.send(1, 'orders/create').expect(202);
+      // Two names that svc does not know count as one event, if the body is the same.
+      await t.send(1, 'made/up').expect(202);
       await ds.getRepository(WebhookDelivery).update({ triggerId: t.triggerId }, { receivedAt: new Date(Date.now() - 3_600_000) });
       const redis = app.get<Redis>(IB_REDIS_CLIENT, { strict: false });
       const keys = await redis.keys(`*${t.triggerId}*`);
       if (keys.length) await redis.del(keys); // the guard against repeats remembers longer than the row
-      await t.send(1, 'orders/paid').expect(202);
+      await t.send(1, 'made/up2').expect(202);
       const { deliveries } = jsonBody<List>(await list(t.triggerId).expect(200));
-      expect(deliveries.map((d) => [d.result, d.eventType])).toEqual([['ACCEPTED', 'orders/paid']]);
+      expect(deliveries.map((d) => [d.result, d.eventType])).toEqual([['ACCEPTED', 'made/up2']]);
+    });
+
+    it('two events of Shopify with the same body are two runs, and one that is sent again is none (svc-119-02)', async () => {
+      const t = await shopify([]);
+      const runs: unknown[] = [];
+      for (const topic of ['orders/create', 'orders/paid', 'orders/paid']) runs.push(jsonBody<{ flowRunId: string }>(await t.send(1, topic).expect(202)).flowRunId);
+      expect(new Set(runs).size).toBe(2);
+      expect(runs[2]).toBe(runs[1]);
+      const { deliveries } = jsonBody<List>(await list(t.triggerId).expect(200));
+      expect(deliveries.map((d) => [d.result, d.eventType])).toEqual([
+        ['ACCEPTED', 'orders/paid'],
+        ['ACCEPTED', 'orders/create'],
+      ]);
     });
 
     it('keeps one line of at most 100 characters of the name', async () => {

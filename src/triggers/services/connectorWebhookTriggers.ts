@@ -712,6 +712,24 @@ export function eventFilterSettings(publishedStep: Record<string, unknown> | und
   return publishedStep && selectsEventsOnCanvas(config['componentId']) ? publishedStep : config;
 }
 
+/** Vendors that name the type of an event in a header only, which they do not sign. */
+const UNSIGNED_EVENT_TYPE_HEADERS: Readonly<Record<string, string>> = { 'shopify.shopify_events_trigger': 'x-shopify-topic' };
+
+/**
+ * The type of the event if the body does not say it, for vendors such as Shopify, which send the same order as
+ * `orders/create` and as `orders/paid`. Empty for all others. Nobody signs it, so a type that is neither
+ * offered nor selected counts as one and the same: who sends an event again gains one run for each type at most.
+ */
+export function unsignedEventTypeOf(publishedStep: Record<string, unknown>, headers: Record<string, string>): string {
+  const componentId = typeof publishedStep['componentId'] === 'string' ? publishedStep['componentId'] : '';
+  const header = Object.hasOwn(UNSIGNED_EVENT_TYPE_HEADERS, componentId) ? UNSIGNED_EVENT_TYPE_HEADERS[componentId] : null;
+  const type = header === null ? undefined : headers[header];
+  if (type === undefined) return '';
+  const input = MANIFEST_BY_ID[componentId]?.inputs?.find(({ name }) => name === EVENT_TYPES_KEY);
+  const offered: readonly string[] = input && 'options' in input ? (input.options as readonly unknown[]).map(String) : [];
+  return [...offered, ...normalizeEventTypes(publishedStep[EVENT_TYPES_KEY])].includes(type) ? type : 'another type';
+}
+
 /** What a verified event is, as that filter sees it. Null for a trigger that has none. */
 export function eventTypeOf(componentId: unknown, raw: unknown, headers: Record<string, string>): string | null {
   try {

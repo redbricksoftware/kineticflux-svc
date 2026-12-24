@@ -205,6 +205,13 @@ describe('TriggerSyncService — schedule trigger', () => {
     expect(crud.createScheduleForVertex).not.toHaveBeenCalled();
   });
 
+  it('case 3b: the first publish of the flow begins with the next time, not with those that have passed (svc-115-07)', async () => {
+    existingRows.push(makeScheduleRow('sched1', { cron: '0 9 * * *', timezone: 'UTC' }, new Date('2020-01-05T09:00:00.000Z')));
+    crud.compileAndSeedSchedule.mockReturnValueOnce({ config: CONFIG_9AM, nextFireAt: FIRE_AT_9AM });
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC' } }]), ACTOR_ID, { isFirstPublish: true });
+    expect(savedRows.find((r) => r.vertexId === 'sched1')?.nextFireAt).toEqual(FIRE_AT_9AM);
+  });
+
   // ── Case 4: Orphan teardown ────────────────────────────────────────────────
 
   it('case 4: soft-deletes a schedule row when its vertex is removed from the graph', async () => {

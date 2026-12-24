@@ -24,6 +24,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import { AgentDetailDTO } from '../dto/agentDetail.dto.js';
+import { announceAgentChange } from '../agentChanges.js';
 import { agentEnrolmentText } from '@kineticflux/shared-dto/agents/agentSecrets';
 import { SecretAccessActorTypeENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { isSignedWith, keyFingerprint } from '../agentKeys.js';
@@ -59,7 +60,6 @@ export class AgentsService {
   constructor(
     @InjectRepository(Agent) private readonly agents: Repository<Agent>,
     @InjectRepository(Agent, 'read') private readonly agentsRead: Repository<Agent>,
-    @InjectRepository(Flow, 'read') private readonly flowsRead: Repository<Flow>,
     @InjectDataSource() private readonly ds: DataSource,
     private readonly events: KFEventEmitterV2,
     private readonly auth: AgentAuthService,
@@ -152,17 +152,23 @@ export class AgentsService {
   }
 
   async delete(orgId: string, agentId: string, actorUserId: string): Promise<void> {
-    const agent = await this.agents.findOne({ where: { agentId, organizationId: orgId } });
-    if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
+    await this.ds.transaction(async (em) => {
+      // Locked, so that no flow is set to it meanwhile.
+      const agent = await em.findOne(Agent, { where: { agentId, organizationId: orgId }, select: { agentId: true }, lock: { mode: 'pessimistic_write' } });
+      if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
 
-    const refs = await this.flowsRead.count({
-      where: { organizationId: orgId, executionTargetAgentId: agentId },
+      const mine = { organizationId: orgId, executionTargetAgentId: agentId };
+      const refs = await em.count(Flow, { where: mine });
+      if (refs > 0) {
+        throw new ConflictException(`Cannot delete agent: ${refs} flow(s) reference it. Update those flows first.`);
+      }
+      // Those that are left are deleted flows, which are kept for 90 days (svc-004-11). One that comes back must not
+      // run in the cloud until a person has turned it on: the agent may be there to keep its data out of it.
+      await em.update(Flow, mine, { executionTargetAgentId: null, isActive: false });
+      await em.delete(Agent, { agentId, organizationId: orgId });
     });
-    if (refs > 0) {
-      throw new ConflictException(`Cannot delete agent: ${refs} flow(s) reference it. Update those flows first.`);
-    }
-
-    await this.agents.delete({ agentId, organizationId: orgId });
+    this.auth.invalidate(agentId);
+    await announceAgentChange(this.ds, { kind: 'deleted', agentId });
 
     this.events.emit('agent.deleted', {
       agentId,
@@ -228,6 +234,7 @@ export class AgentsService {
       },
     );
     this.auth.invalidate(agentId);
+    await announceAgentChange(this.ds, { kind: 'revoked', agentId });
 
     this.events.emit('agent.revoked', {
       agentId,
@@ -246,7 +253,6 @@ export class AgentsService {
     const sessionToken = generateToken();
     const hash = await argon2.hash(sessionToken, { type: argon2.argon2id });
 
-    this.auth.invalidate(agentId);
     await this.agents.update(
       { agentId, organizationId: orgId },
       {
@@ -254,6 +260,9 @@ export class AgentsService {
         tokenLookupKey: deriveLookupKey(sessionToken),
       },
     );
+    this.auth.invalidate(agentId);
+    // The stream of the token before ends at its next ping, which checks the token.
+    await announceAgentChange(this.ds, { kind: 'token_rotated', agentId });
 
     this.events.emit('agent.sessionrotated', {
       agentId,

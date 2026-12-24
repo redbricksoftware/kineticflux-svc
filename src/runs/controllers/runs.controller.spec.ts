@@ -111,7 +111,7 @@ describe('RunsController', () => {
 
       await controller.rerunFailed('org-1', 'flow-1', { since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z' }, { sub: 'user-1' } as unknown as RequestUser);
 
-      expect(bulkRerun.rerunFailed).toHaveBeenCalledWith('org-1', 'flow-1', new Date('2026-01-01T00:00:00.000Z'), new Date('2026-01-02T00:00:00.000Z'), 'user-1');
+      expect(bulkRerun.rerunFailed).toHaveBeenCalledWith('org-1', 'flow-1', new Date('2026-01-01T00:00:00.000Z'), new Date('2026-01-02T00:00:00.000Z'), 'user-1', undefined);
     });
 
     it('mixes an explicit since with a defaulted until', async () => {

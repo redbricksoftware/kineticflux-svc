@@ -48,7 +48,7 @@ describe('RunsQueryService', () => {
   type GetQbMock = {
     where: jest.Mock;
     andWhere: jest.Mock;
-    leftJoinAndSelect: jest.Mock;
+    leftJoin: jest.Mock;
     addSelect: jest.Mock;
     getOne: jest.Mock<Promise<FlowRun | null>, []>;
   };
@@ -56,7 +56,7 @@ describe('RunsQueryService', () => {
     return {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
-      leftJoinAndSelect: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
       getOne: jest.fn<Promise<FlowRun | null>, []>().mockResolvedValue(row),
     };
@@ -73,10 +73,19 @@ describe('RunsQueryService', () => {
     // Detail endpoint must re-include the select:false heavy columns so the
     // response contract is unchanged from before H5.
     const added = qb.addSelect.mock.calls.flatMap((c: unknown[]) => c[0] as string[]);
-    for (const col of ['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes']) {
+    for (const col of ['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes', 'flowVersion.versionNumber']) {
       expect(added).toContain(col);
     }
     expect(out.flowRunId).toBe('fr-1');
+  });
+
+  it('getStatus() reads neither the graph nor the outputs (svc-097-06)', async () => {
+    const findOne = jest.fn().mockResolvedValue({ flowRunId: 'fr-1', status: RunStatusENUM.FAILED, startedAt: null, finishedAt: null, error: { message: 'x' } });
+    Object.assign(runsReadRepo, { findOne });
+    expect(await service.getStatus('org-1', 'fr-1', { flowId: 'flow-1' })).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.FAILED, startedAt: null, finishedAt: null, hasError: true });
+    expect(findOne).toHaveBeenCalledWith({ where: { flowRunId: 'fr-1', organizationId: 'org-1', flowId: 'flow-1' }, select: { flowRunId: true, status: true, startedAt: true, finishedAt: true, error: true } });
+    findOne.mockResolvedValue(null);
+    await expect(service.getStatus('org-x', 'fr-1')).rejects.toThrow(NotFoundException);
   });
 
   it('get() throws NotFound when the row is in a different org', async () => {
@@ -571,7 +580,7 @@ describe('RunsQueryService', () => {
       getRawMany: jest.fn<Promise<[]>, []>().mockResolvedValue([]),
     };
     runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>).mockReturnValueOnce(chain as unknown as SelectQueryBuilder<FlowRun>);
-    runsReadRepo.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'b' }, { flowRunId: 'd' }] : []));
+    runsReadRepo.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('"rerunFlowRunId"') ? [{ flowRunId: 'b' }, { flowRunId: 'd' }] : []));
 
     expect((await service.list('org-1', {})).map((r) => r.wasRerun)).toEqual([undefined, true, false, true]);
   });

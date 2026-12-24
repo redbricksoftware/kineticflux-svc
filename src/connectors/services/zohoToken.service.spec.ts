@@ -41,6 +41,10 @@ describe('ZohoTokenService', () => {
       expect(service.tokenEndpoint('com')).toBe('https://accounts.zoho.com/oauth/v2/token');
     });
 
+    it('Canada has another domain than the rest (runner-145-08)', () => {
+      expect(service.tokenEndpoint('ca')).toBe('https://accounts.zohocloud.ca/oauth/v2/token');
+    });
+
     it('maps eu to accounts.zoho.eu/oauth/v2/token', () => {
       expect(service.tokenEndpoint('eu')).toBe('https://accounts.zoho.eu/oauth/v2/token');
     });

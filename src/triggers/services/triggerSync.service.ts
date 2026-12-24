@@ -121,7 +121,7 @@ export class TriggerSyncService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async rebuildForFlow(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<TriggerReconcile> {
+  async rebuildForFlow(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string, options: { isFirstPublish?: boolean } = {}): Promise<TriggerReconcile> {
     const webhookVertices = this.extractWebhookVertices(graph);
     const manualVertexIds = this.extractManualVertexIds(graph);
     const connectorWebhookVertices = this.extractConnectorWebhookVertices(graph);
@@ -134,6 +134,8 @@ export class TriggerSyncService {
     // the tombstone (see TriggerCrudService.softDelete).
     const existingRows = await em.find(Trigger, {
       where: { organizationId, flowId },
+      // Or the save of a row would write back the time that the poller has just moved on (svc-116-02).
+      lock: { mode: 'pessimistic_write' },
     });
     const existingByVertex = new Map(existingRows.map((r) => [r.vertexId, r]));
 
@@ -271,8 +273,9 @@ export class TriggerSyncService {
         const prev = existing.config as unknown as { cron?: string; timezone?: string };
         const cronChanged = prev?.cron !== config.cron || prev?.timezone !== config.timezone;
         existing.config = config as unknown as Record<string, unknown>;
-        // The time that a switched-off schedule was due at has passed: it would fire at once.
-        if (resume(existing) || cronChanged || existing.nextFireAt == null) existing.nextFireAt = nextFireAt;
+        // The time that a switched-off schedule was due at has passed: it would fire at once. So has that of a
+        // flow which was never published, since the poller left it alone (svc-115-07).
+        if (resume(existing) || options.isFirstPublish || cronChanged || existing.nextFireAt == null) existing.nextFireAt = nextFireAt;
         await em.save(Trigger, existing);
       } else {
         const { events: createdEvents } = await this.crud.createScheduleForVertex(em, organizationId, flowId, vertexId, actorUserId, config, nextFireAt);

@@ -15,13 +15,6 @@ export const getRunStatusTool: AssistToolDefinition<z.infer<typeof inputSchema>,
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (args, ctx) => {
     // svc-07-F1: pass flowId so the lookup is constrained to the declared flow.
-    const r = await ctx.services.runsQuery.get(ctx.organizationId, args.flowRunId, { flowId: ctx.flowId });
-    return {
-      flowRunId: r.flowRunId,
-      status: r.status,
-      startedAt: r.startedAt,
-      finishedAt: r.finishedAt,
-      hasError: !!r.error,
-    };
+    return ctx.services.runsQuery.getStatus(ctx.organizationId, args.flowRunId, { flowId: ctx.flowId });
   },
 };

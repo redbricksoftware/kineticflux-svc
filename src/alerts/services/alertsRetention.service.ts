@@ -56,7 +56,7 @@ export class AlertsRetentionService {
     //
     // The `@cross-org:` comment opts this query out of the MissingOrgFilter guard —
     // retention intentionally sweeps across all orgs (no organization predicate).
-    // The guard is production-disabled anyway; the comment documents the intent.
+    // So does the DELETE below, which the guard refused (svc-1018-02).
     const candidates = await this.alertsRepo
       .createQueryBuilder('a')
       .comment('@cross-org: retention sweep — prunes acknowledged/resolved alerts older than retention window across all orgs')
@@ -71,7 +71,7 @@ export class AlertsRetentionService {
       .getMany();
     if (candidates.length === 0) return 0;
     const ids = candidates.map((c) => c.alertId);
-    const result = await this.alertsRepo.createQueryBuilder().delete().from(Alert).where('alertId IN (:...ids)', { ids }).execute();
+    const result = await this.alertsRepo.createQueryBuilder().comment('@cross-org: retention sweep, the alerts found above').delete().from(Alert).where('alertId IN (:...ids)', { ids }).execute();
     return result.affected ?? 0;
   }
 

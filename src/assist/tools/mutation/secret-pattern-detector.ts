@@ -266,8 +266,13 @@ const SLASHES = String.raw`(?:(?:\\{0,4}/){2}|(?:\\{1,4}u002f){2}|(?:%(?:25)?2f)
 const START = COLON + SLASHES;
 /** A part of a password without blanks: one `@` ends it, or the next address. */
 const WORD = `(?:(?!${START})[^\\s"@]){1,100}`;
+/**
+ * Whoever looks for places puts `\0` over a template. With an `@` in the path it is the port only behind what can be the
+ * host of a web address: with a dot in it, a template itself, or `localhost`. Else a password goes on behind it (svc-1023-01).
+ */
+const TEMPLATE = String.raw`(?:(?<=https?${START}(?=[^\s/?#:"]{0,200}[.\0]|localhost:)[^\s/?#:"]{0,200}:)|(?!\0{1,100}[/?#][^\s"@]{0,200}@))\0{1,100}`;
 /** A number, or a template, that ends there or before the path. */
-const PORT = String.raw`(?:\d{1,5}|\{\{[^{}]{1,100}\}\}|\$\{[^{}]{1,100}\})(?:[\s/?#,;"'\\)\]}<>&|]|:\s|$)`;
+const PORT = String.raw`(?:\d{1,5}|\{\{[^{}]{1,100}\}\}|\$\{[^{}]{1,100}\}|${TEMPLATE})(?:[\s/?#,;"'\\)\]}<>&|]|:\s|$)`;
 /** Three words or more before what can only be a mail address, for its host has a dot, and no path follows. */
 const SENTENCE = String.raw`(?<=https?${START}[^\s/?#:"]{0,200}:)${WORD}(?:\s{1,3}${WORD}){2,8}@[^\s/?#:@"'.]+\.[^\s/?#:@"']+(?:[\s"'?#@]|$)`;
 

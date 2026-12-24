@@ -115,6 +115,19 @@ describe('sweep of queued runs (real Postgres)', () => {
       expect(told).toHaveLength(30);
     }));
 
+  it('tells the servers that a run which was sent to an agent holds its slot no more (svc-002-05)', () =>
+    deletedWith(2, async ([onAgent]) => {
+      const agentId = '11111111-1111-4111-8111-111111111111';
+      await ds.getRepository(FlowRun).update({ flowRunId: onAgent, organizationId }, { executionTargetAgentId: agentId });
+      const query = jest.spyOn(ds, 'query');
+      try {
+        await pod().canceller.announceCancelled();
+        expect(query.mock.calls.filter(([sql]) => sql.includes('pg_notify')).map(([, params]) => params as unknown)).toEqual([['agent_changes', JSON.stringify({ kind: 'run_ended', agentId, flowRunId: onAgent })]]);
+      } finally {
+        query.mockRestore();
+      }
+    }));
+
   it('waits for the listeners, so that a large backlog leaves the database to others (svc-929-02)', () =>
     deletedWith(300, async (runs) => {
       const { canceller } = pod();

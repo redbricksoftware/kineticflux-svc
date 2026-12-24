@@ -22,6 +22,7 @@ const BY_CODE: Readonly<Record<string, readonly string[]>> = {
   DEPENDENT_FLOWS_EXIST: ['dependentFlows.flowId', 'dependentFlows.vertexId'],
   // Steps of the flow that the caller asked to run or to share.
   RUN_INPUT_NOT_A_TRIGGER: ['vertexIds'],
+  RUN_TRIGGER_GONE: ['vertexId'],
   PARTIAL_RUN_NEEDS_MASKED_OUTPUT: ['vertexIds'],
   TEMPLATE_STEP_WITHOUT_POSITION: ['nodeIds'],
   // The draft as it is now, for the one who wanted to change or publish it.

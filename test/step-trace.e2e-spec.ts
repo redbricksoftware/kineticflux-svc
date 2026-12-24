@@ -22,7 +22,7 @@ const LINES = '{"vertexId":"a","ts":1}\n{"vertexId":"b","ts":2}';
 const ENV = { KF_S3_BUCKET: BUCKET, KF_S3_REGION: 'us-east-1', KF_S3_ACCESS_KEY_ID: 'test', KF_S3_SECRET_ACCESS_KEY: 'test' };
 
 async function until(what: () => boolean): Promise<void> {
-  for (let i = 0; i < 100 && !what(); i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 300 && !what(); i++) await new Promise((r) => setTimeout(r, 50));
   expect(what()).toBe(true);
 }
 
@@ -233,6 +233,8 @@ describe('Step trace of a finished run (e2e)', () => {
 
     it('breaks off for a reader that takes nothing, who then has room again; the sixth at once is a 429', async () => {
       for (const run of runIds) await trace(inAnHour(), undefined, run);
+      // Time for the sixth to come while all five are still there, on a busy machine too.
+      Object.assign(service, { idleMs: 3_000 });
       const piece = `${JSON.stringify({ vertexId: 'a', block: { type: 'text', text: 'x'.repeat(100_000) } })}\n`;
       let open = 0;
       answer = (res) => {

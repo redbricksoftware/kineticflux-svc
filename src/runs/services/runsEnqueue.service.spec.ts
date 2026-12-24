@@ -179,7 +179,7 @@ function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string
 describe('RunsEnqueueService', () => {
   let service: RunsEnqueueService;
   let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'create' | 'save'>>;
-  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'createQueryBuilder'>>;
+  let runsReadRepo: { createQueryBuilder: jest.Mock; findOne: jest.Mock };
   // previewReuse now builds a QueryBuilder (to addSelect the select:false
   // vertexConfigHashes + result columns — H5). Drive its result via getMany.
   let recentRunsGetMany: jest.Mock<Promise<FlowRun[]>, []>;
@@ -263,6 +263,7 @@ describe('RunsEnqueueService', () => {
       getMany: recentRunsGetMany,
     };
     runsReadRepo = {
+      findOne: jest.fn(),
       createQueryBuilder: jest.fn().mockReturnValue(recentRunsQb),
     };
     orgReadRepo = {
@@ -486,6 +487,36 @@ describe('RunsEnqueueService', () => {
         // FlowInputTrigger, not to this delivery — validating against it would
         // 422 the webhook; re-keying would leave the webhook vertex with nothing.
         expect(savedFlowRun().inputs).toEqual({ [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD });
+      });
+
+      it.each(['callable-hash', null])('replays what the webhook brought to the webhook (interface %s, svc-098-01)', async (hash) => {
+        flowVersionReadRepo.findOne.mockResolvedValue(buildBothTriggersVersion(hash ? {} : { flowInterface: null }));
+        const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, replay: true };
+
+        await service.enqueue({ ...rerun, inputs: { [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD } });
+        expect(savedFlowRun().inputs).toEqual({ [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD });
+      });
+
+      it.each([true, false])('refuses to replay the data of a trigger that is gone, whether another one is there (%s) or none', async (hasOther) => {
+        const isGone = { id: 'gone', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } };
+        const { data } = buildBothTriggersVersion();
+        flowVersionReadRepo.findOne.mockResolvedValue(buildBothTriggersVersion({ data: { ...data, nodes: data.nodes.filter((n) => hasOther || n.id !== WEBHOOK_TRIGGER_VERTEX) }, flowInterface: null }));
+        const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, replay: true, parentFlowRunId: 'run-0', inputs: { gone: WEBHOOK_PAYLOAD } };
+
+        runsReadRepo.findOne.mockResolvedValue({ flowRunId: 'run-0', flowSnapshot: { nodes: [isGone], edges: [] } });
+        await expect(service.enqueue(rerun)).rejects.toMatchObject({ status: 409, response: { code: 'RUN_TRIGGER_GONE', vertexId: 'gone' } });
+        expect(mockTransactionEm.save).not.toHaveBeenCalled();
+
+        // `gone` is only the name of a field: the run was started with that.
+        runsReadRepo.findOne.mockResolvedValue({ flowRunId: 'run-0', flowSnapshot: data });
+        await service.enqueue(rerun);
+        expect(mockTransactionEm.save).toHaveBeenCalled();
+      });
+
+      it('replays a call of the flow as one', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValue(buildBothTriggersVersion());
+        await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, replay: true, inputs: { [FLOW_INPUT_TRIGGER_VERTEX]: { count: 5 } } });
+        expect(savedFlowRun().inputs).toEqual({ [FLOW_INPUT_TRIGGER_VERTEX]: { count: 5 } });
       });
 
       it('delivers a queue/message payload untouched on a non-callable (legacy flowInterface=null) flow', async () => {
@@ -929,6 +960,32 @@ describe('RunsEnqueueService', () => {
   // `prepared` arg from a call site pushes the offload back inside the transaction
   // callback, flipping the order and turning that path's test RED.)
   describe('input offload runs before the DB transaction (runsenq-3)', () => {
+    // Only the runs of an agent are offloaded (svc-079-01).
+    beforeEach(() => flowReadRepo.findOne.mockResolvedValue(buildFlow({ executionTargetAgentId: 'agent-1' })));
+
+    it('leaves the inputs of a run in the cloud in the row: the worker reads them there (svc-079-01)', async () => {
+      flowReadRepo.findOne.mockResolvedValue(buildFlow());
+      payloadOffloadMock.maybeOffload.mockResolvedValue({ $ref: 's3://b/k', sizeBytes: 1 });
+
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API, inputs: { big: 'x' } });
+
+      expect(payloadOffloadMock.maybeOffload).not.toHaveBeenCalled();
+      expect(savedFlowRun()).toMatchObject({ inputs: { big: 'x' }, offloadedInputsKey: null });
+    });
+
+    it('keeps where the inputs are apart from them: a $ref of the caller is only data (svc-1021-04)', async () => {
+      const send = (inputs: object) => service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API, inputs });
+      await send({ $ref: 's3://b/payloads/org-1/other/inputs.json.gz' });
+      expect(savedFlowRun().offloadedInputsKey).toBeNull();
+    });
+
+    it('writes the key of the inputs that were put in the bucket (svc-1021-02)', async () => {
+      payloadOffloadMock.maybeOffload.mockResolvedValue({ $ref: 's3://b/k', sizeBytes: 1 });
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API, inputs: { big: 'x' } });
+      const { enqueueNonce, offloadedInputsKey } = savedFlowRun();
+      expect(offloadedInputsKey).toBe(`payloads/org-1/${enqueueNonce}/inputs.json.gz`);
+    });
+
     it('enqueue offloads inputs BEFORE opening the transaction', async () => {
       await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
 
@@ -1106,6 +1163,21 @@ describe('RunsEnqueueService', () => {
       expect(await preview(steps, wires, { a: { expiresAt: 'x' }, b: { body: '***' } }, [{ vertexId: 'b', mayRepeat: true }])).toMatchObject({ again: ['a', 'b', 'z'] });
       expect(await preview(steps, wires, { a: { expiresAt: 'x' }, b: { body: 'x' } })).toMatchObject({ again: ['z'], reusable: ['a', 'b'] });
     });
+  });
+
+  it('takes no output that was made from an older version of a step above it (svc-097-02)', async () => {
+    const data = makeChain('A', 'B', 'C');
+    const now = computeHashesFor(data);
+    flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data }));
+    const run = (flowRunId: string, vertexConfigHashes: object, outputs: object) => ({ flowRunId, status: RunStatusENUM.SUCCEEDED, result: { outputs }, vertexConfigHashes, enqueuedAt: new Date() }) as unknown as FlowRun;
+    // A was changed after the full run, and then run on its own.
+    const onlyA = run('fr-2', { A: now.A }, { A: { v: 'new' } });
+    recentRunsGetMany.mockResolvedValue([onlyA, run('fr-1', { ...now, A: 'before' }, { A: { v: 'old' }, B: { v: 'from the old A' } })]);
+    const preview = () => service.previewReuse({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'C' });
+    expect(await preview()).toMatchObject({ reusable: ['A'], mustReExecute: expect.arrayContaining(['B', 'C']) as string[], seedOutputs: { A: { v: 'new' } } });
+    // An older run that had both as they are now will do.
+    recentRunsGetMany.mockResolvedValue([onlyA, run('fr-0', now, { A: { v: 'x' }, B: { v: 'b' } })]);
+    expect((await preview()).reusable.sort()).toEqual(['A', 'B']);
   });
 
   describe('the ways through the reuse that no test held (svc-1015-08)', () => {
@@ -1432,7 +1504,7 @@ describe('RunsEnqueueService', () => {
 
     it('creates no second rerun of a run when it is to be rerun once, and any number otherwise (web-916-01)', async () => {
       const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, parentFlowRunId: 'run-0', inputs: {} };
-      (mockTransactionEm.query as jest.Mock).mockImplementation((sql: string) => Promise.resolve(sql.includes('"parentFlowRunId"') ? [{ flowRunId: 'run-0', rerunFlowRunId: 'run-1' }] : [{}]));
+      (mockTransactionEm.query as jest.Mock).mockImplementation((sql: string) => Promise.resolve(sql.includes('"rerunFlowRunId"') ? [{ flowRunId: 'run-0', rerunFlowRunId: 'run-1' }] : [{}]));
       await expect(service.enqueue({ ...rerun, rerunOnce: true })).rejects.toBeInstanceOf(RunAlreadyRerunError);
       expect(mockTransactionEm.save).not.toHaveBeenCalled();
       expect(queues['runs-default'].add).not.toHaveBeenCalled();
@@ -1442,6 +1514,9 @@ describe('RunsEnqueueService', () => {
       expect(savedFlowRun().parentFlowRunId).toBe('run-0');
       // It takes the lock too, so a bulk rerun at the same moment sees it (svc-967-02).
       expect(lock()).toBe(2);
+      // And that of the whole chain when it is a rerun of a rerun (svc-094-05).
+      await service.enqueue({ ...rerun, parentFlowRunId: 'run-5', rootFlowRunId: 'run-0' });
+      expect(lock()).toBe(3);
     });
 
     it('defaults rootFlowRunId to null and autoRetry to true when omitted', async () => {

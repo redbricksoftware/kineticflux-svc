@@ -113,6 +113,9 @@ import { AddWebhookDeliveryVendorEventId1781450000000 } from './1781450000000-Ad
 import { AddUnpricedCallCount1781460000000 } from './1781460000000-AddUnpricedCallCount.js';
 import { AddUsageRetryIndex1781470000000 } from './1781470000000-AddUsageRetryIndex.js';
 import { AddComputeLossAllowance1781480000000 } from './1781480000000-AddComputeLossAllowance.js';
+import { AddConversationsOwnerForeignKeys1781490000000 } from './1781490000000-AddConversationsOwnerForeignKeys.js';
+import { AddFlowRunsOffloadedInputsKey1781500000000 } from './1781500000000-AddFlowRunsOffloadedInputsKey.js';
+import { DeleteOrphanedConversations1781510000000 } from './1781510000000-DeleteOrphanedConversations.js';
 import { AddSecretRefsValueChangedAt1781520000000 } from './1781520000000-AddSecretRefsValueChangedAt.js';
 
 /**
@@ -237,5 +240,8 @@ export const MIGRATIONS = [
   AddUnpricedCallCount1781460000000,
   AddUsageRetryIndex1781470000000,
   AddComputeLossAllowance1781480000000,
+  AddConversationsOwnerForeignKeys1781490000000,
+  AddFlowRunsOffloadedInputsKey1781500000000,
+  DeleteOrphanedConversations1781510000000,
   AddSecretRefsValueChangedAt1781520000000,
 ];

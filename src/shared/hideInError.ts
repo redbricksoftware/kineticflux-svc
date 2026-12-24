@@ -17,7 +17,8 @@ const START_WITHOUT_SPACES = new RegExp(`^(?:${WITHOUT_SPACES.source})+`, 'u');
  */
 export function hideInMessage(text: string): string {
   const known = redactSecretsFromText(text);
-  const hide = (part: string): string => hideSecretsInValue(part, undefined, true) as string;
+  // Whole, so that no part of the address or the name around a credential is left for the cut (`cleanAndCut`).
+  const hide = (part: string): string => hideSecretsInValue(part, undefined, true, false) as string;
   const isSecret = (part: string): boolean => hide(part) === SECRET_REDACTION_SENTINEL;
   const hidden = hide(known);
   if (hidden !== SECRET_REDACTION_SENTINEL) return hidden;
@@ -35,7 +36,7 @@ export function hideInMessage(text: string): string {
     seen.set(word, shown);
     return shown;
   };
-  return hide(known.replace(/\S{8,}/g, once));
+  return hideSecretsInValue(known.replace(/\S{8,}/g, once), undefined, true) as string;
 }
 
 /** The same for an error with fields. */

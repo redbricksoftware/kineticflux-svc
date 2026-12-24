@@ -198,9 +198,9 @@ describe('SchedulePollerService.runOnce', () => {
   const NOW = new Date('2026-12-21T12:00:00Z');
   const DUE = new Date('2026-12-21T11:59:59Z');
 
-  function build(due: Array<{ triggerId: string; organizationId: string }>) {
+  function build(due: Array<{ triggerId: string; organizationId: string; flowId: string }>) {
     const order: string[] = [];
-    const getRawMany = jest.fn().mockResolvedValue(due.map((d) => ({ trigger_triggerId: d.triggerId, trigger_organizationId: d.organizationId })));
+    const getRawMany = jest.fn().mockResolvedValue(due.map((d) => ({ trigger_triggerId: d.triggerId, trigger_organizationId: d.organizationId, trigger_flowId: d.flowId })));
     const qb: Record<string, jest.Mock> = { getRawMany };
     for (const m of ['comment', 'innerJoin', 'where', 'andWhere', 'orderBy', 'limit', 'select', 'setLock', 'setOnLocked']) qb[m] = jest.fn().mockReturnValue(qb);
 
@@ -232,7 +232,7 @@ describe('SchedulePollerService.runOnce', () => {
     return { svc, getRawMany, transaction, enqueue, update, order };
   }
 
-  const T1 = { triggerId: 't-1', organizationId: 'org-1' };
+  const T1 = { triggerId: 't-1', organizationId: 'org-1', flowId: 'f-1' };
 
   // svc-115-01: the interval has nobody to catch a rejection, and process-guards
   // exits the process on an unhandled one.
@@ -265,7 +265,7 @@ describe('SchedulePollerService.runOnce', () => {
 
   // svc-115-02
   it('asks for credits before it opens the claim transaction, once per organization', async () => {
-    const { svc, order } = build([T1, { triggerId: 't-2', organizationId: 'org-1' }, { triggerId: 't-3', organizationId: 'org-2' }]);
+    const { svc, order } = build([T1, { triggerId: 't-2', organizationId: 'org-1', flowId: 'f-1' }, { triggerId: 't-3', organizationId: 'org-2', flowId: 'f-1' }]);
     await svc.runOnce(NOW);
     expect(order).toEqual(['credit', 'transaction', 'transaction', 'credit', 'transaction']);
   });
@@ -285,7 +285,7 @@ describe('SchedulePollerService.runOnce', () => {
   });
 
   it('does not hold back other organizations when one gets no answer', async () => {
-    const { svc, enqueue } = build([{ triggerId: 't-0', organizationId: 'org-0' }, T1]);
+    const { svc, enqueue } = build([{ triggerId: 't-0', organizationId: 'org-0', flowId: 'f-1' }, T1]);
     enqueue.creditBlockReason.mockResolvedValueOnce('BUDGET_CHECK_UNAVAILABLE');
     await svc.runOnce(NOW);
     expect(enqueue.enqueueRun).toHaveBeenCalledTimes(1);

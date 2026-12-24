@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
+import { AgentAuthService } from './agentAuth.service.js';
 import { AgentDispatcherService } from './agentDispatcher.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
@@ -175,14 +176,16 @@ function makePgClientMock(): PgClientMock {
 
 describe('AgentDispatcherService', () => {
   let svc: AgentDispatcherService;
-  let flowRunsWrite: jest.Mocked<{ update: jest.Mock; createQueryBuilder: jest.Mock }>;
-  let flowRunsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
+  let flowRunsWrite: jest.Mocked<{ query: jest.Mock; update: jest.Mock; createQueryBuilder: jest.Mock }>;
+  let flowRunsRead: jest.Mocked<{ query: jest.Mock; find: jest.Mock; findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
   let events: { emit: jest.Mock };
   // ADR B3: backs the cluster-wide per-org SSE cap. Hoisted so tests can plant
   // another pod's slots, inspect what this pod claimed, and simulate an outage.
   let slotStore: FakeRedisZSetStore;
   let sseSlots: SseSlotAccountingService;
   let pgClient: ReturnType<typeof makePgClientMock>;
+  const auth = { invalidate: jest.fn(), invalidateAll: jest.fn() };
+  const dsQuery = jest.fn();
   /** Every UPDATE QueryBuilder the sweeps built, in creation order. */
   let updateQbs: UpdateQbMock[];
   /** Every SELECT QueryBuilder the candidate sweeps built. */
@@ -201,6 +204,7 @@ describe('AgentDispatcherService', () => {
     casTransitioned = (ids) => ids;
 
     flowRunsWrite = {
+      query: jest.fn().mockResolvedValue([]),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
       createQueryBuilder: jest.fn(() => {
         const qb = makeUpdateQbMock((ids) => casTransitioned(ids));
@@ -209,6 +213,7 @@ describe('AgentDispatcherService', () => {
       }),
     };
     flowRunsRead = {
+      query: jest.fn().mockResolvedValue([]),
       find: jest.fn().mockResolvedValue([]),
       findOne: jest.fn().mockResolvedValue({ executionTargetAgentId: 'agent-1' }),
       createQueryBuilder: jest.fn(() => {
@@ -237,10 +242,12 @@ describe('AgentDispatcherService', () => {
           provide: getDataSourceToken(),
           useValue: {
             driver: { master: fakeDriverPool },
+            query: dsQuery,
           },
         },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: SseSlotAccountingService, useValue: sseSlots },
+        { provide: AgentAuthService, useValue: auth },
       ],
     }).compile();
 
@@ -367,6 +374,7 @@ describe('AgentDispatcherService', () => {
             { provide: getDataSourceToken(), useValue: { driver: { master: { connect: jest.fn().mockResolvedValue(makePgClientMock()) } } } },
             { provide: KFEventEmitterV2, useValue: events },
             { provide: SseSlotAccountingService, useValue: sseSlots },
+            { provide: AgentAuthService, useValue: auth },
           ],
         }).compile();
         const other = failModule.get(AgentDispatcherService);
@@ -472,7 +480,7 @@ describe('AgentDispatcherService', () => {
 
     it('a late close on the pod that the agent left does not release the slot it holds on another (svc-104-04)', async () => {
       const key = agentSseSlotsKey('org-1');
-      const pod = () => new AgentDispatcherService({} as never, {} as never, {} as never, {} as never, new SseSlotAccountingService(slotStore.client()));
+      const pod = () => new AgentDispatcherService({} as never, {} as never, {} as never, {} as never, new SseSlotAccountingService(slotStore.client()), auth as never);
       const [left, now] = [pod(), pod()];
       const oldRes = makeRes() as unknown as Response;
       await left.registerConnection('agent-1', 'org-1', 5, oldRes);
@@ -714,6 +722,13 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('onAgentRevoked', () => {
+    it('a deleted agent loses its stream too (svc-004-10)', async () => {
+      const res = makeRes();
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      svc.onAgentDeleted({ agentId: 'agent-1' });
+      expect(res.end).toHaveBeenCalled();
+    });
+
     it('calls revokeAgentConnection for the given agentId', async () => {
       const res = makeRes();
       await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
@@ -907,8 +922,7 @@ describe('AgentDispatcherService', () => {
       const res = makeRes();
       await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
-      const pendingRun = makeFlowRun({ flowRunId: 'run-pending', retryAvailableAt: null });
-      flowRunsRead.find.mockResolvedValue([pendingRun]);
+      flowRunsRead.query.mockResolvedValue([{ agentId: 'agent-1', flowRunId: 'run-pending' }]);
 
       await svc.sweep();
 
@@ -916,20 +930,14 @@ describe('AgentDispatcherService', () => {
       expect(written).toContain('run-pending');
     });
 
-    // svc-10-F8
-    it('bounds the tick and orders oldest-first, and marks itself cross-org for the dev org-filter guard', async () => {
-      const res = makeRes();
-      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+    // svc-10-F8, svc-002-04. What the statement finds is tested on Postgres, in agentDispatcher.sweeps.int-spec.ts.
+    it('asks for at most as many runs of each agent as it can have, and marks itself cross-org for the dev org-filter guard', async () => {
+      await svc.registerConnection('agent-1', 'org-1', 5, makeRes() as unknown as Response);
+      await svc.registerConnection('agent-2', 'org-2', 1, makeRes() as unknown as Response);
 
       await svc.sweep();
 
-      const opts = (flowRunsRead.find.mock.calls as unknown[][])[0][0] as { take?: number; order?: Record<string, string>; comment?: string };
-      expect(opts.take).toBe(200);
-      expect(opts.order).toEqual({ enqueuedAt: 'ASC' });
-      // flow_runs is tenant-scoped and this read carries no organizationId
-      // predicate; without the marker installMissingOrgFilterGuard rejects it in
-      // every non-prod environment, silently disabling sweep-driven dispatch.
-      expect(opts.comment).toMatch(/@cross-org:/);
+      expect(flowRunsRead.query).toHaveBeenCalledWith(expect.stringMatching(/@cross-org:/), [['agent-1', 'agent-2'], [5, 1], RunStatusENUM.QUEUED]);
     });
   });
 
@@ -954,6 +962,7 @@ describe('AgentDispatcherService', () => {
       expect(upd!.setPatch?.status).toBe(RunStatusENUM.FAILED);
       expect(upd!.setPatch?.error).toMatchObject({ type: 'agent_stale_heartbeat' });
       expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId: 'run-stale', status: RunStatusENUM.FAILED }));
+      expect(dsQuery).toHaveBeenCalledWith('SELECT pg_notify($1, $2)', ['agent_changes', JSON.stringify({ kind: 'run_ended', agentId: 'agent-stale', flowRunId: 'run-stale' })]);
     });
 
     // svc-10-F1
@@ -996,8 +1005,8 @@ describe('AgentDispatcherService', () => {
 
       await svc.sweep();
 
-      // Only sweepPendingRuns read; the reconciler skipped the young entry.
-      expect(flowRunsRead.find).toHaveBeenCalledTimes(1);
+      // The reconciler skipped the young entry.
+      expect(flowRunsRead.find).not.toHaveBeenCalled();
       expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(false);
     });
 
@@ -1307,6 +1316,15 @@ describe('AgentDispatcherService', () => {
       expect(pgClient.handlers.get('notification')).toHaveLength(1);
     });
 
+    it('trusts no cached token from before it listens, and misses nothing after (svc-002-08)', () => {
+      const [cleared] = auth.invalidateAll.mock.invocationCallOrder.slice(-1);
+      const listening = pgClient.query.mock.invocationCallOrder;
+      const attached = pgClient.on.mock.invocationCallOrder[pgClient.on.mock.calls.findIndex(([event]) => event === 'notification')];
+      expect(listening).toHaveLength(2);
+      expect(attached).toBeLessThan(listening[0]);
+      expect(cleared).toBeGreaterThan(listening[1]);
+    });
+
     it('dispatches the run named in an <agentId>:<flowRunId> payload', async () => {
       const res = makeRes();
       await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
@@ -1330,6 +1348,53 @@ describe('AgentDispatcherService', () => {
 
       expect(() => notify(payload)).not.toThrow();
       expect(res.write).not.toHaveBeenCalled();
+    });
+
+    // svc-002-08, svc-004-09, svc-004-10: the request was handled by another server.
+    const changed = (change: object | string): void => pgClient.emit('notification', { channel: 'agent_changes', payload: typeof change === 'string' ? change : JSON.stringify(change) });
+
+    it.each(['revoked', 'deleted'])('an agent that was %s on another server loses its stream and its cached token here', async (kind) => {
+      expect(pgClient.query).toHaveBeenCalledWith('LISTEN agent_changes');
+      const [gone, other] = [makeRes(), makeRes()];
+      await svc.registerConnection('agent-1', 'org-1', 5, gone as unknown as Response);
+      await svc.registerConnection('agent-2', 'org-2', 5, other as unknown as Response);
+      auth.invalidate.mockClear();
+      changed({ kind, agentId: 'agent-1' });
+      expect(gone.write.mock.calls[0][0]).toContain('event: revoked');
+      expect(gone.end).toHaveBeenCalled();
+      expect(other.end).not.toHaveBeenCalled();
+      expect(auth.invalidate.mock.calls).toEqual([['agent-1']]);
+    });
+
+    it('a new token elsewhere ends only the cache of the old one', async () => {
+      const res = makeRes();
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      auth.invalidate.mockClear();
+      changed({ kind: 'token_rotated', agentId: 'agent-1' });
+      expect(auth.invalidate.mock.calls).toEqual([['agent-1']]);
+      expect(res.end).not.toHaveBeenCalled();
+    });
+
+    it('the end of a run that another server was told frees its slot, and the next run is sent at once (svc-002-05)', async () => {
+      const res = makeRes();
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
+      svc.dispatchToAgent('agent-1', 'run-a');
+      flowRunsWrite.query.mockResolvedValueOnce([
+        { agentId: 'agent-1', flowRunId: 'run-b' },
+        { agentId: 'agent-1', flowRunId: 'run-c' },
+      ]);
+      changed({ kind: 'run_ended', agentId: 'agent-1', flowRunId: 'run-a' });
+      changed({ kind: 'run_ended', agentId: 'agent-1', flowRunId: 'run-a' }); // told twice
+      await jest.advanceTimersByTimeAsync(0);
+      expect(res.write.mock.calls.map(([frame]) => /"(run-.)"/.exec(String(frame))?.[1])).toEqual(['run-a', 'run-b']);
+      expect(flowRunsWrite.query).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['', '{', '{}', 'null', '{"kind":"revoked"}', '{"kind":"other","agentId":"agent-1"}', '{"kind":"run_ended","agentId":"agent-1"}'])('ignores the change %j', async (payload) => {
+      const res = makeRes();
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      expect(() => changed(payload)).not.toThrow();
+      expect(res.end).not.toHaveBeenCalled();
     });
 
     it('a notification for an unconnected agent is a silent no-op', () => {
@@ -1402,6 +1467,7 @@ describe('AgentDispatcherService', () => {
             { provide: getDataSourceToken(), useValue: { driver: { master: undefined } } },
             { provide: KFEventEmitterV2, useValue: events },
             { provide: SseSlotAccountingService, useValue: sseSlots },
+            { provide: AgentAuthService, useValue: auth },
           ],
         }).compile();
         const noPoolSvc = noPoolModule.get(AgentDispatcherService);
@@ -1456,6 +1522,7 @@ describe('AgentDispatcherService', () => {
           },
           { provide: KFEventEmitterV2, useValue: events },
           { provide: SseSlotAccountingService, useValue: sseSlots },
+          { provide: AgentAuthService, useValue: auth },
         ],
       }).compile();
 
@@ -1501,8 +1568,8 @@ describe('AgentDispatcherService', () => {
         resolveSweep = r;
       });
 
-      // Make sweepPendingRuns (via find) hang until we resolve.
-      flowRunsRead.find.mockReturnValueOnce(slowPromise.then(() => []));
+      // Make sweepPendingRuns hang until we resolve.
+      flowRunsRead.query.mockReturnValueOnce(slowPromise.then(() => []));
 
       // Start sweep — it hangs on the find call.
       const sweepPromise = svc.sweep();
@@ -1516,7 +1583,7 @@ describe('AgentDispatcherService', () => {
       await secondSweep;
 
       // find was called exactly once — the second sweep was skipped.
-      expect(flowRunsRead.find).toHaveBeenCalledTimes(1);
+      expect(flowRunsRead.query).toHaveBeenCalledTimes(1);
     });
   });
 });
