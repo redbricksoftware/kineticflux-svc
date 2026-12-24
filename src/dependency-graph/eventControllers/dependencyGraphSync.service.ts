@@ -63,6 +63,13 @@ export class DependencyGraphSyncService {
     await this.extractEdgesCoalesced(payload.flowId, payload.organizationId);
   }
 
+  /** Another version is the published one now. (svc-049-04) */
+  @OnEvent('flow.reverted')
+  async onFlowReverted(payload: { flowId: string; organizationId: string }): Promise<void> {
+    if (!payload?.flowId || !payload?.organizationId) return;
+    await this.extractEdgesCoalesced(payload.flowId, payload.organizationId);
+  }
+
   @OnEvent('flow.draft.updated')
   async onFlowDraftUpdated(payload: { flowId: string; organizationId: string; flowVersionId: string; hasPublishedVersion: boolean }): Promise<void> {
     if (!payload?.flowId || !payload?.organizationId) return;

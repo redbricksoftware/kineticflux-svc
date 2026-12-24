@@ -8,7 +8,7 @@ import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, stepTraceKey } from '../artifact.constants.js';
+import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, stepTraceKeyOfRow } from '../artifact.constants.js';
 import { S3ArtifactStore } from './s3-artifact-store.service.js';
 import { readS3KeyPair } from '../../connectors/internal/credentials/vendors/s3.credentials.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
@@ -291,7 +291,7 @@ export class SignedUrlService implements OnModuleDestroy {
 
   /**
    * The credentials of the platform reach the traces of every organization, and a runner
-   * reports the destination of its own files. So only the one key that svc itself writes for
+   * reports the destination of its own files. So only a key that svc itself writes for
    * this run is served, in a row that only svc can write (`createBatch` refuses its
    * vertexId). (svc-006-06)
    */
@@ -301,7 +301,7 @@ export class SignedUrlService implements OnModuleDestroy {
       this.logger.warn(`run_artifact ${artifact.runArtifactId} is stored by the platform, but KF_S3_BUCKET is not set`);
       return 'creds_failed';
     }
-    if (artifact.vertexId !== RUN_SENTINEL_VERTEX_ID || bucket !== platform.bucket || bucketKey !== stepTraceKey(orgId, artifact.flowRunId)) {
+    if (artifact.vertexId !== RUN_SENTINEL_VERTEX_ID || bucket !== platform.bucket || bucketKey !== stepTraceKeyOfRow({ ...artifact, organizationId: orgId })) {
       this.logger.warn(`run_artifact ${artifact.runArtifactId} names the bucket of the platform, but not its own step trace there`);
       return 'incomplete_ref';
     }

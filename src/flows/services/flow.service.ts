@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
+import { isUUID } from 'class-validator';
+import { isCursorTime } from '../../shared/cursorTime.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
-  type ComponentNodeData,
   COMPONENT_NODE_TYPE,
   CreateFlowDTO,
   Flow,
@@ -138,7 +139,11 @@ export class FlowService {
     private readonly secretRefs: SecretRefService,
   ) {}
 
-  async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<FlowWithTriggerSecretsDTO> {
+  /**
+   * The new flow is live at once only if its creator may publish and `publish()` would accept the graph
+   * and its schedules. Otherwise it is a draft: this route asks for FLOW_EDIT alone (svc-057-02, svc-058-04, D116).
+   */
+  async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string, mayPublish = false): Promise<FlowWithTriggerSecretsDTO> {
     // The secrets of its triggers are named after it, before the transaction that creates it.
     const flowId = uuidv7();
     const {
@@ -146,6 +151,7 @@ export class FlowService {
       triggerSecrets,
       events,
     } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
+      if (dto.basedOnTemplateId) await this.assertTemplateVisible(em, organizationId, dto.basedOnTemplateId);
       const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : this.withHiddenValues(dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, null);
 
       return this.insertFlowWithV1(
@@ -161,7 +167,7 @@ export class FlowService {
           isActive: true,
           basedOnTemplateId: dto.basedOnTemplateId ?? null,
           flowFailureContact: dto.flowFailureContact ?? null,
-          publish: true,
+          publish: mayPublish,
           // User-supplied graph — must be structurally validated.
           validate: true,
         },
@@ -192,6 +198,19 @@ export class FlowService {
     }
 
     return withTriggerSecrets(flow, triggerSecrets);
+  }
+
+  /** The flow keeps a template from being deleted, so it may name only one that its organization can see. */
+  private async assertTemplateVisible(em: EntityManager, organizationId: string, templateId: string): Promise<void> {
+    const visible = await em.getRepository(Template).findOne({
+      where: [
+        { templateId, scope: TemplateScopeENUM.PLATFORM },
+        { templateId, scope: TemplateScopeENUM.COMMUNITY, reviewStatus: TemplateReviewStatusENUM.LIVE },
+        { templateId, organizationId },
+      ],
+      select: { templateId: true },
+    });
+    if (!visible) throw new NotFoundException(`Template ${templateId} not found`);
   }
 
   /**
@@ -320,8 +339,8 @@ export class FlowService {
 
   /**
    * Shared transactional body for create() and duplicate(): saves the Flow row,
-   * bootstraps v1, wires pointers, and rebuilds secret bindings and triggers. `publish` decides
-   * whether publishedVersionId is set to v1 (create) or left null (duplicate).
+   * bootstraps v1, wires pointers, and rebuilds secret bindings and triggers. `publish` asks
+   * for publishedVersionId to be set to v1, which is done if the graph is complete and its schedules can run.
    * MUST run inside a transaction (`em`).
    */
   private async insertFlowWithV1(
@@ -347,8 +366,10 @@ export class FlowService {
     if (fields.validate) {
       await this.validateGraphStructure(graphData, fields.organizationId, em);
     }
-    // Like publish(): a created flow goes live at once, so it needs its connections (D19, svc-929-01).
-    if (fields.publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
+    // Decided before anything is saved, so that a flow which goes live never lacks one of its triggers.
+    const publish = fields.publish && (await this.whyNotPublishable(graphData, fields.organizationId, em)) === null && (await this.triggerSync.findInvalidSchedules(em, fields.organizationId, graphData)).length === 0;
+    // Like publish(): a flow that goes live needs its connections (D19, svc-929-01).
+    if (publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
 
     const created: Flow = await em.save(Flow, {
       flowId: fields.flowId,
@@ -376,8 +397,10 @@ export class FlowService {
       overrideVersionNumber: 1,
     });
 
-    const publishedVersionId = fields.publish ? v1.flowVersionId : null;
+    const publishedVersionId = publish ? v1.flowVersionId : null;
     await em.update(Flow, { flowId: created.flowId, organizationId: fields.organizationId }, { publishedVersionId, draftVersionId: v1.flowVersionId });
+
+    if (publish) await em.update(FlowVersion, { flowVersionId: v1.flowVersionId, organizationId: fields.organizationId }, { publishedAt: new Date() });
 
     created.publishedVersionId = publishedVersionId;
     created.draftVersionId = v1.flowVersionId;
@@ -393,8 +416,6 @@ export class FlowService {
     // (create/update), where a dangling ref is a real user error to reject.
     const bindingEvents = by(actorUserId, await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate));
     const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, graphData, actorUserId);
-    // Whoever installs a template can set its schedule only afterwards; publishing that change checks it.
-    if (fields.publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
 
     return { created, triggerSecrets: triggers.secrets, events: [...bindingEvents, ...triggers.events] };
   }
@@ -504,7 +525,8 @@ export class FlowService {
    * roulette-F4 converted this from a mutable offset to a stable keyset).
    *
    * `limit` is capped at MAX_LIST_FLOWS (200) server-side so a large org cannot
-   * force svc to hydrate unbounded rows + FlowVersion JSON blobs in one shot.
+   * force svc to hydrate unbounded rows in one shot. The graphs stay in the
+   * database, which returns only the component ids of each draft (svc-058-06).
    *
    * Ordering is `(updatedDate DESC, flowId DESC)` — `flowId` is the unique
    * tiebreaker that makes the order total (rows with equal `updatedDate` no
@@ -530,6 +552,9 @@ export class FlowService {
     const qb = this.flowReadRepo
       .createQueryBuilder('f')
       .select(['f.flowId', 'f.organizationId', 'f.name', 'f.description', 'f.icon', 'f.gradient', 'f.isActive', 'f.basedOnTemplateId', 'f.flowFailureContact', 'f.draftVersionId', 'f.standardFields.createdDate', 'f.standardFields.updatedDate'])
+      // As text, because a Date has only milliseconds, and the rows between two would be skipped. (svc-058-05)
+      .addSelect(`to_char(f."updatedDate" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, 'updatedText')
+      .addSelect(DRAFT_COMPONENT_IDS_SQL, 'componentIds')
       .where('f.organizationId = :organizationId', { organizationId })
       .orderBy('f."updatedDate"', 'DESC')
       .addOrderBy('f."flowId"', 'DESC')
@@ -540,34 +565,13 @@ export class FlowService {
         cursorId: decodedCursor.flowId,
       });
     }
-    const rows = await qb.getMany();
+    const { entities: rows, raw } = await qb.getRawAndEntities<{ updatedText: string; componentIds: string[] | null }>();
 
     const hasMore = rows.length > take;
     const pageRows = hasMore ? rows.slice(0, take) : rows;
-    const lastRow = pageRows[pageRows.length - 1];
-    const nextCursor = hasMore && lastRow?.standardFields?.updatedDate ? encodeFlowCursor(lastRow.standardFields.updatedDate, lastRow.flowId) : null;
+    const nextCursor = hasMore ? encodeFlowCursor(raw[take - 1].updatedText, rows[take - 1].flowId) : null;
 
-    // Gather draft version IDs to fetch component data (bounded by `take`)
-    const draftVersionIds = pageRows.map((f) => f.draftVersionId).filter((id): id is string => id != null);
-
-    const versionMap = new Map<string, FlowVersion>();
-    if (draftVersionIds.length > 0) {
-      // Org-scope the FK-follow so the dev/CI MissingOrgFilterGuard is satisfied
-      // and defense-in-depth is maintained if the parent flow filter ever
-      // weakens (XC-org-scoping-F1). Trimmed `select` — only `data` is read
-      // (by extractComponentIds below); the full row (data + interface jsonb +
-      // all scalars) was needlessly hydrated for every row on every list page.
-      const versions = await this.versionRead.find({
-        where: { flowVersionId: In(draftVersionIds), organizationId },
-        select: { flowVersionId: true, data: true },
-      });
-      for (const v of versions) {
-        versionMap.set(v.flowVersionId, v);
-      }
-    }
-
-    const items = pageRows.map((f) => {
-      const draftVersion = f.draftVersionId ? versionMap.get(f.draftVersionId) : undefined;
+    const items = pageRows.map((f, i) => {
       return {
         flowId: f.flowId,
         organizationId: f.organizationId,
@@ -579,7 +583,7 @@ export class FlowService {
         basedOnTemplateId: f.basedOnTemplateId,
         createdAt: f.standardFields?.createdDate ?? null,
         updatedAt: f.standardFields?.updatedDate ?? null,
-        componentIds: extractComponentIds(draftVersion?.data),
+        componentIds: raw[i].componentIds ?? [],
         flowFailureContact: f.flowFailureContact,
       };
     });
@@ -655,14 +659,7 @@ export class FlowService {
 
       if (patch.data !== undefined) {
         // Lock check: reject if locked by someone else.
-        if (actorUserId && actorUserId !== 'system' && flow.isLocked && flow.lockedByUserId !== actorUserId) {
-          throw new ConflictException({
-            code: 'FLOW_LOCKED',
-            lockedByUserId: flow.lockedByUserId,
-            lockedByName: (await namesOfMembers(em, organizationId, [flow.lockedByUserId]))(flow.lockedByUserId),
-            lockedAt: flow.lockedAt,
-          });
-        }
+        await this.refuseIfLocked(em, flow, actorUserId);
 
         // W9.4 / WEB-BUG-004 — optimistic concurrency. The token is the version the
         // client last observed: draftVersionId, falling back to publishedVersionId,
@@ -785,6 +782,17 @@ export class FlowService {
     return result;
   }
 
+  /** Who has the lock works on the draft: nobody else saves one, takes it live or replaces it (svc-056-03). */
+  private async refuseIfLocked(em: EntityManager, flow: Flow, actorUserId?: string): Promise<void> {
+    if (!actorUserId || actorUserId === 'system' || !flow.isLocked || flow.lockedByUserId === actorUserId) return;
+    throw new ConflictException({
+      code: 'FLOW_LOCKED',
+      lockedByUserId: flow.lockedByUserId,
+      lockedByName: (await namesOfMembers(em, flow.organizationId, [flow.lockedByUserId]))(flow.lockedByUserId),
+      lockedAt: flow.lockedAt,
+    });
+  }
+
   /** `expectedVersionId`: publish this version or none, for the draft may be another one by now (svc-955-04). */
   async publish(organizationId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null): Promise<PublishResult> {
     const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
@@ -793,6 +801,7 @@ export class FlowService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+      await this.refuseIfLocked(em, flow, actorUserId);
 
       if (!flow.draftVersionId) {
         throw new BadRequestException({ code: 'NO_DRAFT_TO_PUBLISH' });
@@ -846,7 +855,7 @@ export class FlowService {
       const pruneEvents = by(actorUserId, await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]));
 
       // Only now do the triggers of the version before give way: saving the draft left them alone.
-      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, draftVersion.data, actorUserId);
+      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, draftVersion.data, actorUserId, { isFirstPublish: flow.publishedVersionId === null });
 
       // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
       const version = await em.findOne(FlowVersion, {
@@ -892,8 +901,16 @@ export class FlowService {
    * Applies the graph that goes live, by publish or revert, to the triggers. A schedule that cannot run is
    * refused: its trigger would stay on the schedule before, unnoticed (svc-924-05).
    */
-  private async publishTriggers(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
-    const { secrets: triggerSecrets, events, invalidSchedules, switchedOff } = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flowId, graph, actorUserId);
+  private async publishTriggers(
+    em: EntityManager,
+    secrets: NewSecrets,
+    organizationId: string,
+    flowId: string,
+    graph: FlowGraph,
+    actorUserId: string,
+    options: { isFirstPublish?: boolean } = {},
+  ): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
+    const { secrets: triggerSecrets, events, invalidSchedules, switchedOff } = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flowId, graph, actorUserId, options);
     this.refuseInvalidSchedules(invalidSchedules);
     return { secrets: triggerSecrets, events, warnings: [...this.validator.findWarnings(graph), ...switchedOff.map((nodeId) => ({ code: 'TRIGGER_SWITCHED_OFF' as const, nodeId }))] };
   }
@@ -913,11 +930,14 @@ export class FlowService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+      await this.refuseIfLocked(em, flow, actorUserId);
 
       const version = await em.findOne(FlowVersion, {
         where: { flowVersionId, flowId, organizationId },
       });
       if (!version) throw new NotFoundException(`FlowVersion ${flowVersionId} not found`);
+      // The list has every save. One that was never live was never checked for that (svc-056-02).
+      if (!version.publishedAt && flow.publishedVersionId !== flowVersionId) await this.validateGraphFull(version.data, organizationId, em);
 
       const fromVersionId = flow.publishedVersionId;
 
@@ -952,7 +972,7 @@ export class FlowService {
       // NOT version-scoped, so they reflect the version that was live until now.
       // Mirror publish()'s call so a trigger vertex the revert REMOVES gets disabled
       // and any vertex the revert reintroduces is switched on again or gets its row.
-      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId);
+      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId, { isFirstPublish: fromVersionId === null });
 
       // F2 (roulette): binding diffs + trigger reconcile events + the domain
       // event, all emitted after commit.
@@ -1131,13 +1151,14 @@ export class FlowService {
 
   private async validateGraphFull(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {
     await this.validateGraphStructure(data, organizationId, em);
+    const problem = await this.whyNotPublishable(data, organizationId, em);
+    if (problem) throw new UnprocessableEntityException(problem);
+  }
+
+  /** What a graph of a valid structure lacks to go live, or null. */
+  private async whyNotPublishable(data: FlowGraph, organizationId: string, em: EntityManager): Promise<{ message: string; errors: unknown[] } | null> {
     const completenessErrors = await this.validator.validateCompleteness(data, organizationId, em);
-    if (completenessErrors.length) {
-      throw new UnprocessableEntityException({
-        message: 'Flow graph invalid',
-        errors: completenessErrors,
-      });
-    }
+    if (completenessErrors.length) return { message: 'Flow graph invalid', errors: completenessErrors };
 
     // Build-time static-need gate (Flux Credits Workstream B, Task 16): for every
     // KF_TIER `llm` vertex, block publish when its statically-knowable downstream
@@ -1145,12 +1166,7 @@ export class FlowService {
     // capability floor guarantees. Publish-only (not the save-time
     // validateGraphStructure pass) — a draft may reference a tier mid-edit.
     const tierErrors = await this.staticNeedValidation.validateForPublish(data);
-    if (tierErrors.length) {
-      throw new UnprocessableEntityException({
-        message: 'Flow graph has unmet KF-tier capability requirements',
-        errors: tierErrors,
-      });
-    }
+    return tierErrors.length ? { message: 'Flow graph has unmet KF-tier capability requirements', errors: tierErrors } : null;
   }
 
   private enforceSizeLimits(data: FlowGraph): void {
@@ -1465,48 +1481,44 @@ interface BindingRow {
 
 /** Decoded keyset cursor for listForOrg — the last row's (updatedDate, flowId). */
 interface FlowListCursor {
-  updatedDate: Date;
+  updatedDate: string;
   flowId: string;
 }
 
 /**
  * F4 (roulette): encode the keyset cursor as opaque base64 of the last row's
- * `(updatedDate, flowId)`. `updatedDate` is serialized as an ISO string so the
- * full timestamptz precision round-trips. No caller parses this — the format is
+ * `(updatedDate, flowId)`. `updatedDate` is an ISO string with
+ * microseconds, the full precision of the column. No caller parses this — the format is
  * an internal detail.
  */
-function encodeFlowCursor(updatedDate: Date, flowId: string): string {
-  return Buffer.from(JSON.stringify({ u: updatedDate.toISOString(), id: flowId }), 'utf8').toString('base64');
+function encodeFlowCursor(updatedDate: string, flowId: string): string {
+  return Buffer.from(JSON.stringify({ u: updatedDate, id: flowId }), 'utf8').toString('base64');
 }
 
 /**
- * Decode a listForOrg keyset cursor. Returns null for an absent OR malformed
- * cursor — a garbage cursor restarts from the first page rather than 500ing,
- * matching the prior offset path's lenient `NaN → 0` behavior.
+ * Decode a listForOrg keyset cursor; null when there is none. One that we have not made is a 400: it used
+ * to be a 500 from the database, or the first page, which a client would read again and again. (svc-058-05)
  */
 function decodeFlowCursor(cursor: string | undefined): FlowListCursor | null {
   if (!cursor) return null;
+  let parsed: { u?: unknown; id?: unknown } | null;
   try {
-    const parsed = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8')) as { u?: unknown; id?: unknown };
-    if (typeof parsed.u !== 'string' || typeof parsed.id !== 'string') return null;
-    const updatedDate = new Date(parsed.u);
-    if (Number.isNaN(updatedDate.getTime())) return null;
-    return { updatedDate, flowId: parsed.id };
+    parsed = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8')) as typeof parsed;
   } catch {
-    return null;
+    parsed = null;
   }
+  if (typeof parsed?.u !== 'string' || !isCursorTime(parsed.u) || !isUUID(parsed.id)) throw new BadRequestException('Invalid cursor.');
+  return { updatedDate: parsed.u, flowId: parsed.id as string };
 }
 
-/** Extract unique componentId strings from a FlowGraph's nodes. */
-function extractComponentIds(data: FlowGraph | null | undefined): string[] {
-  if (!data?.nodes?.length) return [];
-  const seen = new Set<string>();
-  for (const node of data.nodes) {
-    if (node.type !== COMPONENT_NODE_TYPE) continue;
-    const componentId = (node.data as ComponentNodeData)?.componentId;
-    if (typeof componentId === 'string' && componentId) {
-      seen.add(componentId);
-    }
-  }
-  return [...seen];
-}
+/** The component ids in the draft of flow `f`, each once, in the order of the nodes. NULL without any. */
+const DRAFT_COMPONENT_IDS_SQL = `(
+  SELECT array_agg(c."id" ORDER BY c."at")
+    FROM (SELECT n.value->'data'->>'componentId' AS "id", MIN(n.ordinality) AS "at"
+            FROM "flow_versions" v
+           CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v."data"->'nodes') WHEN 'array' THEN v."data"->'nodes' ELSE '[]'::jsonb END) WITH ORDINALITY n
+           WHERE v."flowVersionId" = f."draftVersionId"
+             AND v."organizationId" = f."organizationId"
+             AND n.value->>'type' = '${COMPONENT_NODE_TYPE}'
+             AND n.value->'data'->>'componentId' <> ''
+           GROUP BY 1) c)`;

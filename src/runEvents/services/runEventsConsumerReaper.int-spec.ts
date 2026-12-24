@@ -37,7 +37,7 @@ const EVENT = JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v
 
 let container: StartedTestContainer;
 let redis: Redis;
-type ConsumerCtor = new (...args: unknown[]) => { reaperSweep: () => Promise<void> };
+type ConsumerCtor = new (...args: unknown[]) => { reaperSweep: () => Promise<void>; processEntry: (id: string, fields: string[]) => Promise<void> };
 let RunEventsConsumerService: ConsumerCtor;
 
 /**
@@ -80,7 +80,7 @@ beforeEach(async () => {
 });
 
 /** A consumer wearing `podName`, whose upsert behaviour the test chooses. */
-function makePod(podName: string, upsert: jest.Mock) {
+function makePod(podName: string, upsert: jest.Mock, stepTraces: unknown = { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn(), shareHealth: jest.fn() }) {
   const prev = process.env.POD_NAME;
   process.env.POD_NAME = podName;
   const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
@@ -88,7 +88,7 @@ function makePod(podName: string, upsert: jest.Mock) {
     redis,
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) },
     { lookup: jest.fn().mockReturnValue(null) },
-    { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) },
+    stepTraces,
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) },
     { addBulk: jest.fn().mockResolvedValue([]) },
   );
@@ -220,5 +220,103 @@ describe('reaperSweep against a real Redis', () => {
 
     expect(recovered).toHaveBeenCalled();
     expect(await pendingCount()).toBe(0);
+  });
+});
+
+/** Entry, consumer, and how often it was delivered. */
+const pendingNow = async () => ((await redis.xpending(STREAM, GROUP, '-', '+', 10)) as Array<[string, string, number, number]>).map(([id, consumer, , times]) => [id, consumer, times]);
+
+describe('the claim on what waits in a server (svc-1014-01)', () => {
+  it('is renewed without counting a delivery, so that no reaper takes it; not for what another has by now', async () => {
+    const { renewClaims } = await import('./redisStreamHelpers.js');
+    const mine = await deliverPending('pod-a');
+    const theirs = await deliverPending('pod-b');
+    const done = await deliverPending('pod-a');
+    await redis.xack(STREAM, GROUP, done);
+    const upsert = jest.fn().mockResolvedValue(true);
+    for (let i = 0; i < 5; i++) {
+      await sleep(IDLE_MS / 2);
+      expect(await renewClaims(redis, STREAM, GROUP, 'pod-a', [mine, theirs, done], () => true)).toEqual([mine]);
+    }
+    expect(await pendingNow()).toEqual([
+      [mine, 'pod-a', 1],
+      [theirs, 'pod-b', 1],
+    ]);
+    await makePod('pod-c', upsert).reaperSweep();
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(await pendingNow()).toEqual([[mine, 'pod-a', 1]]);
+  });
+
+  it('each server learns how many others can store, and one that says nothing any more is forgotten', async () => {
+    const { sayWhetherAble } = await import('./redisStreamHelpers.js');
+    const key = `${STREAM}:trace-servers`;
+    const say = (consumer: string, isAble: boolean) => sayWhetherAble(redis, key, consumer, isAble, 1_000);
+    await redis.del(key);
+    expect(await say('a', true)).toBe(0);
+    expect(await say('b', true)).toBe(1);
+    expect(await say('b', false)).toBe(1);
+    expect(await say('a', true)).toBe(0);
+    await sleep(600);
+    expect(await say('c', true)).toBe(1);
+    await sleep(600);
+    expect(await say('b', false)).toBe(1);
+    expect(await redis.zrange(key, 0, -1)).toEqual(['c']);
+    await sleep(1_100);
+    expect(await redis.exists(key)).toBe(0);
+  });
+
+  it('is given back at a shutdown: the next sweep has it, and it has all its attempts', async () => {
+    const { giveBackClaims } = await import('./redisStreamHelpers.js');
+    const id = await deliverPending('pod-a');
+    expect(await giveBackClaims(redis, STREAM, GROUP, 'pod-a', IDLE_MS, [id])).toEqual([id]);
+    expect(await pendingNow()).toEqual([[id, 'pod-a', 0]]);
+    await makePod('pod-b', jest.fn().mockRejectedValue(new Error('down'))).reaperSweep();
+    expect(await pendingNow()).toEqual([[id, 'pod-b', 1]]);
+  });
+});
+
+describe('a bucket that does not answer (svc-1014-01)', () => {
+  it('holds up no later entry, and the trace is stored when the entry comes again', async () => {
+    const { StepTraceFlushService } = await import('./stepTraceFlush.service.js');
+    let fail!: (err: Error) => void;
+    const upload = jest.fn().mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)));
+    const createInternal = jest.fn((row: { destination: { key: string } }) => Promise.resolve({ ...row, destinationRef: { bucketKey: row.destination.key } }));
+    const traces = new (StepTraceFlushService as unknown as new (...args: unknown[]) => InstanceType<typeof StepTraceFlushService>)(
+      redis,
+      redis,
+      { isConfigured: () => true, upload, delete: jest.fn() },
+      { findStepTraceKey: jest.fn().mockResolvedValue(null), createInternal },
+      { emit: jest.fn() },
+      { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1' }) },
+      { getInt: jest.fn().mockResolvedValue(30) },
+    );
+    const upsert = jest.fn().mockResolvedValue(true);
+    const pod = makePod('pod-a', upsert, traces);
+    for (const event of [
+      { type: 'vertex-content-block', category: 'content', runId: 'with', vertexId: 'v1', ts: 't', block: { type: 'text', text: 'x' } },
+      { type: 'run-finished', category: 'terminal', runId: 'with', ts: '', status: 'SUCCEEDED' },
+      { type: 'run-finished', category: 'terminal', runId: 'without', ts: '', status: 'SUCCEEDED' },
+    ])
+      await redis.xadd(STREAM, '*', 'event', JSON.stringify(event));
+    const [[, entries]] = (await redis.xreadgroup('GROUP', GROUP, 'pod-a', 'COUNT', 10, 'STREAMS', STREAM, '>')) as Array<[string, Array<[string, string[]]>]>;
+
+    // As the loop does it, while the bucket is silent.
+    for (const [id, fields] of entries) await pod.processEntry(id, fields);
+    expect(upsert).toHaveBeenCalledTimes(2);
+    for (let i = 0; i < 100 && upload.mock.calls.length === 0; i++) await sleep(10);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(await pendingCount()).toBe(1);
+
+    fail(new Error('silent for too long'));
+    await sleep(IDLE_MS + 20);
+    expect(await pendingCount()).toBe(1);
+
+    upload.mockImplementation(({ key }: { key: string }) => Promise.resolve({ bucket: 'b', key, region: 'r' }));
+    await pod.reaperSweep();
+    await traces.drain();
+    expect(createInternal).toHaveBeenCalledTimes(1);
+    expect(await pendingCount()).toBe(0);
+    // The content is gone, the ends of the runs stay.
+    expect(await redis.xlen(STREAM)).toBe(2);
   });
 });

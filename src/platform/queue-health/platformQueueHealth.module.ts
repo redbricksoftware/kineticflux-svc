@@ -23,6 +23,7 @@ import { LiveWorkersProbe } from './probes/liveWorkers.probe.js';
 import { WedgedWorkersProbe } from './probes/wedgedWorkers.probe.js';
 import { RecentFailuresProbe } from './probes/recentFailures.probe.js';
 import { QueueHealthSnapshotService, QUEUE_MAP_TOKEN } from './services/queueHealthSnapshot.service.js';
+import { RunEventsModule } from '../../runEvents/runEvents.module.js';
 import { QueueHealthStateService } from './services/queueHealthState.service.js';
 import { QueueHealthSseBroadcasterService } from './services/queueHealthSseBroadcaster.service.js';
 import { QueueHealthPollerService } from './services/queueHealthPoller.service.js';
@@ -41,6 +42,7 @@ function envInt(name: string, fallback: number): number {
   imports: [
     AuthModule,
     CostModule,
+    RunEventsModule,
     TokenSvcModule,
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),

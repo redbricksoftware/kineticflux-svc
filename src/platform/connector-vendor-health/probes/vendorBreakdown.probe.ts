@@ -42,6 +42,11 @@ export class VendorBreakdownProbe {
            FROM flow_run_vertex_results
            WHERE vendor <> ALL($1) -- which leaves a NULL out as well
              AND "createdAt" > now() - interval '24 hours'
+             -- Not the steps of template tests; they stay when the run of the test is deleted (svc-1024-05).
+             -- No run goes on for a month; without a limit Postgres would read all runs there are.
+             AND "flowRunId" IN (
+               SELECT fr."flowRunId" FROM flow_runs fr
+               WHERE fr."enqueuedAt" > now() - interval '31 days' AND fr."triggeredBy" <> 'TEMPLATE_TEST')
            GROUP BY vendor, status, error_code, error_type`,
         [BUILT_IN_NAMESPACES],
       ),

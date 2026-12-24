@@ -7,9 +7,15 @@ import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from '
 /**
  * ADP signature strategy. Accepts ONE of two paths:
  *   1. `Authorization: Bearer <token>` matches the SecretRef plaintext
- *      (constant-time compare). ADP's basic mode.
+ *      (constant-time compare). This is what ADP sends: the person enters the
+ *      signing secret as the API key of the webhook in ADP.
  *   2. `X-Adp-Signature: sha256=<hex>` HMAC-verifies against the body.
- *      Forward-compatible with langflow's outbound HMAC shape.
+ *      Not from ADP, but for a sender of the customer's own.
+ *
+ * ADP also sends `adpx-messageauthentication`: the hex HMAC-SHA256 of the client ID, keyed by the
+ * client secret of the ADP project. It is not checked: the trigger does not have that secret, and
+ * the value is the same on every delivery and says nothing about the body. (runner-212-03)
+ * https://marketplace-cdn.adp.com/dev-portal/pdf/Webhooks
  *
  * Replay protection: when a `timestampHeader` is configured on the trigger,
  * the timestamp is parsed (ISO-8601 or unix-epoch-seconds) and validated

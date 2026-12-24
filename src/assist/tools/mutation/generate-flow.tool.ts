@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { newStepData } from '../shared/new-step.js';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.js';
 import { unknownComponentError } from './add-node.tool.js';
@@ -59,7 +60,7 @@ type InputT = z.infer<typeof Input>;
 type OutputT = z.infer<typeof Output>;
 
 interface ComponentsLike {
-  listManifests: () => Array<ManifestForHandleCheck & { componentId: string }>;
+  listManifests: () => Array<ManifestForHandleCheck & { componentId: string; version?: number }>;
 }
 
 interface ComponentAiMetadataLike {
@@ -153,7 +154,7 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
       id: refToId.get(n.ref)!,
       type: COMPONENT_NODE_TYPE,
       position: { x: 0, y: 0 },
-      data: { componentId: n.componentId },
+      data: newStepData({ componentId: n.componentId, version: manifestById.get(n.componentId)?.version }),
     }));
     const scratchGraph: AssistToolWorkingFlowData = { nodes: scratchNodes, edges: [] };
 

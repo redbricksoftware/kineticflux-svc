@@ -20,6 +20,17 @@ function isBodyTooLarge(err: unknown): boolean {
 }
 
 /**
+ * What body-parser says of a body it cannot read, such as an unknown charset (svc-062-02). Its errors
+ * say with `expose` that the client may see them; the status of any other error is not about our client.
+ */
+function bodyRefusal(err: unknown): HttpException | null {
+  if (!(err instanceof Error)) return null;
+  const { status, expose, type } = err as { status?: unknown; expose?: unknown; type?: unknown };
+  if (expose !== true || typeof type !== 'string' || typeof status !== 'number' || status < 400 || status >= 500) return null;
+  return new HttpException(HttpException.createBody(err.message, STATUS_CODES[status] ?? 'Error', status), status);
+}
+
+/**
  * Text that Postgres refuses to hold or compare: a NUL (`?search=%00`), as text
  * (22021) or in JSON (22P05), and half of a surrogate pair in JSON (22P02, a code
  * that has other causes too). `@IsEmail` throws a URIError for the last one.
@@ -88,7 +99,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     // body-parser rejects an over-limit body with its own error type, before any
     // controller runs. As an unknown error it became a 500, which clients retry
     // with the same body; a 413 tells them to send less. (runner-001-02, svc-003-07)
-    const exception = isBodyTooLarge(thrown) ? new PayloadTooLargeException('Request body is too large.') : isTextNotStorable(thrown) ? new BadRequestException('The request contains a character that is not allowed, such as NUL.') : thrown;
+    const exception = isBodyTooLarge(thrown)
+      ? new PayloadTooLargeException('Request body is too large.')
+      : isTextNotStorable(thrown)
+        ? new BadRequestException('The request contains a character that is not allowed, such as NUL.')
+        : (bodyRefusal(thrown) ?? thrown);
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();

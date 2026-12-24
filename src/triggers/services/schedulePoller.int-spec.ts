@@ -289,6 +289,20 @@ describe('SchedulePollerService — exactly-once integration', () => {
     expect(advanced.getTime()).toBeGreaterThan(now.getTime());
   });
 
+  it('leaves the schedule of a flow that is being saved for the next tick, and does not wait for it (svc-116-02)', async () => {
+    const now = new Date();
+    const due = new Date(now.getTime() - 1000);
+    await stage({ nextFireAt: due });
+    await moduleRef.get<DataSource>(getDataSourceToken()).transaction(async (em) => {
+      await em.findOneOrFail(Flow, { where: { flowId, organizationId: orgId }, lock: { mode: 'pessimistic_write' } });
+      await poller.runOnce(now);
+    });
+    expect(await countRuns()).toBe(0);
+    expect(await freshNextFireAt()).toEqual(due);
+    await poller.runOnce(now);
+    expect(await countRuns()).toBe(1);
+  });
+
   it('case 4: an unpublished flow (publishedVersionId null) is not fired', async () => {
     const now = new Date();
     await stage({ nextFireAt: new Date(now.getTime() - 1000), published: false });

@@ -31,7 +31,8 @@ import {
 import { AGENT_PROOF_HEADER, AGENT_PUBLIC_KEY_HEADER, AGENT_SECRETS_HEADER, agentEnrolmentText, agentReplyContext, agentSigningText } from '@kineticflux/shared-dto/agents/agentSecrets';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
-import { AgentReplySealer } from '../src/agents/services/agentReplySealer.service.js';
+import { AgentsModule } from '../src/agents/agents.module.js';
+import { AgentReplySealer, agentReplySuite, HpkeAgentReplySealer } from '../src/agents/services/agentReplySealer.service.js';
 import { requestRunCancel } from '../src/shared/runCancelRequest.js';
 import { VaultLockService } from '../src/orgVault/services/vaultLock.service.js';
 import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser, deleteBootstrappedUser } from './helpers/authBootstrap.js';
@@ -47,8 +48,14 @@ const WITH_SECRET = 'auth0.auth0_create_user';
 class ReadableSealer extends AgentReplySealer {
   available = true;
   beforeSealing: () => Promise<void> = () => Promise.resolve();
+  /** The one of the app, for the test that opens its replies. */
+  real?: HpkeAgentReplySealer;
+  assertUsable(replyKey: string): Promise<void> {
+    return this.real ? this.real.assertUsable(replyKey) : Promise.resolve();
+  }
   async seal(replyKey: string, context: string, plaintext: string) {
     await this.beforeSealing();
+    if (this.real) return this.real.seal(replyKey, context, plaintext);
     return { enc: 'NOT-ENCRYPTED', ciphertext: Buffer.from(JSON.stringify({ replyKey, context, plaintext })).toString('base64url') };
   }
 }
@@ -217,6 +224,7 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
 
   afterEach(async () => {
     sealer.available = true;
+    sealer.real = undefined;
     sealer.beforeSealing = () => Promise.resolve();
     await ds.getRepository(Organization).update({ organizationId: orgId() }, { agentSecretsEnabled: true });
     await ds.getRepository(SecretRef).update({ secretRefId, organizationId: orgId() }, { allowedOnAgents: true, isActive: true });
@@ -256,6 +264,35 @@ describeVault('saved secrets for on-prem agents (e2e)', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     expect(logged).toBe(1);
     expect(await logsOf(flowRunId)).toEqual([expect.objectContaining({ actorType: 'AGENT', actorId: agent.agentId, secretRefId, succeeded: true, ipAddress: expect.stringMatching(/127\.0\.0\.1|::1/) as string })]);
+  });
+
+  it('encrypts them to the key of the request, so that the reply to one request opens no other (D95)', async () => {
+    sealer.real = new HpkeAgentReplySealer();
+    const suite = agentReplySuite();
+    const flowRunId = await claimed();
+    const askEncrypted = async () => {
+      const pair = await suite.GenerateKeyPair();
+      const what = { attempt: 1, nonce: randomBytes(16).toString('base64url'), replyKey: Buffer.from(await suite.SerializePublicKey(pair.publicKey)).toString('base64url') };
+      const toSign = { ...what, agentId: agent.agentId, flowRunId };
+      const res = await ask(flowRunId, { ...what, signature: signed(agent.key, agentSigningText(toSign)) }).expect(200);
+      expect(res.text).not.toContain(VALUE);
+      const { enc, ciphertext } = jsonBody<{ enc: string; ciphertext: string }>(res);
+      return { pair, sealed: [Buffer.from(enc, 'base64url'), Buffer.from(ciphertext, 'base64url')] as const, info: Buffer.from(agentReplyContext(toSign)) };
+    };
+    const [one, two] = [await askEncrypted(), await askEncrypted()];
+    expect(JSON.parse(Buffer.from(await suite.Open(one.pair, ...one.sealed, { info: one.info })).toString())).toEqual({ secrets: { [secretRefId]: VALUE } });
+    await expect(suite.Open(two.pair, ...one.sealed, { info: two.info })).rejects.toThrow();
+    await expect(suite.Open(one.pair, ...one.sealed, { info: two.info })).rejects.toThrow();
+  });
+
+  it('the app encrypts, but only for an organization that has turned the delivery on: a new one has not (D95)', async () => {
+    expect(Reflect.getMetadata('providers', AgentsModule)).toContainEqual({ provide: AgentReplySealer, useClass: HpkeAgentReplySealer });
+    const fresh = await seedOrgAndFlow(ds, { flowGraph: { nodes: [], edges: [] } });
+    try {
+      expect(await ds.getRepository(Organization).findOneByOrFail({ organizationId: fresh.org.organizationId })).toMatchObject({ agentSecretsEnabled: false });
+    } finally {
+      await deleteSeededOrg(ds, fresh.org.organizationId);
+    }
   });
 
   it('lists what the agent has received, with names and without values', async () => {

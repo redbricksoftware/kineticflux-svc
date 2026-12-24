@@ -51,6 +51,9 @@ export class PlatformRunDetailDTO {
   })
   totalCostMicros!: string;
 
+  @ApiProperty({ description: 'How many model calls of this run have a price that is not known. When it is not 0, totalCostMicros is only the known part of the cost.', type: Number, example: 0 })
+  unpricedCallCount!: number;
+
   @ApiProperty({
     description: 'Error info derived from FlowRun.error jsonb. Null if no error was recorded.',
     type: Object,

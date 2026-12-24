@@ -3,7 +3,7 @@ import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /** Vendors whose refresh grant is the plain RFC 6749 one at a fixed URL. */
-export type OauthRefreshVendor = 'airtable' | 'linear' | 'docusign' | 'docusign-demo' | 'ringcentral' | 'ringcentral-sandbox' | 'adroll';
+export type OauthRefreshVendor = 'airtable' | 'linear' | 'docusign' | 'docusign-demo' | 'ringcentral' | 'ringcentral-sandbox' | 'adroll' | 'outreach';
 
 interface RefreshEndpoint {
   readonly label: string;
@@ -31,6 +31,8 @@ const REFRESH_ENDPOINTS: Readonly<Record<OauthRefreshVendor, RefreshEndpoint>> =
   'ringcentral-sandbox': { ...RINGCENTRAL, url: 'https://platform.devtest.ringcentral.com/restapi/oauth/token' },
   // https://apidocs.nextroll.com/guides/oauth.html: 24 hours; the refresh token ends when it is used.
   adroll: { label: 'AdRoll', url: 'https://services.adroll.com/auth/token', clientAuth: 'body', defaultExpirySec: 24 * 60 * 60 },
+  // https://developers.outreach.io/api/oauth: 2 hours. A new one at most every 60 seconds for a user, otherwise 429.
+  outreach: { label: 'Outreach', url: 'https://api.outreach.io/oauth/token', clientAuth: 'body', defaultExpirySec: 2 * 60 * 60 },
 };
 
 export interface OauthRefreshResult {

@@ -4,10 +4,10 @@ import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { createHmac } from 'node:crypto';
-import { type HttpException, ConflictException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import { type HttpException, ConflictException, InternalServerErrorException, Logger, UnauthorizedException } from '@nestjs/common';
 import { Flow, FlowRun, FlowVersion, RunStatusENUM, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
-import { WebhookIngressService, WebhookIngressArgs, WebhookIngressResult, isWebhookChallengeResult, isWebhookIgnoredResult } from './webhookIngress.service.js';
+import { WebhookIngressService, WebhookIngressArgs, WebhookIngressResult, isWebhookChallengeResult, isWebhookIgnoredResult, isWebhookVendorAnswerResult } from './webhookIngress.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -157,7 +157,7 @@ function makeClaimTable(): {
  */
 async function ingressRun(svc: WebhookIngressService, args: WebhookIngressArgs): Promise<WebhookIngressResult> {
   const result = await svc.ingress(args);
-  if (isWebhookChallengeResult(result) || isWebhookIgnoredResult(result)) {
+  if (isWebhookChallengeResult(result) || isWebhookIgnoredResult(result) || isWebhookVendorAnswerResult(result)) {
     throw new Error(`expected the ordinary ingress result, got ${JSON.stringify(result)}`);
   }
   return result;
@@ -292,12 +292,36 @@ describe('WebhookIngressService — an event that the trigger does not accept st
     ['adp without a selected type', { componentId: 'adp.adp_trigger', event_types: [] }, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] }, {}],
   ])('%s', async (_name, step, body, headers) => {
     const { result, enqueue, made } = await deliver(step, body, headers);
-    expect(result).toEqual({ ignored: true });
+    expect(result).toEqual(String(step.componentId).startsWith('adp.') ? { vendorAnswer: { status: 200, body: { status: 'success', timestamp: expect.any(String) as unknown } } } : { ignored: true });
     expect(enqueue).not.toHaveBeenCalled();
     expect(made.delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: 'EVENT_NOT_SELECTED', status: 200, flowRunId: null }));
     expect(made.delivery.claimAccepted).not.toHaveBeenCalled();
     expect(made.replayGuard.claim).not.toHaveBeenCalled();
     expect(made.events.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['at the top', (events: object[]) => ({ events })],
+    ['in the message', (events: object[]) => ({ message: { events } })],
+  ])('says of an ADP message with several events %s that only the first is looked at (runner-212-03)', async (_name, bodyWith) => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const event = { eventNameCode: { codeValue: 'worker.hire' } };
+    const said = () => warn.mock.calls.filter(([text]) => /holds \d+ events/.test(String(text))).map(([text]) => String(text));
+    const strategy = SignatureStrategyENUM.ADP_SHARED_SECRET;
+    const made = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue({ ...makeHappyTrigger(), signingSecretRefId: 'sr-ok', config: { signatureStrategy: strategy, componentId: 'adp.adp_trigger' } }) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-ok' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('secret') },
+      signatures: { verify: jest.fn().mockReturnValue({ ok: true }) },
+      flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-1', data: { componentId: 'adp.adp_trigger', event_types: ['New Hire'] } }] } }) },
+      enqueue: { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1', status: RunStatusENUM.QUEUED, enqueuedAt: new Date() }) },
+    });
+    const send = (events: object[]) => made.svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify(bodyWith(events))) }).catch(() => undefined);
+    await send([event]);
+    expect(said()).toEqual([]);
+    await send([event, event, event]);
+    expect(said()).toEqual([expect.stringContaining('holds 3 events')]);
+    warn.mockRestore();
   });
 
   it.each<[string, Record<string, unknown>, unknown, Record<string, string>]>([
@@ -1482,7 +1506,8 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
     expect(forwardedHeaders).not.toHaveProperty('x-api-key');
   });
 
-  it('strips authorization from the enqueue seed headers', async () => {
+  // ADP's is the same on every delivery of a project: who reads it in a run can pass for ADP elsewhere. (runner-212-03)
+  it.each(['authorization', 'adpx-messageauthentication'])('strips %s from the enqueue seed headers', async (header) => {
     const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
@@ -1490,13 +1515,13 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
     });
     const args = {
       ...baseArgs,
-      headers: { authorization: 'Bearer TOKEN_SECRET', 'content-type': 'application/json' },
+      headers: { [header]: 'Bearer TOKEN_SECRET', 'content-type': 'application/json' },
     };
     await ingressRun(svc, args);
 
     const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
     const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
-    expect(forwardedHeaders).not.toHaveProperty('authorization');
+    expect(forwardedHeaders).not.toHaveProperty(header);
   });
 
   it('strips x-kf-signature from the enqueue seed headers', async () => {
@@ -1962,6 +1987,34 @@ describe('WebhookIngressService — oversize body is the oracle-closed uniform 4
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE, status: 413 }));
   });
 
+  describe('from a sender that has the secret (svc-1025-01)', () => {
+    const send = async ({ enabled = true, ok = true, resolve = () => Promise.resolve('secret'), config = {} }: { enabled?: boolean; ok?: boolean; resolve?: () => Promise<string>; config?: object } = {}) => {
+      const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+      const enqueue = jest.fn();
+      const { svc } = makeSvc({
+        triggersRead: { findOne: jest.fn().mockResolvedValue({ ...makeHappyTrigger(), enabled, signingSecretRefId: 'sr-ok', config: { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256, maxBodyBytes: 4, ...config } }) },
+        secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-ok' }) },
+        secretRefService: { resolve: jest.fn(resolve) },
+        signatures: { verify: jest.fn().mockReturnValue(ok ? { ok } : { ok, reason: 'SIGNATURE_MISMATCH' }) },
+        enqueue: { enqueue },
+        delivery,
+      });
+      const err: unknown = await svc.ingress({ ...baseArgs, rawBody: OVERSIZE }).catch((e: unknown) => e);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(delivery.record).toHaveBeenCalledTimes(1);
+      expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE, status: 413 }));
+      return (err as HttpException).getStatus();
+    };
+
+    it('says that the body is too large', async () => expect(await send()).toBe(413));
+    it.each<[string, Parameters<typeof send>[0]]>([
+      ['a wrong signature', { ok: false }],
+      ['a trigger that is switched off', { enabled: false }],
+      ['a Vault that is down', { resolve: () => Promise.reject(new Error('down')) }],
+      ['a trigger without a signature', { config: { signatureStrategy: SignatureStrategyENUM.NONE } }],
+    ])('but not for %s', async (_name, how) => expect(await send(how)).toBe(401));
+  });
+
   it('a normal-sized body is unaffected — it proceeds to enqueue', async () => {
     const enqueue = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
     const { svc } = makeSvc({
@@ -2034,6 +2087,69 @@ describe('WebhookIngressService — lastTriggeredAt update is org-scoped (F3)', 
     const [criteria, patch] = (update.mock.calls as unknown as Array<[Record<string, unknown>, { lastTriggeredAt?: unknown }]>)[0];
     expect(criteria.organizationId).toBe('org-1');
     expect(patch.lastTriggeredAt).toBeInstanceOf(Date);
+  });
+});
+
+describe('WebhookIngressService — what tells one delivery from another', () => {
+  const row = (config: object) => ({ ...makeHappyTrigger(), config, signingSecretRefId: 'sr-1' });
+  const make = (config: object, more: Parameters<typeof makeSvc>[0] = {}) => {
+    let runs = 0;
+    const enqueue = jest.fn(() => Promise.resolve({ flowRunId: `run-${(runs += 1)}`, enqueuedAt: new Date(), status: 'QUEUED' }));
+    const table = makeClaimTable();
+    const step = { id: 'v-1', data: config };
+    const made = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(row(config)) },
+      flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [step] } }) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-1', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('secret') },
+      enqueue: { enqueue },
+      delivery: table.delivery,
+      ...more,
+    });
+    const send = async (more: Partial<WebhookIngressArgs> = {}) => (await ingressRun(made.svc, { ...baseArgs, ...more })).flowRunId;
+    const age = () => table.rows.forEach((claim) => (claim.receivedAt = new Date(Date.now() - 6 * 60_000)));
+    return { ...made, send, age, rows: table.rows, enqueue };
+  };
+  const shopify = { signatureStrategy: SignatureStrategyENUM.SHOPIFY_HMAC, signatureHeader: 'X-Shopify-Hmac-Sha256', componentId: 'shopify.shopify_events_trigger' };
+  const apiKey = { signatureStrategy: SignatureStrategyENUM.API_KEY, signatureHeader: 'X-Api-Key' };
+  const hmac = { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256, signatureHeader: 'X-Kf-Signature' };
+
+  it('the same body with another query is another call, where nobody signs the body (svc-119-02)', async () => {
+    const { send } = make(apiKey);
+    expect([await send({ query: { env: 'staging' } }), await send({ query: { env: 'prod' } }), await send({ query: { env: 'prod' } })]).toEqual(['run-1', 'run-2', 'run-2']);
+  });
+
+  it('a signed body sent again with another query is a repeat: the query is not signed', async () => {
+    const { send } = make(hmac);
+    expect([await send({ query: { a: '1' } }), await send({ query: { a: '2' } })]).toEqual(['run-1', 'run-1']);
+  });
+
+  it('Shopify sends one order for several topics; types that it does not know count as one (svc-119-02)', async () => {
+    const { send } = make(shopify);
+    const topic = (type: string) => send({ headers: { 'x-shopify-topic': type } });
+    expect([await topic('orders/create'), await topic('orders/paid'), await topic('orders/paid'), await topic('made/up'), await topic('made/up2')]).toEqual(['run-1', 'run-2', 'run-2', 'run-3', 'run-3']);
+  });
+
+  it('a call with a key and always the same body runs again after the window of the database (svc-119-03)', async () => {
+    const { send, age, replayGuard } = make(apiKey);
+    expect([await send(), await send()]).toEqual(['run-1', 'run-1']);
+    age();
+    expect(await send()).toBe('run-2');
+    expect(replayGuard.claim).not.toHaveBeenCalled();
+  });
+
+  it('a delivery whose run is made is accepted, also if the time of it cannot be stored (svc-118-01, svc-119-01)', async () => {
+    const { send, rows, replayGuard } = make(hmac, { triggers: { update: jest.fn().mockRejectedValue(new Error('connection lost')) } });
+    expect(await send()).toBe('run-1');
+    expect([...rows.values()]).toMatchObject([{ flowRunId: 'run-1' }]);
+    expect(replayGuard.commit).toHaveBeenCalledWith(expect.anything(), 'run-1', expect.any(Date));
+  });
+
+  it('keeps a secret and a time in headers of other names out of the inputs of the run (svc-118-02)', async () => {
+    const gitlab = make({ ...apiKey, signatureHeader: 'X-Gitlab-Token', timestampHeader: 'X-Sent-At' });
+    await gitlab.send({ headers: { 'x-gitlab-token': 'secret', 'x-sent-at': '1', 'x-gitlab-event': 'Push Hook' } });
+    const [[{ inputs }]] = gitlab.enqueue.mock.calls as unknown as Array<[{ inputs: Record<string, { headers: object }> }]>;
+    expect(inputs['v-1'].headers).toEqual({ 'x-gitlab-event': 'Push Hook' });
   });
 });
 

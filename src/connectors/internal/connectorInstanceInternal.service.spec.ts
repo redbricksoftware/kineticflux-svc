@@ -3381,6 +3381,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
       ['adroll', ConnectorAuthTypeENUM.ADROLL_OAUTH2, 'ADROLL', { advertisableEid: 'a' }],
       ['airtable', ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, 'AIRTABLE_OAUTH', {}],
       ['linear', ConnectorAuthTypeENUM.LINEAR_OAUTH2, 'LINEAR_OAUTH', {}],
+      ['outreach', ConnectorAuthTypeENUM.API_KEY, 'OUTREACH_OAUTH', {}],
     ])('%s: the refresh token that replaces the spent one reaches the vault, with the lease', async (vendor, authType, app, metadata) => {
       Object.assign(process.env, { [`${app}_CLIENT_ID`]: 'id', [`${app}_CLIENT_SECRET`]: 'secret' });
       const vaultStore = { value: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() - 1 }) };
@@ -3390,6 +3391,13 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
       expect(runExclusiveFn).toHaveBeenCalledTimes(1);
     });
 
+    it('a pasted Outreach token is used as it is (runner-104-03)', async () => {
+      Object.assign(process.env, { OUTREACH_OAUTH_CLIENT_ID: 'id', OUTREACH_OAUTH_CLIENT_SECRET: 'secret' });
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance({ metadata: {}, connector: connectorStub('outreach', ConnectorAuthTypeENUM.API_KEY) }), vaultValue: JSON.stringify({ accessToken: 'pasted' }) });
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toEqual({ vendor: 'outreach', authType: ConnectorAuthTypeENUM.API_KEY, creds: { accessToken: 'pasted' } });
+      expect(runExclusiveFn).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['20.5 minutes before the expiry the lease is taken, for the materialiser may renew a moment later', 20.5, 1],
       ['22 minutes before, it is not', 22, 0],
@@ -3397,6 +3405,41 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
       const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultValue: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + minutes * 60_000 }) });
       await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect(runExclusiveFn).toHaveBeenCalledTimes(leases);
+    });
+
+    it.each([
+      ['jira', ConnectorAuthTypeENUM.JIRA_OAUTH2, 'JIRA_OAUTH', { cloudId: 'c' }],
+      ['square', ConnectorAuthTypeENUM.SQUARE_OAUTH2, 'SQUARE', { merchantId: 'M1' }],
+    ])('%s: without the OAuth app of this deployment nothing is renewed, so no run waits for another (svc-1015-03)', async (vendor, authType, app, metadata) => {
+      for (const [clientId, leases] of [
+        ['id', 1],
+        ['', 0],
+      ] as const) {
+        Object.assign(process.env, { [`${app}_CLIENT_ID`]: clientId, [`${app}_CLIENT_SECRET`]: 'secret' });
+        const vaultValue = JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() - 1 });
+        const { svc, runExclusiveFn } = build({ instance: buildGustoInstance({ metadata, connector: connectorStub(vendor, authType) }), vaultValue });
+        await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+        expect(runExclusiveFn).toHaveBeenCalledTimes(leases);
+      }
+    });
+
+    it.each([
+      ['which it may have to renew two seconds later, does not take', 2_000, undefined],
+      ['that is good for eight seconds more takes', 8_000, { creds: { accessToken: 'renewed' } }],
+    ])('a run that waits for a token %s it (svc-1015-03)', async (_name, more, expected) => {
+      const vaultStore = { value: expiredGustoPayload() };
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultStore });
+      let found: unknown = 'not asked';
+      runExclusiveFn.mockImplementationOnce((async (_id: string, work: (...args: unknown[]) => Promise<unknown>, whileWaiting: () => Promise<unknown>) => {
+        const before = vaultStore.value;
+        vaultStore.value = JSON.stringify({ accessToken: 'renewed', refreshToken: 'rt-2', accessTokenExpiresAt: Date.now() + 20 * 60_000 + more });
+        found = await whileWaiting();
+        vaultStore.value = before;
+        return work(() => Promise.resolve(true), true);
+      }) as never);
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      if (expected) expect(found).toMatchObject(expected);
+      else expect(found).toBeUndefined();
     });
 
     it('a good token in the vault is not used when a newer one is still in Redis', async () => {
@@ -3465,6 +3508,13 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
         instanceFindOne.mockImplementation(() => Promise.resolve(buildGustoInstance({ metadata: { companyUuid: 'company-2', environment: 'demo' } })));
       });
       expect(envelope.creds.companyUuid).toBe('company-2');
+    });
+
+    it('that was turned off: the run does not get it (svc-1015-03)', async () => {
+      const run = waitThrough(({ instanceFindOne }) => {
+        instanceFindOne.mockImplementation(() => Promise.resolve(buildGustoInstance({ enabled: false })));
+      });
+      await expect(run).rejects.toMatchObject({ message: expect.stringContaining('is disabled') as string });
     });
 
     it.each(['with the lease', 'without it'])('%s nothing of the connection as it was is used', async (how) => {

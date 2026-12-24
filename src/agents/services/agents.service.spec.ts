@@ -3,9 +3,10 @@ import { Test } from '@nestjs/testing';
 import { ConflictException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
-import { Agent, AgentStatusENUM, Flow, SecretAccessLog } from '@kineticflux/shared-dto';
+import { Agent, AgentStatusENUM, SecretAccessLog } from '@kineticflux/shared-dto';
 import { jest as jestEsm } from '@jest/globals';
-import { AgentReplySealer, NoAgentReplySealer } from './agentReplySealer.service.js';
+import { keyFingerprint } from '../agentKeys.js';
+import { AgentReplySealer, HpkeAgentReplySealer } from './agentReplySealer.service.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AgentAuthService as AgentAuthServiceType } from './agentAuth.service.js';
@@ -71,11 +72,14 @@ const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
     ...overrides,
   }) as Agent;
 
+const KEY_SENT = Buffer.alloc(32, 7).toString('base64url');
+
 describe('AgentsService', () => {
   let svc: AgentsServiceType;
   let agentsWrite: jest.Mocked<{ count: jest.Mock; save: jest.Mock; findOne: jest.Mock; update: jest.Mock; delete: jest.Mock; find: jest.Mock }>;
   let agentsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; count: jest.Mock }>;
-  let flowsRead: jest.Mocked<{ count: jest.Mock }>;
+  let em: { findOne: jest.Mock; count: jest.Mock; update: jest.Mock; delete: jest.Mock };
+  let dsQuery: jest.Mock;
   let dsManager: jest.Mocked<{ findOne: jest.Mock; existsBy: jest.Mock }>;
   let events: EventsStub;
   let auth: AuthStub;
@@ -87,7 +91,8 @@ describe('AgentsService', () => {
     process.env.AGENT_TOKEN_LOOKUP_SECRET = 'test-hmac-key-for-unit-tests';
     agentsWrite = { count: jest.fn(), save: jest.fn(), findOne: jest.fn(), update: jest.fn(), delete: jest.fn(), find: jest.fn() };
     agentsRead = { find: jest.fn(), findOne: jest.fn(), count: jest.fn() };
-    flowsRead = { count: jest.fn() };
+    em = { findOne: jest.fn(), count: jest.fn().mockResolvedValue(0), update: jest.fn(), delete: jest.fn() };
+    dsQuery = jest.fn().mockResolvedValue([]);
     dsManager = { existsBy: jest.fn().mockResolvedValue(true), findOne: jest.fn() };
     events = { emit: jest.fn() } as unknown as EventsStub;
     auth = { invalidate: jest.fn() } as unknown as AuthStub;
@@ -98,13 +103,12 @@ describe('AgentsService', () => {
         AgentsService,
         { provide: getRepositoryToken(Agent), useValue: agentsWrite },
         { provide: getRepositoryToken(Agent, 'read'), useValue: agentsRead },
-        { provide: getRepositoryToken(Flow, 'read'), useValue: flowsRead },
-        { provide: getDataSourceToken(), useValue: { manager: dsManager } },
+        { provide: getDataSourceToken(), useValue: { manager: dsManager, query: dsQuery, transaction: (run: (em: object) => Promise<unknown>) => run(em) } },
         { provide: KFEventEmitterV2Cls, useValue: events },
         { provide: AgentAuthService, useValue: auth },
         { provide: SseSlotAccountingService, useValue: { liveMembers } },
         { provide: getRepositoryToken(SecretAccessLog, 'read'), useValue: {} },
-        { provide: AgentReplySealer, useClass: NoAgentReplySealer },
+        { provide: AgentReplySealer, useClass: HpkeAgentReplySealer },
       ],
     }).compile();
 
@@ -445,6 +449,17 @@ describe('AgentsService', () => {
           sourceIp: '10.0.0.1',
         }),
       );
+      expect(events.emit).not.toHaveBeenCalledWith('agent.registered', expect.objectContaining({ keyFingerprint: expect.anything() as unknown }));
+    });
+
+    it.each([
+      [true, { keyFingerprint: keyFingerprint(KEY_SENT) }],
+      [false, {}],
+    ])('agent.registered names the key that came with it, if it was taken: %s (svc-1016-04)', async (registrationBringsKey, named) => {
+      dsManager.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.PENDING_REGISTRATION, registrationTokenHash: validHash, registrationTokenExpiresAt: futureExpiry, registrationBringsKey }));
+      agentsWrite.update.mockResolvedValue({});
+      await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1', KEY_SENT);
+      expect(events.emit).toHaveBeenLastCalledWith('agent.registered', { agentId: 'agent-1', organizationId: 'org-1', sourceIp: '10.0.0.1', ...named });
     });
   });
 
@@ -600,23 +615,6 @@ describe('AgentsService', () => {
       expect(updateArg.tokenLookupKey).toEqual(deriveLookupKey(result.sessionToken));
     });
 
-    it('calls auth.invalidate before writing the new hash', async () => {
-      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
-      agentsWrite.update.mockResolvedValue({});
-      const callOrder: string[] = [];
-      auth.invalidate.mockImplementation(() => {
-        callOrder.push('invalidate');
-      });
-      agentsWrite.update.mockImplementation(() => {
-        callOrder.push('update');
-        return Promise.resolve({});
-      });
-
-      await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
-
-      expect(callOrder).toEqual(['invalidate', 'update']);
-    });
-
     it('throws ConflictException when agent is not ACTIVE', async () => {
       agentsWrite.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.PENDING_REGISTRATION }));
       await expect(svc.rotateSessionToken('org-1', 'agent-1', 'u-1')).rejects.toBeInstanceOf(ConflictException);
@@ -653,45 +651,46 @@ describe('AgentsService', () => {
   // delete()
   // -----------------------------------------------------------------------
 
+  // What becomes of the flows is tested on Postgres, in agentsDelete.int-spec.ts.
   describe('delete()', () => {
-    it('deletes when no flows reference the agent', async () => {
-      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
-      flowsRead.count.mockResolvedValue(0);
-      agentsWrite.delete.mockResolvedValue({});
+    it('ends the cached token here and tells the other servers, then says that it is deleted (svc-004-10)', async () => {
+      em.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
 
       await svc.delete('org-1', 'agent-1', 'u-1');
 
-      expect(agentsWrite.delete).toHaveBeenCalledWith({ agentId: 'agent-1', organizationId: 'org-1' });
+      expect(em.delete).toHaveBeenCalledWith(Agent, { agentId: 'agent-1', organizationId: 'org-1' });
+      expect(auth.invalidate).toHaveBeenCalledWith('agent-1');
+      expect(dsQuery).toHaveBeenCalledWith('SELECT pg_notify($1, $2)', ['agent_changes', '{"kind":"deleted","agentId":"agent-1"}']);
+      expect(events.emit).toHaveBeenCalledWith('agent.deleted', { agentId: 'agent-1', organizationId: 'org-1', actor: { userId: 'u-1' } });
     });
 
     it('throws ConflictException when flows reference the agent', async () => {
-      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
-      flowsRead.count.mockResolvedValue(2);
+      em.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
+      em.count.mockResolvedValue(2);
 
       await expect(svc.delete('org-1', 'agent-1', 'u-1')).rejects.toBeInstanceOf(ConflictException);
-      expect(agentsWrite.delete).not.toHaveBeenCalled();
-    });
-
-    it('emits agent.deleted event after successful delete', async () => {
-      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1' }));
-      flowsRead.count.mockResolvedValue(0);
-      agentsWrite.delete.mockResolvedValue({});
-
-      await svc.delete('org-1', 'agent-1', 'u-1');
-
-      expect(events.emit).toHaveBeenCalledWith(
-        'agent.deleted',
-        expect.objectContaining({
-          agentId: 'agent-1',
-          organizationId: 'org-1',
-          actor: { userId: 'u-1' },
-        }),
-      );
+      expect(em.delete).not.toHaveBeenCalled();
+      expect(auth.invalidate).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when agent not found', async () => {
-      agentsWrite.findOne.mockResolvedValue(null);
+      em.findOne.mockResolvedValue(null);
       await expect(svc.delete('org-1', 'missing', 'u-1')).rejects.toBeInstanceOf(NotFoundException);
     });
+  });
+
+  it.each([
+    ['revoke', 'revoked'],
+    ['rotateSessionToken', 'token_rotated'],
+  ] as const)('%s is stored, then the cache ends here and on all servers (svc-002-08, svc-004-09)', async (action, kind) => {
+    agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
+    dsQuery.mockRejectedValue(new Error('connection lost')); // the change holds all the same
+    await svc[action]('org-1', 'agent-1', 'u-1');
+    expect(dsQuery.mock.calls).toEqual([['SELECT pg_notify($1, $2)', ['agent_changes', JSON.stringify({ kind, agentId: 'agent-1' })]]]);
+    const [stored] = agentsWrite.update.mock.invocationCallOrder;
+    const [ended] = (auth.invalidate as jest.Mock).mock.invocationCallOrder;
+    expect(stored).toBeLessThan(ended);
+    expect(ended).toBeLessThan(dsQuery.mock.invocationCallOrder[0]);
   });
 });

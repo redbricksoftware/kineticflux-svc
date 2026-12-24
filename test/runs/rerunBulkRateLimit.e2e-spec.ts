@@ -75,25 +75,28 @@ describe('POST rerun-bulk / rerun-failed — per-org rate limit (e2e, SVC-SEC-04
     return repo.save(rows);
   }
 
-  it(`rejects a single rerun-failed call resolving MORE than ${ORG_RUN_RATE_LIMIT_PER_MIN} terminal runs with 429 ORG_RUN_RATE_LIMIT_EXCEEDED, and re-enqueues NONE of them`, async () => {
+  it(`a rerun-failed call that finds more than ${ORG_RUN_RATE_LIMIT_PER_MIN} runs starts that many, and says where to go on (D88)`, async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const seedCount = ORG_RUN_RATE_LIMIT_PER_MIN + 1;
-    await seedTerminalRuns(flow.flowId, org.organizationId, (flow as SeededFlow).data, seedCount);
+    await seedTerminalRuns(flow.flowId, org.organizationId, (flow as SeededFlow).data, ORG_RUN_RATE_LIMIT_PER_MIN + 1);
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
       const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
       const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      const rerunFailed = (after?: string) => request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/flows/${flow.flowId}/rerun-failed`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ since, until, after });
 
-      const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/flows/${flow.flowId}/rerun-failed`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ since, until });
+      const res = await rerunFailed();
+      expect(res.status).toBe(202);
+      const { accepted, next } = jsonBody<BulkRerunResult & { next: string }>(res);
+      expect(accepted).toHaveLength(ORG_RUN_RATE_LIMIT_PER_MIN);
+      const children = () => ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId, flowId: flow.flowId, triggeredBy: RunTriggerENUM.MANUAL_RERUN } });
+      expect(await children()).toBe(ORG_RUN_RATE_LIMIT_PER_MIN);
 
-      expect(res.status).toBe(429);
-      expect(jsonBody<{ code: string }>(res).code).toBe('ORG_RUN_RATE_LIMIT_EXCEEDED');
-
-      // Prove no wasted work happened before the 429: not one of the seeded
-      // FAILED runs got a re-enqueued MANUAL_RERUN child.
-      const rerunChildren = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId, flowId: flow.flowId, triggeredBy: RunTriggerENUM.MANUAL_RERUN } });
-      expect(rerunChildren).toBe(0);
+      // Nothing is left of this minute.
+      const second = await rerunFailed(next);
+      expect(second.status).toBe(429);
+      expect(jsonBody<{ code: string }>(second).code).toBe('ORG_RUN_RATE_LIMIT_EXCEEDED');
+      expect(await children()).toBe(ORG_RUN_RATE_LIMIT_PER_MIN);
     } finally {
       await deleteSeededOrg(ds, org.organizationId);
       await deleteBootstrappedUser(ds, bootstrapped);

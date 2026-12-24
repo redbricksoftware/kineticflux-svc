@@ -76,6 +76,14 @@ describe('WebhooksController (HTTP response shaping)', () => {
       .post(`/webhooks/${FLOW_ID}/${TRIGGER_ID}`)
       .send(body as object);
 
+  it.each([200, 202])('answers what the vendor wants to read, with %s (svc-1025-01)', async (status) => {
+    const body = { status: 'success', timestamp: '2026-12-23T10:00:00Z' };
+    ingress.ingress.mockResolvedValue({ vendorAnswer: { status, body } });
+    const res = await post({ meta: {} });
+    expect([res.status, res.body]).toEqual([status, body]);
+    expect(res.headers['content-type']).toMatch(/^application\/json/);
+  });
+
   // ── Negative control: the 202 envelope must be byte-identical ─────────────
 
   it('answers the unchanged 202 envelope when ingress returns a run result', async () => {

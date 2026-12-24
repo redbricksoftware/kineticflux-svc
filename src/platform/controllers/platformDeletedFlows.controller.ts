@@ -57,6 +57,8 @@ export class PlatformDeletedFlowsController {
       .select(['f.flowId', 'f.name', 'f.standardFields.deletedDate', 'f.deletedByUserId'])
       .where('f.organizationId = :orgId', { orgId })
       .andWhere('f.deletedDate IS NOT NULL')
+      // Nobody deleted those of template test runs, and there is nothing to restore.
+      .andWhere('f.isEphemeralTestRun = false')
       .orderBy('f.standardFields.deletedDate', 'DESC')
       .limit(limit)
       .offset(offset)

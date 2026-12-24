@@ -7,7 +7,7 @@ import { Repository } from 'typeorm';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { runEventForViewers } from '../../runEvents/services/runEventForViewers.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
-import { omittedTraceLine, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_MAX_LINE_CHARS, STEP_TRACE_METADATA_KIND, stepTraceKey } from '../artifact.constants.js';
+import { omittedTraceLine, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_MAX_LINE_CHARS, STEP_TRACE_METADATA_KIND, stepTraceKeyOfRow } from '../artifact.constants.js';
 import { S3ArtifactStore } from './s3-artifact-store.service.js';
 
 const NOT_FOUND = 'This run has no step trace, or it has expired';
@@ -151,12 +151,12 @@ export class StepTraceService {
     };
   }
 
-  /** The key is that of this run, whatever the row says of its destination. */
+  /** The key is one of this run, whatever the row says of its destination. */
   private async keyOf(organizationId: string, flowRunId: string): Promise<string> {
     const row = await findWithReplicaFallback('step_trace', this.artifactsRead, this.artifacts, (repo) =>
       repo
         .createQueryBuilder('a')
-        .select(['a.runArtifactId', 'a.organizationId', 'a.flowRunId', 'a.expiresAt'])
+        .select(['a.runArtifactId', 'a.organizationId', 'a.flowRunId', 'a.expiresAt', 'a.checksum', 'a.destinationRef'])
         .where('a.organizationId = :organizationId AND a.flowRunId = :flowRunId', { organizationId, flowRunId })
         .andWhere('a.vertexId = :vertexId', { vertexId: RUN_SENTINEL_VERTEX_ID })
         .andWhere(`a."metadataJson"->>'kind' = :kind`, { kind: STEP_TRACE_METADATA_KIND })
@@ -164,7 +164,7 @@ export class StepTraceService {
     );
     if (!row || (row.expiresAt && row.expiresAt <= new Date())) throw new NotFoundException(NOT_FOUND);
     // As the database writes the ids: a client may send them in capitals.
-    return stepTraceKey(row.organizationId, row.flowRunId);
+    return stepTraceKeyOfRow(row);
   }
 
   private async fetch(key: string, signal: AbortSignal): Promise<{ body: Readable; bytes: number }> {

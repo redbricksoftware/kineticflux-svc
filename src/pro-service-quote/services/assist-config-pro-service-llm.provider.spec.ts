@@ -228,4 +228,49 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
 
     expect(firstPost().metadata).toEqual({});
   });
+
+  describe('how long and how often it drafts', () => {
+    const hangs = (signal: AbortSignal) => new Promise<never>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error)));
+
+    it.each(['the configuration', 'the model'])(
+      'gives the canned text before the browser gives up after 20 s, when %s hangs (svc-089-02)',
+      async (what) => {
+        resolvedOk('platform');
+        if (what === 'the model') complete.mockImplementation((_req: unknown, signal: AbortSignal) => hangs(signal));
+        else resolveForOrg.mockReturnValue(new Promise(() => undefined));
+        const since = Date.now();
+        expect((await svc.generateQuoteText(input())).narrative).toContain('placeholder');
+        expect(Date.now() - since).toBeLessThan(15_000);
+      },
+      40_000,
+    );
+
+    it('ends the call to the model when nobody waits any more (svc-089-02)', async () => {
+      resolvedOk('platform');
+      const left = new AbortController();
+      let ended = false;
+      complete.mockImplementation((_req: unknown, signal: AbortSignal) => {
+        setImmediate(() => left.abort());
+        return hangs(signal).finally(() => (ended = true));
+      });
+      await svc.generateQuoteText(input({ signal: left.signal }));
+      expect(ended).toBe(true);
+    });
+
+    it('drafts once for the same flow and estimate, again when they change, and keeps no canned text (svc-089-03)', async () => {
+      resolvedOk('platform');
+      complete.mockRejectedValueOnce(new Error('overloaded'));
+      await svc.generateQuoteText(input());
+      const text = await svc.generateQuoteText(input());
+      expect(await svc.generateQuoteText(input())).toEqual(text);
+      expect(complete).toHaveBeenCalledTimes(2);
+      await svc.generateQuoteText(input({ componentBreakdown: [{ type: 'HttpRequest', minutesLow: 11, minutesHigh: 20 }] }));
+      await svc.generateQuoteText(input({ organizationId: '00000000-0000-4000-8000-000000000003' }));
+      expect(complete).toHaveBeenCalledTimes(4);
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61 * 60_000);
+      await svc.generateQuoteText(input());
+      expect(complete).toHaveBeenCalledTimes(5);
+      jest.mocked(Date.now).mockRestore();
+    });
+  });
 });

@@ -37,15 +37,18 @@ try {
   process.exit(2);
 }
 
-const vulns = report.vulnerabilities ?? {};
+// Without a network or a registry npm prints a report too, with `error` and no list. That is no PASS.
+const vulns = report?.vulnerabilities;
+if (report?.error || typeof vulns !== 'object' || vulns === null) {
+  console.error(`audit-gate: npm audit failed, so nothing is known: ${report?.message || JSON.stringify(report?.error ?? report)}`);
+  process.exit(2);
+}
 const ghsaOf = (url) => (typeof url === 'string' ? url.split('/').pop() : undefined);
 
 const blocking = [];
 for (const [name, info] of Object.entries(vulns)) {
   if (!SEVERITIES.has(info.severity)) continue;
-  const ids = (info.via ?? [])
-    .filter((v) => typeof v === 'object' && v.url)
-    .map((v) => ghsaOf(v.url));
+  const ids = (info.via ?? []).filter((v) => typeof v === 'object' && v.url).map((v) => ghsaOf(v.url));
   // A package is allowlisted only if EVERY one of its direct advisory IDs is
   // allowlisted. An advisory with no GHSA id (pure transitive `->dep`) is not
   // itself blocking — it is covered when we reach the named source package.

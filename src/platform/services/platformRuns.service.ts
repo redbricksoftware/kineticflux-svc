@@ -72,6 +72,7 @@ type RawDetailRow = {
   attempt: number;
   maxRetries: number;
   totalCostMicros: string;
+  unpricedCallCount: number;
   error: Record<string, unknown> | null;
 };
 
@@ -181,6 +182,7 @@ export class PlatformRunsService {
       .addSelect('r.attempt', 'attempt')
       .addSelect('r.maxRetries', 'maxRetries')
       .addSelect('r.totalCostMicros', 'totalCostMicros')
+      .addSelect('r.unpricedCallCount', 'unpricedCallCount')
       .addSelect('r.error', 'error')
       .where('r.flowRunId = :flowRunId', { flowRunId })
       .andWhere('r.standardFields.deletedDate IS NULL')
@@ -206,6 +208,7 @@ export class PlatformRunsService {
       attempt: row.attempt,
       maxRetries: row.maxRetries,
       totalCostMicros: row.totalCostMicros,
+      unpricedCallCount: row.unpricedCallCount,
       error: row.error
         ? {
             type: typeof row.error.type === 'string' ? row.error.type : null,

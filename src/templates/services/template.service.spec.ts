@@ -1032,6 +1032,10 @@ describe('TemplateService', () => {
   // ─── delete ────────────────────────────────────────────────────────────────
 
   describe('delete()', () => {
+    const releaseFlowsQb = () => {
+      return { comment: jest.fn().mockReturnThis(), update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({ affected: 0 }) };
+    };
+
     it('hard-deletes when no referencing flows and emits template.deleted', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
       // Default dataSource mock: em.find returns [] and em.delete succeeds
@@ -1040,6 +1044,7 @@ describe('TemplateService', () => {
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           find: jest.fn().mockResolvedValue([]),
+          createQueryBuilder: jest.fn(releaseFlowsQb),
           delete: jest.fn().mockImplementation((_cls: unknown, args: unknown) => {
             emDeleteArgs = args;
             return Promise.resolve({ affected: 1, raw: {} });
@@ -1059,6 +1064,7 @@ describe('TemplateService', () => {
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           find: jest.fn().mockResolvedValue([makeFlow({ flowId: FLOW_ID })]),
+          createQueryBuilder: jest.fn(releaseFlowsQb),
           delete: jest.fn(),
         };
         return cb(fakeEm);
@@ -1075,6 +1081,7 @@ describe('TemplateService', () => {
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           find: jest.fn().mockResolvedValue([makeFlow()]),
+          createQueryBuilder: jest.fn(releaseFlowsQb),
           delete: jest.fn(),
         };
         return cb(fakeEm);
@@ -1092,6 +1099,7 @@ describe('TemplateService', () => {
       dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
         const fakeEm = {
           find: jest.fn().mockResolvedValue([]),
+          createQueryBuilder: jest.fn(releaseFlowsQb),
           delete: jest.fn().mockRejectedValue(fkErr),
         };
         return cb(fakeEm);
@@ -1122,6 +1130,7 @@ describe('TemplateService', () => {
             emFindCalled = true;
             return Promise.resolve([]);
           }),
+          createQueryBuilder: jest.fn(releaseFlowsQb),
           delete: jest.fn().mockImplementation(() => {
             emDeleteCalled = true;
             return Promise.resolve({ affected: 1, raw: {} });

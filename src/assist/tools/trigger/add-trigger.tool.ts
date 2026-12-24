@@ -4,6 +4,7 @@ import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/componen
 import { CONNECTOR_WEBHOOK_TRIGGER_INDEX, SecretProvenanceENUM } from '../../../triggers/services/connectorWebhookTriggers.js';
 import type { AssistToolDefinition } from '../types.js';
 import { SCHEDULE_TRIGGER_COMPONENT_ID, TRIGGER_COMPONENT_IDS, TRIGGER_KIND_BY_COMPONENT_ID, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
+import { newStepData } from '../shared/new-step.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
 export const scheduleSchema = z
@@ -105,12 +106,13 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
     if (!isTriggerComponentId(args.componentId)) {
       throw new Error(`"${args.componentId}" is not a trigger we can add yet. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. (Queue/polling triggers are not supported yet.)`);
     }
-    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string }> }).listManifests();
-    if (!manifests.find((m) => m.componentId === args.componentId)) {
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; version?: number }> }).listManifests();
+    const manifest = manifests.find((m) => m.componentId === args.componentId);
+    if (!manifest) {
       throw new Error(`trigger component "${args.componentId}" is not registered in this deployment.`);
     }
     const id = uuidv7();
-    const data: Record<string, unknown> = { componentId: args.componentId };
+    const data = newStepData(manifest);
     if (args.componentId === WEBHOOK_TRIGGER_COMPONENT_ID) {
       // svc-07-F5: default to requireSignature=true for Assist-created webhooks.
       // The platform default (manual editor) is false, but LLM-built flows

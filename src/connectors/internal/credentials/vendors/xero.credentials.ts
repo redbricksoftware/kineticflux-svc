@@ -35,6 +35,8 @@ export const xeroEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.XERO_OAUTH2,
     renewsStoredToken: true,
+    // https://github.com/XeroAPI/xero-node (README of the SDK; Xero's own page could not be read)
+    refreshTokenDays: 60,
     hasApp: hasAppOf('xero'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.XERO_OAUTH2, creds: await materialiseXeroOAuth2(ctx) }),
   },

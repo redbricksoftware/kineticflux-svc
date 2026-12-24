@@ -8,7 +8,7 @@ import { FlowRun, PostRunTerminalDTO } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { inPlaceOf, whoCancelledRun } from '../../shared/runCancelRequest.js';
-import { type RunEndedEventPayload, workerSentRunFinished } from '../runTerminalEvent.js';
+import { runEnded, type RunEndedEventPayload, workerSentRunFinished } from '../runTerminalEvent.js';
 import { mapStatusToEventName } from '../runStatusEvent.util.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -103,12 +103,7 @@ export class InternalRunTerminalController {
     const eventName = mapStatusToEventName(body.status);
     const canceller = eventName === 'run.cancelled' ? await whoCancelledRun(this.redis, flowRunId) : null;
     const payload: RunEndedEventPayload = {
-      organizationId: row.organizationId,
-      flowId: row.flowId,
-      flowName: row.flow?.name ?? null,
-      flowRunId,
-      errorType: body.errorType ?? null,
-      errorMessage: body.errorMessage ?? null,
+      ...runEnded(row, { type: body.errorType, message: body.errorMessage }),
       ...(canceller ? { actorUserId: canceller.actorUserId } : {}),
       // A runner older than 2026-12 does not say it.
       ...((body.runFinishedSent ?? workerSentRunFinished(body.errorType)) ? { runFinishedSent: true } : {}),

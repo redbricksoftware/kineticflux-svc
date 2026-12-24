@@ -42,6 +42,7 @@ import { ldapEntries } from './ldap.credentials.js';
 import { googleEntries } from './google.credentials.js';
 import { microsoftEntries } from './microsoft.credentials.js';
 import { jiraEntries } from './jira.credentials.js';
+import { outreachEntries } from './outreach.credentials.js';
 import { xeroEntries } from './xero.credentials.js';
 import { quickbooksEntries } from './quickbooks.credentials.js';
 import { zoomEntries } from './zoom.credentials.js';
@@ -114,6 +115,7 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...googleEntries,
   ...microsoftEntries,
   ...jiraEntries,
+  ...outreachEntries,
   ...xeroEntries,
   ...quickbooksEntries,
   ...zoomEntries,

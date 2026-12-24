@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { cardName } from '../card-name.js';
 import type { AssistToolDefinition } from '../types.js';
 import { DEFAULT_AUTONOMY_CAPS } from '../../services/assist-autonomy-caps.js';
 
-const inputSchema = z.object({ goal: z.string().min(1).max(500).optional() }).strict();
+const MAX_GOAL = 500;
+
+const inputSchema = z.object({ goal: z.string().min(1).max(MAX_GOAL).optional() }).strict();
 const outputSchema = z.object({ started: z.literal(true) }).strict();
 
 export const beginAutonomousFixTool: AssistToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> = {
@@ -21,7 +24,7 @@ export const beginAutonomousFixTool: AssistToolDefinition<z.infer<typeof inputSc
     // LOW-3: quote the ORG-resolved cap (falls back to the platform default only
     // when ctx carries no resolved caps, e.g. a lightweight test ctx) so the
     // number matches what the loop will actually enforce for this org.
-    detail: `I'll run test runs and apply safe configuration fixes on my own${a.goal ? ` (goal: ${a.goal})` : ''}, up to ${ctx.autonomyCaps?.maxSelfDrivenRuns ?? DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns} attempts, without asking before each change. The test runs use the live connections of this flow. If a step can send, create, change or delete something, I'll ask you before each test run. I'll also ask you for any missing credentials, and I won't run in production or publish. You can undo all changes to the flow afterward.`,
+    detail: `I'll run test runs and apply safe configuration fixes on my own${a.goal ? ` (goal: ${cardName(a.goal, MAX_GOAL)})` : ''}, up to ${ctx.autonomyCaps?.maxSelfDrivenRuns ?? DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns} attempts, without asking before each change. The test runs use the live connections of this flow. If a step can send, create, change or delete something, I'll ask you before each test run. I'll also ask you for any missing credentials, and I won't run in production or publish. You can undo all changes to the flow afterward.`,
   }),
   handler: () => Promise.resolve({ started: true as const }),
 };

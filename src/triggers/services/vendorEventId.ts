@@ -23,12 +23,15 @@ const inHeader =
  * that count the attempts change with each one, so the hash of the body does not do.
  *
  * A wrong one here LOSES events, because all with the same id count as one: only what the documentation of the
- * vendor calls the id of the event may be here. Not here, because it names none: Calendly (says so), Airtable,
- * Zoom and ADP; or not clearly: monday.com (`triggerUuid` is in examples only) and Typeform (`event_id` is
+ * vendor calls the id of the event may be here. Not here, because it names none: Calendly (says so), Airtable
+ * and Zoom; or not clearly: monday.com (`triggerUuid` is in examples only) and Typeform (`event_id` is
  * "unique ID for the webhook", and the id of a submission is the same for its partial responses).
  * Slack and Zendesk have an address and a memory of their own.
  */
 const EVENT_ID_OF: ReadonlyMap<string, EventIdOf> = new Map<string, EventIdOf>([
+  // "MessageID from message queue", beside the message with its events, so it is of all of them. From the document
+  // of ADP of October 2025 (see vendorAnswer.ts), not tried with ADP. (svc-1025-01)
+  ['adp.adp_trigger', (body) => shortText(record(body['meta'])['messageId'])],
   // "Use {{webhook_id}}:{{history_item_id}} as an idempotency key." Two event types can come from one item.
   ['clickup.clickup_events_trigger', (body) => joined(list(body['history_items']).map((item) => [body['webhook_id'], body['event'], item['id']]))],
   ['github.github_webhook_trigger', inHeader('x-github-delivery')],
@@ -54,6 +57,25 @@ const EVENT_ID_OF: ReadonlyMap<string, EventIdOf> = new Map<string, EventIdOf>([
 
 /** What a text of a sender may look like in a column with an index. */
 const PLAIN = /^[\x21-\x7e]{1,128}$/;
+
+/** Null for another one: `bodyHashWithoutAttempt` then knows the repeat. */
+const shortText = (id: unknown): string | null => (typeof id === 'string' && PLAIN.test(id) ? id : null);
+
+/** What ADP writes in `meta` for each attempt anew. */
+const OF_THE_ATTEMPT = ['attempts', 'webhookAuditTrailID', 'messageSentTime'];
+
+/**
+ * For an ADP event without an id: the hash of the body without what is another at each attempt, so that sending
+ * it again counts as the same body. Null for another vendor, or when nothing in it is of the attempt. (svc-1025-01)
+ */
+export function bodyHashWithoutAttempt(componentId: unknown, body: unknown): string | null {
+  const meta = record(record(body)['meta']);
+  if (componentId !== 'adp.adp_trigger' || !OF_THE_ATTEMPT.some((name) => name in meta)) return null;
+  const rest = Object.fromEntries(Object.entries(meta).filter(([name]) => !OF_THE_ATTEMPT.includes(name)));
+  return createHash('sha256')
+    .update(JSON.stringify({ ...record(body), meta: rest }))
+    .digest('hex');
+}
 
 /**
  * The id that the vendor gives an event, the same each time it is sent. Null when there is none. Only for a

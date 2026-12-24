@@ -6,11 +6,11 @@ export class SwitchedRedis {
   private readonly sockets = new Set<Socket>();
   private readonly server: Server;
 
-  constructor(private readonly target: URL) {
+  constructor(public target: URL) {
     this.server = createServer((client) => {
       this.track(client);
       if (this.mode === 'refusing') return void client.destroy();
-      const upstream = this.track(connect(Number(target.port), target.hostname));
+      const upstream = this.track(connect(Number(this.target.port), this.target.hostname));
       client.on('data', (d) => this.mode === 'up' && upstream.write(d));
       upstream.on('data', (d) => this.mode === 'up' && client.write(d));
       client.on('close', () => upstream.destroy());

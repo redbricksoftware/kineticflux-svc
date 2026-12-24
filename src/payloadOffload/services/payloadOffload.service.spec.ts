@@ -191,4 +191,44 @@ describe('PayloadOffloadService', () => {
       await service.delete('org1', 'run1');
     });
   });
+
+  describe('inputsOf (svc-1021-02, svc-1021-04)', () => {
+    const run = { organizationId: 'org-1', enqueueNonce: 'nonce-2', inputs: { $ref: 's3://b/payloads/org-1/nonce-1/inputs.json.gz' }, offloadedInputsKey: 'payloads/org-1/nonce-1/inputs.json.gz' };
+    beforeEach(() => Object.assign(service, { bucket: 'b' }));
+
+    it('finds the inputs of a run by its key, also when the run was repeated and has a new nonce', async () => {
+      const resolve = jest.spyOn(service, 'resolve').mockResolvedValue({ big: 1 });
+      expect(await service.inputsOf(run)).toEqual({ big: 1 });
+      expect(resolve).toHaveBeenCalledWith('org-1', { $ref: 's3://b/payloads/org-1/nonce-1/inputs.json.gz', sizeBytes: 0 });
+    });
+
+    it('does not follow a $ref to the inputs of another run', async () => {
+      const resolve = jest.spyOn(service, 'resolve');
+      expect(await service.inputsOf({ ...run, offloadedInputsKey: null })).toBe(run.inputs);
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('does not read from another organization, whatever the key says', async () => {
+      Object.assign(service, { client: { send: jest.fn() } });
+      await expect(service.inputsOf({ ...run, organizationId: 'org-2' })).rejects.toMatchObject({ status: 403 });
+    });
+  });
+
+  describe('inputsOf a run from before the key (svc-079-01)', () => {
+    const own = 's3://b/payloads/org-1/nonce-1/inputs.json.gz';
+    beforeEach(() => Object.assign(service, { bucket: 'b' }));
+    const inputsOf = (inputs: object | null) => service.inputsOf({ organizationId: 'org-1', enqueueNonce: 'nonce-1', inputs } as never);
+
+    it('fetches what svc put away for this run', async () => {
+      const resolve = jest.spyOn(service, 'resolve').mockResolvedValue({ big: 1 });
+      expect(await inputsOf({ $ref: own, sizeBytes: 9 })).toEqual({ big: 1 });
+      expect(resolve).toHaveBeenCalledWith('org-1', { $ref: own, sizeBytes: 0 });
+    });
+
+    it.each([[null], [{ a: 1 }], [{ $ref: '#/definitions/customer' }], [{ $ref: 7 }], [{ $ref: own.replace('nonce-1', 'nonce-2') }], [{ $ref: own.replace('org-1', 'org-2') }]])('leaves alone what the caller sent: %j', async (inputs) => {
+      const resolve = jest.spyOn(service, 'resolve');
+      expect(await inputsOf(inputs)).toBe(inputs);
+      expect(resolve).not.toHaveBeenCalled();
+    });
+  });
 });

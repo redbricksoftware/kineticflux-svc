@@ -673,8 +673,9 @@ export class TemplateService {
       // 1780600000000), so a racing insert makes the DELETE below fail with a
       // restrict_violation (SQLSTATE 23001), which we translate to the same 409.
       const referencingFlows = await em.find(Flow, {
-        where: { basedOnTemplateId: templateId },
+        where: { basedOnTemplateId: templateId, isEphemeralTestRun: false },
         select: { flowId: true },
+        comment: '@cross-org: a template of the platform is used by the flows of every organization',
       });
 
       if (referencingFlows.length > 0) {
@@ -683,6 +684,15 @@ export class TemplateService {
           referencingFlowIds: referencingFlows.map((f) => f.flowId),
         });
       }
+
+      // Nobody can open a deleted flow or that of a test run, but the foreign key counts them, too (svc-108-01).
+      await em
+        .createQueryBuilder()
+        .comment('@cross-org: a template of the platform is used by the flows of every organization')
+        .update(Flow)
+        .set({ basedOnTemplateId: null })
+        .where('"basedOnTemplateId" = :templateId AND ("deletedDate" IS NOT NULL OR "isEphemeralTestRun")', { templateId })
+        .execute();
 
       try {
         await em.delete(Template, { templateId });

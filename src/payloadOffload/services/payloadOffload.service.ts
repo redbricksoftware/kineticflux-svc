@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { FlowRun } from '@kineticflux/shared-dto';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -14,6 +15,9 @@ const gzip = promisify(gzipCb);
 const gunzip = promisify(gunzipCb);
 
 export const OFFLOAD_REF_KEY = '$ref';
+
+/** Where the inputs of a run are put. The nonce is that of its creation: a repeat gets a new one. */
+export const inputsKeyOf = (organizationId: string, nonce: string): string => `payloads/${organizationId}/${nonce}/inputs.json.gz`;
 
 const DEFAULT_THRESHOLD = 262_144; // 256 KB
 
@@ -170,21 +174,24 @@ export class PayloadOffloadService {
   }
 
   /**
-   * SVC-BUG-015: rehydrate a possibly-offloaded value back to its original payload.
-   * If `value` is an offload `$ref` marker, fetch + decompress it from S3; otherwise
-   * return it unchanged. Used by the rerun paths, which read `FlowRun.inputs` raw — an
-   * offloaded run stores a `{ $ref, sizeBytes }` marker there, and re-enqueuing that
-   * marker fails interface validation on callable flows.
+   * The inputs of a run as whoever executes or repeats it needs them. Only `offloadedInputsKey`,
+   * which svc alone writes, says that they are in the bucket. A `$ref` in the inputs is data of the
+   * caller: it could name the object of another run (svc-1021-04).
    *
-   * flowRunId is intentionally NOT passed to resolve(): offloaded inputs are keyed by
-   * the enqueueNonce (the FlowRun PK is not known pre-insert), so the run-segment check
-   * would reject a valid ref. Org ownership is still enforced by keyForOrg.
+   * `offloadedInputsKey` is not loaded by default: name it in the select, or the note comes back.
    */
-  async rehydrate<T>(organizationId: string, value: T): Promise<T> {
-    if (!this.isOffloadedRef(value)) return value;
-    // The resolved payload is the original value that was offloaded, so its runtime
-    // shape matches T (e.g. the FlowRun.inputs object). resolve() returns `unknown`.
-    return (await this.resolve(organizationId, value)) as T;
+  async inputsOf(run: Pick<FlowRun, 'organizationId' | 'enqueueNonce' | 'inputs' | 'offloadedInputsKey'>): Promise<object | null> {
+    const key = run.offloadedInputsKey ?? this.keyFromBefore(run);
+    if (!key) return run.inputs;
+    return (await this.resolve(run.organizationId, { [OFFLOAD_REF_KEY]: `s3://${this.bucket}/${key}`, sizeBytes: 0 })) as object;
+  }
+
+  /** For a run from before the column: the note in its inputs counts if it names the run's own nonce, which its caller could not know. */
+  private keyFromBefore({ organizationId, enqueueNonce, inputs }: Pick<FlowRun, 'organizationId' | 'enqueueNonce' | 'inputs'>): string | null {
+    if (!enqueueNonce || !this.isOffloadedRef(inputs)) return null;
+    const key = inputsKeyOf(organizationId, enqueueNonce);
+    const ref: unknown = inputs[OFFLOAD_REF_KEY];
+    return typeof ref === 'string' && ref.startsWith('s3://') && ref.endsWith(`/${key}`) ? key : null;
   }
 
   async presignedUrl(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string }, flowRunId?: string): Promise<string> {

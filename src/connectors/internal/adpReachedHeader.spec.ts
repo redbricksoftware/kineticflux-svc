@@ -1,11 +1,11 @@
-import { INestApplication, ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, INestApplication, ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { json } from 'express';
 import request from 'supertest';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { GlobalExceptionFilter } from '../../exception.filter.js';
 import { AdpProxyService } from './adpProxy.service.js';
-import { adpNotReachedMiddleware } from './adpReached.js';
+import { adpNotReachedMiddleware, AdpRefusedError } from './adpReached.js';
 import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 
@@ -80,5 +80,18 @@ describe('X-KF-Adp-Reached', () => {
       return Promise.resolve({ statusCode: 200, body: {} });
     });
     await post().expect(201).expect('X-KF-Adp-Reached', 'maybe');
+  });
+
+  it('X-KF-Adp-Refused says what a person has to correct, and is not there otherwise (runner-031-02)', async () => {
+    await post({ method: 'POST', path: 'no slash' }).expect(400).expect('X-KF-Adp-Refused', 'request');
+    await post({ method: 'HEAD', path: '/x' }).expect(400).expect('X-KF-Adp-Refused', 'request');
+    for (const refusal of ['credentials', 'disabled', 'request'] as const) {
+      executeForRun.mockRejectedValueOnce(new AdpRefusedError(refusal, 'why'));
+      await post().expect(400).expect('X-KF-Adp-Refused', refusal);
+    }
+    executeForRun.mockRejectedValueOnce(new BadRequestException('something in svc'));
+    executeForRun.mockRejectedValueOnce(new ServiceUnavailableException('ADP is away'));
+    executeForRun.mockResolvedValueOnce({ statusCode: 200, body: {} });
+    for (const answer of [await post(undefined, 'no-uuid'), await post(), await post(), await post()]) expect(answer.headers).not.toHaveProperty('x-kf-adp-refused');
   });
 });

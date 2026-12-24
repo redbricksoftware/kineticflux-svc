@@ -4,21 +4,23 @@ import type { ConnectorInstance } from '@kineticflux/shared-dto';
 import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
 import type { ValidationEntry } from '../validation.types.js';
-import { throwClassifiedMintError } from '../helpers.js';
+import { readMetadataString, throwClassifiedMintError } from '../helpers.js';
 
 /**
- * Cvent event-management platform OAuth2 (client_credentials grant). Two-field envelope:
+ * Cvent event-management platform OAuth2 (client_credentials grant). Envelope:
  *   - clientId — non-secret → instance.metadata
  *   - clientSecret — type=password → Vault (SecretRef)
- *   - accessToken — minted JIT via POST to fixed token endpoint — NOT persisted
+ *   - region — `na` or `eu`, non-secret → instance.metadata; the runner calls the API there (runner-190-02)
+ *   - accessToken — minted JIT via POST to the fixed token endpoint of the region — NOT persisted
  *
- * Fixed token endpoint (same for all customers — NO per-tenant subdomain):
+ * Fixed token endpoint for each region (NO per-tenant subdomain), here North America:
  *   POST https://api-platform.cvent.com/ea/oauth2/token
  *   Authorization: Basic base64(clientId:clientSecret)
  *   Body: grant_type=client_credentials&scope=read_event_basic read_attendee_basic
  */
 export interface ResolvedCventOAuth2Credentials {
   readonly clientId: string;
+  readonly region: string;
   readonly accessToken: string;
 }
 
@@ -29,7 +31,7 @@ export interface ResolvedCventOAuth2Credentials {
  * time by splitViaSchema). clientSecret (type=password) lives in Vault.
  * accessToken is minted JIT — NOT persisted.
  *
- * Fixed token endpoint (same for all customers — NO per-tenant subdomain):
+ * Fixed token endpoint for each region (NO per-tenant subdomain), here North America:
  *   POST https://api-platform.cvent.com/ea/oauth2/token
  *   Authorization: Basic base64(clientId:clientSecret)
  *   Body: grant_type=client_credentials&scope=read_event_basic read_attendee_basic
@@ -46,9 +48,10 @@ async function materialiseCventOAuth2(connectorInstanceId: string, instance: Con
 
   // Mint a fresh access token JIT — tokens are short-lived.
   // Never persisted in Vault; generated on every resolve call.
+  const region = readMetadataString(merged, 'region') || 'na';
   let accessToken: string;
   try {
-    accessToken = await deps.cventToken.mintToken(merged.clientId, merged.clientSecret);
+    accessToken = await deps.cventToken.mintToken(merged.clientId, merged.clientSecret, region);
   } catch (err) {
     throwClassifiedMintError('Cvent', connectorInstanceId, err);
   }
@@ -56,6 +59,7 @@ async function materialiseCventOAuth2(connectorInstanceId: string, instance: Con
   // clientSecret stays in svc (Vault) — never forwarded to the runner.
   return {
     clientId: merged.clientId,
+    region,
     accessToken,
   };
 }

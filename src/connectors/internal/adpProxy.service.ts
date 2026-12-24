@@ -9,6 +9,7 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
+import { AdpRefusedError } from './adpReached.js';
 // Shared credential helpers (single source of truth — do NOT re-implement locally;
 // see credentials/helpers.ts). throwClassifiedMintError/isTransientMintError map
 // transient IdP/transport failures to 503 (retryable) and genuine 4xx to 400,
@@ -125,7 +126,15 @@ export function assertSafePath(path: string): void {
   // lets a caller probe ADP's path-normalization behaviour as an oracle
   // (SEC-ADP review SEV-M). A leading single `/` is required by the DTO regex.
   if (lower.includes('..') || lower.includes('%2e') || lower.includes('%2f') || path.includes('//')) {
-    throw new BadRequestException('ADP proxy path contains a forbidden sequence (.. / %2e / %2f / //)');
+    throw new AdpRefusedError('request', 'ADP proxy path contains a forbidden sequence (.. / %2e / %2f / //)');
+  }
+}
+
+function throwMintError(connectorInstanceId: string, err: unknown): never {
+  try {
+    throwClassifiedMintError('ADP', connectorInstanceId, err);
+  } catch (classified) {
+    throw classified instanceof BadRequestException ? new AdpRefusedError('credentials', classified.message) : classified;
   }
 }
 
@@ -436,7 +445,7 @@ export class AdpProxyService {
 
     // ── 1. Validate method (belt-and-suspenders — DTO already validates) ──────
     if (!ALLOWED_METHODS.has(spec.method)) {
-      throw new BadRequestException(`ADP proxy: method '${spec.method}' is not allowed`);
+      throw new AdpRefusedError('request', `ADP proxy: method '${spec.method}' is not allowed`);
     }
 
     // ── 2. Validate path for traversal sequences ──────────────────────────────
@@ -470,7 +479,7 @@ export class AdpProxyService {
     }
 
     if (!instance.enabled) {
-      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} is disabled`);
+      throw new AdpRefusedError('disabled', `ConnectorInstance ${connectorInstanceId} is disabled`);
     }
 
     const authType: ConnectorAuthTypeENUM | undefined = instance.authType ?? instance.connector?.authType;
@@ -691,7 +700,7 @@ export class AdpProxyService {
       // 503 (retryable); genuine failures stay 400. Classified via the SAME shared
       // helper every other JIT-mint vendor uses. mtlsRequest never puts
       // clientSecret/cert/key in the error message, so `err` is secret-free here.
-      throwClassifiedMintError('ADP', connectorInstanceId, err);
+      throwMintError(connectorInstanceId, err);
     }
 
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
@@ -703,7 +712,7 @@ export class AdpProxyService {
       // credential/config problem → 400.
       const errorDesc = resp.body != null && typeof resp.body === 'object' && 'error_description' in (resp.body as Record<string, unknown>) ? String((resp.body as Record<string, unknown>).error_description) : `HTTP ${resp.statusCode}`;
       this.logger.warn(`ADP token mint returned ${resp.statusCode} for ConnectorInstance ${connectorInstanceId}: ${errorDesc}`);
-      throwClassifiedMintError('ADP', connectorInstanceId, new Error(`ADP token mint returned HTTP ${resp.statusCode}`));
+      throwMintError(connectorInstanceId, new Error(`ADP token mint returned HTTP ${resp.statusCode}`));
     }
 
     const tokenBody = resp.body as Record<string, unknown>;

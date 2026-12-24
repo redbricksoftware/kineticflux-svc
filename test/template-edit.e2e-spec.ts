@@ -18,7 +18,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
-import { Flow, FlowRun, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, RunStatusENUM, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { TemplateTestRunService } from '../src/templates/services/templateTestRun.service.js';
 import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service.js';
@@ -103,7 +103,7 @@ async function bootstrapPlatformAdminWithFlowExecute(ds: DataSource, jwt: JwtSer
       tokenVersion: user.tokenVersion,
       userPermissions: [
         { organizationId: null, permissions: platformPerms },
-        { organizationId: orgId, permissions: [PermissionENUM.TEMPLATE_EDIT, PermissionENUM.FLOW_EXECUTE, ...orgPerms] },
+        { organizationId: orgId, permissions: [PermissionENUM.TEMPLATE_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, ...orgPerms] },
       ],
     },
     {
@@ -383,6 +383,9 @@ describe('Template Edit (e2e)', () => {
       expect(flow).not.toBeNull();
       expect(flow?.isEphemeralTestRun).toBe(true);
 
+      // No worker runs here: the run ends as one would write it. A run that has not ended stays for the sweep.
+      await ds.getRepository(FlowRun).update({ flowRunId: testRunBody.runId }, { status: RunStatusENUM.SUCCEEDED, finishedAt: new Date() });
+
       // Simulate run.completed terminal event by calling the listener directly.
       // emitter.emitAsync goes through NestJS event-emitter machinery which may
       // route the event via EventEmitter2 metadata rather than the @OnEvent
@@ -390,8 +393,12 @@ describe('Template Edit (e2e)', () => {
       // in e2e tests.
       await testRunService.onRunTerminal({ flowId: ephFlowId });
 
-      const afterFlow = await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId } });
-      expect(afterFlow).toBeNull();
+      // It leaves the lists, and its run can still be looked at. (svc-109-01)
+      expect(await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId } })).toBeNull();
+      await request(httpServer(app)).get(`/organizations/${orgA.org.organizationId}/runs/${testRunBody.runId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+
+      await request(httpServer(app)).delete(`/organizations/${orgA.org.organizationId}/flows/${ephFlowId}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
+      expect(await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId }, withDeleted: true })).toBeNull();
       expect(await ds.getRepository(FlowVersion).findOne({ where: { flowId: ephFlowId } })).toBeNull();
       expect(await ds.getRepository(FlowRun).findOne({ where: { flowId: ephFlowId } })).toBeNull();
     });

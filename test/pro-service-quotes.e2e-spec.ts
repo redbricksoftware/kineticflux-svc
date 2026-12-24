@@ -1,11 +1,14 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { getOptionsToken } from '@nestjs/throttler';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, ProServiceQuote, ProServiceQuoteSettings, QuoteStatusENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { ThrottlerRedisStorage } from '../src/shared/throttlerRedisStorage.js';
 import { encryptSecret } from '../src/pro-service-quote/utils/encrypt-secret.js';
+import { ProServiceQuoteService } from '../src/pro-service-quote/services/pro-service-quote.service.js';
 import { WebhookService } from '../src/pro-service-quote/services/webhook.service.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
@@ -26,6 +29,8 @@ describe('Pro-Service Quotes (e2e)', () => {
   let ds: DataSource;
   let jwt: JwtService;
   let webhookSvc: WebhookService;
+
+  let requestLimit = false;
 
   // Org A actors
   let orgAId: string;
@@ -59,7 +64,14 @@ describe('Pro-Service Quotes (e2e)', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      // As in AppModule, which has no request limit under NODE_ENV=test: here one test switches it on.
+      .overrideProvider(getOptionsToken())
+      .useFactory({
+        inject: [ThrottlerRedisStorage],
+        factory: (storage: ThrottlerRedisStorage) => ({ throttlers: [{ ttl: 60_000, limit: 300 }], storage, skipIf: () => !requestLimit }),
+      })
+      .compile();
 
     app = module.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
@@ -263,6 +275,41 @@ describe('Pro-Service Quotes (e2e)', () => {
   // ---------------------------------------------------------------------------
   // 5. (P2) Webhook redaction — orgNotes never appear in delivered payload
   // ---------------------------------------------------------------------------
+
+  it('a change of the notes leaves alone a close that comes in between (svc-089-01)', async () => {
+    const service = app.get(ProServiceQuoteService, { strict: false });
+    const actorUserId = submitterD.user.userId;
+    const quote = await service.submit({ organizationId: orgDId, flowId: flowDId, requesterUserId: actorUserId, body: { minutesLow: 1, minutesHigh: 2, headlineSummary: 'h', narrative: 'n' } });
+    const patch = (body: object) => service.patchOrg({ organizationId: orgDId, quoteId: quote.id, actorUserId, actorIsRequester: true, body: body });
+    const { dataSource } = service as unknown as { dataSource: DataSource };
+    const transaction = dataSource.transaction.bind(dataSource) as (...args: unknown[]) => Promise<unknown>;
+    // The other request ends after this one has read the quote and before it writes.
+    const spy = jest.spyOn(dataSource, 'transaction').mockImplementationOnce(async (...args: unknown[]) => {
+      await patch({ status: QuoteStatusENUM.CLOSED });
+      return transaction(...args);
+    });
+    try {
+      const saved = await patch({ orgNotes: 'late note' });
+      expect(saved).toMatchObject({ status: QuoteStatusENUM.CLOSED, orgNotes: 'late note' });
+      const row = await ds.getRepository(ProServiceQuote).findOneByOrFail({ id: quote.id });
+      expect(row).toMatchObject({ status: QuoteStatusENUM.CLOSED, orgNotes: 'late note', closedByUserId: actorUserId });
+      expect(row.closedAt).not.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('refuses more than 20 previews in a minute, each of which may cost a draft of the LLM (svc-089-03)', async () => {
+    const statuses: number[] = [];
+    requestLimit = true;
+    for (let i = 0; i < 22; i++) {
+      const res = await request(httpServer(app)).post(`/organizations/${orgDId}/flows/${flowDId}/pro-service-quotes/preview`).set('Authorization', `Bearer ${submitterD.accessToken}`);
+      statuses.push(res.status);
+    }
+    requestLimit = false;
+    expect(statuses.slice(0, 20)).toEqual(Array(20).fill(201));
+    expect(statuses.slice(20)).toEqual([429, 429]);
+  });
 
   it('webhook payload never contains orgNotes or secret value', async () => {
     // Spy on buildPayload to capture what the service WOULD send, without making

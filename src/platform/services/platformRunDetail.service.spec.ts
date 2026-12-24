@@ -57,6 +57,7 @@ describe('PlatformRunsService.getRunDetail', () => {
       attempt: 1,
       maxRetries: 3,
       totalCostMicros: '1234',
+      unpricedCallCount: 2,
       error: null,
     };
     const qb = makeQb(raw);
@@ -81,6 +82,7 @@ describe('PlatformRunsService.getRunDetail', () => {
       attempt: 1,
       maxRetries: 3,
       totalCostMicros: '1234',
+      unpricedCallCount: 2,
       error: null,
     });
   });
@@ -109,6 +111,7 @@ describe('PlatformRunsService.getRunDetail', () => {
       attempt: 2,
       maxRetries: 3,
       totalCostMicros: '0',
+      unpricedCallCount: 2,
       error: { type: 'TimeoutError', message: 'timed out' },
     };
     const qb = makeQb(raw);
@@ -138,6 +141,7 @@ describe('PlatformRunsService.getRunDetail', () => {
       attempt: 1,
       maxRetries: 3,
       totalCostMicros: '0',
+      unpricedCallCount: 2,
       error: null,
     };
     const qb = makeQb(raw);
@@ -166,6 +170,7 @@ describe('PlatformRunsService.getRunDetail', () => {
       attempt: 1,
       maxRetries: 1,
       totalCostMicros: '500',
+      unpricedCallCount: 2,
       error: null,
     };
     const qb = makeQb(raw);

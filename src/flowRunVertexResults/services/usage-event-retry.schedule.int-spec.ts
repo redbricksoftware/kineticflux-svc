@@ -70,4 +70,59 @@ describe('UsageEventRetrySchedule.sweep with the org-filter guard armed (real DB
     expect(insertRejection).toHaveBeenCalledWith(expect.objectContaining({ organizationId, vertexId: 'too-old', submissionBody: expect.objectContaining(ours) as unknown }));
     expect(await ds.getRepository(FlowRunVertexResult).findOneByOrFail({ organizationId, flowRunId, vertexId: 'recent' })).toMatchObject({ usageEventId });
   });
+
+  // svc-055-05: 200 rows that can never be sent, or that token-svc cannot take now, stood before all newer ones for 24 hours.
+  describe('with more rows than one sweep takes', () => {
+    const add = (prefix: string, count: number, minutesAgo: number, columns: { model?: string | null; recordCount?: number } = {}): Promise<unknown> =>
+      ds.query(
+        `INSERT INTO "flow_run_vertex_results" ("flowRunId", "organizationId", "vertexId", "componentId", "status", "inputTokens", "outputTokens", "modelSlug", "providerSlug", "eventSeq", "appliedEventSeqs", "recordCount", "createdAt", "updatedAt")
+         SELECT $1, $2, $3 || i, 'anthropic.agent', 'BUILT', 5, 6, $6, 'anthropic', i, ARRAY[i::bigint], $7, now() - $5 * interval '1 minute', now() - $5 * interval '1 minute' FROM generate_series(1, $4::int) i`,
+        [flowRunId, organizationId, prefix, count, minutesAgo, columns.model === undefined ? 'a-model' : columns.model, columns.recordCount ?? 1],
+      );
+    const sweepWith = (recordUsageAdmin: jest.Mock): UsageEventRetrySchedule =>
+      new UsageEventRetrySchedule(
+        ds.getRepository(FlowRunVertexResult),
+        { recordUsageAdmin } as unknown as TokenSvcClientService,
+        { insertRejection: jest.fn().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) } as unknown as DroppedLlmUsageService,
+        { parkEventSeq: jest.fn().mockResolvedValue(undefined) } as unknown as FlowRunVertexResultService,
+      );
+    const vertexOf = (body: unknown): string => (body as { metadata: { vertexId: string } }).metadata.vertexId;
+    afterEach(() => ds.query(`DELETE FROM "flow_run_vertex_results" WHERE "organizationId" = $1`, [organizationId]));
+
+    it('leaves out those that cannot be sent', async () => {
+      await add('no-model-', 100, 120, { model: null });
+      await add('sum-', 100, 110, { recordCount: 2 });
+      await add('good-', 1, 60);
+      const recordUsageAdmin = jest.fn().mockResolvedValue({ id: randomUUID() });
+      await sweepWith(recordUsageAdmin).sweep();
+      expect(recordUsageAdmin.mock.calls.map(([body]) => vertexOf(body))).toEqual(['good-1']);
+    });
+
+    it('goes on after those that token-svc did not take, and comes back to them', async () => {
+      // One statement, so that all have the same time to the microsecond.
+      await add('stuck-', 200, 120);
+      await add('good-', 1, 60);
+      const recordUsageAdmin = jest.fn((body: unknown) => (vertexOf(body).startsWith('stuck-') ? Promise.reject(new Error('503')) : Promise.resolve({ id: randomUUID() })));
+      const schedule = sweepWith(recordUsageAdmin);
+      const sweep = async (): Promise<string[]> => {
+        recordUsageAdmin.mockClear();
+        await schedule.sweep();
+        return recordUsageAdmin.mock.calls.map(([body]) => vertexOf(body));
+      };
+      expect(new Set(await sweep()).size).toBe(200);
+      expect(await sweep()).toEqual(['good-1']);
+      expect(new Set(await sweep()).size).toBe(200);
+    });
+  });
+
+  it('has an index for its rows (svc-055-04)', async () => {
+    const [plan] = await ds.transaction(async (em) => {
+      await em.query('SET LOCAL enable_seqscan = off');
+      return em.query<unknown[]>(
+        `EXPLAIN (FORMAT JSON) /* @cross-org: test */ SELECT 1 FROM "flow_run_vertex_results" WHERE "usageEventId" IS NULL AND ("inputTokens" + "outputTokens") > 0 AND "createdAt" > now() - interval '24 hours' ORDER BY "createdAt", "flowRunVertexResultId" LIMIT 200`,
+      );
+    });
+    expect(JSON.stringify(plan)).toContain('usage_retry');
+    expect(JSON.stringify(plan)).not.toContain('"Sort"');
+  });
 });

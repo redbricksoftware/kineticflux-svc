@@ -27,6 +27,12 @@ export const KFMetrics = {
   unsentUsage: meter.createObservableGauge('kf.usage.unsent', {
     description: 'Usage of the assistant and of the diagnosis that token-svc has not taken yet, by vendor and model',
   }),
+  stepTraceBucketUp: meter.createObservableGauge('kf.step_trace.bucket_up', {
+    description: 'Whether the bucket of the platform takes the step traces of this server (1) or not (0)',
+  }),
+  stepTracesWaiting: meter.createObservableGauge('kf.step_trace.waiting', {
+    description: 'Step traces that this server has yet to store',
+  }),
   webhookDelivery: meter.createCounter('kf.webhook_delivery.total', {
     description: 'Outbound webhook delivery attempts',
   }),

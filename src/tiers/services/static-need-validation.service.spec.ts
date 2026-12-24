@@ -87,6 +87,11 @@ describe('validateStaticTierNeeds', () => {
     expect(errors).toEqual([]);
   });
 
+  it('checks an llm step that was saved without a model source, which runs on the tier by default (svc-110-01)', () => {
+    const errors = validateStaticTierNeeds(llmAgentGraph({ modelSource: undefined, tier: undefined }), [tierView()], BOTH_NO_TOOLS);
+    expect(errors).toMatchObject([{ vertexId: 'llm-1', tierKey: TierKeyENUM.FOCUS, missing: ['tools'] }]);
+  });
+
   it('a BYO llm node is never checked, regardless of candidate capability', () => {
     const llm = node('llm-1', 'kineticflux.llm', { modelSource: 'BYO', provider: 'anthropic', model: 'claude' });
     const agent = node('agent-1', 'kineticflux.agent');

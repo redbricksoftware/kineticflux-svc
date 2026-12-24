@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FlowEdge, FlowNode, FlowRun, LatestVertexOutputDTO } from '@kineticflux/shared-dto';
+import { FLOW_OUTPUTS_KIND, FlowEdge, FlowNode, FlowRun, FlowRunVertexResult, LatestVertexOutputDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RunErrorDTO } from '../dto/runError.dto.js';
 import { RunVertexInputDTO } from '../dto/runVertexInput.dto.js';
@@ -8,6 +8,7 @@ import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 interface RunResult {
+  kind?: string;
   outputs?: Record<string, unknown>;
 }
 
@@ -20,7 +21,30 @@ export class RunInspectorService {
   constructor(
     @InjectRepository(FlowRun, 'read')
     private readonly runsRead: Repository<FlowRun>,
+    @InjectRepository(FlowRunVertexResult, 'read')
+    private readonly resultsRead: Repository<FlowRunVertexResult>,
   ) {}
+
+  /**
+   * What the vertices gave in a run. When a FlowReturn ended it, `result` has the outputs of the flow
+   * instead, by the names it gave them; those of the vertices are only in their own rows (svc-094-04).
+   */
+  private async outputsOf(organizationId: string, run: FlowRun, vertexIds: string[]): Promise<Map<string, unknown>> {
+    const result = run.result as RunResult | null;
+    if (result?.kind !== FLOW_OUTPUTS_KIND) {
+      const outputs = result?.outputs ?? {};
+      return new Map(vertexIds.filter((id) => Object.hasOwn(outputs, id)).map((id) => [id, outputs[id]]));
+    }
+    // Of a vertex in a loop the last iteration, as in `result`.
+    const rows = await this.resultsRead.query<Array<{ vertexId: string; outputPayload: unknown }>>(
+      `SELECT DISTINCT ON ("vertexId") "vertexId", "outputPayload"
+         FROM "flow_run_vertex_results"
+        WHERE "organizationId" = $1 AND "flowRunId" = $2 AND "vertexId" = ANY($3) AND "outputPayload" IS NOT NULL
+        ORDER BY "vertexId", ("loopIterationPath" IS NULL) DESC, "eventSeq" DESC`,
+      [organizationId, run.flowRunId, vertexIds],
+    );
+    return new Map(rows.map((row) => [row.vertexId, row.outputPayload]));
+  }
 
   async getVertexOutput(organizationId: string, flowRunId: string, vertexId: string, opts?: { flowId?: string }): Promise<RunVertexOutputDTO> {
     // `result` is select:false (H5); addSelect it back for this output read.
@@ -29,9 +53,7 @@ export class RunInspectorService {
     if (opts?.flowId) qb.andWhere('run.flowId = :flowId', { flowId: opts.flowId });
     const row = await qb.getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
-    const outputs = (row.result as RunResult | null)?.outputs;
-    const output = outputs && Object.prototype.hasOwnProperty.call(outputs, vertexId) ? outputs[vertexId] : null;
-    return { output: output ?? null };
+    return { output: (await this.outputsOf(organizationId, row, [vertexId])).get(vertexId) ?? null };
   }
 
   /**
@@ -63,11 +85,15 @@ export class RunInspectorService {
     // handle and write under the target input name. Wired values win on
     // collision (an edge always supersedes any pre-set static value).
     const wiredInputs: string[] = [];
-    const outputs = (row.result as RunResult | null)?.outputs;
     const incoming = snapshot?.edges?.filter((e) => e.target === vertexId) ?? [];
+    const outputs = await this.outputsOf(
+      organizationId,
+      row,
+      incoming.map((e) => e.source),
+    );
     for (const e of incoming) {
       if (!e.targetHandle) continue;
-      const upstream = outputs && Object.prototype.hasOwnProperty.call(outputs, e.source) ? (outputs[e.source] as Record<string, unknown> | undefined) : undefined;
+      const upstream = outputs.get(e.source) as Record<string, unknown> | undefined;
       if (!upstream) continue;
       const handle = e.sourceHandle ?? undefined;
       const value = handle && Object.prototype.hasOwnProperty.call(upstream, handle) ? upstream[handle] : upstream;
@@ -116,7 +142,8 @@ export class RunInspectorService {
    * `meta/docs/superpowers/specs/2026-05-16-data-mapper-upstream-source-design.md`.
    *
    * Strategy: pull the FlowRun rows for the org+flow whose jsonb `result.outputs`
-   * has the requested vertexId as a key, newest first, limit 1. Returns a
+   * has the requested vertexId as a key, or which a FlowReturn ended and whose
+   * row of the vertex has its output, newest first, limit 1. Returns a
    * null envelope when no qualifying run exists; callers render the
    * no-run-yet state without distinguishing 404 from empty.
    *
@@ -139,7 +166,12 @@ export class RunInspectorService {
       .createQueryBuilder('run')
       .where('run.organizationId = :organizationId', { organizationId })
       .andWhere('run.flowId = :flowId', { flowId })
-      .andWhere("run.result -> 'outputs' -> :vertexId IS NOT NULL", { vertexId })
+      .andWhere(
+        `CASE WHEN run.result ->> 'kind' = :envelope
+              THEN EXISTS (SELECT 1 FROM "flow_run_vertex_results" "vertex" WHERE "vertex"."flowRunId" = "run"."flowRunId" AND "vertex"."organizationId" = "run"."organizationId" AND "vertex"."vertexId" = :vertexId AND "vertex"."outputPayload" IS NOT NULL)
+              ELSE run.result -> 'outputs' -> :vertexId IS NOT NULL END`,
+        { vertexId, envelope: FLOW_OUTPUTS_KIND },
+      )
       // `result` is select:false (H5); the WHERE predicate above works on the
       // raw column regardless, but we read row.result below so addSelect it.
       .addSelect('run.result')
@@ -147,8 +179,7 @@ export class RunInspectorService {
       .limit(1)
       .getOne();
     if (!row) return { flowRunId: null, output: null, capturedAt: null };
-    const outputs = (row.result as RunResult | null)?.outputs;
-    const output = outputs?.[vertexId];
+    const output = (await this.outputsOf(organizationId, row, [vertexId])).get(vertexId);
     const captured = row.finishedAt ?? row.enqueuedAt;
     return {
       flowRunId: row.flowRunId,

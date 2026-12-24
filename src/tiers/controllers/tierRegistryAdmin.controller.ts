@@ -79,11 +79,14 @@ export class TierRegistryAdminController {
 
   @Patch('tier-routing/:id')
   @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
-  @ApiOperation({ summary: 'Edit a DRAFT tier-version (candidates, capabilityFloor, slaProfile): each field that is given replaces the whole field. 409 once it is published.' })
+  @ApiOperation({
+    summary:
+      'Edit a DRAFT tier-version (candidates, capabilityFloor, slaProfile): each field that is given replaces the whole field. 409 once it is published, and 409 TIER_DRAFT_CHANGED with the draft as it is now in `current` when it is no longer at `expectedRevision`.',
+  })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   async updateDraft(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     const row = await this.client.adminPatch<TierVersion>(`/v1/admin/tier-routing/${id}`, body);
-    this.events.emit('tier_registry.draft_updated', { ...named(row, id), fields: Object.keys(body), ...auditActorFields(auditActorOf(user)) });
+    this.events.emit('tier_registry.draft_updated', { ...named(row, id), fields: Object.keys(body).filter((name) => name !== 'expectedRevision'), ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -100,7 +103,10 @@ export class TierRegistryAdminController {
   @Post('tier-routing/:id/publish')
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
-  @ApiOperation({ summary: 'Publish a DRAFT tier-version — validates every candidate against the capability floor + the cost ceiling (immutable thereafter).' })
+  @ApiOperation({
+    summary:
+      'Publish a DRAFT tier-version — validates every candidate against the capability floor + the cost ceiling (immutable thereafter). With `expectedRevision` only the draft that was read: 409 TIER_DRAFT_CHANGED otherwise, with it as it is now in `current`.',
+  })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   async publish(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     const row = await this.client.adminPost<TierVersion>(`/v1/admin/tier-routing/${id}/publish`, body);

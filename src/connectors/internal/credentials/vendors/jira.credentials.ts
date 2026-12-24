@@ -70,6 +70,8 @@ export const jiraEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.JIRA_OAUTH2,
     renewsStoredToken: true,
+    // https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/
+    refreshTokenDays: 90,
     hasApp: hasAppOf('jira'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds: await materialiseJiraOAuth2(ctx) }),
   },

@@ -260,17 +260,41 @@ const SECRET_CANDIDATE_RX = /[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g;
  */
 const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
 
+/** What stands after the scheme of an address, also as JSON (once or twice) or a query writes it. */
+const COLON = String.raw`(?::|%(?:25)?3a)`;
+const SLASHES = String.raw`(?:(?:\\{0,4}/){2}|(?:\\{1,4}u002f){2}|(?:%(?:25)?2f){2})`;
+const START = COLON + SLASHES;
+/** A part of a password without blanks: one `@` ends it, or the next address. */
+const WORD = `(?:(?!${START})[^\\s"@]){1,100}`;
+/** A number, or a template, that ends there or before the path. Whoever looks for places puts `\0` over a template. */
+const PORT = String.raw`(?:\d{1,5}|\{\{[^{}]{1,100}\}\}|\$\{[^{}]{1,100}\}|\0{1,100})(?:[\s/?#,;"'\\)\]}<>&|]|:\s|$)`;
+/** Three words or more before what can only be a mail address, for its host has a dot, and no path follows. */
+const SENTENCE = String.raw`(?<=https?${START}[^\s/?#:"]{0,200}:)${WORD}(?:\s{1,3}${WORD}){2,8}@[^\s/?#:@"'.]+\.[^\s/?#:@"']+(?:[\s"'?#@]|$)`;
+
 /**
  * The password of an address or a connection string, in group 1. One that is not encoded can hold an `@`, a `/`, a `?` or a blank:
  * it ends at the last `@` before the host, but not at one of the next value in a list or in JSON. A number that
  * ends there or before the path is the port. A sentence after the address is no password: no word of one ends
- * with a comma or the like. Linear in the length of the text: each address is read once, and up to the next.
+ * with a comma or the like, and a web address with one goes on after the host. Linear in the length of the
+ * text: each address is read once, and up to the next.
  */
-const ADDRESS_PASSWORD_RX =
-  /(?<=[a-z0-9]:(?:\/\/|\\\/\\\/)(?!\[)[^\s/?#:"]{0,200}:)(?!\d{1,5}(?:[\s/?#,;"'\\)\]}<>&|]|:\s|$))((?:(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]|"(?![,:}\]\s]))+|(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]){1,100}(?:(?<![,;.)\]}'>]) {1,3}(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]){1,100}){1,8})(?:@[^\s/?#@"',;]+)*)(?=@)/gi;
+const ADDRESS_PASSWORD_RX = new RegExp(
+  String.raw`(?<=[a-z0-9]${START}(?!\[)[^\s/?#:"]{0,200}:)(?!${PORT})(?!${SENTENCE})` + String.raw`((?:(?:(?!${START})[^\s"@]|"(?![,:}\]\s]))+|${WORD}(?:(?<![,;.)\]}'>]) {1,3}${WORD}){1,8})(?:@[^\s/?#@"',;]+)*)(?=@)`,
+  'gi',
+);
 
 /** The user name of a web address that has no password: many vendors take an API key there, and git a token. */
-const ADDRESS_USER_RX = /(?<=https?:(?:\/\/|\\\/\\\/))([^\s/?#:"@\\]{1,2000})(?=:?@)/gi;
+const ADDRESS_USER_RX = new RegExp(String.raw`(?<=https?${START})((?:[^\s/?#:"@\\%]|%(?!(?:25)?(?:3a|40|2f))){1,2000})(?=${COLON}?(?:@|%(?:25)?40))`, 'gi');
+
+/**
+ * The password of an address that was encoded as a whole, as in the query of another one. An encoded `/`, `?` or `#`
+ * can be in it, up to the first encoded `@` (svc-1016-06); behind that it goes on only as far as there is none.
+ */
+const ENCODED_ADDRESS_PASSWORD_RX = new RegExp(
+  String.raw`(?<=[a-z0-9]%(?:25)?3a(?:%(?:25)?2f){2}[^\s/?#:"&@%]{0,200}%(?:25)?3a)(?!\d{1,5}(?:%(?:25)?(?:2f|3f|23)|[\s"&]|$))` +
+    String.raw`((?:(?!%(?:25)?40|%(?:25)?3a(?:%(?:25)?2f){2})[^\s"&@])+(?:%(?:25)?40(?:(?!%(?:25)?(?:2f|3f|23|40))[^\s"&@])+)*)(?=%(?:25)?40)`,
+  'gi',
+);
 
 /** `user:password@tcp(host)`, the address of a database as Go writes it. */
 const GO_DSN_PASSWORD_RX = /(?<=(?:^|[\s"'`=])[^\s:@/"'`=]{1,100}:)([^\s"]{1,200})(?=@(?:tcp|unix)\()/gi;
@@ -279,12 +303,13 @@ const GO_DSN_PASSWORD_RX = /(?<=(?:^|[\s"'`=])[^\s:@/"'`=]{1,100}:)([^\s"]{1,200
 const ORACLE_PASSWORD_RX = /(?<=\bjdbc:oracle:(?:thin|oci8?):[^\s/@"']{1,100}\/)([^\s@"']{1,200})(?=@)/gi;
 
 /** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
-const ADDRESS_PASSWORD_PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
+const ADDRESS_PASSWORD_PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\$\{[^{}]*\}|\*+|x{3,})$/i;
 const isAddressPassword = (password: string): boolean => !ADDRESS_PASSWORD_PLACEHOLDER.test(password);
 
 /** The credentials inside an address, in group 1 of each form, and which of them are real. */
 export const ADDRESS_CREDENTIALS: ReadonlyArray<[form: RegExp, holds: (value: string) => boolean]> = [
   [ADDRESS_PASSWORD_RX, isAddressPassword],
+  [ENCODED_ADDRESS_PASSWORD_RX, isAddressPassword],
   [ADDRESS_USER_RX, looksLikeBearerToken],
   [GO_DSN_PASSWORD_RX, isAddressPassword],
   [ORACLE_PASSWORD_RX, isAddressPassword],

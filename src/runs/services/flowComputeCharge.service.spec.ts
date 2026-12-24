@@ -4,6 +4,7 @@ import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { ComputeAttempt } from '../billableCompute.js';
 import { FlowComputeChargeService } from './flowComputeCharge.service.js';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000000';
@@ -12,18 +13,20 @@ const RUN_ID = '11111111-1111-4111-8111-111111111111';
 const STARTED = new Date('2026-08-01T00:00:00.000Z');
 const FINISHED = new Date('2026-08-01T00:15:00.000Z'); // 15 min
 
-function makeRun(overrides: Partial<FlowRun> = {}): Partial<FlowRun> {
+type Run = Partial<FlowRun> & { computeAttempts?: ComputeAttempt[] };
+
+function makeRun(overrides: Run = {}): Run {
   return { flowRunId: RUN_ID, flowId: 'flow-1', organizationId: ORG_ID, status: RunStatusENUM.SUCCEEDED, startedAt: STARTED, finishedAt: FINISHED, computeChargedAt: null, ...overrides };
 }
 
-function harness(run: Partial<FlowRun> | null) {
-  const findOne = jest.fn().mockResolvedValue(run);
+function harness(run: Run | null) {
+  const query = jest.fn().mockResolvedValue(run ? [run] : []);
   const update = jest.fn().mockResolvedValue({ affected: 1 });
   const recordFlowComputeAdmin = jest.fn().mockResolvedValue({ id: 'fc-1', creditsChargedMicro: '3000000', replayed: false });
   const sendMessage = jest.fn().mockResolvedValue(undefined);
 
-  const svc = new FlowComputeChargeService({ update } as unknown as Repository<FlowRun>, { findOne } as unknown as Repository<FlowRun>, { recordFlowComputeAdmin } as unknown as TokenSvcClientService, { sendMessage } as unknown as KFEventEmitterV2);
-  return { svc, findOne, update, recordFlowComputeAdmin, sendMessage };
+  const svc = new FlowComputeChargeService({ update } as unknown as Repository<FlowRun>, { query } as unknown as Repository<FlowRun>, { recordFlowComputeAdmin } as unknown as TokenSvcClientService, { sendMessage } as unknown as KFEventEmitterV2);
+  return { svc, query, update, recordFlowComputeAdmin, sendMessage };
 }
 
 /** First argument of a mock's first call, typed at the call site. */
@@ -60,14 +63,13 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   it('scopes the lookup by organizationId, not just the run id', async () => {
     const h = harness(makeRun());
     await h.svc.chargeForRun(RUN_ID, ORG_ID);
-    expect(h.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { flowRunId: RUN_ID, organizationId: ORG_ID } }));
+    expect(h.query).toHaveBeenCalledWith(expect.stringMatching(/WHERE "flowRunId" = \$1 AND "organizationId" = \$2$/), [RUN_ID, ORG_ID]);
   });
 
   it('never loads flowSnapshot — the explicit select keeps the graph blob off this hot path', async () => {
     const h = harness(makeRun());
     await h.svc.chargeForRun(RUN_ID, ORG_ID);
-    const { select } = firstArg<{ select: Record<string, boolean> }>(h.findOne);
-    expect(select).toEqual({ flowRunId: true, flowId: true, organizationId: true, status: true, startedAt: true, finishedAt: true, computeChargedAt: true });
+    expect(firstArg<string>(h.query)).not.toMatch(/\*|flowSnapshot/);
   });
 
   it('skips a run that never started — a queued-then-cancelled run is free', async () => {
@@ -75,6 +77,27 @@ describe('FlowComputeChargeService.chargeForRun', () => {
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('skipped_not_started');
     expect(h.recordFlowComputeAdmin).not.toHaveBeenCalled();
     expect(h.update).not.toHaveBeenCalled();
+  });
+
+  it('charges one amount for all attempts, and tells token-svc of each (svc-986-03)', async () => {
+    const computeAttempts = [10_000, 60_000, 5_000].map((ms, i) => ({ attempt: i + 1, ms }));
+    const h = harness(makeRun({ status: RunStatusENUM.FAILED, computeAttempts }));
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
+    expect(h.recordFlowComputeAdmin).toHaveBeenCalledTimes(1);
+    expect(firstArg(h.recordFlowComputeAdmin)).toMatchObject({ durationMs: '60000', idempotencyKey: RUN_ID, metadata: { attempts: computeAttempts } });
+  });
+
+  it('charges a run that was cancelled while it waited for its second attempt', async () => {
+    const h = harness(makeRun({ status: RunStatusENUM.CANCELLED, startedAt: null, computeAttempts: [{ attempt: 1, ms: 10_000 }] }));
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
+    expect(firstArg(h.recordFlowComputeAdmin)).toMatchObject({ durationMs: '10000' });
+  });
+
+  it('charges nothing when the platform lost every attempt, not even the smallest amount, and is done with the run', async () => {
+    const h = harness(makeRun({ status: RunStatusENUM.FAILED, computeAttempts: [{ attempt: 1, ms: 10_000, lost: true, free: true }] }));
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('free_platform_fault');
+    expect(h.recordFlowComputeAdmin).not.toHaveBeenCalled();
+    expect(h.update).toHaveBeenCalledWith({ flowRunId: RUN_ID, organizationId: ORG_ID }, { computeChargedAt: expect.any(Date) as Date });
   });
 
   it('skips a run already marked charged', async () => {
@@ -191,7 +214,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
    */
   it('reports failed rather than throwing when the run lookup itself errors', async () => {
     const h = harness(makeRun());
-    h.findOne.mockRejectedValue(new Error('read replica unavailable'));
+    h.query.mockRejectedValue(new Error('read replica unavailable'));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_transient');
   });
 });

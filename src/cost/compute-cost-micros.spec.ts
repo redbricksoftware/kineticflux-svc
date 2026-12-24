@@ -1,4 +1,4 @@
-import { computeCostMicrosLocal } from './compute-cost-micros.js';
+import { computeCostMicrosLocal, isCostKnown } from './compute-cost-micros.js';
 import type { ModelPricing } from './pricing-table.js';
 import type { LlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 
@@ -91,5 +91,19 @@ describe('computeCostMicrosLocal', () => {
 
   it('ignores durationSec/characterCount for a token model with no such rate', () => {
     expect(computeCostMicrosLocal(sonnet, usage({ inputTokens: 1000, durationSec: 999, characterCount: 999 }))).toBe(3000n);
+  });
+});
+
+describe('isCostKnown', () => {
+  const speech: ModelPricing = { inputPerMtok: 0, outputPerMtok: 0, audioSecondMicros: 100 };
+  it.each([
+    ['no price at all', null, usage({ inputTokens: 1 }), false],
+    ['no price, for a call that used nothing', null, usage(), true],
+    ['a price for tokens', sonnet, usage({ inputTokens: 1 }), true],
+    ['seconds of speech with a price', speech, usage({ durationSec: 3 }), true],
+    ['seconds of speech, where only tokens have a price', sonnet, usage({ durationSec: 3 }), false],
+    ['characters, where only seconds have a price', speech, usage({ characterCount: 3 }), false],
+  ])('%s', (_what, pricing, u, known) => {
+    expect(isCostKnown(pricing, u)).toBe(known);
   });
 });

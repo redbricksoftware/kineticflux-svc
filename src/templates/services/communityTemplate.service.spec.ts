@@ -239,6 +239,9 @@ function makeWriteUpdateQb(opts: { affected?: number } = {}) {
       return qb;
     }),
     execute: jest.fn().mockResolvedValue({ affected: opts.affected ?? 1, raw: [] }),
+    // Whether the publisher has another template with the name of an update.
+    withDeleted: jest.fn(() => qb),
+    getExists: jest.fn().mockResolvedValue(false),
   };
   qb.update.mockReturnValue(qb);
   return { qb, captured };

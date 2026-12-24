@@ -53,6 +53,7 @@ import type { ResolvedSugarcrmOAuth2Credentials } from './vendors/sugarcrm.crede
 import type { ResolvedTrelloCredentials } from './vendors/trello.credentials.js';
 import type { ResolvedTwilioCredentials } from './vendors/twilio.credentials.js';
 import type { ResolvedWoocommerceCredentials } from './vendors/woocommerce.credentials.js';
+import type { ResolvedOutreachCredentials } from './vendors/outreach.credentials.js';
 import type { ResolvedXeroOAuth2Credentials } from './vendors/xero.credentials.js';
 import type { ResolvedZendeskApiTokenCredentials, ResolvedZendeskOAuth2Credentials } from './vendors/zendesk.credentials.js';
 import type { ResolvedZohoCredentials } from './vendors/zoho.credentials.js';
@@ -124,6 +125,7 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Trello: two-field API_KEY (apiKey + token) — both password-typed, both stored
   // in Vault. Generic arm drops token; vendor arm intercepts before fallthrough.
   | { vendor: 'trello'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedTrelloCredentials }
+  | { vendor: 'outreach'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedOutreachCredentials }
   // Copper: two-field API_KEY (apiKey from Vault + email from metadata). Runner uses
   // email as the X-PW-UserEmail header on every request. Generic arm drops email.
   | { vendor: 'copper'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedCopperCredentials }

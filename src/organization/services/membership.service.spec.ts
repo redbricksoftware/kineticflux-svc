@@ -404,6 +404,17 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
       expect(events.sendMessage).toHaveBeenCalledWith('membership.created', expect.objectContaining({ userId: 'u-target', actorUserId: 'p-admin' }));
     });
 
+    it('the event says which role the person has now, also when the replica lags (svc-1015-11)', async () => {
+      const { sut, membershipRepo, events } = buildSec([ownerRow, { ...victimMembership }]);
+      membershipRepo.update.mockImplementation((_where: unknown, patch: object) => {
+        const i = membershipRepo.rows.findIndex((row) => row.roleMembershipId === 'm-victim');
+        membershipRepo.rows[i] = { ...membershipRepo.rows[i], ...patch };
+        return Promise.resolve({ affected: 1 });
+      });
+      await sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.ADMIN }, 'org-owner', 'org-owner');
+      expect(events.sendMessage).toHaveBeenCalledWith('membership.updated', expect.objectContaining({ userId: 'u-victim', roleId: genuineAdminMembership.roleId }));
+    });
+
     it('staff do not give themselves or each other a role that would outlast the session', async () => {
       const { sut, membershipRepo, events } = buildSec([platformMembership, ownerRow]);
       await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin', 'org-owner')).rejects.toBeInstanceOf(ForbiddenException);

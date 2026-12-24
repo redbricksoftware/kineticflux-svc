@@ -210,6 +210,11 @@ describe('mapEventToUpsert', () => {
     expect(out.reusedFromRunId).toBe('prior-run-id');
   });
 
+  it('keeps that the branch was not taken (shared-dto-013-01)', () => {
+    const ev: RunEvent = { type: 'vertex-skipped', runId: 'r', vertexId: 'v1', ts, reason: 'conditional-branch-not-taken', category: 'terminal' };
+    expect(mapEventToUpsert(ev, 'slack.postMessage', null, orgId, seq)).toMatchObject({ status: VertexResultStatusENUM.SKIPPED, skipReason: 'conditional-branch-not-taken' });
+  });
+
   it('extracts vendor from componentId by splitting at first dot', () => {
     const ev: RunEvent = { type: 'vertex-started', runId: 'r', vertexId: 'v1', ts, category: 'terminal' };
     expect(mapEventToUpsert(ev, 'slack.postMessage', null, orgId, seq)?.vendor).toBe('slack');
@@ -386,6 +391,7 @@ describe('FlowRunVertexResultService', () => {
   let writeRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock; setSnapshotResolver: (v: SnapshotResolver) => void };
   let readRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock };
   let dataSourceMock: ReturnType<typeof makeDataSourceMock>;
+  let eventsMock: { emit: jest.Mock };
 
   beforeEach(async () => {
     writeRepo = makeRepoMock();
@@ -402,6 +408,7 @@ describe('FlowRunVertexResultService', () => {
     };
     readRuns = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
     dataSourceMock = makeDataSourceMock(writeRepo);
+    eventsMock = { emit: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -411,7 +418,7 @@ describe('FlowRunVertexResultService', () => {
         { provide: getRepositoryToken(FlowRun), useValue: writeRuns },
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: readRuns },
         { provide: getDataSourceToken(), useValue: dataSourceMock },
-        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+        { provide: KFEventEmitterV2, useValue: eventsMock },
       ],
     }).compile();
 
@@ -493,6 +500,7 @@ describe('FlowRunVertexResultService', () => {
         tierVersion: '1.0',
         usageOccurredAt: new Date(),
         recordCount: 1,
+        unpricedCallCount: 0,
       };
 
       await svc.upsertWithCost({
@@ -551,6 +559,7 @@ describe('FlowRunVertexResultService', () => {
         tierVersion: null,
         usageOccurredAt: new Date(),
         recordCount: 1,
+        unpricedCallCount: 1,
         ...overrides,
       };
     }
@@ -581,7 +590,7 @@ describe('FlowRunVertexResultService', () => {
     }
 
     it('INSERT gates appliedEventSeqs/recordCount on $34 (usage present), never on costMicros > 0', async () => {
-      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockImplementation((sql: string) => Promise.resolve(sql.includes('UPDATE "flow_runs"') ? [[], 0] : []));
       dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
 
       await svc.upsertWithCost(upsertInput(zeroCostUsage()));
@@ -604,11 +613,11 @@ describe('FlowRunVertexResultService', () => {
       expect(params[33]).toBe(false);
     });
 
-    it('UPDATE accumulates tokens/seqs on the usage-present gate and keeps the PK param at $35', async () => {
+    it('UPDATE accumulates tokens/seqs on the usage-present gate and keeps the PK param at $36', async () => {
       const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockImplementation((sql: string) => {
         // Row already exists and has NOT applied this seq -> UPDATE branch.
         if (sql.includes('FOR UPDATE')) return Promise.resolve([{ flowRunVertexResultId: 'row-1', seqApplied: false }]);
-        return Promise.resolve([]);
+        return Promise.resolve(sql.includes('UPDATE "flow_runs"') ? [[], 0] : []);
       });
       dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
 
@@ -619,30 +628,39 @@ describe('FlowRunVertexResultService', () => {
       const updateSql = String(updateCall![0]);
       // Every accumulator moved off the cost gate...
       expect(updateSql).not.toContain('$22::bigint > 0 AND NOT');
-      for (const col of ['"inputTokens"', '"outputTokens"', '"cacheCreationTokens"', '"cacheReadTokens"', '"costMicros"', '"appliedEventSeqs"', '"recordCount"']) {
+      for (const col of ['"inputTokens"', '"outputTokens"', '"cacheCreationTokens"', '"cacheReadTokens"', '"costMicros"', '"appliedEventSeqs"', '"recordCount"', '"unpricedCallCount"']) {
         expect(updateSql).toContain(col);
       }
-      // Exactly SEVEN accumulators are gated: the 4 token columns, costMicros,
-      // appliedEventSeqs and recordCount. A future column that forgets the gate
+      // Exactly EIGHT accumulators are gated: the 4 token columns, costMicros,
+      // appliedEventSeqs, recordCount and unpricedCallCount. A future column that forgets the gate
       // (or one that loses it) moves this count.
-      expect(updateSql.match(/\$34::boolean AND NOT \(\$27::bigint = ANY\("appliedEventSeqs"\)\)/g)).toHaveLength(7);
+      expect(updateSql.match(/\$34::boolean AND NOT \(\$27::bigint = ANY\("appliedEventSeqs"\)\)/g)).toHaveLength(8);
       // ...and the out-of-order gate lets a zero-cost usage event through too.
       expect(updateSql).toContain('AND ("eventSeq" <= $17::bigint OR $34::boolean)');
-      // The appended usagePresent param shifted the PK predicate to $35.
-      expect(updateSql).toContain('WHERE "flowRunVertexResultId" = $35');
+      // The params appended at the end shifted the PK predicate to $36.
+      expect(updateSql).toContain('WHERE "flowRunVertexResultId" = $36');
       const updateParams = updateCall![1] as unknown[];
       expect(updateParams[33]).toBe(true); // $34
-      expect(updateParams[34]).toBe('row-1'); // $35
+      expect(updateParams[34]).toBe(1); // $35: unpricedCallCount
+      expect(updateParams[35]).toBe('row-1'); // $36
     });
 
-    it('does NOT roll money onto flow_runs for a zero-cost (pricing-miss) usage event', async () => {
+    it('does NOT touch flow_runs for a usage event that cost nothing', async () => {
       const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
+      await svc.upsertWithCost(upsertInput(zeroCostUsage({ unpricedCallCount: 0 })));
+      expect(mgrQuery.mock.calls.some((c) => String(c[0]).includes('UPDATE "flow_runs"'))).toBe(false);
+    });
+
+    it('counts a call without a price on the run, and tells nobody that the cost has changed', async () => {
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockImplementation((sql: string) => Promise.resolve(sql.includes('UPDATE "flow_runs"') ? [[{ totalCostMicros: '500' }], 1] : []));
       dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
 
       await svc.upsertWithCost(upsertInput(zeroCostUsage()));
 
-      // The flow_runs rollup is the ONE place costMicros > 0 still gates.
-      expect(mgrQuery.mock.calls.some((c) => String(c[0]).includes('UPDATE "flow_runs"'))).toBe(false);
+      expect(mgrQuery.mock.calls.find((c) => String(c[0]).includes('UPDATE "flow_runs"'))?.[1]).toEqual(['0', 1, 'r', 'org-1']);
+      expect(eventsMock.emit).not.toHaveBeenCalledWith('run.cost_rolled_up', expect.anything());
     });
 
     it('DOES roll money onto flow_runs when the usage carries a real cost', async () => {
@@ -760,13 +778,14 @@ describe('FlowRunVertexResultService', () => {
     });
   });
 
-  describe('findByRunId', () => {
+  // Which rows, and in which order: flowRunVertexResult.list.int-spec.ts.
+  describe('listByRunId', () => {
     it('throws NotFoundException (404, "don\'t confirm existence") when run is missing or in another org — svc-flows-runs-9', async () => {
       readRuns.findOne.mockResolvedValue(null);
-      await expect(svc.findByRunId('org-1', 'run-1')).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.listByRunId('org-1', 'run-1')).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it('queries the read replica with org+run scope and returns DTOs ordered by eventSeq ASC (svc-18-F7: excludes empty-componentId stub rows)', async () => {
+    it('queries the read replica with org+run scope and returns DTOs', async () => {
       readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
       const sample: Partial<FlowRunVertexResult> = {
         flowRunVertexResultId: 'rv-1',
@@ -787,17 +806,12 @@ describe('FlowRunVertexResultService', () => {
         eventSeq: '12345',
         createdAt: new Date('2026-05-08T12:00:01.500Z'),
       };
-      // svc-18-F7: findByRunId now uses createQueryBuilder to filter out stub rows
-      // (eventSeq='0', componentId='') so they never appear in the snapshot viewer.
       const getMany = jest.fn().mockResolvedValue([sample]);
       const limit = jest.fn().mockReturnValue({ getMany });
-      const orderBy = jest.fn().mockReturnValue({ limit });
-      const andWhere2 = jest.fn().mockReturnValue({ orderBy });
-      const andWhere1 = jest.fn().mockReturnValue({ andWhere: andWhere2 });
+      const addOrderBy = jest.fn().mockReturnValue({ limit });
+      const orderBy = jest.fn().mockReturnValue({ addOrderBy });
+      const andWhere1 = jest.fn().mockReturnValue({ orderBy });
       const where = jest.fn().mockReturnValue({ andWhere: andWhere1 });
-      // This test exercises findByRunId's distinct where/andWhere/orderBy/getMany chain,
-      // not the delete-style MockQb shape makeRepoMock() declares createQueryBuilder as —
-      // so the replacement mock is cast to the declared field type at the assignment site.
       readRepo.createQueryBuilder = jest.fn().mockReturnValue({ where }) as jest.Mock<MockQb, []>;
       const { results: dtos, truncated } = await svc.listByRunId('org-1', 'run-1');
       expect(truncated).toBe(false);
@@ -805,9 +819,6 @@ describe('FlowRunVertexResultService', () => {
       expect(readRepo.createQueryBuilder).toHaveBeenCalledWith('r');
       expect(where).toHaveBeenCalledWith('r.flowRunId = :flowRunId', { flowRunId: 'run-1' });
       expect(andWhere1).toHaveBeenCalledWith('r.organizationId = :organizationId', { organizationId: 'org-1' });
-      // The stub-exclusion predicate must be present.
-      expect(andWhere2).toHaveBeenCalledWith(expect.stringContaining('eventSeq'));
-      expect(orderBy).toHaveBeenCalledWith('r.eventSeq', 'ASC');
       // SVC-PERF-015: the list is capped so a pathological loop can't return
       // an unbounded row set.
       expect(limit).toHaveBeenCalledWith(VERTEX_RESULTS_LIST_CAP + 1);
@@ -1207,11 +1218,13 @@ describe('toDTO', () => {
       reusedFromRunId: null,
       eventSeq: '999',
       createdAt: new Date('2026-01-01T00:00:00.500Z'),
+      unpricedCallCount: 2,
     } as unknown as FlowRunVertexResult;
     const dto = toDTO(row);
     expect(dto.startedAt).toBe('2026-01-01T00:00:00.000Z');
     expect(dto.finishedAt).toBeNull();
     expect(dto.eventSeq).toBe('999');
+    expect(dto.unpricedCallCount).toBe(2);
     expect(dto.createdAt).toBe('2026-01-01T00:00:00.500Z');
   });
 

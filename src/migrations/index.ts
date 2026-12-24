@@ -104,11 +104,19 @@ import { CreateOrganizationVaultOperations1781360000000 } from './1781360000000-
 import { AddSecretRefsMadeFor1781370000000 } from './1781370000000-AddSecretRefsMadeFor.js';
 import { CreatePasswordLinkCodesPending1781380000000 } from './1781380000000-CreatePasswordLinkCodesPending.js';
 import { AddAgentSecretDelivery1781390000000 } from './1781390000000-AddAgentSecretDelivery.js';
+import { AddFlowRunsComputeAttempts1781400000000 } from './1781400000000-AddFlowRunsComputeAttempts.js';
 import { AddEventNotSelectedWebhookDeliveryResult1781410000000 } from './1781410000000-AddEventNotSelectedWebhookDeliveryResult.js';
 import { AddWebhookDeliveryListColumns1781420000000 } from './1781420000000-AddWebhookDeliveryListColumns.js';
 import { AddDocusignOauth2AuthType1781430000000 } from './1781430000000-AddDocusignOauth2AuthType.js';
 import { CreateUnsentUsage1781440000000 } from './1781440000000-CreateUnsentUsage.js';
 import { AddWebhookDeliveryVendorEventId1781450000000 } from './1781450000000-AddWebhookDeliveryVendorEventId.js';
+import { AddUnpricedCallCount1781460000000 } from './1781460000000-AddUnpricedCallCount.js';
+import { AddUsageRetryIndex1781470000000 } from './1781470000000-AddUsageRetryIndex.js';
+import { AddComputeLossAllowance1781480000000 } from './1781480000000-AddComputeLossAllowance.js';
+import { AddConversationsOwnerForeignKeys1781490000000 } from './1781490000000-AddConversationsOwnerForeignKeys.js';
+import { AddFlowRunsOffloadedInputsKey1781500000000 } from './1781500000000-AddFlowRunsOffloadedInputsKey.js';
+import { DeleteOrphanedConversations1781510000000 } from './1781510000000-DeleteOrphanedConversations.js';
+import { AddSecretRefsValueChangedAt1781520000000 } from './1781520000000-AddSecretRefsValueChangedAt.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -223,9 +231,17 @@ export const MIGRATIONS = [
   AddSecretRefsMadeFor1781370000000,
   CreatePasswordLinkCodesPending1781380000000,
   AddAgentSecretDelivery1781390000000,
+  AddFlowRunsComputeAttempts1781400000000,
   AddEventNotSelectedWebhookDeliveryResult1781410000000,
   AddWebhookDeliveryListColumns1781420000000,
   AddDocusignOauth2AuthType1781430000000,
   CreateUnsentUsage1781440000000,
   AddWebhookDeliveryVendorEventId1781450000000,
+  AddUnpricedCallCount1781460000000,
+  AddUsageRetryIndex1781470000000,
+  AddComputeLossAllowance1781480000000,
+  AddConversationsOwnerForeignKeys1781490000000,
+  AddFlowRunsOffloadedInputsKey1781500000000,
+  DeleteOrphanedConversations1781510000000,
+  AddSecretRefsValueChangedAt1781520000000,
 ];

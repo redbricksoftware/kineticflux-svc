@@ -76,7 +76,7 @@ describe('DroppedLlmUsageService.insertRejection', () => {
       }),
     );
     expect(qb.orIgnore).toHaveBeenCalled();
-    expect(emit).toHaveBeenCalledWith('metering.record_dropped', expect.objectContaining({ organizationId: 'org-1', flowRunId: 'run-1', source: 'TOKEN_SVC_REJECT', reason: 'upstream_catalog_miss', count: 1 }));
+    expect(emit).toHaveBeenCalledWith('metering.record_dropped', expect.objectContaining({ id: 'drop-1', organizationId: 'org-1', flowRunId: 'run-1', source: 'TOKEN_SVC_REJECT', reason: 'upstream_catalog_miss', count: 1 }));
   });
 
   it('returns false and does NOT emit when the row already exists (ON CONFLICT DO NOTHING)', async () => {

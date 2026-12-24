@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, Query, Res, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
@@ -8,6 +8,8 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { isDnsUnavailable } from '../../shared/network/dnsUnavailable.js';
+import { CONNECTOR_DNS_UNAVAILABLE, DNS_UNAVAILABLE_MESSAGE } from '../services/credentialSsrfGuard.service.js';
 import { Dynamics365OauthService } from '../services/dynamics365Oauth.service.js';
 import { Dynamics365StartDTO } from './dynamics365OauthController.start.dto.js';
 import { BaseOauthController } from './baseOauth.controller.js';
@@ -45,7 +47,7 @@ export class Dynamics365OauthController extends BaseOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiBody({ type: Dynamics365StartDTO })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
-  @ApiServiceUnavailableResponse({ description: 'Deployment has not configured MICROSOFT_OAUTH_CLIENT_ID/SECRET.' })
+  @ApiServiceUnavailableResponse({ description: 'Deployment has not configured MICROSOFT_OAUTH_CLIENT_ID/SECRET, or DNS does not answer.' })
   async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: Dynamics365StartDTO): Promise<{ authorizeUrl: string }> {
     // SSRF (W1): the user-supplied dataverseUrl is later used to derive the
     // OAuth scope/audience AND is persisted for the runner-side client. The
@@ -64,6 +66,8 @@ export class Dynamics365OauthController extends BaseOauthController {
         orgId,
         reason: err instanceof Error ? err.message : String(err),
       });
+      // DNS gave no answer, which says nothing about the host (svc-1015-02).
+      if (isDnsUnavailable(err)) throw new ServiceUnavailableException({ code: CONNECTOR_DNS_UNAVAILABLE, message: DNS_UNAVAILABLE_MESSAGE });
       throw new BadRequestException({
         code: 'DYNAMICS365_DATAVERSE_URL_BLOCKED',
         message: 'dataverseUrl must not resolve to a loopback / private / link-local / metadata address',

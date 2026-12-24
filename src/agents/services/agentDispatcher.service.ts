@@ -1,18 +1,22 @@
 // svc/src/agents/services/agentDispatcher.service.ts
+import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, LessThanOrEqual, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { runEnded } from '../../runs/runTerminalEvent.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
-import { onlyClaimable } from '../../runs/services/runAdmission.js';
+import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { PLATFORM_INCIDENT_RUN_ERROR } from '../../runs/platformIncidentError.util.js';
 import type { Response } from 'express';
 import type { Pool, PoolClient, Notification } from 'pg';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentLastSeenKey, agentSseSlotsKey, SSE_SLOT_STALE_AFTER_MS } from '../../shared/sse/sseSlots.constants.js';
+import { AGENT_CHANGES_CHANNEL, type AgentChange, parseAgentChange } from '../agentChanges.js';
+import { AgentAuthService } from './agentAuth.service.js';
 import { buildRunAssignedPayload, RUN_ASSIGNED_EVENT } from './runAssigned.payload.js';
 
 // Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
@@ -94,6 +98,9 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   /** One SSE Response per connected agent */
   private readonly connections = new Map<string, Response>();
 
+  /** Names each connection as the owner of its cluster-wide slot. */
+  private readonly connIds = new Map<string, string>();
+
   /** orgId for each connected agentId (for per-org cap accounting) */
   private readonly agentOrg = new Map<string, string>();
 
@@ -137,6 +144,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     // concurrency map above, which is an unrelated bound (runs in flight per
     // agent, not SSE connections per org).
     private readonly sseSlots: SseSlotAccountingService,
+    private readonly auth: AgentAuthService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -221,10 +229,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       else this.agentOrg.delete(agentId);
     };
     this.agentOrg.set(agentId, organizationId);
+    const connId = randomUUID();
 
     let admission: { admitted: boolean };
     try {
-      admission = await this.sseSlots.admit(agentSseSlotsKey(organizationId), agentId, limit);
+      admission = await this.sseSlots.admit(agentSseSlotsKey(organizationId), agentId, limit, connId);
     } catch (err) {
       rollbackOrgClaim();
       throw err;
@@ -250,7 +259,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     if (res.writableEnded || res.destroyed) {
       this.logger.warn(`Agent ${agentId} SSE socket closed during registration; not registering`);
       rollbackOrgClaim();
-      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId);
+      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId, connId);
       return false;
     }
 
@@ -268,6 +277,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       }
     }
     this.connections.set(agentId, res);
+    this.connIds.set(agentId, connId);
     this.agentOrg.set(agentId, organizationId);
     // Carry the in-flight set across an in-place reconnect (H45 path): a new SSE
     // socket does not stop the runs the agent is already executing, and zeroing
@@ -310,7 +320,9 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const organizationId = this.agentOrg.get(agentId);
+    const connId = this.connIds.get(agentId);
     this.connections.delete(agentId);
+    this.connIds.delete(agentId);
     this.agentOrg.delete(agentId);
     this.slots.delete(agentId);
     // ADR B3: drop the cluster-wide slot. Fired and forgotten because every
@@ -321,7 +333,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     // (stale close for an already-replaced entry returns before this line) can
     // never release the live reconnection's slot.
     if (organizationId) {
-      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId);
+      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId, connId);
       // The offline timeout starts here. (svc-002-03)
       void this.sseSlots.recordSeen(agentLastSeenKey(organizationId), agentId);
     }
@@ -337,7 +349,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   touchConnection(agentId: string): void {
     const organizationId = this.agentOrg.get(agentId);
     if (!organizationId) return;
-    void this.sseSlots.touch(agentSseSlotsKey(organizationId), agentId);
+    void this.sseSlots.touch(agentSseSlotsKey(organizationId), agentId, this.connIds.get(agentId));
     void this.sseSlots.recordSeen(agentLastSeenKey(organizationId), agentId);
   }
 
@@ -406,6 +418,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     const slot = this.slots.get(agentId);
     if (slot?.inFlight.delete(flowRunId)) {
       this.logger.debug(`Slot released for agent ${agentId} run ${flowRunId} (inFlight=${slot.inFlight.size}/${slot.max})`);
+      void this.refill(agentId);
     }
   }
 
@@ -474,6 +487,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       });
 
       await client.query('LISTEN agent_run_pending');
+      await client.query(`LISTEN ${AGENT_CHANGES_CHANNEL}`);
       this.reconnectAttempt = 0; // reset on successful connect
       client.on('notification', (msg: Notification) => this.onPgNotification(msg));
       this.logger.log('LISTEN agent_run_pending active');
@@ -492,6 +506,10 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
    */
   private onPgNotification(msg: Notification): void {
     try {
+      if (msg.channel === AGENT_CHANGES_CHANNEL) {
+        this.onAgentChange(parseAgentChange(msg.payload));
+        return;
+      }
       const parts = (msg.payload ?? '').split(':');
       // Validate: exactly two non-empty colon-separated segments.
       // (Full UUID format validation is intentionally omitted — format is an
@@ -504,6 +522,25 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       this.dispatchToAgent(agentId, flowRunId);
     } catch (err) {
       this.logger.error('agent_run_pending notification handler error', { err });
+    }
+  }
+
+  /** What another server did, or this one: then it has happened already, and nothing is left to do. */
+  private onAgentChange(change: AgentChange | null): void {
+    switch (change?.kind) {
+      case 'revoked':
+      case 'deleted':
+        this.auth.invalidate(change.agentId);
+        if (this.hasConnection(change.agentId)) this.revokeAgentConnection(change.agentId, `agent ${change.kind}`);
+        return;
+      case 'token_rotated':
+        this.auth.invalidate(change.agentId);
+        return;
+      case 'run_ended':
+        this.releaseSlot(change.agentId, change.flowRunId);
+        return;
+      default:
+        this.logger.warn('agent_changes notification: unexpected payload');
     }
   }
 
@@ -566,8 +603,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
    * class of drift at once (cross-pod terminal, duplicate dispatch, lost
    * `run-assigned` frame, pod restart). The cost is convergence latency:
    * capacity comes back within INFLIGHT_ACK_GRACE_MS + one sweep tick instead of
-   * instantly. The in-process event handlers below stay as the fast path for the
-   * common single-pod case; this is the backstop that makes them optional.
+   * instantly. The in-process event handlers below, and `run_ended` of the other
+   * servers, stay as the fast path; this is the backstop that makes them optional.
    *
    * An entry survives only while the run is RUNNING for THIS agent. Anything
    * else — terminal, cancelled, re-queued for retry, re-targeted, deleted, or
@@ -634,53 +671,61 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     this.logger.debug(`Reconciled stale in-flight slot for agent ${agentId} run ${flowRunId} (inFlight=${slot.inFlight.size}/${slot.max})`);
   }
 
+  /**
+   * The oldest runs that wait for each of `limits`' agents, at most that many of each: with one limit for all,
+   * the backlog of an agent that is full would keep the others from getting any (svc-002-04).
+   */
+  private async waitingRuns(runs: Repository<FlowRun>, limits: ReadonlyMap<string, number>): Promise<Array<{ agentId: string; flowRunId: string }>> {
+    // Dispatches for every connected agent regardless of org; without the marker the dev/CI
+    // installMissingOrgFilterGuard rejects it outright. The conditions are those of claimStart.
+    return runs.query(
+      `/* @cross-org: agent dispatch pushes queued runs to every connected agent across orgs */
+       SELECT agent."agentId", waiting."flowRunId"
+         FROM unnest($1::uuid[], $2::int[]) AS agent("agentId", "limit")
+        CROSS JOIN LATERAL (
+          SELECT "flow_runs"."flowRunId", "flow_runs"."enqueuedAt"
+            FROM "flow_runs"
+            JOIN "organizations" org ON org."organizationId" = "flow_runs"."organizationId" AND org."deletedDate" IS NULL
+           WHERE "flow_runs"."executionTargetAgentId" = agent."agentId"
+             AND "flow_runs".status = $3
+             AND ("flow_runs"."retryAvailableAt" IS NULL OR "flow_runs"."retryAvailableAt" <= now())
+             AND (org."isActive" OR "flow_runs".attempt > 1)
+             AND ${FLOW_NOT_DELETED}
+           ORDER BY "flow_runs"."enqueuedAt"
+           LIMIT agent."limit"
+        ) AS waiting
+        ORDER BY waiting."enqueuedAt"`,
+      [[...limits.keys()], [...limits.values()], RunStatusENUM.QUEUED],
+    );
+  }
+
   private async sweepPendingRuns(connectedIds: string[]): Promise<void> {
-    if (connectedIds.length === 0) return;
+    const limits = new Map<string, number>();
+    for (const agentId of connectedIds) {
+      const slot = this.slots.get(agentId);
+      // Those that were sent and not begun are waiting too, and are sent again. They take no other slot.
+      if (slot) limits.set(agentId, Math.max(slot.max, slot.inFlight.size));
+    }
+    if (limits.size === 0) return;
 
     try {
-      const now = new Date();
-      const runs = await this.flowRunsRead.find({
-        where: [
-          {
-            status: RunStatusENUM.QUEUED,
-            executionTargetAgentId: In(connectedIds),
-            retryAvailableAt: IsNull(),
-          },
-          {
-            status: RunStatusENUM.QUEUED,
-            executionTargetAgentId: In(connectedIds),
-            retryAvailableAt: LessThanOrEqual(now),
-          },
-        ].flatMap(onlyClaimable),
-        select: {
-          flowRunId: true,
-          executionTargetAgentId: true,
-          enqueuedAt: true, // TypeORM cannot sort a joined search by a column it did not select
-        },
-        // The sweep dispatches for every connected agent regardless of org, so
-        // this read carries no organizationId predicate. Without the marker the
-        // dev/CI installMissingOrgFilterGuard rejects it outright (flow_runs is
-        // tenant-scoped) — which silently disabled sweep-driven dispatch in
-        // every non-prod environment where an agent was connected.
-        comment: '@cross-org: agent dispatch sweep pushes queued runs to every connected agent across orgs',
-        // svc-10-F8: bound the tick like the sibling sweeps do (svc-01-F5), and
-        // order oldest-first so a backlog drains fairly instead of starving the
-        // runs that have waited longest.
-        order: { enqueuedAt: 'ASC' },
-        take: AgentDispatcherService.SWEEP_BATCH_LIMIT,
-      });
-
-      for (const run of runs) {
-        if (run.executionTargetAgentId) {
-          this.dispatchToAgent(run.executionTargetAgentId, run.flowRunId);
-        }
-      }
-
-      if (runs.length >= AgentDispatcherService.SWEEP_BATCH_LIMIT) {
-        this.logger.warn(`sweepPendingRuns: hit SWEEP_BATCH_LIMIT (${AgentDispatcherService.SWEEP_BATCH_LIMIT}); more pending runs may remain — will catch up next tick`);
-      }
+      for (const { agentId, flowRunId } of await this.waitingRuns(this.flowRunsRead, limits)) this.dispatchToAgent(agentId, flowRunId);
     } catch (err) {
       this.logger.error('sweepPendingRuns failed', { err });
+    }
+  }
+
+  /** A slot is free: takes the next run at once, not with the next sweep (svc-002-05). */
+  private async refill(agentId: string): Promise<void> {
+    const slot = this.slots.get(agentId);
+    if (!slot || slot.inFlight.size >= slot.max) return;
+    try {
+      // The primary: on the replica the run that has just ended may still wait.
+      for (const { flowRunId } of await this.waitingRuns(this.flowRuns, new Map([[agentId, slot.max]]))) {
+        if (!this.slots.get(agentId)?.inFlight.has(flowRunId)) this.dispatchToAgent(agentId, flowRunId);
+      }
+    } catch (err) {
+      this.logger.warn(`no next run was looked up for agent ${agentId}; the sweep does it`, { err });
     }
   }
 
@@ -706,7 +751,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       const runs = await this.flowRunsRead
         .createQueryBuilder('run')
         .comment('@cross-org: stale RUNNING→FAILED reconciler sweeps across all orgs')
-        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId'])
+        .leftJoin('run.flow', 'flow')
+        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId', 'flow.flowId', 'flow.name'])
         .where('run.status = :status', { status: RunStatusENUM.RUNNING })
         .andWhere('run."executionTargetAgentId" IS NOT NULL')
         .andWhere('((run."heartbeatAt" IS NOT NULL AND run."heartbeatAt" < :threshold) OR (run."heartbeatAt" IS NULL AND run."startedAt" < :threshold))', { threshold: staleThreshold })
@@ -715,23 +761,13 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
 
       if (runs.length === 0) return;
 
-      const transitioned = await this.failRunsWithCas(
-        runs,
-        RunStatusENUM.RUNNING,
-        '(("heartbeatAt" IS NOT NULL AND "heartbeatAt" < :threshold) OR ("heartbeatAt" IS NULL AND "startedAt" < :threshold))',
-        { threshold: staleThreshold },
-        {
-          type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_STALE_HEARTBEAT,
-          message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s`,
-        },
-      );
+      const error = { type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_STALE_HEARTBEAT, message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s` };
+      const transitioned = await this.failRunsWithCas(runs, RunStatusENUM.RUNNING, '(("heartbeatAt" IS NOT NULL AND "heartbeatAt" < :threshold) OR ("heartbeatAt" IS NULL AND "startedAt" < :threshold))', { threshold: staleThreshold }, error);
 
       for (const run of runs) {
         if (!transitioned.has(run.flowRunId)) continue;
         this.events.emit(mapStatusToEventName(RunStatusENUM.FAILED), {
-          flowRunId: run.flowRunId,
-          flowId: run.flowId,
-          organizationId: run.organizationId,
+          ...runEnded(run, error),
           status: RunStatusENUM.FAILED,
           actorUserId: run.actorUserId ?? null,
         });
@@ -770,7 +806,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       let qb = this.flowRunsRead
         .createQueryBuilder('run')
         .comment('@cross-org: system sweep marks stale agent-targeted runs as FAILED across all orgs')
-        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId'])
+        .leftJoin('run.flow', 'flow')
+        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId', 'flow.flowId', 'flow.name'])
         .where('run.status = :status', { status: RunStatusENUM.QUEUED })
         .andWhere('run."executionTargetAgentId" IS NOT NULL')
         .andWhere(ageClause, { threshold: offlineThreshold });
@@ -802,16 +839,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       const runs = await this.filterClusterOfflineRuns(candidates);
       if (runs === null || runs.length === 0) return;
 
-      const transitioned = await this.failRunsWithCas(
-        runs,
-        RunStatusENUM.QUEUED,
-        'GREATEST("enqueuedAt", "retryAvailableAt") < :threshold',
-        { threshold: offlineThreshold },
-        {
-          type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_OFFLINE,
-          message: 'Agent was offline for too long',
-        },
-      );
+      const error = { type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_OFFLINE, message: 'Agent was offline for too long' };
+      const transitioned = await this.failRunsWithCas(runs, RunStatusENUM.QUEUED, 'GREATEST("enqueuedAt", "retryAvailableAt") < :threshold', { threshold: offlineThreshold }, error);
 
       for (const run of runs) {
         if (!transitioned.has(run.flowRunId)) continue;
@@ -820,9 +849,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         // branch on success vs failure treated an offline-agent failure as a
         // successful run.
         this.events.emit(mapStatusToEventName(RunStatusENUM.FAILED), {
-          flowRunId: run.flowRunId,
-          flowId: run.flowId,
-          organizationId: run.organizationId,
+          ...runEnded(run, error),
           status: RunStatusENUM.FAILED,
           actorUserId: run.actorUserId ?? null,
         });
@@ -917,6 +944,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     this.revokeAgentConnection(payload.agentId, 'agent revoked');
   }
 
+  @OnEvent('agent.deleted')
+  onAgentDeleted(payload: { agentId: string }): void {
+    if (this.hasConnection(payload.agentId)) this.revokeAgentConnection(payload.agentId, 'agent deleted');
+  }
+
   /**
    * Release the agent concurrency slot when a dispatched run reaches a terminal
    * state. dispatchToAgent() claims a slot keyed by flowRunId; without this
@@ -931,7 +963,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
    *
    * FAST PATH ONLY. EventEmitter2 is in-process, so this fires on whichever pod
    * handled the agent's terminal REST call — which need not be the pod holding
-   * its SSE stream. reconcileInFlight() is the cross-pod backstop; see its
+   * its SSE stream. That one hears it as `run_ended` on the channel of
+   * {@link AGENT_CHANGES_CHANNEL}. reconcileInFlight() is the backstop; see its
    * doc-comment for why the correction is DB-derived rather than a shared
    * counter.
    */

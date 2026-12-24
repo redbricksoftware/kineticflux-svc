@@ -457,6 +457,16 @@ describe('Community Templates (e2e)', () => {
       expect(row).toBeDefined();
       expect(row?.approvedAt).not.toBeNull();
     });
+
+    it('an update that takes the name of another own template is refused with a 409 (svc-107-04)', async () => {
+      const send = (path: string, name: string) =>
+        request(httpServer(app)).post(communityUrl(orgA.org.organizationId, path)).set('Authorization', `Bearer ${publisherA.accessToken}`).send({ sourceFlowId: orgA.flow.flowId, name, attribution: TemplateAttributionENUM.ANONYMOUS });
+      const name = `e2e-namesake-${Date.now()}`;
+      const other = jsonBody<PublishBody>(await send('', name).expect(201));
+      await waitForReviewStatus(app, publisherA.accessToken, orgA.org.organizationId, other.templateId, TemplateReviewStatusENUM.LIVE);
+      await send(`/${templateId}/publish-update`, name.toUpperCase()).expect(409);
+      await send(`/${other.templateId}/publish-update`, name.toUpperCase()).expect((res) => expect(res.status).toBeLessThan(300));
+    });
   });
 
   // ─── 3. Planted-secret belt+braces (spec §8.2) ────────────────────────────

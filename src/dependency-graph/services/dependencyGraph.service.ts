@@ -34,51 +34,41 @@ export class DependencyGraphService {
   ) {}
 
   async extractEdgesForFlow(flowId: string, organizationId: string): Promise<{ edgesAdded: number; edgesRemoved: number }> {
-    const flow = await this.flowRead.findOne({
-      where: { flowId, organizationId },
-      relations: {
-        publishedVersion: true,
-      },
-    });
-    if (!flow) return { edgesAdded: 0, edgesRemoved: 0 };
-    // Published-only: drafts are scratch space. Unpublished flows produce no
-    // edges; previously-published-then-unpublished flows have their edges
-    // cleared below (produced[] is empty, falls through to delete + skip insert).
-    const versionAny = flow.publishedVersion as { flowVersionId: string } | null;
-    if (!versionAny) {
-      // Count cleared edges so the reconciler can attribute the removal (ASMISC-4).
-      const removed = await this.edgeWrite.delete({ sourceId: flowId, organizationId });
-      return { edgesAdded: 0, edgesRemoved: removed.affected ?? 0 };
-    }
-    const flowVersionId = versionAny.flowVersionId;
-
-    const producedRaw: ExtractedEdge[] = [];
-    for (const ex of this.extractors) {
-      const out = await ex.extract({ id: flowId, organizationId, currentVersion: versionAny as never }, { secretRefRepo: this.srRead });
-      producedRaw.push(...out);
-    }
-
-    // BUG-290: de-dupe by edge identity (targetId|edgeKind|vertexId) BEFORE
-    // insert. The partial-unique indexes cover exactly those columns (NOT
-    // sourceLocation.inputName), so any extractor emitting two edges to the same
-    // target from one vertex (e.g. a secret referenced in two fields, or a
-    // connector id under two known keys) would 23505. Keep the first occurrence.
-    const seenIdentity = new Set<string>();
-    const produced = producedRaw.filter((e) => {
-      const k = `${e.targetId}|${e.edgeKind}|${e.sourceLocation.vertexId ?? ''}`;
-      if (seenIdentity.has(k)) return false;
-      seenIdentity.add(k);
-      return true;
-    });
-
-    let edgesAdded = 0;
-    let edgesRemoved = 0;
-    const edgeKey = (e: { targetId: string; edgeKind: EdgeKindENUM; sourceVertexId: string | null | undefined }) => `${e.targetId}|${e.edgeKind}|${e.sourceVertexId ?? ''}`;
-
-    await this.dataSource.transaction(async (em: EntityManager) => {
-      // Serialize concurrent re-extracts for the same flow. Two-arg form
-      // (key1, key2) is required so the lock value is deterministic per flow.
+    const deltas = await this.dataSource.transaction(async (em: EntityManager) => {
+      // One extraction of a flow at a time, and only then what it is extracted from, all in
+      // this transaction on the primary: read before the lock or from the replica, an older
+      // version could overwrite the edges of the newer one. (svc-049-03)
       await em.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [flowId]);
+      const flow = await em.findOne(Flow, { where: { flowId, organizationId }, relations: { publishedVersion: true } });
+      // Published-only: drafts are scratch space. An unpublished flow has no edges, and
+      // those of one that was published before, or is deleted, are cleared.
+      const version = flow?.publishedVersion as { flowVersionId: string } | null | undefined;
+      if (!version) {
+        // Count cleared edges so the reconciler can attribute the removal (ASMISC-4).
+        const removed = await em.delete(FlowDependencyEdge, { sourceId: flowId, organizationId });
+        return { edgesAdded: 0, edgesRemoved: removed.affected ?? 0, hasVersion: false };
+      }
+      const flowVersionId = version.flowVersionId;
+
+      const producedRaw: ExtractedEdge[] = [];
+      for (const ex of this.extractors) {
+        producedRaw.push(...(await ex.extract({ id: flowId, organizationId, currentVersion: version as never }, { secretRefRepo: em.getRepository(SecretRef) })));
+      }
+
+      // BUG-290: de-dupe by edge identity (targetId|edgeKind|vertexId) BEFORE
+      // insert. The partial-unique indexes cover exactly those columns (NOT
+      // sourceLocation.inputName), so any extractor emitting two edges to the same
+      // target from one vertex (e.g. a secret referenced in two fields, or a
+      // connector id under two known keys) would 23505. Keep the first occurrence.
+      const seenIdentity = new Set<string>();
+      const produced = producedRaw.filter((e) => {
+        const k = `${e.targetId}|${e.edgeKind}|${e.sourceLocation.vertexId ?? ''}`;
+        if (seenIdentity.has(k)) return false;
+        seenIdentity.add(k);
+        return true;
+      });
+
+      const edgeKey = (e: { targetId: string; edgeKind: EdgeKindENUM; sourceVertexId: string | null | undefined }) => `${e.targetId}|${e.edgeKind}|${e.sourceVertexId ?? ''}`;
       const before = await em.find(FlowDependencyEdge, { where: { sourceId: flowId, organizationId } });
       const beforeKeys = new Set(before.map((e) => edgeKey(e)));
       await em.delete(FlowDependencyEdge, { sourceId: flowId, organizationId });
@@ -96,12 +86,12 @@ export class DependencyGraphService {
         }));
         await em.insert(FlowDependencyEdge, rows);
         const afterKeys = new Set(rows.map((r) => edgeKey({ targetId: r.targetId, edgeKind: r.edgeKind, sourceVertexId: r.sourceVertexId })));
-        edgesAdded = [...afterKeys].filter((k) => !beforeKeys.has(k)).length;
-        edgesRemoved = [...beforeKeys].filter((k) => !afterKeys.has(k)).length;
-      } else {
-        edgesRemoved = beforeKeys.size;
+        return { edgesAdded: [...afterKeys].filter((k) => !beforeKeys.has(k)).length, edgesRemoved: [...beforeKeys].filter((k) => !afterKeys.has(k)).length, hasVersion: true };
       }
+      return { edgesAdded: 0, edgesRemoved: beforeKeys.size, hasVersion: true };
     });
+    const { edgesAdded, edgesRemoved } = deltas;
+    if (!deltas.hasVersion) return { edgesAdded, edgesRemoved };
     this.events.emit('dependency_graph.recomputed', { flowId, organizationId, edgesAdded, edgesRemoved });
     return { edgesAdded, edgesRemoved };
   }
@@ -115,7 +105,9 @@ export class DependencyGraphService {
   }
 
   async findInboundEdgesFresh(params: { organizationId: string; targetType: NodeTypeENUM; targetId: string; refreshIfOlderThanMs: number }): Promise<FlowDependencyEdge[]> {
-    const first = await this.findInboundEdges(params);
+    // From the primary, where the extraction has just written: its callers refuse a deletion by it.
+    const inbound = (): Promise<FlowDependencyEdge[]> => this.edgeWrite.find({ where: { organizationId: params.organizationId, targetType: params.targetType, targetId: params.targetId } });
+    const first = await inbound();
     const cutoff = Date.now() - params.refreshIfOlderThanMs;
     const stale = first.filter((e) => new Date(e.computedAt).getTime() < cutoff && e.sourceType === NodeTypeENUM.FLOW);
     const staleFlowIds = Array.from(new Set(stale.map((e) => e.sourceId)));
@@ -123,7 +115,7 @@ export class DependencyGraphService {
       await this.extractEdgesForFlow(fid, params.organizationId);
     }
     if (staleFlowIds.length === 0) return first;
-    return this.findInboundEdges(params);
+    return inbound();
   }
 
   async resolveNodeNames(organizationId: string, refs: Array<{ type: NodeTypeENUM; id: string }>): Promise<Map<string, string | null>> {

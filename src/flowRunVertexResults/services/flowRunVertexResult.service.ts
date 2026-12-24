@@ -10,7 +10,7 @@ import { withStorableText } from '../../shared/storableText.js';
 import { FlowRunVertexResultResponseDTO } from '../dto/flowRunVertexResultResponse.dto.js';
 
 /**
- * SVC-PERF-015: `findByRunId` lists every row for a run, and rows key on
+ * SVC-PERF-015: `listByRunId` lists every row for a run, and rows key on
  * (flowRunId, vertexId, iterationIndex) — a loop over N items produces N
  * rows for one vertexId, so a run with a large loop can return tens of
  * thousands of rows in one response (memory + serialization cost on svc,
@@ -231,11 +231,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
       };
     case 'vertex-skipped': {
       // spec §3.4: 'reused-from-prior-run' → CACHED; everything else → SKIPPED.
-      // 'conditional-branch-not-taken' is wire-only today (no spec impact);
-      // map it to SKIPPED so we still have a row for the canvas to render.
-      const skipReason = event.reason;
       const isReused = event.reason === 'reused-from-prior-run';
-      const persistedSkipReason: VertexSkipReason | null = skipReason === 'upstream-failed' || skipReason === 'upstream-cancelled' || skipReason === 'reused-from-prior-run' ? skipReason : null;
       return {
         ...base,
         status: isReused ? VertexResultStatusENUM.CACHED : VertexResultStatusENUM.SKIPPED,
@@ -244,7 +240,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         inputSummary: null,
         outputSummary: null,
         error: null,
-        skipReason: persistedSkipReason,
+        skipReason: event.reason,
         reusedFromRunId: event.reusedFromRunId ?? null,
       };
     }
@@ -290,6 +286,8 @@ export interface UsageResultInput {
    * inferring it from a null modelSlug (ROULETTE-2B-FU(e)).
    */
   recordCount: number;
+  /** How many of them have a price that is not known, so that `costMicros` is not the whole cost. */
+  unpricedCallCount: number;
   /**
    * What `appliedEventSeqs` counts the event by. The same for an event that is in the
    * stream twice, unlike `eventSeq`, which is the order. Left out: `eventSeq`.
@@ -725,7 +723,8 @@ export class FlowRunVertexResultService {
    *   depending on whether the row exists. The SQL-level CASE expressions
    *   re-check the appliedEventSeqs array so token/cost accumulation is
    *   idempotent even under concurrent redelivery.
-   * - Step 3: UPDATE flow_runs only when costMicros > 0 AND the pre-flight
+   * - Step 3: UPDATE flow_runs only when there is a cost, or a call whose cost is
+   *   not known (`unpricedCallCount`), AND the pre-flight
    *   confirmed the seq was NOT yet applied (seqAlreadyApplied=false).
    *
    * SVC-BUG-038: the per-row token/seq bookkeeping is gated on USAGE BEING
@@ -734,14 +733,14 @@ export class FlowRunVertexResultService {
    * says nothing about whether tokens were spent — gating on it meant a second
    * distinct-seq zero-cost usage on the same vertex (agent multi-call, loop
    * iteration) skipped token accumulation entirely, and appliedEventSeqs never
-   * tracked those seqs so the row had no idempotency guard at all. ONLY the
-   * step-3 `flow_runs` money rollup stays gated on costMicros > 0.
+   * tracked those seqs so the row had no idempotency guard at all.
    *
    * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.4-6.6
    */
   async upsertWithCost(input: VertexResultUpsertInput & { usage?: UsageResultInput }): Promise<void> {
     const usage = input.usage;
     const costMicros = usage?.costMicros ?? 0n;
+    const unpricedCallCount = usage?.unpricedCallCount ?? 0;
     const appliedSeqText = usage?.billingSeq ?? input.eventSeq; // text — cast to ::bigint at every SQL site
 
     // Capture values needed for post-commit emission. We thread them out via
@@ -783,8 +782,8 @@ export class FlowRunVertexResultService {
       const seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
 
       // Step 2: INSERT when no row exists, UPDATE when it does.
-      // The param array ($1-$34) is identical for both branches; the UPDATE
-      // branch appends $35 = the existing row's PK for its WHERE clause.
+      // The param array ($1-$35) is identical for both branches; the UPDATE
+      // branch appends $36 = the existing row's PK for its WHERE clause, and $37, $38.
       // Partitioned tables cannot have a unique constraint on (flowRunId,
       // vertexId, loopIterationPath) without the partition key createdAt, so
       // ON CONFLICT is not usable here — explicit SELECT→branch replaces it.
@@ -845,6 +844,8 @@ export class FlowRunVertexResultService {
         // row for the model, while the tokens were spent all the same. Appended
         // at the END so the existing $1-$33 references are untouched.
         usage !== undefined,
+        // $35: calls without a known price, counted like the records
+        unpricedCallCount,
       ];
 
       if (!rowExists) {
@@ -872,7 +873,8 @@ export class FlowRunVertexResultService {
             "componentVersion",
             "providerSource", "tierKey", "tierVersion",
             "recordCount",
-            "loopIterationPath"
+            "loopIterationPath",
+            "unpricedCallCount"
           ) VALUES (
             $1, $2, $3, $4, $5, $6,
             $7, $8,
@@ -892,7 +894,8 @@ export class FlowRunVertexResultService {
             -- Same gate as appliedEventSeqs above: a seq that did not contribute
             -- tokens did not contribute records either, so the two never diverge.
             CASE WHEN $34::boolean THEN $32::integer ELSE 0 END,
-            $33
+            $33,
+            $35::integer
           )
           `,
           upsertParams,
@@ -909,13 +912,23 @@ export class FlowRunVertexResultService {
               WHEN $17::bigint >= "eventSeq" THEN $9
               ELSE "status"
             END,
-            "startedAt"       = COALESCE("startedAt", $10),
-            "finishedAt"      = COALESCE($11, "finishedAt"),
+            -- An auto-retry runs the step again in the same row, and an event says
+            -- everything about the attempt it is of: what the attempt before left (its
+            -- start, its end, its error) goes with it. Only the end of an attempt keeps
+            -- the start. An event that comes too late (it is here for its usage) changes
+            -- none of it. (svc-054-01)
+            "startedAt"       = CASE
+              WHEN $17::bigint < "eventSeq" THEN "startedAt"
+              WHEN $37::boolean THEN $10
+              ELSE COALESCE("startedAt", $10)
+            END,
+            "finishedAt"      = CASE WHEN $17::bigint < "eventSeq" THEN "finishedAt" ELSE $11 END,
             "inputSummary"    = COALESCE($12, "inputSummary"),
-            "outputSummary"   = COALESCE($13, "outputSummary"),
-            "error"           = COALESCE($14, "error"),
-            "skipReason"      = COALESCE($15, "skipReason"),
-            "reusedFromRunId" = COALESCE($16, "reusedFromRunId"),
+            -- The event of a reused step does not repeat the summary.
+            "outputSummary"   = CASE WHEN $17::bigint < "eventSeq" OR $38::boolean THEN COALESCE($13, "outputSummary") ELSE $13 END,
+            "error"           = CASE WHEN $17::bigint < "eventSeq" THEN "error" ELSE $14 END,
+            "skipReason"      = CASE WHEN $17::bigint < "eventSeq" THEN "skipReason" ELSE $15 END,
+            "reusedFromRunId" = CASE WHEN $17::bigint < "eventSeq" THEN "reusedFromRunId" ELSE $16 END,
             "eventSeq"        = GREATEST("eventSeq", $17::bigint),
             "vendor"          = COALESCE($8, "vendor"),
             "componentId"     = COALESCE(NULLIF($7, ''), "componentId"),
@@ -972,8 +985,13 @@ export class FlowRunVertexResultService {
               WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN "recordCount" + $32::integer
               ELSE "recordCount"
+            END,
+            "unpricedCallCount" = CASE
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN "unpricedCallCount" + $35::integer
+              ELSE "unpricedCallCount"
             END
-          WHERE "flowRunVertexResultId" = $35
+          WHERE "flowRunVertexResultId" = $36
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text
@@ -987,14 +1005,19 @@ export class FlowRunVertexResultService {
             -- $17 >= "eventSeq" regression guard.
             AND ("eventSeq" <= $17::bigint OR $34::boolean)
           `,
-          [...upsertParams, existingRows[0].flowRunVertexResultId],
+          [
+            ...upsertParams,
+            existingRows[0].flowRunVertexResultId,
+            // $37: a step that starts, or that is skipped and so has no start.
+            [VertexResultStatusENUM.BUILDING, VertexResultStatusENUM.SKIPPED, VertexResultStatusENUM.CACHED].includes(input.status),
+            // $38
+            input.status === VertexResultStatusENUM.CACHED,
+          ],
         );
       }
 
-      // Step 3: accumulate MONEY onto flow_runs. This is the ONE place that
-      // legitimately gates on costMicros > 0 (SVC-BUG-038) — adding a zero delta
-      // would be a no-op write and would emit a meaningless cost_rolled_up event.
-      // Skip if no usage, no cost, or the seq was already applied.
+      // Step 3: accumulate MONEY onto flow_runs, and the calls whose cost is not known.
+      // Skip if there is neither (it would be a no-op write), or the seq was already applied.
       // RETURNING captures the post-update total for the run.cost_rolled_up event.
       //
       // `organizationId` predicate is required (not just `flowRunId`) — the
@@ -1003,13 +1026,12 @@ export class FlowRunVertexResultService {
       //
       // NOTE: TypeORM's postgres driver returns [rows, rowCount] for UPDATE
       // queries (this differs from raw `pg` which returns just rows).
-      if (costMicros > 0n && !seqAlreadyApplied) {
+      if ((costMicros > 0n || unpricedCallCount > 0) && !seqAlreadyApplied) {
         // postgres driver returns [rows, rowCount] for UPDATE ... RETURNING.
-        const updateResult = await mgr.query<[Array<{ totalCostMicros: string }>, number]>(`UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint WHERE "flowRunId" = $2 AND "organizationId" = $3 RETURNING "totalCostMicros"`, [
-          costMicros.toString(),
-          input.flowRunId,
-          input.organizationId,
-        ]);
+        const updateResult = await mgr.query<[Array<{ totalCostMicros: string }>, number]>(
+          `UPDATE "flow_runs" SET "totalCostMicros" = "totalCostMicros" + $1::bigint, "unpricedCallCount" = "unpricedCallCount" + $2::integer WHERE "flowRunId" = $3 AND "organizationId" = $4 RETURNING "totalCostMicros"`,
+          [costMicros.toString(), unpricedCallCount, input.flowRunId, input.organizationId],
+        );
         const [totalRows] = updateResult;
         newTotalMicros = totalRows[0]?.totalCostMicros ?? null;
         costDelta = costMicros;
@@ -1142,11 +1164,28 @@ export class FlowRunVertexResultService {
     );
   }
 
-  async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultResponseDTO[]> {
-    return (await this.listByRunId(orgId, flowRunId)).results;
+  /**
+   * The rows of the steps that failed or timed out, in the order of the events, those of a
+   * loop last. From the primary: the diagnosis asks straight after the run has ended, when
+   * the replica may not have them yet. (svc-051-03)
+   */
+  async findFailed(orgId: string, flowRunId: string): Promise<FlowRunVertexResultResponseDTO[]> {
+    const rows = await this.repo
+      .createQueryBuilder('r')
+      .where('r.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('r.organizationId = :organizationId', { organizationId: orgId })
+      .andWhere('r.status IN (:...failed)', { failed: [VertexResultStatusENUM.FAILED, VertexResultStatusENUM.TIMED_OUT] })
+      .orderBy('("r"."loopIterationPath" IS NOT NULL)', 'ASC')
+      .addOrderBy('r.eventSeq', 'ASC')
+      .limit(VERTEX_RESULTS_LIST_CAP)
+      .getMany();
+    return rows.map(toDTO);
   }
 
-  /** Read-replica: list the per-vertex rows for a run, ordered for the snapshot viewer, and whether there are more. */
+  /**
+   * Read-replica: the per-vertex rows for a run in the order of the events, and whether there
+   * are more. Rows without an event yet (`pendingEventSync`) are last.
+   */
   async listByRunId(orgId: string, flowRunId: string): Promise<{ results: FlowRunVertexResultResponseDTO[]; truncated: boolean }> {
     // Assert ownership — a miss collapses both "wrong org" and "no such run" into
     // 404 (svc-flows-runs-9: the "don't confirm existence" idiom, standardized
@@ -1159,23 +1198,31 @@ export class FlowRunVertexResultService {
       throw new NotFoundException('flow run not found');
     }
 
-    // svc-18-F7: exclude stub rows (eventSeq='0', componentId='') inserted by
-    // upsertPayload when the vertex-started Redis event hasn't arrived yet.
-    // They self-heal once the event consumer writes the real row, but until then
-    // they expose a blank componentId to the snapshot viewer.  The Not(IsNull)
-    // import is not available here — use a raw comparison instead.
     const rows = await this.readRepo
       .createQueryBuilder('r')
       .where('r.flowRunId = :flowRunId', { flowRunId })
       .andWhere('r.organizationId = :organizationId', { organizationId: orgId })
-      .andWhere("(r.eventSeq > 0 OR r.componentId != '')")
-      .orderBy('r.eventSeq', 'ASC')
+      // What stays within the limit: every step outside of a loop, then the iterations
+      // that failed, then the others from the first one on. Those of a large loop used to
+      // push out the steps after it. (svc-054-03)
+      .orderBy(
+        `CASE WHEN "r"."eventSeq" = 0 THEN 3
+              WHEN "r"."loopIterationPath" IS NULL THEN 0
+              WHEN "r"."status" IN ('${VertexResultStatusENUM.FAILED}', '${VertexResultStatusENUM.TIMED_OUT}') THEN 1
+              ELSE 2 END`,
+        'ASC',
+      )
+      .addOrderBy('r.eventSeq', 'ASC')
       // SVC-PERF-015: bound the worst case (a large loop can produce one row
       // per iteration) instead of returning an unbounded row set.
       // One more tells whether the list is whole (web-064-04).
       .limit(VERTEX_RESULTS_LIST_CAP + 1)
       .getMany();
-    return { results: rows.slice(0, VERTEX_RESULTS_LIST_CAP).map(toDTO), truncated: rows.length > VERTEX_RESULTS_LIST_CAP };
+    const kept = rows.slice(0, VERTEX_RESULTS_LIST_CAP);
+    const [pending, known] = [kept.filter((row) => Number(row.eventSeq) === 0), kept.filter((row) => Number(row.eventSeq) !== 0)];
+    // As BigInt: a seq is above 2^53.
+    known.sort((a, b) => (BigInt(a.eventSeq) < BigInt(b.eventSeq) ? -1 : 1));
+    return { results: [...known, ...pending].map(toDTO), truncated: rows.length > VERTEX_RESULTS_LIST_CAP };
   }
 
   /**
@@ -1479,6 +1526,7 @@ export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultResponseDTO 
     cacheCreationTokens: String(row.cacheCreationTokens ?? '0'),
     cacheReadTokens: String(row.cacheReadTokens ?? '0'),
     costMicros: String(row.costMicros ?? '0'),
+    unpricedCallCount: row.unpricedCallCount ?? 0,
     usageEventId: row.usageEventId ?? null,
     modelSlug: maskServedIdentity ? null : (row.modelSlug ?? null),
     providerSlug: maskServedIdentity ? null : (row.providerSlug ?? null),

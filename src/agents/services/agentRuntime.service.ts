@@ -25,6 +25,7 @@ import {
 import type { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { MAX_RUN_ATTEMPTS } from '../../runs/dto/enqueueRun.dto.js';
@@ -32,6 +33,7 @@ import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
 import { inPlaceOf, isRunCancelRequested, whoCancelledRun } from '../../shared/runCancelRequest.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { runEnded } from '../../runs/runTerminalEvent.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { onlyClaimable, ORG_SUSPENDED } from '../../runs/services/runAdmission.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
@@ -44,6 +46,8 @@ import { PlatformSettingsService } from '../../platform-settings/services/platfo
 import { withStorableText } from '../../shared/storableText.js';
 import { buildRunAssignedPayload, type RunAssignedPayload } from './runAssigned.payload.js';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
+import { announceAgentChange } from '../agentChanges.js';
 import { withValidMasks } from '../../runs/maskedOutputs.util.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { agentSecretsProblem, notEnrolled, secretsOf } from '../agentSecretsPolicy.js';
@@ -162,6 +166,7 @@ export class AgentRuntimeService {
     @Inject(AGENT_STREAM_REDIS_CLIENT) private readonly streamRedis: Redis,
     private readonly platformSettings: PlatformSettingsService,
     @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
+    private readonly payloadOffload: PayloadOffloadService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -169,14 +174,16 @@ export class AgentRuntimeService {
   // ---------------------------------------------------------------------------
 
   private async resolveRunOrg(flowRunId: string, agentCtx: AgentContext): Promise<string> {
-    const flowRun = await this.flowRunsRead.findOne({
-      where: {
-        flowRunId,
-        executionTargetAgentId: agentCtx.agentId,
-        organizationId: agentCtx.organizationId,
-      },
-      select: { flowRunId: true, organizationId: true },
-    });
+    const flowRun = await findWithReplicaFallback('agent_run_owner', this.flowRunsRead, this.flowRuns, (repo) =>
+      repo.findOne({
+        where: {
+          flowRunId,
+          executionTargetAgentId: agentCtx.agentId,
+          organizationId: agentCtx.organizationId,
+        },
+        select: { flowRunId: true, organizationId: true },
+      }),
+    );
     if (!flowRun) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
@@ -342,6 +349,8 @@ export class AgentRuntimeService {
         flowId: true,
         organizationId: true,
         inputs: true,
+        enqueueNonce: true,
+        offloadedInputsKey: true,
         timeoutSeconds: true,
         attempt: true,
         maxRetries: true,
@@ -358,9 +367,9 @@ export class AgentRuntimeService {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
 
-    const flow = await this.flowsRead.findOne({
-      where: { flowId: flowRun.flowId, organizationId: agentCtx.organizationId },
-    });
+    const itsFlow = { where: { flowId: flowRun.flowId, organizationId: agentCtx.organizationId } };
+    // A flow can be new too, and the agent takes a 404 as final.
+    const flow = (await this.flowsRead.findOne(itsFlow)) ?? (await this.ds.manager.findOne(Flow, itsFlow));
     if (!flow) {
       throw new NotFoundException(`Flow ${flowRun.flowId} not found`);
     }
@@ -381,7 +390,7 @@ export class AgentRuntimeService {
     flowRunDto.flowRunId = flowRun.flowRunId;
     flowRunDto.flowId = flowRun.flowId;
     flowRunDto.organizationId = flowRun.organizationId;
-    flowRunDto.inputs = flowRun.inputs;
+    flowRunDto.inputs = await this.payloadOffload.inputsOf(flowRun);
     flowRunDto.timeoutSeconds = flowRun.timeoutSeconds ?? 0;
     flowRunDto.attempt = flowRun.attempt;
     flowRunDto.maxRetries = Math.min(flowRun.maxRetries, MAX_RUN_ATTEMPTS);
@@ -523,13 +532,16 @@ export class AgentRuntimeService {
     };
     const { affected } = await this.flowRuns.update(mine, { ...end, finishedAt: new Date() });
     if (!affected) return;
-    const run = await this.flowRuns.findOne({ where: { flowRunId, organizationId: agentCtx.organizationId }, select: { flowRunId: true, flowId: true, actorUserId: true } });
-    const by = end.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: run?.actorUserId ?? null };
+    const run = await this.flowRuns.findOne({
+      where: { flowRunId, organizationId: agentCtx.organizationId },
+      select: { flowRunId: true, organizationId: true, flowId: true, actorUserId: true, flow: { flowId: true, name: true } },
+      relations: { flow: true },
+    });
+    if (!run) return;
+    const by = end.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: run.actorUserId ?? null };
     inPlaceOf(by, () =>
       this.events.emit(mapStatusToEventName(end.status), {
-        flowRunId,
-        flowId: run?.flowId,
-        organizationId: agentCtx.organizationId,
+        ...runEnded(run, 'error' in end ? end.error : null),
         status: end.status,
         actorUserId: by.actorUserId,
       }),
@@ -602,12 +614,15 @@ export class AgentRuntimeService {
   // ---------------------------------------------------------------------------
 
   async applyTerminal(flowRunId: string, agentCtx: AgentContext, dto: RunTerminalDto): Promise<void> {
-    const flowRun = await this.flowRunsRead.findOne({
+    // From the primary, as in getSnapshot: the agent does not report again after a 404, and the state of a
+    // moment ago would decide about another attempt (svc-003-06).
+    const flowRun = await this.flowRuns.findOne({
       where: {
         flowRunId,
         executionTargetAgentId: agentCtx.agentId,
         organizationId: agentCtx.organizationId,
       },
+      relations: { flow: true },
     });
 
     if (!flowRun) {
@@ -710,6 +725,7 @@ export class AgentRuntimeService {
         flowRunId,
         organizationId: flowRun.organizationId,
       });
+      await announceAgentChange(this.ds, { kind: 'run_ended', agentId: agentCtx.agentId, flowRunId });
       return;
     }
 
@@ -779,13 +795,12 @@ export class AgentRuntimeService {
     const by = dto.status === RunStatusENUM.CANCELLED ? await whoCancelledRun(this.sharedRedis, flowRunId) : { actorUserId: flowRun.actorUserId ?? null };
     inPlaceOf(by, () =>
       this.events.emit(mapStatusToEventName(dto.status), {
-        flowRunId,
-        flowId: flowRun.flowId,
-        organizationId: flowRun.organizationId,
+        ...runEnded(flowRun, dto.error),
         status: dto.status,
         actorUserId: by.actorUserId,
       }),
     );
+    await announceAgentChange(this.ds, { kind: 'run_ended', agentId: agentCtx.agentId, flowRunId });
   }
 
   // ---------------------------------------------------------------------------
@@ -829,10 +844,12 @@ export class AgentRuntimeService {
     }
     // Ownership check: resolves the real orgId from the DB; throws 404 if the
     // run doesn't exist or isn't assigned to this agent's org + agentId.
-    const flowRun = await this.flowRunsRead.findOne({
-      where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId },
-      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
-    });
+    const flowRun = await findWithReplicaFallback('agent_artifacts_run', this.flowRunsRead, this.flowRuns, (repo) =>
+      repo.findOne({
+        where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId },
+        select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
+      }),
+    );
     if (!flowRun) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }

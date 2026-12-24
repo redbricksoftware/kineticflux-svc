@@ -72,7 +72,7 @@ export class DiagnosisQueryService {
 
   private async signatureOf(organizationId: string, flowRunId: string, { status, error }: Pick<FlowRun, 'status' | 'error'>): Promise<string | null> {
     if (status !== RunStatusENUM.FAILED && status !== RunStatusENUM.TIMED_OUT) return null;
-    return signatureOfRun(error, failingVerticesOf(await this.vertexResults.findByRunId(organizationId, flowRunId)));
+    return signatureOfRun(error, failingVerticesOf(await this.vertexResults.findFailed(organizationId, flowRunId)));
   }
 
   /** Recent diagnoses for a flow, newest first, any status. limit clamps to 1-50 (default 10). */

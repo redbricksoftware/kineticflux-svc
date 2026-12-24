@@ -26,3 +26,10 @@ describe('resolveRateBand', () => {
     expect(result).toEqual({ low: '10.00', high: '15.00' });
   });
 });
+
+it('null clears a setting, the secret too; one that is not sent stays (shared-dto-011-03)', async () => {
+  const row = settings({ defaultRateLowPerHour: '5.00', defaultRateHighPerHour: '15.00', webhookUrl: 'https://hook.invalid/', webhookSecretEncrypted: 'sealed' });
+  const repo = { findOne: () => Promise.resolve(row), save: (saved: unknown) => Promise.resolve(saved) } as unknown as Repository<never>;
+  const svc = new ProServiceQuoteSettingsService(repo, repo, repo, repo, repo, repo);
+  expect(await svc.updateSingleton('admin', { webhookUrl: null, webhookSecret: null, defaultRateLowPerHour: null })).toMatchObject({ webhookUrl: null, webhookSecretEncrypted: null, defaultRateLowPerHour: null, defaultRateHighPerHour: '15.00' });
+});

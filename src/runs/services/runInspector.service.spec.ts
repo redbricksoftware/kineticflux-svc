@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { FlowRun } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RunInspectorService } from './runInspector.service.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
@@ -34,7 +34,7 @@ describe('RunInspectorService', () => {
       createQueryBuilder: jest.fn().mockReturnValue(qb),
     };
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [RunInspectorService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo }],
+      providers: [RunInspectorService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo }, { provide: getRepositoryToken(FlowRunVertexResult, 'read'), useValue: {} }],
     }).compile();
     service = moduleRef.get(RunInspectorService);
   });
@@ -287,7 +287,7 @@ describe('RunInspectorService', () => {
       expect(runsReadRepo.createQueryBuilder).toHaveBeenCalledWith('run');
       expect(qb.where).toHaveBeenCalledWith('run.organizationId = :organizationId', { organizationId: 'org-1' });
       expect(qb.andWhere).toHaveBeenCalledWith('run.flowId = :flowId', { flowId: 'flow-1' });
-      expect(qb.andWhere).toHaveBeenCalledWith("run.result -> 'outputs' -> :vertexId IS NOT NULL", { vertexId: 'v-1' });
+      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining("ELSE run.result -> 'outputs' -> :vertexId IS NOT NULL"), { vertexId: 'v-1', envelope: 'FLOW_OUTPUTS' });
       expect(qb.addSelect).toHaveBeenCalledWith('run.result');
       expect(qb.orderBy).toHaveBeenCalledWith('run.enqueuedAt', 'DESC');
       expect(qb.limit).toHaveBeenCalledWith(1);

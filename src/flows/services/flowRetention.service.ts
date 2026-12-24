@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { LessThan, Repository } from 'typeorm';
 import { Flow } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
@@ -74,7 +74,9 @@ export class FlowRetentionService {
     let deleted = 0;
     for (const flow of eligible) {
       try {
-        await this.flowWrite.delete({ flowId: flow.flowId, organizationId: flow.organizationId });
+        // Only if it is still deleted: it may have been restored since the list was read, and that from the replica. (svc-059-13)
+        const { affected } = await this.flowWrite.delete({ flowId: flow.flowId, organizationId: flow.organizationId, standardFields: { deletedDate: LessThan(cutoff) } });
+        if (!affected) continue;
         this.logger.log(
           `flow.hard_deleted: ${JSON.stringify({
             flowId: flow.flowId,

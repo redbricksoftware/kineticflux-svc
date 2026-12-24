@@ -32,7 +32,7 @@ import { ArtifactValidationService } from '../../artifacts/services/artifact-val
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
-import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { inputsKeyOf, PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { assertNotRerun, lockForRerun } from './rerunOnce.js';
 import { RunAlreadyExistsError } from '../exceptions/runAlreadyExists.exception.js';
@@ -100,6 +100,12 @@ export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
 function isTriggerNode(node: FlowGraph['nodes'][number]): boolean {
   const { componentId } = node.data as { componentId?: unknown };
   return typeof componentId === 'string' && MANIFEST_BY_ID.get(componentId)?.kind === ComponentKindENUM.TRIGGER;
+}
+
+/** The trigger of the graph that stored inputs belong to, or null when they are not those of one trigger. */
+function soleTriggerKeyOf(inputs: object | undefined, graph: FlowGraph): string | null {
+  const [key, ...others] = Object.keys(inputs ?? {});
+  return key !== undefined && others.length === 0 && graph.nodes.some((n) => n.id === key && isTriggerNode(n)) ? key : null;
 }
 
 /** User-facing message for the KF-tier / on-prem guardrail — shared by every rejection site so the wording never drifts. */
@@ -184,6 +190,8 @@ export interface EnqueueRunInput {
    * containment alone cannot tell us which one fired.
    */
   triggerVertexId?: string | null;
+  /** `inputs` are those that an earlier run was stored with. The trigger that they are keyed by is taken for the one that fired (svc-098-01). */
+  replay?: boolean;
   actorUserId?: string;
   inputs?: object;
   priorityTier?: RunPriorityTierENUM;
@@ -325,6 +333,8 @@ export interface KickoffTransactionInput {
 interface PreparedRunPayload {
   enqueueNonce: string;
   inputsToStore: object;
+  /** Where the inputs are, if `inputsToStore` is only the note about them. */
+  offloadedInputsKey: string | null;
 }
 
 @Injectable()
@@ -349,6 +359,22 @@ export class RunsEnqueueService {
     private readonly budgetGate: BudgetGate,
     private readonly payloadOffload: PayloadOffloadService,
   ) {}
+
+  /**
+   * What a trigger brought belongs to its vertex. When the flow has that trigger no more, nobody would read
+   * it, and the rerun would go on with nothing. The graph of the original run says what the key names.
+   */
+  private async assertTriggerStillThere(input: EnqueueRunInput, graph: FlowGraph): Promise<void> {
+    const [key, ...others] = Object.keys(input.inputs ?? {});
+    if (key === undefined || others.length > 0 || !input.parentFlowRunId || graph.nodes.some((n) => n.id === key)) return;
+    const original = await this.runsReadRepo.findOne({ where: { flowRunId: input.parentFlowRunId, organizationId: input.organizationId }, select: { flowRunId: true, flowSnapshot: true } });
+    if (!original?.flowSnapshot || soleTriggerKeyOf(input.inputs, original.flowSnapshot) === null) return;
+    throw new ConflictException({
+      code: 'RUN_TRIGGER_GONE',
+      message: 'The data of this run came in through a trigger that the flow no longer has. Rerun it in its original version, or without its data.',
+      vertexId: key,
+    });
+  }
 
   async enqueue(input: EnqueueRunInput): Promise<FlowRun> {
     const org = await this.orgReadRepo.findOne({
@@ -438,7 +464,9 @@ export class RunsEnqueueService {
     // describes THAT vertex's contract: validating a webhook body against it
     // would 422 the delivery (any required field) or strip it to `{}`, and the
     // re-key would then hand the webhook's own vertex nothing at all.
-    const firedFlowInputTrigger = input.triggerVertexId == null || input.triggerVertexId === flowInputTriggerVertexId;
+    if (input.replay) await this.assertTriggerStillThere(input, version.data);
+    const firedVertexId = input.triggerVertexId ?? (input.replay ? soleTriggerKeyOf(input.inputs, version.data) : null);
+    const firedFlowInputTrigger = firedVertexId == null || firedVertexId === flowInputTriggerVertexId;
 
     // Coercive interface validation: if the flow declares a typed I/O contract
     // (callable=true), validate + coerce the caller's inputs against it now —
@@ -489,7 +517,7 @@ export class RunsEnqueueService {
     // nobody believes the values were used. An ingress names the vertex that its
     // stored trigger row belongs to, and that row takes FLOW_EDIT to create.
     const nodeById = new Map(version.data.nodes.map((n) => [n.id, n] as const));
-    const seededSteps = Object.keys(inputsForRun).filter((id) => id !== input.triggerVertexId && nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
+    const seededSteps = Object.keys(inputsForRun).filter((id) => id !== firedVertexId && nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
     if (seededSteps.length > 0) {
       throw new BadRequestException({
         code: 'RUN_INPUT_NOT_A_TRIGGER',
@@ -550,7 +578,7 @@ export class RunsEnqueueService {
     // a pooled DB connection across a network round-trip. Guards + budget above
     // have already passed, so an offloaded payload here always corresponds to a run
     // we intend to persist.
-    const prepared = await this.prepareRunPayload(input.organizationId, inputsForRun);
+    const prepared = await this.prepareRunPayload(input.organizationId, inputsForRun, flow.executionTargetAgentId);
 
     // Persist inside a transaction, then enqueue + emit post-commit so a
     // rollback never leaks a queued job pointing at a non-existent run row.
@@ -686,7 +714,7 @@ export class RunsEnqueueService {
     // payloads (a schedule tick carries only a timestamp + timezone). maybeOffload
     // (M18) returns the payload unchanged when below threshold / disabled, so the
     // normal path is behavior-identical; only the PUT's timing moves.
-    const { enqueueNonce, inputsToStore } = prepared ?? (await this.prepareRunPayload(input.organizationId, input.inputs));
+    const { enqueueNonce, inputsToStore, offloadedInputsKey } = prepared ?? (await this.prepareRunPayload(input.organizationId, input.inputs, input.executionTargetAgentId));
 
     // `flow_runs` is partitioned, so its primary key is (flowRunId, enqueuedAt)
     // and does not make flowRunId unique. The lock serialises two deliveries of
@@ -716,6 +744,7 @@ export class RunsEnqueueService {
         triggeredBy: input.triggeredBy,
         priorityTier: input.priorityTier,
         inputs: inputsToStore,
+        offloadedInputsKey,
         flowSnapshot: input.flowSnapshot,
         flowVersionId: input.flowVersionId ?? null,
         attempt: 1,
@@ -753,11 +782,15 @@ export class RunsEnqueueService {
    * is disabled — so the common (small-payload) path is a cheap no-op and only the
    * timing of any actual S3 PUT changes. The returned nonce keys both the S3 object
    * and the FlowRun row's enqueueNonce, so it is generated here alongside the offload.
+   *
+   * Only for a run on an agent, which gets its inputs from svc. The worker in the cloud reads
+   * the row itself and cannot read the bucket: it would run with the marker (svc-079-01).
    */
-  private async prepareRunPayload(organizationId: string, inputs: object | undefined): Promise<PreparedRunPayload> {
+  private async prepareRunPayload(organizationId: string, inputs: object | undefined, executionTargetAgentId: string | null | undefined): Promise<PreparedRunPayload> {
     const enqueueNonce = randomUUID();
-    const inputsToStore: object = await this.payloadOffload.maybeOffload(organizationId, enqueueNonce, 'inputs', inputs ?? {});
-    return { enqueueNonce, inputsToStore };
+    const all = inputs ?? {};
+    const inputsToStore: object = executionTargetAgentId ? await this.payloadOffload.maybeOffload(organizationId, enqueueNonce, 'inputs', all) : all;
+    return { enqueueNonce, inputsToStore, offloadedInputsKey: inputsToStore === all ? null : inputsKeyOf(organizationId, enqueueNonce) };
   }
 
   /**
@@ -879,7 +912,7 @@ export class RunsEnqueueService {
     // A partial run seeds from prior outputs, not caller inputs, so this payload is
     // empty and the offload is a no-op — but keeping the same pre-transaction shape
     // avoids ever growing an in-transaction S3 PUT here later.
-    const prepared = await this.prepareRunPayload(input.organizationId, {});
+    const prepared = await this.prepareRunPayload(input.organizationId, {}, flow.executionTargetAgentId);
 
     // Route through the shared transaction helper so the FlowRun commit and the
     // queue.add happen in the same atomic pattern as enqueue(): the row is never
@@ -1041,7 +1074,7 @@ export class RunsEnqueueService {
     // Offload BEFORE the transaction opens (runsenq-3), consistent with enqueue().
     // A single-vertex test seeds from caller-supplied inputs, which can be large.
     const singleVertexInputs = { [input.vertexId]: input.inputs ?? {} };
-    const prepared = await this.prepareRunPayload(input.organizationId, singleVertexInputs);
+    const prepared = await this.prepareRunPayload(input.organizationId, singleVertexInputs, flow.executionTargetAgentId);
 
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
       this.kickoffWithinTransaction(
@@ -1172,15 +1205,27 @@ export class RunsEnqueueService {
       .getMany();
 
     // 4. Per-vertex walk-back: find the most recent run with a matching hash + output
+    //    A hash is that of the vertex alone. An output also comes from what is above the vertex, so
+    //    the run must have had all of that as it is now, too: after A was changed and run on its own,
+    //    B of an older run still has its hash, but was made from the old A (svc-097-02).
+    const madeAsNow = (r: FlowRun, id: string): boolean => {
+      const seen = new Set<string>();
+      const open = [id];
+      for (let v = open.pop(); v !== undefined; v = open.pop()) {
+        if (seen.has(v)) continue;
+        seen.add(v);
+        if (r.vertexConfigHashes?.[v] !== currentHashes[v]) return false;
+        open.push(...(upstream.get(v) ?? []));
+      }
+      return true;
+    };
     const candidateByVertex = new Map<string, { run: FlowRun; output: unknown; masked: MaskedOutput | undefined }>();
     for (const id of subgraphIds) {
-      const ch = currentHashes[id];
-      if (!ch) continue;
+      if (!currentHashes[id]) continue;
       for (const r of recentRuns) {
-        const rh = r.vertexConfigHashes?.[id];
         const result = r.result as { outputs?: Record<string, unknown>; maskedOutputs?: MaskedOutput[] } | null;
         const ro = result?.outputs?.[id];
-        if (rh === ch && ro !== undefined) {
+        if (ro !== undefined && madeAsNow(r, id)) {
           // A step that failed there, and was handled, is to run again (runner-157-05).
           if (typeof ro === 'object' && ro !== null && Object.hasOwn(ro, ERROR_OUTPUT_HANDLE)) break;
           candidateByVertex.set(id, { run: r, output: ro, masked: result?.maskedOutputs?.find((m) => m.vertexId === id) });

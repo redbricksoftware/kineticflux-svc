@@ -1336,7 +1336,13 @@ describe('MutationAuditConsumer', () => {
       const row = saved(auditWrite);
       expect(row.action).toBe('agent.registered');
       expect(row.actorUserId).toBe(SYSTEM_USER);
-      expect(row.metadata).toMatchObject({ sourceIp: '203.0.113.7' });
+      expect(row.metadata).toEqual({ sourceIp: '203.0.113.7' });
+    });
+
+    it('agent.registered also records the fingerprint of the key that came with it (svc-1016-04)', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onAgentRegistered({ agentId: AGENT_ID, organizationId: ORG_A, sourceIp: '203.0.113.7', keyFingerprint: 'SHA256:abc' });
+      expect(saved(auditWrite).metadata).toEqual({ sourceIp: '203.0.113.7', keyFingerprint: 'SHA256:abc' });
     });
   });
 

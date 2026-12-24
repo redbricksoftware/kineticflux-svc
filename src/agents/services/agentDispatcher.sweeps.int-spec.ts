@@ -7,6 +7,8 @@ import { DataSource, Repository } from 'typeorm';
 import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Response } from 'express';
 import { ENTITIES } from '../../app.module.js';
+import { announceAgentChange } from '../agentChanges.js';
+import type { AgentAuthService } from './agentAuth.service.js';
 import { AgentDispatcherService } from './agentDispatcher.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentLastSeenKey } from '../../shared/sse/sseSlots.constants.js';
@@ -134,7 +136,7 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
   function makeSvc(reader: Repository<FlowRun> = flowRunRead): { svc: AgentDispatcherService; emit: jest.Mock; slotStore: FakeRedisZSetStore } {
     const emit = jest.fn();
     const slotStore = new FakeRedisZSetStore();
-    const svc = new AgentDispatcherService(flowRunWrite, reader, dataSource, { emit } as unknown as KFEventEmitterV2, new SseSlotAccountingService(slotStore.client()));
+    const svc = new AgentDispatcherService(flowRunWrite, reader, dataSource, { emit } as unknown as KFEventEmitterV2, new SseSlotAccountingService(slotStore.client()), { invalidate: jest.fn() } as unknown as AgentAuthService);
     return { svc, emit, slotStore };
   }
 
@@ -146,6 +148,7 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
       const chain = () => qb;
       qb.comment = jest.fn(chain);
       qb.select = jest.fn(chain);
+      qb.leftJoin = jest.fn(chain);
       qb.limit = jest.fn(chain);
       qb.where = jest.fn((_sql: string, params?: Record<string, unknown>) => {
         if (typeof params?.status === 'string') status = params.status;
@@ -221,6 +224,7 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
       expect(row.finishedAt).not.toBeNull();
       const emitted = failedEvents(emit).filter((c) => (c[1] as { flowRunId: string }).flowRunId === seed.flowRunId);
       expect(emitted).toHaveLength(1);
+      expect(emitted[0][1]).toMatchObject({ flowName: expect.stringMatching(/./) as string, errorType: 'agent_offline', errorMessage: 'Agent was offline for too long' });
     } finally {
       await teardown(seed);
     }
@@ -236,7 +240,9 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
       const row = await reload(seed);
       expect(row.status).toBe(RunStatusENUM.FAILED);
       expect((row.error as { type: string } | null)?.type).toBe('agent_stale_heartbeat');
-      expect(failedEvents(emit).filter((c) => (c[1] as { flowRunId: string }).flowRunId === seed.flowRunId)).toHaveLength(1);
+      const emitted = failedEvents(emit).filter((c) => (c[1] as { flowRunId: string }).flowRunId === seed.flowRunId);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0][1]).toMatchObject({ flowName: expect.stringMatching(/./) as string, errorType: 'agent_stale_heartbeat', errorMessage: expect.stringContaining('heartbeat') as string });
     } finally {
       await teardown(seed);
     }
@@ -423,6 +429,58 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
     } finally {
       await teardown(older);
       await teardown(newer);
+    }
+  });
+
+  it('the backlog of a full agent does not keep the runs of another waiting, and a free slot is filled at once (svc-002-04, svc-002-05)', async () => {
+    const busy = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(60) });
+    const more: FlowRun[] = [];
+    const seeds: Seed[] = [busy];
+    try {
+      const { svc } = makeSvc();
+      const sent: string[] = [];
+      const stream = () => ({ write: (chunk: string) => sent.push(/"flowRunId":"([^"]+)"/.exec(chunk)?.[1] ?? chunk), end: () => undefined }) as unknown as Response;
+      const base = await flowRunWrite.findOneByOrFail({ flowRunId: busy.flowRunId, organizationId: busy.orgId });
+      for (let i = 0; i < 250; i += 1) more.push(flowRunWrite.create({ ...base, flowRunId: undefined, flowSnapshot: {}, enqueuedAt: minutesAgo(50 - i / 10) }));
+      await flowRunWrite.save(more);
+      const other = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(1), executionTargetAgentId: OTHER_AGENT_ID });
+      seeds.push(other);
+      // Not to be started: not due, of a suspended organization, of a deleted flow.
+      seeds.push(await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(9), executionTargetAgentId: OTHER_AGENT_ID, attempt: 2, retryAvailableAt: minutesAgo(-5) }));
+      const suspended = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(9), executionTargetAgentId: OTHER_AGENT_ID });
+      const deleted = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(9), executionTargetAgentId: OTHER_AGENT_ID });
+      seeds.push(suspended, deleted);
+      await orgRepo.update({ organizationId: suspended.orgId }, { isActive: false });
+      await flowRepo.softDelete({ flowId: deleted.flowId, organizationId: deleted.orgId });
+      await svc.registerConnection(AGENT_ID, busy.orgId, 1, stream());
+      await svc.registerConnection(OTHER_AGENT_ID, other.orgId, 3, stream());
+
+      await svc.sweep();
+      expect(sent).toEqual([busy.flowRunId, other.flowRunId]);
+
+      await flowRunWrite.update({ flowRunId: busy.flowRunId, organizationId: busy.orgId }, { status: RunStatusENUM.SUCCEEDED });
+      svc.releaseSlot(AGENT_ID, busy.flowRunId);
+      for (let i = 0; i < 100 && sent.length < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(sent.slice(2)).toEqual([more[0].flowRunId]);
+    } finally {
+      await flowRunWrite.delete({ organizationId: busy.orgId });
+      for (const seed of seeds) await teardown(seed);
+    }
+  });
+
+  it('hears from another server that an agent was revoked (svc-002-08)', async () => {
+    const { svc } = makeSvc();
+    await svc.onModuleInit();
+    try {
+      let isEnded = false;
+      const res = { write: () => true, end: () => (isEnded = true) } as unknown as Response;
+      await svc.registerConnection(AGENT_ID, '11111111-1111-4111-8111-111111111111', 1, res);
+      await announceAgentChange(dataSource, { kind: 'revoked', agentId: OTHER_AGENT_ID });
+      await announceAgentChange(dataSource, { kind: 'revoked', agentId: AGENT_ID });
+      for (let i = 0; i < 100 && !isEnded; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect([isEnded, svc.hasConnection(AGENT_ID)]).toEqual([true, false]);
+    } finally {
+      svc.onModuleDestroy();
     }
   });
 

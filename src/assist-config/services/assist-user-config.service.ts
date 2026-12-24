@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
@@ -231,17 +231,18 @@ export class AssistUserConfigService {
   }
 
   async deleteMyConfig(orgId: string, userId: string): Promise<void> {
-    const existing = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
+    const existing = await this.repo.findOne({ where: { organizationId: orgId, userId } });
     if (!existing) return;
 
-    // Best-effort, and BEFORE the config row goes, so that a failure does not
-    // leave a config that points to nothing. SecretRefService also destroys the
-    // value in Vault, at the path the secret has by then.
+    // SecretRefService removes the key and this config in one transaction, and has the value
+    // destroyed in Vault later. When that fails, both stay and the person can try again: a
+    // key that no config points to could not be removed by anybody (svc-008-04).
     if (existing.apiKeySecretRefId) {
       try {
         await this.secretRefService.softDelete(orgId, existing.apiKeySecretRefId, userId);
       } catch (err) {
-        this.logger.warn(`Failed to delete the assist key during deleteMyConfig — continuing. orgId=${orgId} userId=${userId} secretRefId=${existing.apiKeySecretRefId}: ${err instanceof Error ? err.message : String(err)}`, AssistUserConfigService.name);
+        // It is gone already, or something else uses it too: only the config goes.
+        if (!(err instanceof NotFoundException || err instanceof ConflictException)) throw err;
       }
     }
 

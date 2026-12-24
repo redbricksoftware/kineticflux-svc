@@ -1765,7 +1765,7 @@ export class MutationAuditConsumer {
       targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'agent',
       targetResourceId: asStringOrNull(p['agentId']),
-      metadata: { sourceIp: p['sourceIp'] ?? null },
+      metadata: { sourceIp: p['sourceIp'] ?? null, ...(p['keyFingerprint'] === undefined ? {} : { keyFingerprint: p['keyFingerprint'] }) },
     });
   }
 

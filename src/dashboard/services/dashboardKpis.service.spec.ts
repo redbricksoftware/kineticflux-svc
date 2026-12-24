@@ -29,7 +29,7 @@ function build(runRows: unknown[][], flowRows: unknown[][] = [[]]) {
 describe('DashboardKpisService', () => {
   it('scopes every query by organizationId and the resolved window', async () => {
     const { svc, runsRepo, flowsRepo } = build(
-      [[{ succeeded: '90', failed: '10', total: '100', avg_latency_ms: '500' }], [{ succeeded: '80', failed: '20', total: '100', avg_latency_ms: '600' }]],
+      [[{ succeeded: '90', failed: '10', ended: '100', total: '100', avg_latency_ms: '500' }], [{ succeeded: '80', failed: '20', ended: '100', total: '100', avg_latency_ms: '600' }]],
       [[{ vendor: 'slack' }, { vendor: 'stripe' }], [{ vendor: 'slack' }]],
     );
 
@@ -48,9 +48,9 @@ describe('DashboardKpisService', () => {
     const { svc } = build(
       [
         // current window: 100 runs, 10 failed
-        [{ succeeded: '90', failed: '10', total: '100', avg_latency_ms: '500' }],
+        [{ succeeded: '90', failed: '10', ended: '100', total: '100', avg_latency_ms: '500' }],
         // previous window: 80 runs, 8 failed
-        [{ succeeded: '72', failed: '8', total: '80', avg_latency_ms: '500' }],
+        [{ succeeded: '72', failed: '8', ended: '80', total: '80', avg_latency_ms: '500' }],
       ],
       [[{ vendor: 'slack' }, { vendor: 'stripe' }], [{ vendor: 'slack' }]],
     );
@@ -68,21 +68,21 @@ describe('DashboardKpisService', () => {
   });
 
   it('returns deltaPct=null when previous is zero', async () => {
-    const { svc } = build([[{ succeeded: '5', failed: '0', total: '5', avg_latency_ms: '100' }], [{ succeeded: '0', failed: '0', total: '0', avg_latency_ms: null }]], [[], []]);
+    const { svc } = build([[{ succeeded: '5', failed: '0', ended: '5', total: '5', avg_latency_ms: '100' }], [{ succeeded: '0', failed: '0', ended: '0', total: '0', avg_latency_ms: null }]], [[], []]);
 
     const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
     expect(out.eventsPerMin.deltaPct).toBeNull();
   });
 
   it('SLA compliance is 100 - errorRatePct in v1', async () => {
-    const { svc } = build([[{ succeeded: '95', failed: '5', total: '100', avg_latency_ms: '100' }], [{ succeeded: '95', failed: '5', total: '100', avg_latency_ms: '100' }]], [[], []]);
+    const { svc } = build([[{ succeeded: '95', failed: '5', ended: '100', total: '100', avg_latency_ms: '100' }], [{ succeeded: '95', failed: '5', ended: '100', total: '100', avg_latency_ms: '100' }]], [[], []]);
     const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
     expect(out.errorRatePct.current).toBe(5);
     expect(out.slaCompliancePct.current).toBe(95);
   });
 
   it('handles empty windows (no runs, no flows)', async () => {
-    const { svc } = build([[{ succeeded: '0', failed: '0', total: '0', avg_latency_ms: null }], [{ succeeded: '0', failed: '0', total: '0', avg_latency_ms: null }]], [[], []]);
+    const { svc } = build([[{ succeeded: '0', failed: '0', ended: '0', total: '0', avg_latency_ms: null }], [{ succeeded: '0', failed: '0', ended: '0', total: '0', avg_latency_ms: null }]], [[], []]);
     const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
     expect(out.eventsPerMin.current).toBe(0);
     expect(out.errorRatePct.current).toBe(0);
@@ -91,7 +91,7 @@ describe('DashboardKpisService', () => {
   });
 
   it('emits ISO timestamps for window bounds and generatedAt', async () => {
-    const { svc } = build([[{ succeeded: '0', failed: '0', total: '0', avg_latency_ms: null }], [{ succeeded: '0', failed: '0', total: '0', avg_latency_ms: null }]], [[], []]);
+    const { svc } = build([[{ succeeded: '0', failed: '0', ended: '0', total: '0', avg_latency_ms: null }], [{ succeeded: '0', failed: '0', ended: '0', total: '0', avg_latency_ms: null }]], [[], []]);
     const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
     expect(out.generatedAt).toBe('2026-05-09T12:00:00.000Z');
     expect(out.windowEnd).toBe('2026-05-09T12:00:00.000Z');
@@ -102,7 +102,7 @@ describe('DashboardKpisService', () => {
     // Verify soft-deleted flows are excluded: the SQL passed to the query must
     // contain the deletedDate IS NULL guard so TypeORM's auto-filter (which
     // raw SQL bypasses) is replicated manually.
-    const { svc, flowsRepo } = build([[{ succeeded: '0', failed: '0', total: '0', avg_latency_ms: null }], []], [[], []]);
+    const { svc, flowsRepo } = build([[{ succeeded: '0', failed: '0', ended: '0', total: '0', avg_latency_ms: null }], []], [[], []]);
     await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
     const sql: string = flowsRepo.query.mock.calls[0][0];
     expect(sql).toContain('"deletedDate" IS NULL');

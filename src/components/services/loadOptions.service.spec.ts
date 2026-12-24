@@ -2,8 +2,7 @@
  * LoadOptionsService unit tests.
  *
  * Uses jest.unstable_mockModule to stub node:dns/promises and undici so the
- * fetchFromConnectorInstance path (which routes through ssrfFetch's production
- * path A — no fetchImpl injection) can resolve 'localhost' without a real DNS
+ * fetchFromConnectorInstance path (which routes through fetchPinned) can resolve 'localhost' without a real DNS
  * lookup and without opening a real network connection.
  */
 
@@ -279,6 +278,42 @@ describe('LoadOptionsService', () => {
       expect(out.options.map((o) => o.value)).toEqual(['llama3.2:latest', 'qwen2.5-coder:7b']);
       // Of the organization, and only if it is an Ollama one: another kind would refresh its token (svc-979-01).
       expect(mockSvc.resolveCredentialsEnvelope).toHaveBeenCalledWith('conn-abc', 'org-1', 'OLLAMA_CONNECTION');
+    });
+
+    // svc-024-01: in production every server was refused, for want of a list of hosts.
+    describe('in production', () => {
+      const saved = process.env.NODE_ENV;
+      beforeEach(() => {
+        process.env.NODE_ENV = 'production';
+      });
+      afterEach(() => {
+        process.env.NODE_ENV = saved;
+      });
+      const models = async (baseUrl: string, address: string): Promise<string[]> => {
+        dns.lookup.mockResolvedValue([{ address, family: 4 }]);
+        undiciFetchMock.mockClear();
+        undiciFetchMock.mockResolvedValue(new Response(JSON.stringify({ models: [{ name: 'llama3.2:latest' }] }), { status: 200 }));
+        const svc = new LoadOptionsService({
+          manifestsById: new Map([['kineticflux.llm', llmManifest]]),
+          componentClassRegistry: new Map([['kineticflux.llm', OllamaAwareLlmClass]]),
+          connectorInstanceInternalService: makeOllamaMockSvc(baseUrl) as unknown as ConnectorInstanceInternalService,
+        });
+        return (await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama' })).options.map((o) => o.value);
+      };
+
+      it('lists the models of a public server of the customer', async () => {
+        expect(await models('https://ollama.example.com', '93.184.216.34')).toEqual(['llama3.2:latest']);
+        expect(undiciFetchMock).toHaveBeenCalledWith('https://ollama.example.com/api/tags', expect.objectContaining({ method: 'GET' }));
+      });
+
+      it.each([
+        ['http://localhost:11434', '127.0.0.1'],
+        ['http://internal.example.com', '10.0.0.5'],
+        ['http://169.254.169.254', '169.254.169.254'],
+      ])('asks nothing of %s', async (baseUrl, address) => {
+        expect(await models(baseUrl, address)).not.toContain('llama3.2:latest');
+        expect(undiciFetchMock).not.toHaveBeenCalled();
+      });
     });
 
     it('returns undefined fetchFromConnectorInstance when no connectorInstanceInternalService is injected', async () => {

@@ -15,6 +15,7 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import type { Redis } from 'ioredis';
 
@@ -119,7 +120,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
 
   /**
    * Build the service against the real writer + DataSource. `readFindOne` backs
-   * the READ-REPLICA repo (applyTerminal's top read); default delegates to the
+   * the READ-REPLICA repo; default delegates to the
    * real writer so the read reflects current DB state, but a test can inject a
    * STALE snapshot to reproduce replica lag.
    */
@@ -138,6 +139,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
       {} as unknown as Redis,
       {} as unknown as PlatformSettingsService,
       { get: () => Promise.resolve(null) } as unknown as Redis,
+      new PayloadOffloadService(),
     );
     return { svc, emit };
   }
@@ -179,15 +181,16 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
     }
   });
 
-  it('F1: a stale-read (replica-lag) duplicate after re-dispatch does NOT re-queue the newer RUNNING attempt (attempt-identity CAS)', async () => {
+  it('F1: a duplicate whose read the re-dispatch overtakes does NOT re-queue the newer RUNNING attempt (attempt-identity CAS)', async () => {
     // The real row has already been re-dispatched onto attempt 2 (RUNNING). A
-    // late duplicate of the attempt-1 terminal POST observes the STALE replica
+    // late duplicate of the attempt-1 terminal POST has read the row before that
     // (attempt 1 RUNNING). Its CAS pins status=RUNNING AND attempt=1 AND
     // workerId=agent:<id>, which no longer matches the attempt-2 row → 0 rows.
     const seed = await seedRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 3, workerId: WORKER_ID, startedAt: new Date(), heartbeatAt: new Date() });
     try {
-      const staleSnapshot = { ...(await reload(seed)), attempt: 1 } as FlowRun; // replica still shows attempt 1
-      const { svc, emit } = makeSvc(() => Promise.resolve(staleSnapshot));
+      const staleSnapshot = { ...(await reload(seed)), attempt: 1 } as FlowRun;
+      const { svc, emit } = makeSvc();
+      jest.spyOn(flowRunWrite, 'findOne').mockResolvedValueOnce(staleSnapshot);
 
       await expect(svc.applyTerminal(seed.flowRunId, agentCtx(seed.orgId), failed)).resolves.toBeUndefined();
 

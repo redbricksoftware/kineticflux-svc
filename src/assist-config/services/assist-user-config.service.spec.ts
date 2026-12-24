@@ -1,5 +1,5 @@
 import { jest as jestEsm } from '@jest/globals';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { AssistModeENUM, AssistProviderENUM, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService } from './assist-config.service.js';
@@ -78,7 +78,8 @@ function buildSvc({
   modelRegistryIsKnown?: jest.Mock;
 } = {}) {
   const repoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(userConfig) };
-  const repo: { delete: jest.Mock; save: jest.Mock } = {
+  const repo: { findOne: jest.Mock; delete: jest.Mock; save: jest.Mock } = {
+    findOne: jest.fn().mockResolvedValue(userConfig),
     delete: jest.fn().mockResolvedValue({ affected: 1 }),
     save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
   };
@@ -691,11 +692,20 @@ describe('AssistUserConfigService.deleteMyConfig', () => {
     expect(softDelete.mock.invocationCallOrder[0]).toBeLessThan(repo.delete.mock.invocationCallOrder[0]);
   });
 
-  it('swallows an error of that and still deletes the config row', async () => {
-    const { svc, repo, secretRefService } = buildSvc({ userConfig: makeConfig({ apiKeySecretRefId: 'ref-1' }) });
+  it('keeps the config, which points to the key, when the key cannot be deleted (svc-008-04)', async () => {
+    const { svc, repo, secretRefService, events } = buildSvc({ userConfig: makeConfig({ apiKeySecretRefId: 'ref-1' }) });
     (secretRefService.softDelete as jest.Mock).mockRejectedValue(new Error('Postgres unavailable'));
 
-    await expect(svc.deleteMyConfig(orgId, userId)).resolves.toBeUndefined();
+    await expect(svc.deleteMyConfig(orgId, userId)).rejects.toThrow('Postgres unavailable');
+    expect(repo.delete).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
+  it.each([new NotFoundException(), new ConflictException({ code: 'SECRET_IN_USE' })])('goes by itself when the key is gone or in use elsewhere: %s', async (err) => {
+    const { svc, repo, secretRefService } = buildSvc({ userConfig: makeConfig({ apiKeySecretRefId: 'ref-1' }) });
+    (secretRefService.softDelete as jest.Mock).mockRejectedValue(err);
+
+    await svc.deleteMyConfig(orgId, userId);
     expect(repo.delete).toHaveBeenCalledWith({ organizationId: orgId, userId });
   });
 

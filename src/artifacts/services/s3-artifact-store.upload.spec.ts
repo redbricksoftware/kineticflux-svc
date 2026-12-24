@@ -1,7 +1,7 @@
 import { createServer, type RequestListener, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Logger } from '@nestjs/common';
-import { S3ArtifactStore } from './s3-artifact-store.service.js';
+import { BucketUnavailableError, S3ArtifactStore } from './s3-artifact-store.service.js';
 
 /** The consumer of the run events waits for an upload, and with it every later event of every organization. (svc-1013-01) */
 describe('S3ArtifactStore.upload against a server', () => {
@@ -61,6 +61,40 @@ describe('S3ArtifactStore.upload against a server', () => {
     const { result, took } = await upload(100, 1_000);
     expect(result).toBe('the upload did not end in time');
     expect(took).toBeLessThan(2_000);
+  });
+
+  describe('whose fault it is (svc-1014-01)', () => {
+    const fault = async (by: S3ArtifactStore) => {
+      const err: unknown = await by.upload({ organizationId: 'o', flowRunId: 'r', key: 'k', body: Buffer.from('x'), mimeType: 'text/plain', withinMs: 10_000 }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      return err instanceof BucketUnavailableError ? 'the bucket' : 'the object';
+    };
+
+    it.each([
+      [503, 'SlowDown', 'the bucket'],
+      [500, 'InternalError', 'the bucket'],
+      [429, 'TooManyRequests', 'the bucket'],
+      [403, 'AccessDenied', 'the bucket'],
+      [404, 'NoSuchBucket', 'the bucket'],
+      [301, 'PermanentRedirect', 'the bucket'],
+      [400, 'ExpiredToken', 'the bucket'],
+      [400, 'KMS.DisabledException', 'the bucket'],
+      [400, 'EntityTooLarge', 'the object'],
+      [413, 'EntityTooLarge', 'the object'],
+      [400, 'KeyTooLongError', 'the object'],
+    ])('an answer of %i %s: %s', async (status, code, whose) => {
+      answer = (req, res) => req.resume().on('end', () => res.writeHead(status, { 'content-type': 'application/xml' }).end(`<?xml version="1.0"?><Error><Code>${code}</Code><Message>no</Message></Error>`));
+      expect(await fault(store)).toBe(whose);
+    });
+
+    it('no answer, or no credentials: the bucket', async () => {
+      answer = (req) => req.socket.destroy();
+      expect(await fault(store)).toBe('the bucket');
+      const { client } = store as unknown as { client: { send: () => Promise<never> } };
+      jest.spyOn(client, 'send').mockRejectedValue(Object.assign(new Error('Could not load credentials from any providers'), { name: 'CredentialsProviderError' }));
+      expect(await fault(store)).toBe('the bucket');
+      jest.mocked(client.send).mockRestore();
+    });
   });
 
   it('tries once more within the time when one request hangs', async () => {

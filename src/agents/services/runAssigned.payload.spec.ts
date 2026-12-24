@@ -7,8 +7,10 @@ import { AgentStatusENUM } from '@kineticflux/shared-dto';
 import { AgentDispatcherService } from './agentDispatcher.service.js';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT } from './agentRuntime.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { AgentAuthService } from './agentAuth.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
@@ -91,6 +93,7 @@ describe('run-assigned payload parity (SSE frame vs reconciliation list)', () =>
         { provide: getDataSourceToken(), useValue: { driver: {} } },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
         { provide: SseSlotAccountingService, useValue: sseSlots },
+        { provide: AgentAuthService, useValue: { invalidate: jest.fn() } },
       ],
     }).compile();
     dispatcher = dispatcherModule.get(AgentDispatcherService);
@@ -118,6 +121,7 @@ describe('run-assigned payload parity (SSE frame vs reconciliation list)', () =>
         { provide: ConnectorInstanceInternalService, useValue: { resolveCredentialsEnvelopeForRun: jest.fn() } },
         { provide: AGENT_STREAM_REDIS_CLIENT, useValue: { xadd: jest.fn() } },
         { provide: PlatformSettingsService, useValue: { getInt: jest.fn() } },
+        PayloadOffloadService,
         { provide: SHARED_REDIS_CLIENT, useValue: { get: jest.fn() } },
       ],
     }).compile();

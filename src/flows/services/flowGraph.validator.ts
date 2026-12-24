@@ -16,6 +16,7 @@ import {
   ValidationError,
   VERTEX_SAMPLE_OUTPUTS_KEY,
 } from '@kineticflux/shared-dto';
+import { MAX_ARTIFACT_EXPIRY_SECONDS, MIN_ARTIFACT_EXPIRY_SECONDS } from '@kineticflux/shared-dto/run-artifact/dto/destination.dto';
 import { findDeadSteps, joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
 import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
 import { readJsonTemplate } from '@kineticflux/shared-dto/template-expressions/jsonTemplate';
@@ -27,7 +28,7 @@ import { validateSync, type ValidationError as ClassValidationError } from 'clas
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
-import { activeWhenMatches, effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from './activeInputs.js';
+import { activeWhenMatches, mayBecomeActive, effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from './activeInputs.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
 
 /**
@@ -158,6 +159,7 @@ export class FlowGraphValidator {
       if (!manifest) continue;
       // Whether the edges themselves are valid is for validateStructure.
       errors.push(...validateInputCompleteness(node, manifest, wiredInputsOf(graph, node.id)));
+      errors.push(...validateArtifactExpiry(node, manifest));
     }
 
     errors.push(...this.validateTemplates(graph));
@@ -213,9 +215,12 @@ export class FlowGraphValidator {
       if (!manifest) continue;
 
       const data = (node.data ?? {}) as Record<string, unknown>;
+      const wired = wiredInputsOf(graph, node.id);
 
       for (const input of manifest.inputs) {
         if (!TEMPLATE_ELIGIBLE_TYPES.has(input.type)) continue;
+        // The editor hides it, so nobody could repair what is left in it, and the run leaves it alone. (svc-059-09)
+        if (!mayBecomeActive(input.activeWhen, data, manifest.inputs, wired)) continue;
         // `templateExpressions: false` — the component owns these braces
         // (Handlebars in core.template-render, {{key}} in core.logger), so the
         // flow-level node-ref grammar does not apply and the value is not
@@ -468,6 +473,8 @@ function validateInputKeys(node: FlowGraph['nodes'][number], manifest: Component
   return errors;
 }
 
+const isEmpty = (value: unknown): boolean => value === undefined || value === null || value === '';
+
 /** `wired`: the inputs that an edge supplies. The run takes the value of the edge, so the field may be empty. */
 function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO, wired: WiredInputs): ValidationError[] {
   const errors: ValidationError[] = [];
@@ -490,7 +497,10 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
       // validates them at execution). Saving a flow without filling in secrets
       // must be allowed so users can configure them after the flow is created.
       const isSecretInput = input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE;
-      if (isRequired && !isSecretInput && !wired.has(input.name)) {
+      // An input that was never set shows the default of the manifest, and the run takes it. One
+      // that was emptied does neither. (svc-059-08)
+      const hasDefault = value === undefined && !isEmpty((input as { value?: unknown }).value);
+      if (isRequired && !isSecretInput && !hasDefault && !wired.has(input.name)) {
         errors.push({
           code: 'MISSING_REQUIRED_INPUT',
           nodeId: node.id,
@@ -858,6 +868,40 @@ function validateErrorPolicy(node: FlowGraph['nodes'][number]): ValidationError[
   if (p.waitBetweenTriesMs !== undefined && typeof p.waitBetweenTriesMs !== 'number') return fail('waitBetweenTriesMs must be a number');
   if (p.onError !== undefined && p.onError !== 'stop' && p.onError !== 'continue') return fail("onError must be 'stop' or 'continue'");
   return [];
+}
+
+/** The manifest does not say which input is a destination, and this is the only component that has one. */
+const ARTIFACT_COMPONENT_ID = 'kineticflux.record_artifact';
+
+/** svc takes no artifact that expires later, and by then the run has uploaded the file (shared-dto-011-02). */
+function validateArtifactExpiry(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
+  if (manifest.componentId !== ARTIFACT_COMPONENT_ID) return [];
+  const destination = objectOrJson((node.data as Record<string, unknown> | undefined)?.destination);
+  const seconds = destination?.expirySeconds;
+  if (seconds === undefined || typeof seconds === 'string') return []; // Not set, or a template: the run knows its value.
+  if (Number.isInteger(seconds) && Number(seconds) >= MIN_ARTIFACT_EXPIRY_SECONDS && Number(seconds) <= MAX_ARTIFACT_EXPIRY_SECONDS) return [];
+  return [
+    {
+      code: 'INVALID_COMPONENT_CONFIG',
+      nodeId: node.id,
+      componentId: manifest.componentId,
+      field: 'destination.expirySeconds',
+      message: `expirySeconds must be a whole number of seconds from ${MIN_ARTIFACT_EXPIRY_SECONDS} to ${MAX_ARTIFACT_EXPIRY_SECONDS} (30 days)`,
+    },
+  ];
+}
+
+/** The value of a data input: an object, or its JSON as somebody typed it. */
+function objectOrJson(value: unknown): Record<string, unknown> | null {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return null; // Text with templates in it, or no JSON. That is for the other checks.
+    }
+  }
+  return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
 }
 
 function validateComponentConfig(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {

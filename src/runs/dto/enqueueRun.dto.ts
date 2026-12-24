@@ -30,9 +30,11 @@ export class EnqueueRunRequestDTO {
     description: 'Per-run timeout in seconds; clamped to global ceiling',
     example: 600,
     type: Number,
+    maximum: 86_400,
   })
   @IsInt()
   @Min(1)
+  @Max(86_400)
   @IsOptional()
   timeoutSeconds?: number;
 

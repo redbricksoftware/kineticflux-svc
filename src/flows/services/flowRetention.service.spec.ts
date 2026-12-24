@@ -70,7 +70,7 @@ describe('FlowRetentionService', () => {
     const result = await svc.hardDeleteExpired();
 
     expect(result.deleted).toBe(1);
-    expect(flowWrite.delete).toHaveBeenCalledWith({ flowId: FLOW_A, organizationId: ORG });
+    expect(flowWrite.delete).toHaveBeenCalledWith({ flowId: FLOW_A, organizationId: ORG, standardFields: { deletedDate: expect.objectContaining({ type: 'lessThan' }) as unknown } });
     expect(events.emit).toHaveBeenCalledWith('flow.hard_deleted', expect.objectContaining({ flowId: FLOW_A, organizationId: ORG }));
   });
 
@@ -106,6 +106,13 @@ describe('FlowRetentionService', () => {
 
     expect(result.deleted).toBe(0);
     expect(flowWrite.delete).not.toHaveBeenCalled();
+  });
+
+  it('says nothing of a flow that was restored in the meantime (svc-059-13)', async () => {
+    const { svc, flowWrite, events } = buildSut([buildFlow({ flowId: FLOW_A, deletedDate: EXPIRED_DATE })]);
+    (flowWrite.delete as jest.Mock).mockResolvedValue({ affected: 0 });
+    expect(await svc.hardDeleteExpired()).toEqual({ deleted: 0 });
+    expect(events.emit).not.toHaveBeenCalled();
   });
 
   it('continues processing remaining flows when one delete fails', async () => {

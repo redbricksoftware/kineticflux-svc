@@ -205,6 +205,13 @@ describe('TriggerSyncService — schedule trigger', () => {
     expect(crud.createScheduleForVertex).not.toHaveBeenCalled();
   });
 
+  it('case 3b: the first publish of the flow begins with the next time, not with those that have passed (svc-115-07)', async () => {
+    existingRows.push(makeScheduleRow('sched1', { cron: '0 9 * * *', timezone: 'UTC' }, new Date('2020-01-05T09:00:00.000Z')));
+    crud.compileAndSeedSchedule.mockReturnValueOnce({ config: CONFIG_9AM, nextFireAt: FIRE_AT_9AM });
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC' } }]), ACTOR_ID, { isFirstPublish: true });
+    expect(savedRows.find((r) => r.vertexId === 'sched1')?.nextFireAt).toEqual(FIRE_AT_9AM);
+  });
+
   // ── Case 4: Orphan teardown ────────────────────────────────────────────────
 
   it('case 4: soft-deletes a schedule row when its vertex is removed from the graph', async () => {
@@ -262,6 +269,16 @@ describe('TriggerSyncService — schedule trigger', () => {
     const data = { frequency: 'daily', atTime: '09:00', timezone: 'Mars/Olympus' };
     const { invalidSchedules } = await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, makeScheduleGraph([{ id: 'sched1', data }]), ACTOR_ID);
     expect(invalidSchedules).toEqual([{ vertexId: 'sched1', message: "'Mars/Olympus' is not a time zone. Use a name such as America/New_York or UTC.", zone: 'Mars/Olympus' }]);
+  });
+
+  it('names them before the graph is saved, and changes nothing (D116)', async () => {
+    crud.compileAndSeedSchedule.mockImplementation((raw, floor) => TriggerCrudService.prototype.compileAndSeedSchedule.call(null, raw, floor));
+    const graph = makeScheduleGraph([
+      { id: 'bad', data: { frequency: 'daily', atTime: '99:99', timezone: 'UTC' } },
+      { id: 'good', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC' } },
+    ]);
+    expect(await sync.findInvalidSchedules(em, ORG_A, graph)).toEqual([{ vertexId: 'bad', message: expect.any(String) as string }]);
+    expect([savedRows, crud.createScheduleForVertex.mock.calls]).toEqual([[], []]);
   });
 
   it('does not take a failure of the database for a bad schedule', async () => {

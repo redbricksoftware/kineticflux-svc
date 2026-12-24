@@ -16,7 +16,7 @@ export const NOT_AN_ADDRESS: ReadonlySet<string> = new Set([
   // Who signs in
   ...['accessKeyId', 'accountSid', 'apiId', 'apiKey', 'appId', 'appKey', 'bindDN', 'clientId', 'companyId', 'consumerKey', 'email', 'headerName', 'installationId', 'personalAccessTokenName', 'publicKey', 'role', 'tenantId', 'userId', 'username'],
   // How
-  ...['apiVersion', 'authMode', 'authType', 'encrypt', 'forcePathStyle', 'grantedScopes', 'hostKeyFingerprint', 'saslMechanism', 'secure', 'ssl'],
+  ...['apiVersion', 'authMode', 'authType', 'encrypt', 'forcePathStyle', 'grantedScopes', 'hostKeyFingerprint', 'platform', 'saslMechanism', 'scopes', 'secure', 'ssl'],
   // What it works on, at the same host
   ...['accountId', 'boxSubjectId', 'boxSubjectType', 'bucket', 'companyUuid', 'database', 'db', 'extensionId', 'httpPath', 'locationId', 'merchantId', 'orgId', 'organization', 'organizationId', 'personId', 'phoneNumberId'],
   ...['projectId', 'realmId', 'schema', 'siteContentUrl', 'spaceId', 'storeHash', 'vhost', 'wabaId', 'warehouse'],
