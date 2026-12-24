@@ -1014,6 +1014,9 @@ export class ConnectorInstanceService {
       else await this.leaveNameOfInstance(em, organizationId, oldSecretRefId, previousName);
     };
 
+    // The last test was of other credentials.
+    if (pendingRotation && dto.lastTestStatus === undefined) Object.assign(instance, { lastTestStatus: null, lastTestedAt: null });
+
     let saved: ConnectorInstance;
     if (pendingRotation) {
       const rotationVaultJson = pendingRotation.vaultJson;
@@ -1027,6 +1030,8 @@ export class ConnectorInstanceService {
           // 2. Insert the new SecretRef (row + audit; the value is in Vault already).
           // 3. Repoint the in-memory instance at the new secret and save.
           instance.secretRefId = await store();
+          const { refreshToken } = rotationVaultJson;
+          if (oldSecretRefId !== null && refreshToken && refreshToken === storedVaultJson?.refreshToken) await this.secretRefService.takeAgeOf(em, organizationId, instance.secretRefId, oldSecretRefId);
           // After the secrets: a reconnect takes them in that order too.
           await this.assertUnchanged(before, em);
           return em.save(ConnectorInstance, instance);

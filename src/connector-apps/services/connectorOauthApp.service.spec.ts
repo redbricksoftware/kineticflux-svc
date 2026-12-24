@@ -13,20 +13,19 @@ const ACTOR = '11111111-1111-1111-1111-111111111111';
 type MockWrites = {
   findOne: jest.Mock<Promise<ConnectorOauthApp | null>, [unknown]>;
   softDelete: jest.Mock<Promise<{ affected: number }>, [unknown]>;
-  existsBy: jest.Mock<Promise<boolean>, [unknown]>;
   update: jest.Mock<Promise<{ affected: number }>, [unknown, unknown]>;
   save: jest.Mock<Promise<ConnectorOauthApp>, [ConnectorOauthApp]>;
   restore: jest.Mock<Promise<{ affected: number }>, [unknown]>;
 };
-type MockRepo = Omit<MockWrites, 'existsBy' | 'update'> & {
+type MockRepo = Omit<MockWrites, 'update'> & {
   find: jest.Mock<Promise<ConnectorOauthApp[]>, [unknown]>;
   manager: { transaction: jest.Mock<Promise<unknown>, [(m: EntityManager) => Promise<unknown>]> };
 };
 type MockReadRepo = { find: jest.Mock<Promise<ConnectorOauthApp[]>, [unknown]> };
 type MockVault = {
-  readWithVersion: jest.Mock<Promise<{ value: string | null; version: number }>, [string, AccessContext]>;
+  readWithVersion: jest.Mock<Promise<{ value: string | null; version: number; writtenAt?: Date }>, [string, AccessContext]>;
   writeAtVersion: jest.Mock<Promise<number | null>, [string, string, number, AccessContext]>;
-  kvDeleteMetadata: jest.Mock<Promise<void>, [string, AccessContext]>;
+  destroyVersions: jest.Mock<Promise<void>, [string, number[], AccessContext]>;
 };
 type MockEvents = { emit: jest.Mock<boolean, [string, unknown]> };
 
@@ -66,7 +65,6 @@ describe('ConnectorOauthAppService', () => {
     txRepo = {
       findOne,
       softDelete,
-      existsBy: jest.fn((_where: unknown) => Promise.resolve(false)),
       update: jest.fn((_where: unknown, _to: unknown) => Promise.resolve({ affected: 1 })),
       save: jest.fn() as MockWrites['save'],
       restore: jest.fn() as MockWrites['restore'],
@@ -94,7 +92,7 @@ describe('ConnectorOauthAppService', () => {
     vault = {
       readWithVersion: jest.fn() as MockVault['readWithVersion'],
       writeAtVersion: jest.fn() as MockVault['writeAtVersion'],
-      kvDeleteMetadata: jest.fn() as MockVault['kvDeleteMetadata'],
+      destroyVersions: jest.fn() as MockVault['destroyVersions'],
     };
     events = { emit: jest.fn() as MockEvents['emit'] };
     // Echoes back exactly the object it was handed — which is what TypeORM does
@@ -110,7 +108,7 @@ describe('ConnectorOauthAppService', () => {
     // What a purge that failed left behind. A registration that has no secrets must not take it over.
     vault.readWithVersion.mockResolvedValue({ value: '{"clientId":"left over"}', version: 2 });
     vault.writeAtVersion.mockImplementation((_path, _value, version) => Promise.resolve(version + 1));
-    vault.kvDeleteMetadata.mockResolvedValue(undefined);
+    vault.destroyVersions.mockResolvedValue(undefined);
     svc = new ConnectorOauthAppService(repo as unknown as Repository<ConnectorOauthApp>, readRepo as unknown as Repository<ConnectorOauthApp>, vault as unknown as VaultClient, events as unknown as KFEventEmitterV2);
   });
 
@@ -313,6 +311,7 @@ describe('ConnectorOauthAppService', () => {
       });
 
       it('puts the old secrets back', async () => {
+        vault.readWithVersion.mockResolvedValueOnce({ value: '{"clientId":"id","clientSecret":"old"}', version: 3 }).mockResolvedValueOnce({ value: '{"clientId":"id","clientSecret":"new"}', version: 4 });
         await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
 
         expect(vault.writeAtVersion).toHaveBeenCalledTimes(2);
@@ -347,7 +346,10 @@ describe('ConnectorOauthAppService', () => {
             if (fits && (answers || isMade)) now = { value, version: version + 1 };
             return answers ? Promise.resolve(fits ? version + 1 : null) : Promise.reject(new Error('Vault timed out'));
           });
-          vault.kvDeleteMetadata.mockImplementation(() => Promise.resolve(void (now = { value: null, version: 0 })));
+          vault.destroyVersions.mockImplementation((_path, versions) => {
+            if (versions.includes(now.version)) now = { ...now, value: null };
+            return Promise.resolve();
+          });
           return { put: (value: object) => (now = { value: JSON.stringify(value), version: now.version + 1 }), stored: () => (now.value === null ? null : (JSON.parse(now.value) as unknown)), version: () => now.version };
         };
 
@@ -368,8 +370,24 @@ describe('ConnectorOauthAppService', () => {
           const path = pathWith(null, isMade);
           await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('Vault timed out');
           expect(path.stored()).toBeNull();
+          // Vault can still make the write that it has not answered: the version it follows is used up.
+          expect(path.version()).toBeGreaterThan(0);
+          expect(vault.destroyVersions.mock.calls.map(([, versions]) => versions)).toEqual([Array.from({ length: path.version() }, (_, index) => index + 1)]);
           expect(events.emit).not.toHaveBeenCalled();
           expect(warn).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          ['a change', OLD],
+          ['a first registration', null],
+        ])('of %s, and the same form was saved over another server: its secrets stay (svc-1008-06)', async (_, start) => {
+          const before = start && buildRow('zendesk', { credentialsVaultPath: PATH }, { updatedDate: new Date(1) });
+          repo.findOne.mockResolvedValueOnce(before).mockResolvedValue(buildRow('zendesk', { credentialsVaultPath: PATH }, { updatedDate: new Date(2) }));
+          const path = pathWith(start, false);
+          const lost = vault.writeAtVersion.getMockImplementation()!;
+          vault.writeAtVersion.mockImplementationOnce((...args) => lost(...args).finally(() => path.put({ ...start, clientSecret: 'new' })));
+          await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('Vault timed out');
+          expect(path.stored()).toEqual({ ...start, clientSecret: 'new' });
         });
 
         it.each([
@@ -387,7 +405,7 @@ describe('ConnectorOauthAppService', () => {
       });
 
       it('reports of its secrets what somebody else took over since, and leaves theirs (svc-1008-06)', async () => {
-        vault.writeAtVersion.mockResolvedValueOnce(4).mockResolvedValueOnce(null);
+        vault.writeAtVersion.mockResolvedValueOnce(4);
         vault.readWithVersion.mockResolvedValueOnce({ value: '{"clientId":"id","clientSecret":"old"}', version: 3 }).mockResolvedValueOnce({ value: '{"clientId":"theirs","clientSecret":"new"}', version: 5 });
 
         await expect(svc.upsert('zendesk', ACTOR, { clientId: 'mine', clientSecret: 'new' })).rejects.toThrow('connection lost');
@@ -399,11 +417,11 @@ describe('ConnectorOauthAppService', () => {
         repo.findOne.mockResolvedValue(null);
         vault.readWithVersion.mockResolvedValueOnce({ value: null, version: 0 }).mockResolvedValueOnce({ value: '{"clientSecret":"new"}', version: 1 });
         await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
-        expect(vault.kvDeleteMetadata.mock.calls.map(([path]) => path)).toEqual([PATH]);
+        expect(vault.destroyVersions.mock.calls.map(([path, versions]) => [path, versions])).toEqual([[PATH, [1, 2]]]);
 
         vault.readWithVersion.mockResolvedValueOnce({ value: null, version: 0 }).mockResolvedValueOnce({ value: '{"clientSecret":"theirs"}', version: 2 });
         await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
-        expect(vault.kvDeleteMetadata).toHaveBeenCalledTimes(1);
+        expect(vault.destroyVersions).toHaveBeenCalledTimes(1);
         expect(events.emit).not.toHaveBeenCalled();
       });
     });
@@ -510,13 +528,14 @@ describe('ConnectorOauthAppService', () => {
       await svc.remove('monday', ACTOR);
 
       expect(repo.softDelete).toHaveBeenCalledWith({ vendor: 'monday' });
-      expect(vault.kvDeleteMetadata).toHaveBeenCalledWith('connector-apps/monday', expect.objectContaining({ organizationId: null, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: ACTOR }));
+      // Only what is there now, not the path: a late answer of Vault must not take a registration made since.
+      expect(vault.destroyVersions).toHaveBeenCalledWith('connector-apps/monday', [1, 2], expect.objectContaining({ organizationId: null, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: ACTOR }));
       expect(emitted('connector_app.deleted')).toEqual({ vendor: 'monday', actorUserId: ACTOR });
     });
 
     it('still deletes the row and emits when the Vault purge fails (best-effort)', async () => {
       const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-      vault.kvDeleteMetadata.mockRejectedValue(new Error('vault down'));
+      vault.destroyVersions.mockRejectedValue(new Error('vault down'));
 
       await expect(svc.remove('monday', ACTOR)).resolves.toBeUndefined();
 
@@ -525,25 +544,34 @@ describe('ConnectorOauthAppService', () => {
       error.mockRestore();
     });
 
-    it('what stayed in Vault is removed the next day, but not that of a vendor that is there again (svc-1008-06)', async () => {
-      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-      vault.kvDeleteMetadata.mockRejectedValueOnce(new Error('vault down'));
+    it('what stayed in Vault is removed the next day, but not what was stored after the row was deleted (svc-1008-06)', async () => {
+      const [error, warn] = (['error', 'warn'] as const).map((level) => jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined));
+      vault.destroyVersions.mockRejectedValueOnce(new Error('vault down'));
       await svc.remove('monday', ACTOR);
       expect(txRepo.update).not.toHaveBeenCalled();
 
-      repo.find.mockResolvedValue([buildRow('zendesk'), buildRow('monday')]);
-      txRepo.existsBy.mockImplementation((where) => Promise.resolve((where as { vendor: string }).vendor === 'zendesk'));
-      vault.kvDeleteMetadata.mockClear();
+      const deleted = { deletedDate: new Date(1000) };
+      const rows = [buildRow('zendesk'), buildRow('monday', {}, deleted), buildRow('newer', {}, deleted)];
+      repo.find.mockResolvedValue(rows);
+      repo.findOne.mockImplementation((options) => Promise.resolve(rows.find(({ vendor }) => vendor === (options as { where: { vendor: string } }).where.vendor) ?? null));
+      vault.readWithVersion.mockImplementation((path) => Promise.resolve({ value: '{}', version: 3, writtenAt: new Date(path.endsWith('newer') ? 1001 : 999) }));
+      vault.destroyVersions.mockClear();
       await svc.purgeDeleted();
-      expect(vault.kvDeleteMetadata.mock.calls.map(([path]) => path)).toEqual(['connector-apps/monday']);
+      expect(vault.destroyVersions.mock.calls.map(([path, versions]) => [path, versions])).toEqual([['connector-apps/monday', [1, 2, 3]]]);
       expect(txRepo.update.mock.calls).toEqual([[{ vendor: 'monday' }, { credentialsVaultPath: null }]]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('newer'));
+
+      // An administrator who deletes it again means it.
+      await svc.remove('newer', ACTOR);
+      expect(vault.destroyVersions).toHaveBeenLastCalledWith('connector-apps/newer', [1, 2, 3], expect.anything());
       error.mockRestore();
+      warn.mockRestore();
     });
 
     it('rejects a malformed vendor slug before deleting anything', async () => {
       await expect(svc.remove('../etc/passwd', ACTOR)).rejects.toBeInstanceOf(BadRequestException);
       expect(repo.softDelete).not.toHaveBeenCalled();
-      expect(vault.kvDeleteMetadata).not.toHaveBeenCalled();
+      expect(vault.destroyVersions).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });
   });

@@ -103,9 +103,9 @@ export class JiraTokenService {
       if (refreshToken) errorDesc = errorDesc.split(refreshToken).join('[redacted]');
       this.logger.warn(`JiraTokenService: token endpoint returned HTTP ${resp.status}: ${errorDesc}`);
       if (resp.status === 400 || resp.status === 401) {
-        throw new BadRequestException(`Jira token refresh failed — the connection must be re-authorized.`);
+        throw mintErrorForStatus(resp.status, `Jira token refresh failed — the connection must be re-authorized.`, body);
       }
-      throw mintErrorForStatus(resp.status, `Atlassian token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
+      throw mintErrorForStatus(resp.status, `Atlassian token endpoint returned an error (${resp.status}) — verify the connection and try again.`, body);
     }
 
     const tokenBody = body as JiraTokenResponse;

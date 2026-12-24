@@ -58,8 +58,9 @@ export class ReconnectException extends BadRequestException {
   constructor(
     message: string,
     readonly forUser: string,
+    options?: { cause: Error },
   ) {
-    super(message);
+    super(message, options);
   }
 }
 

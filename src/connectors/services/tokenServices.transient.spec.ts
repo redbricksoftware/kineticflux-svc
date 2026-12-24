@@ -4,6 +4,8 @@ import { GustoTokenService } from './gustoToken.service.js';
 import { JiraTokenService } from './jiraToken.service.js';
 import { MicrosoftTokenService } from './microsoftToken.service.js';
 import { MondayTokenService } from './mondayToken.service.js';
+import { isSignInEnded } from '../internal/mintErrorClassifier.js';
+import { OauthRefreshTokenService, type OauthRefreshVendor } from './oauthRefreshToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
 import { QuickbooksTokenService } from './quickbooksToken.service.js';
 import { SquareTokenService } from './squareToken.service.js';
@@ -13,6 +15,8 @@ import { ZoomTokenService } from './zoomToken.service.js';
 
 const app = { clientId: 'id', clientSecret: 'secret', refreshToken: 'refresh' };
 const redirectUri = 'https://app.invalid/callback';
+
+const REFRESH_VENDORS: OauthRefreshVendor[] = ['airtable', 'linear', 'docusign', 'ringcentral', 'adroll', 'outreach', 'pinterest', 'linkedin'];
 
 const CALLS: Record<string, () => Promise<unknown>> = {
   google: () => new GoogleTokenService().refresh(app),
@@ -51,5 +55,21 @@ describe('a token endpoint that is down for a moment gives 503, so that the run 
       fetchMock.mockResolvedValue(new Response('{"error":"invalid_grant"}', { status: 400 }));
       await expect(call()).rejects.toBeInstanceOf(BadRequestException);
     });
+  });
+
+  // Those of SignInRenewalSchedule: a refusal for another reason can be a mistake of ours, and ends (D125).
+  it.each(['google', 'jira', 'microsoft', 'quickbooks', 'xero', 'zoom', ...REFRESH_VENDORS])('%s: only invalid_grant says that the sign-in is over', async (vendor) => {
+    const call = CALLS[vendor] ?? (() => new OauthRefreshTokenService().refresh(vendor as OauthRefreshVendor, app));
+    for (const [status, error, isOver] of [
+      [400, 'invalid_grant', true],
+      [403, 'invalid_grant', true],
+      [401, 'invalid_client', false],
+      [400, 'invalid_request', false],
+    ] as const) {
+      fetchMock.mockResolvedValue(new Response(JSON.stringify({ error }), { status }));
+      const err: unknown = await call().catch((thrown: unknown) => thrown);
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(isSignInEnded(err)).toBe(isOver);
+    }
   });
 });

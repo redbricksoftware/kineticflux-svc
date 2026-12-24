@@ -283,7 +283,8 @@ function build(
         return Promise.resolve(undefined);
       })
     : jest.fn().mockResolvedValue(undefined);
-  const secretRefService = { resolve: secretRefResolveFn, update: secretRefUpdateFn } as unknown as SecretRefService;
+  const restartAgeFn = jest.fn().mockResolvedValue(undefined);
+  const secretRefService = { resolve: secretRefResolveFn, update: secretRefUpdateFn, restartAge: restartAgeFn } as unknown as SecretRefService;
 
   // VaultClient read is still needed for non-SecretRef paths (e.g., platform config).
   // write is no longer called from materialise*OAuth2 methods after W0.12.
@@ -435,6 +436,7 @@ function build(
     secretRefFindOne,
     secretRefResolveFn,
     secretRefUpdateFn,
+    restartAgeFn,
     vaultReadFn,
     vaultWriteFn,
     microsoftRefreshFn,
@@ -1466,6 +1468,51 @@ describe('ConnectorInstanceInternalService', () => {
       const creds = (result as { creds: Record<string, unknown> }).creds;
       expect(creds.accessToken).toBeUndefined();
       expect(creds.clientSecret).toBeUndefined();
+    });
+
+    describe('keepSignIn, for one that no run uses (D125)', () => {
+      const saved = { id: process.env.GOOGLE_CLIENT_ID, secret: process.env.GOOGLE_CLIENT_SECRET };
+      beforeEach(() => Object.assign(process.env, { GOOGLE_CLIENT_ID: 'platform', GOOGLE_CLIENT_SECRET: 'platform-secret' }));
+      afterEach(() => {
+        for (const [name, value] of [
+          ['GOOGLE_CLIENT_ID', saved.id],
+          ['GOOGLE_CLIENT_SECRET', saved.secret],
+        ] as const) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      });
+
+      it('with the app of the platform: uses the refresh token once, stores nothing, and its time begins again', async () => {
+        const instance = buildGoogleInstance();
+        const { svc, googleRefreshFn, secretRefUpdateFn, restartAgeFn } = build({ instance, vaultValue: JSON.stringify({ refreshToken: 'rt-platform' }) });
+        await svc.keepSignIn(instance);
+        expect(googleRefreshFn.mock.calls).toEqual([[{ clientId: 'platform', clientSecret: 'platform-secret', refreshToken: 'rt-platform' }]]);
+        expect(restartAgeFn).toHaveBeenCalledWith(ORG_ID, SECRET_REF_ID);
+        expect(secretRefUpdateFn).not.toHaveBeenCalled();
+
+        googleRefreshFn.mockRejectedValue(new BadRequestException('refused'));
+        await expect(svc.keepSignIn(instance)).rejects.toThrow('refused');
+        expect(restartAgeFn).toHaveBeenCalledTimes(1);
+      });
+
+      it('with an app of the user it renews as a run does', async () => {
+        const instance = buildGoogleInstance({ metadata: { clientId: 'byo-client', grantedScopes: SCOPES } });
+        const { svc, googleRefreshFn, secretRefUpdateFn, restartAgeFn } = build({ instance, vaultValue: JSON.stringify({ refreshToken: 'rt-byo', clientSecret: 'g-secret' }) });
+        await svc.keepSignIn(instance);
+        expect(googleRefreshFn.mock.calls).toEqual([[{ clientId: 'byo-client', clientSecret: 'g-secret', refreshToken: 'rt-byo' }]]);
+        expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
+        expect(restartAgeFn).not.toHaveBeenCalled();
+      });
+
+      it('without an app here there is nothing to do', async () => {
+        delete process.env.GOOGLE_CLIENT_SECRET;
+        const instance = buildGoogleInstance();
+        const { svc, googleRefreshFn, restartAgeFn } = build({ instance, vaultValue: JSON.stringify({ refreshToken: 'rt-platform' }) });
+        await svc.keepSignIn(instance);
+        expect(googleRefreshFn).not.toHaveBeenCalled();
+        expect(restartAgeFn).not.toHaveBeenCalled();
+      });
     });
 
     it('BYO: refreshes in svc and returns ONLY accessToken + clientId (no clientSecret, no refreshToken)', async () => {
@@ -3249,13 +3296,18 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
     };
     const redis = {
       get: (key: string): Promise<string | null> => Promise.resolve(live(key)?.value ?? null),
-      set: (key: string, value: string, _px: string, ttlMs: number, _nx: string): Promise<'OK' | null> => {
-        if (live(key)) return Promise.resolve(null);
-        keys.set(key, { value, expiresAt: Date.now() + ttlMs });
-        return Promise.resolve('OK');
-      },
-      eval: (_script: string, _n: number, key: string, token: string): Promise<number> => {
-        if (live(key)?.value === token) {
+      // The script with two keys takes the lease, unless an edit waits, whose mark is the second key; the one with one key gives it back.
+      eval: (_script: string, keyCount: number, key: string, ...args: (string | number)[]): Promise<number> => {
+        if (keyCount === 2) {
+          const [mark, token, ttlMs, markMs] = args.map(String);
+          if (markMs) keys.set(mark, { value: '1', expiresAt: Date.now() + Number(markMs) });
+          else if (live(mark)) return Promise.resolve(0);
+          if (live(key)) return Promise.resolve(0);
+          keys.set(key, { value: token, expiresAt: Date.now() + Number(ttlMs) });
+          keys.delete(mark);
+          return Promise.resolve(1);
+        }
+        if (live(key)?.value === args[0]) {
           keys.delete(key);
           return Promise.resolve(1);
         }

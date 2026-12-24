@@ -233,6 +233,38 @@ describe('connector instance lifecycle (e2e)', () => {
       expect(redeemed).toEqual(['refresh-0']);
     });
 
+    it('a wrong secret of our own app does not use up the time that is left', async () => {
+      const { connectorInstanceId } = await signedIn('Outreach, app secret wrong');
+      jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response('{"error":"invalid_client"}', { status: 401 })));
+      await renewDue();
+      const { instance } = await reload(connectorInstanceId);
+      const seconds = await app.get<Redis>(IB_REDIS_CLIENT, { strict: false }).ttl(`kf:connector:sign-in-renewal:${instance.secretRefId}`);
+      expect(seconds).toBeGreaterThan(0);
+      expect(seconds).toBeLessThanOrEqual(86_400);
+      expect(instance.lastTestStatus).toBeNull();
+    });
+
+    it('one that is over is marked, until somebody enters new credentials (svc-1030-02)', async () => {
+      const { connectorInstanceId } = await signedIn('Outreach, over');
+      jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response('{"error":"invalid_grant"}', { status: 400 })));
+      await renewDue();
+      expect((await reload(connectorInstanceId)).instance.lastTestStatus).toBe('FAILED');
+    });
+
+    it('a new client secret does not make the refresh token younger', async () => {
+      const id = '11111111-2222-4333-8444-555555555555';
+      const credsJson = { tenantId: id, clientId: id, clientSecret: 'secret-one-0123456789', accessToken: 'x'.repeat(40), refreshToken: 'refresh-of-day-0-0123456789' };
+      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'client secret changed', credsJson } as never, actor);
+      const secretRefId = async () => (await reload(connectorInstanceId)).instance.secretRefId;
+      const first = await secretRefId();
+      await ds.query(`UPDATE "secret_refs" SET "valueChangedAt" = now() - interval '50 days' WHERE "secretRefId" = $1 AND "organizationId" = $2`, [first, orgId]);
+      await service.update(orgId, connectorInstanceId, { credsJsonPatch: { clientSecret: 'secret-two-0123456789' } }, actor);
+      const second = await secretRefId();
+      expect(second).not.toBe(first);
+      const [{ days }] = await ds.query<Array<{ days: string }>>(`SELECT EXTRACT(epoch FROM now() - "valueChangedAt") / 86400 AS days FROM "secret_refs" WHERE "secretRefId" = $1 AND "organizationId" = $2`, [second, orgId]);
+      expect(Math.round(Number(days))).toBe(50);
+    });
+
     it('is not lost when Vault does not take the renewed one', async () => {
       const { connectorInstanceId, redeemed } = await signedIn('Outreach, Vault down');
       vaultIsDown = true;

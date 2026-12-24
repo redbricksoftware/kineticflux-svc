@@ -447,6 +447,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     // EntityManager-aware call to flip the old SecretRef inactive inside the
     // outer txn (see secretRef.service.ts).
     markInactive: jest.fn().mockResolvedValue(undefined),
+    takeAgeOf: jest.fn().mockResolvedValue(undefined),
     // Org-scoped existence probe used to validate a caller-supplied secretRefId
     // (CONNECTORINS-1-6) and to decide whether a rename may carry the backing
     // ref's name (CONNECTORINS-1-9). Default row's name deliberately does NOT
@@ -1471,6 +1472,32 @@ describe('ConnectorInstanceService', () => {
       const built = signedIn('docusign', AT.DOCUSIGN_OAUTH2, AT.API_KEY, { accessToken: 'old-access-token', refreshToken: 'old-refresh-token', accessTokenExpiresAt: 1 }, metadata);
       await built.svc.update(ORG_A, INSTANCE_ID, { [field]: { accountId: '0b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11', ...(field === 'credsJson' ? {} : { accessToken: 'old-access-token' }) } }, ACTOR);
       expect(stored(built)).toMatchObject({ accessToken: 'old-access-token', refreshToken: 'old-refresh-token' });
+      // The vendor counts the time from the last renewal, not from this change (D125).
+      const { secretRefId } = (await built.secretRefService.create.mock.results[0].value) as { secretRefId: string };
+      expect(built.secretRefService.takeAgeOf).toHaveBeenCalledWith(expect.anything(), ORG_A, secretRefId, buildInstance().secretRefId);
+    });
+
+    it('a new refresh token has its full time', async () => {
+      const built = signedIn(
+        'm365',
+        AT.MICROSOFT_OAUTH2,
+        AT.MICROSOFT_OAUTH2,
+        { clientSecret: 'secret-one-0123456789', accessToken: 'x'.repeat(40), refreshToken: 'old-refresh-token-0123456789' },
+        { tenantId: '1b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11', clientId: '1b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11' },
+      );
+      await built.svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { refreshToken: 'new-refresh-token-0123456789' } }, ACTOR);
+      expect(stored(built)).toMatchObject({ refreshToken: 'new-refresh-token-0123456789' });
+      expect(built.secretRefService.takeAgeOf).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{}, null],
+      [{ lastTestStatus: CredentialTestStatusENUM.VERIFIED }, CredentialTestStatusENUM.VERIFIED],
+    ])('new credentials do not keep the failed test of the old ones: %j (svc-1030-02)', async (dto, expected) => {
+      const connector = buildSftpConnector({ vendor: 'linear', authType: AT.LINEAR_API_KEY, allowedAuthTypes: [AT.LINEAR_API_KEY] });
+      const built = build([{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType: AT.LINEAR_API_KEY, metadata: {}, lastTestStatus: CredentialTestStatusENUM.FAILED, lastTestedAt: new Date(1) }], [connector]);
+      await built.svc.update(ORG_A, INSTANCE_ID, { ...dto, credsJson: { apiKey: 'lin_api_0123456789abcdef' } }, ACTOR);
+      expect(callArg<ConnectorInstance>(built.instanceWrite.save).lastTestStatus).toBe(expected);
     });
   });
 

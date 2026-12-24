@@ -43,7 +43,14 @@ interface UnsavedSecrets {
   /** What was there before, or null for a registration that is new. */
   previous: CredentialBlob | null;
   changedFields: string[];
+  /** The row as it was then. Whoever saves the registration afterwards changes it. */
+  rowState: string;
 }
+
+const rowStateOf = (row: ConnectorOauthApp | null): string => JSON.stringify([row?.standardFields?.updatedDate ?? null, row?.standardFields?.deletedDate ?? null]);
+
+/** All versions up to this one. Vault passes over those that it no longer has. */
+const versionsUpTo = (version: number): number[] => Array.from({ length: version }, (_, index) => index + 1);
 
 type SecretField = (typeof SECRET_FIELDS)[number];
 
@@ -208,6 +215,7 @@ export class ConnectorOauthAppService {
         confirmed: false,
         previous: prior?.credentialsVaultPath ? priorBlob : null,
         changedFields: this.diffChangedFields(body, prior, priorBlob).filter((field) => submitted.some((secret) => secret === field)),
+        rowState: rowStateOf(row),
       };
       onSecretsWritten(unsaved);
       const written = await this.vault.writeAtVersion(path, JSON.stringify(blob), stored.version, this.userCtx(actorUserId));
@@ -264,32 +272,36 @@ export class ConnectorOauthAppService {
    * The row was not saved, but Vault has the new secrets. Without this, a pod that
    * restarts would use them while the others use the old ones, and a retry would
    * report that nothing changed. When Vault refuses, the change is there, so it is
-   * reported. When somebody else has stored secrets since, theirs stay (svc-1008-06),
-   * and what they took over from this change is reported. A write that Vault did not confirm can have been made
-   * all the same: the next save would find the new secret there and not list it as changed.
+   * reported. When somebody else has saved the registration since, theirs stays (svc-1008-06),
+   * also when it is the same form sent twice, and what they took over from this change is reported.
+   * A write that Vault did not confirm can have been made all the same, or be made later.
    */
   private async undoVaultWrite(vendor: string, own: UnsavedSecrets, actorUserId: string): Promise<void> {
     const path = connectorAppVaultPath(vendor);
     const ctx = this.userCtx(actorUserId);
     const { previous, changedFields } = own;
     try {
-      // Not made: writing the old ones again uses up the version, so that it cannot be made later either.
-      if (previous && !own.confirmed && (await this.vault.writeAtVersion(path, JSON.stringify(previous), own.version - 1, ctx)) !== null) return;
-      // Without Vault's word the version can be that of somebody else.
-      const isOwn = async () => {
-        if (own.confirmed) return true;
-        const { value, version } = await this.vault.readWithVersion(path, ctx);
-        return version === own.version && value === JSON.stringify(own.blob);
-      };
-      if (previous && (await isOwn()) && (await this.vault.writeAtVersion(path, JSON.stringify(previous), own.version, ctx)) !== null) return;
-      // A path cannot be removed at a version, so nobody may register the vendor meanwhile.
-      const removed = !previous && (await this.inTurn(vendor, async () => (await this.vault.readWithVersion(path, ctx)).version === own.version && (await isOwn()) && (await this.vault.kvDeleteMetadata(path, ctx), true)));
-      if (removed) return;
-      const { value, version } = await this.vault.readWithVersion(path, ctx);
-      if (version < own.version) return;
-      const current = value === null ? {} : this.parseBlob(value);
-      const kept = SECRET_FIELDS.filter((field) => changedFields.includes(field) && current[field] === own.blob[field]);
-      this.logger.warn(`The registration of ${vendor} was not saved, and somebody else has stored its secrets since: theirs stay`);
+      const kept = await this.inTurn(vendor, async (em) => {
+        const row = await em.getRepository(ConnectorOauthApp).findOne({ where: { vendor }, withDeleted: true });
+        const isSavedSince = rowStateOf(row) !== own.rowState;
+        for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+          const { value, version } = await this.vault.readWithVersion(path, ctx);
+          // Not made, or not yet: another value uses up the version, so that it cannot be made later either.
+          const isMissing = version < own.version;
+          const isOwn = version === own.version && (own.confirmed || value === JSON.stringify(own.blob));
+          if (isSavedSince || (!isMissing && !isOwn)) {
+            const current = value === null ? {} : this.parseBlob(value);
+            return isMissing ? [] : SECRET_FIELDS.filter((field) => changedFields.includes(field) && current[field] === own.blob[field]);
+          }
+          const written = await this.vault.writeAtVersion(path, JSON.stringify(previous ?? {}), version, ctx);
+          if (written === null) continue; // the late one was made just now
+          if (!previous) await this.vault.destroyVersions(path, versionsUpTo(written), ctx);
+          return null;
+        }
+        throw new Error('they change all the time');
+      });
+      if (!kept) return;
+      this.logger.warn(`The registration of ${vendor} was not saved, and somebody else has saved it since: theirs stays`);
       if (kept.length > 0) this.events.emit('connector_app.updated', { vendor, changedFields: kept, actorUserId });
     } catch (err) {
       this.logger.error(`The registration of ${vendor} was not saved, but its secrets in Vault ${own.confirmed ? 'are' : 'may be'} the new ones: ${err instanceof Error ? err.message : String(err)}`);
@@ -351,9 +363,8 @@ export class ConnectorOauthAppService {
 
     // Best-effort, and AFTER the row is committed: a purge failure must leave un-GC'd
     // Vault material rather than a live row pointing at destroyed credentials.
-    // `kvDeleteMetadata` is idempotent (404 → ok) and destroys every version. Who has
-    // registered the vendor again since keeps the new secrets (svc-1008-06).
-    await this.purgeIfDeleted(slug, actorUserId);
+    // Who has registered the vendor again since keeps the new secrets (svc-1008-06).
+    await this.purgeIfDeleted(slug, actorUserId, () => true);
 
     // Emitted unconditionally, including when no row matched: the Vault purge
     // above is destructive on its own (it can remove an orphaned blob), so the
@@ -366,17 +377,32 @@ export class ConnectorOauthAppService {
   async purgeDeleted(): Promise<void> {
     try {
       const deleted = await this.repo.find({ where: { credentialsVaultPath: Not(IsNull()), standardFields: { deletedDate: Not(IsNull()) } }, withDeleted: true });
-      for (const { vendor } of deleted) await this.purgeIfDeleted(vendor, 'connector-app-purge');
+      for (const { vendor } of deleted) {
+        // A database from a backup, or of another environment, can lack a registration that Vault has.
+        await this.purgeIfDeleted(vendor, 'connector-app-purge', (row, writtenAt) => Boolean(row?.standardFields.deletedDate && writtenAt && writtenAt <= row.standardFields.deletedDate));
+      }
     } catch (err) {
       this.logger.error(`Deleted connector apps could not be looked for: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  private async purgeIfDeleted(vendor: string, actorId: string): Promise<void> {
+  /**
+   * Destroys the versions that are there now, and not the path: if Vault carries that out late, it
+   * does not touch a registration made since, and the numbers go on, so that a late write fails too.
+   */
+  private async purgeIfDeleted(vendor: string, actorId: string, isOfDeleted: (row: ConnectorOauthApp | null, writtenAt: Date | null) => boolean): Promise<void> {
     await this.inTurn(vendor, async (em) => {
       const apps = em.getRepository(ConnectorOauthApp);
-      if (await apps.existsBy({ vendor })) return;
-      await this.vault.kvDeleteMetadata(connectorAppVaultPath(vendor), this.systemCtx(actorId));
+      const row = await apps.findOne({ where: { vendor }, withDeleted: true });
+      if (row && !row.standardFields?.deletedDate) return;
+      const path = connectorAppVaultPath(vendor);
+      const ctx = this.systemCtx(actorId);
+      const { value, version, writtenAt } = await this.vault.readWithVersion(path, ctx);
+      if (value !== null && !isOfDeleted(row, writtenAt)) {
+        this.logger.warn(`The secrets of the deleted connector app ${vendor} were stored after it was deleted, so they stay in Vault. Register it again, or delete it again`);
+        return;
+      }
+      if (version > 0) await this.vault.destroyVersions(path, versionsUpTo(version), ctx);
       await apps.update({ vendor }, { credentialsVaultPath: null });
     }).catch((err: unknown) => {
       this.logger.error(`The secrets of the deleted connector app ${vendor} could not be removed from Vault; it is tried again every day: ${err instanceof Error ? err.message : String(err)}`);

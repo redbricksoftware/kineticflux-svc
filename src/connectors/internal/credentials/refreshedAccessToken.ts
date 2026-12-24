@@ -1,7 +1,7 @@
 import type { OauthRefreshVendor } from '../../services/oauthRefreshToken.service.js';
 import type { MaterialiserDeps, RenewingMaterialiseContext } from './context.js';
 import { parseEpochMs, ReconnectException, throwClassifiedMintError, TOKEN_EXPIRY_SAFETY_MS } from './helpers.js';
-import { isTransientMintError } from '../mintErrorClassifier.js';
+import { isTransientMintError, SignInEndedException } from '../mintErrorClassifier.js';
 
 interface RefreshClient {
   clientId: string;
@@ -33,6 +33,8 @@ const VENDORS: Readonly<Record<OauthRefreshVendor | 'jira' | 'quickbooks' | 'xer
   'ringcentral-sandbox': RINGCENTRAL,
   outreach: { label: 'Outreach', appEnv: 'OUTREACH_OAUTH' },
   adroll: { label: 'AdRoll', appEnv: 'ADROLL' },
+  pinterest: { label: 'Pinterest', appEnv: 'PINTEREST_OAUTH' },
+  linkedin: { label: 'LinkedIn', appEnv: 'LINKEDIN_OAUTH' },
   jira: { label: 'Jira', appEnv: 'JIRA_OAUTH', refresh: (deps, client) => deps.jiraToken.refresh(client) },
   quickbooks: { label: 'QuickBooks', appEnv: 'QUICKBOOKS_OAUTH', refresh: (deps, client) => deps.quickbooksToken.refresh(client) },
   xero: { label: 'Xero', appEnv: 'XERO_OAUTH', refresh: (deps, client) => deps.xeroToken.refresh(client) },
@@ -74,7 +76,7 @@ export async function refreshedAccessToken(vendor: keyof typeof VENDORS, ctx: Re
   const client = { clientId, clientSecret, refreshToken };
   const refreshed = await (refresh ? refresh(deps, client) : deps.oauthRefreshToken.refresh(vendor as OauthRefreshVendor, client)).catch((err: unknown) => {
     if (isTransientMintError(err)) throwClassifiedMintError(label, connectorInstanceId, err);
-    throw new ReconnectException(`${label} token mint failed for ConnectorInstance ${connectorInstanceId}: ${err instanceof Error ? err.message : String(err)}`, again);
+    throw new ReconnectException(`${label} token mint failed for ConnectorInstance ${connectorInstanceId}: ${err instanceof Error ? err.message : String(err)}`, again, err instanceof SignInEndedException ? { cause: err } : undefined);
   });
   const value = JSON.stringify({ ...parsed, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken, accessTokenExpiresAt: now + refreshed.expiresInSec * 1000 });
   try {

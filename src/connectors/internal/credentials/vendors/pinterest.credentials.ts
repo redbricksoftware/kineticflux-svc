@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiserEntry } from '../context.js';
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * Pinterest OAuth2 credentials (authType=PINTEREST_OAUTH2). Two-field envelope:
@@ -12,14 +12,8 @@ import type { MaterialiserEntry } from '../context.js';
  * only identifier and CAN CHANGE if the user renames their account. Treat it as
  * a display hint; do NOT use as a stable foreign key.
  *
- * Access tokens: ~30 days. Refresh tokens: ~1 year (rolling) with continuous_refresh=true.
- * v1 deferred-refresh: stale tokens force re-connect via modal.
- *
- * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
- * on-prem agents. Under v1 deferred-refresh NOTHING consumes it (neither svc nor the
- * runner), so forwarding a ~1-year credential was pure exposure (SVC-SEC-190 /
- * RUN-SEC-071). It remains Vault-side for the v2 refresh path. Same withhold bar as
- * AdRoll (the matched deferred-refresh control).
+ * `refreshToken` STAYS IN SVC (Vault): it is never forwarded to the runner or to
+ * on-prem agents (SVC-SEC-190). svc renews the access token with it, see refreshedAccessToken.
  */
 export interface ResolvedPinterestOAuth2Credentials {
   readonly username: string;
@@ -32,12 +26,12 @@ export interface ResolvedPinterestOAuth2Credentials {
  * username is non-secret and lives on instance.metadata (written by the OAuth
  * callback from GET /v5/user_account post-token-exchange).
  * accessToken and refreshToken (both type=password) live in Vault.
- * For authz-code: tokens pass through directly — NOT minted JIT.
  *
  * QUIRK: Pinterest does NOT expose a stable numeric user id. username CAN CHANGE
  * if the user renames their Pinterest account. Treat it as a display hint only.
  */
-function materialisePinterestOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedPinterestOAuth2Credentials {
+async function materialisePinterestOAuth2(ctx: RenewingMaterialiseContext): Promise<ResolvedPinterestOAuth2Credentials> {
+  const { connectorInstanceId, instance, parsed } = ctx;
   // Merge defensively; Vault wins on any collision so a regression that
   // double-stores a token can never leak the metadata copy.
   const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
@@ -45,25 +39,16 @@ function materialisePinterestOAuth2(connectorInstanceId: string, instance: Conne
   if (typeof merged.username !== 'string' || !merged.username) {
     throw new BadRequestException(`Pinterest OAuth2 ConnectorInstance ${connectorInstanceId} is missing username on metadata`);
   }
-  if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-    throw new BadRequestException(`Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
-  }
-  // Validate the refresh token is present (confirms a complete OAuth handshake was
-  // persisted) but do NOT forward it to the runner — see the withhold note on
-  // ResolvedPinterestOAuth2Credentials. It stays Vault-side for v2 refresh.
-  if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-    throw new BadRequestException(`Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
-  }
-
-  return {
-    username: merged.username,
-    accessToken: merged.accessToken,
-  };
+  return { username: merged.username, accessToken: await refreshedAccessToken('pinterest', ctx) };
 }
 
 export const pinterestEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
-    materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2, creds: materialisePinterestOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
+    renewsStoredToken: true,
+    // https://developers.pinterest.com/docs/getting-started/set-up-authentication-and-authorization/
+    refreshTokenDays: 60,
+    hasApp: hasAppOf('pinterest'),
+    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2, creds: await materialisePinterestOAuth2(ctx) }),
   },
 ];

@@ -1,12 +1,14 @@
 import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { ConnectorInstance } from '@kineticflux/shared-dto';
+import { ConnectorInstance, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import type { Redis } from 'ioredis';
 import { DataSource, Repository } from 'typeorm';
 import { IB_REDIS_CLIENT } from '../../../runEvents/services/runEvents.service.js';
 import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
+import { ShutdownCoordinator } from '../../../shared/shutdownCoordinator.js';
 import { ConnectorInstanceInternalService } from '../connectorInstanceInternal.service.js';
+import { isSignInEnded } from '../mintErrorClassifier.js';
 import { ALL_MATERIALISER_ENTRIES } from './vendors/index.js';
 
 const LOCK = 'cron:sign-in-renewal';
@@ -14,13 +16,13 @@ const LOCK = 'cron:sign-in-renewal';
 const LOCK_TTL_MS = 10 * 60_000;
 export const RENEWALS_PER_VENDOR_AND_MINUTE = 5;
 /** Those that were tried a short time ago are among them. */
-const CANDIDATES_PER_VENDOR = 500;
+const PAGE_PER_VENDOR = 500;
 const TRIED_KEY = 'kf:connector:sign-in-renewal:';
 const HOUR_SEC = 60 * 60;
 const DAY_SEC = 24 * HOUR_SEC;
 
 /** What a materialiser entry says of its refresh tokens. Without a vendor it is for each one with this type. */
-const LIMITS = ALL_MATERIALISER_ENTRIES.flatMap(({ authType, vendor, ...entry }) => ('refreshTokenDays' in entry && entry.refreshTokenDays ? [{ authType, vendor, days: entry.refreshTokenDays }] : []));
+export const SIGN_INS_TO_KEEP = ALL_MATERIALISER_ENTRIES.flatMap(({ authType, vendor, ...entry }) => ('refreshTokenDays' in entry && entry.refreshTokenDays ? [{ authType, vendor, days: entry.refreshTokenDays }] : []));
 
 interface DueSignIn {
   connectorInstanceId: string;
@@ -52,7 +54,7 @@ const DUE_SQL = `
       ORDER BY s."secretRefId", i."connectorInstanceId"
     ) due
   ) placed
-  WHERE place <= ${CANDIDATES_PER_VENDOR}
+  WHERE place > $3 AND place <= $3 + ${PAGE_PER_VENDOR}
   ORDER BY vendor, place`;
 
 /**
@@ -63,6 +65,8 @@ const DUE_SQL = `
 @Injectable()
 export class SignInRenewalSchedule {
   private readonly logger = new Logger(SignInRenewalSchedule.name);
+  private isStopping = false;
+  private running: Promise<void> = Promise.resolve();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -70,10 +74,27 @@ export class SignInRenewalSchedule {
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
     private readonly leaderLock: RedisLeaderLockService,
     private readonly credentials: ConnectorInstanceInternalService,
-  ) {}
+    shutdown: ShutdownCoordinator,
+  ) {
+    // The vendor may have replaced a refresh token already, and only this process has the new one.
+    shutdown.register({
+      label: 'cron:sign-in-renewal',
+      phase: 'consumer',
+      close: () => {
+        this.isStopping = true;
+        return this.running;
+      },
+      force: () => undefined,
+    });
+  }
 
   @Cron(CronExpression.EVERY_MINUTE, { name: 'sign-in-renewal' })
   async tick(): Promise<void> {
+    if (this.isStopping) return;
+    await (this.running = Promise.all([this.running, this.renewAsLeader()]).then(() => undefined));
+  }
+
+  private async renewAsLeader(): Promise<void> {
     if (!(await this.leaderLock.acquire(LOCK, LOCK_TTL_MS).catch(() => false))) return;
     try {
       await this.renewDue(new Date());
@@ -85,17 +106,26 @@ export class SignInRenewalSchedule {
   }
 
   async renewDue(now: Date): Promise<void> {
-    const due = await this.dataSource.query<DueSignIn[]>(DUE_SQL, [JSON.stringify(LIMITS), now]);
-    if (due.length === 0) return;
-    const tried = await this.redis.mget(due.map(({ secretRefId }) => TRIED_KEY + secretRefId));
-    const untried = due.filter((_, i) => tried[i] === null);
-    const vendors = new Set(untried.map(({ vendor }) => vendor));
-    await Promise.all([...vendors].map((name) => this.renewOneByOne(untried.filter(({ vendor }) => vendor === name).slice(0, RENEWALS_PER_VENDOR_AND_MINUTE))));
+    const next = new Map<string, DueSignIn[]>();
+    for (let after = 0; ; after += PAGE_PER_VENDOR) {
+      const page = await this.dataSource.query<DueSignIn[]>(DUE_SQL, [JSON.stringify(SIGN_INS_TO_KEEP), now, after]);
+      if (page.length === 0) break;
+      const tried = await this.redis.mget(page.map(({ secretRefId }) => TRIED_KEY + secretRefId));
+      const seen = new Map<string, number>();
+      page.forEach((signIn, i) => {
+        seen.set(signIn.vendor, (seen.get(signIn.vendor) ?? 0) + 1);
+        const wanted = next.get(signIn.vendor) ?? [];
+        if (tried[i] === null && wanted.length < RENEWALS_PER_VENDOR_AND_MINUTE) next.set(signIn.vendor, [...wanted, signIn]);
+      });
+      // More of a vendor only when so many were tried a short time ago that its share is not full.
+      if (![...seen].some(([vendor, count]) => count === PAGE_PER_VENDOR && (next.get(vendor)?.length ?? 0) < RENEWALS_PER_VENDOR_AND_MINUTE)) break;
+    }
+    await Promise.all([...next.values()].map((signIns) => this.renewOneByOne(signIns)));
   }
 
   private async renewOneByOne(signIns: DueSignIn[]): Promise<void> {
     for (const signIn of signIns) {
-      if (!(await this.renew(signIn))) return;
+      if (this.isStopping || !(await this.renew(signIn))) return;
     }
   }
 
@@ -106,7 +136,7 @@ export class SignInRenewalSchedule {
     await notAgainFor(HOUR_SEC);
     try {
       const instance = await this.instances.findOne({ where: { connectorInstanceId, organizationId }, relations: { connector: true } });
-      if (instance) await this.credentials.renewStoredToken(instance);
+      if (instance) await this.credentials.keepSignIn(instance);
       // It is still due when there was nothing to renew, such as a token that was entered by hand.
       await notAgainFor(DAY_SEC);
       return true;
@@ -117,8 +147,15 @@ export class SignInRenewalSchedule {
         this.logger.warn('A sign-in could not be renewed now; it is tried again in an hour', { ...about, error: err instanceof Error ? err.name : 'unknown' });
         return false;
       }
-      // Its runs say so too. By the end of this time the refresh token is over, unless somebody signs in again.
+      if (!isSignInEnded(err)) {
+        this.logger.warn('The renewal of a sign-in was refused; it is tried again in a day', about);
+        await notAgainFor(DAY_SEC);
+        return true;
+      }
+      // By the end of this time the refresh token is over, unless somebody signs in again. The list of the
+      // connections shows it, and its test says what to do (svc-1030-02).
       this.logger.warn('The renewal of a sign-in was refused: somebody has to sign in again', about);
+      await this.instances.update({ organizationId, secretRefId }, { lastTestStatus: CredentialTestStatusENUM.FAILED, lastTestedAt: new Date() });
       await notAgainFor((days * DAY_SEC) / 3);
       return true;
     }

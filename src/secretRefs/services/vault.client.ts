@@ -63,6 +63,13 @@ export class VaultUnavailableException extends ServiceUnavailableException {
   }
 }
 
+/** A value of a KV-v2 path, with the number of its version and when Vault made it. */
+export interface StoredVersion {
+  value: string | null;
+  version: number;
+  writtenAt: Date | null;
+}
+
 export interface AccessContext {
   // null = platform-level operation with no owning organization.
   organizationId: string | null;
@@ -292,23 +299,28 @@ export class VaultClient {
     });
   }
 
-  /** `read` with the version of the value, for `writeAtVersion`. Without a value it is null; the version is 0 if there never was one. */
-  async readWithVersion(path: string, ctx: AccessContext): Promise<{ value: string | null; version: number }> {
+  /** `read` with the version of the value, for `writeAtVersion`, and when Vault made it. Without a value it is null; the version is 0 if there never was one. */
+  async readWithVersion(path: string, ctx: AccessContext): Promise<StoredVersion> {
     const encodedPath = this.encodePath(path);
-    return this.execute<{ value: string | null; version: number }>(path, ctx, SecretAccessActionENUM.READ, async (token) => {
+    return this.execute<StoredVersion>(path, ctx, SecretAccessActionENUM.READ, async (token) => {
       const res = await this.vaultFetch(`${this.deps.baseUrl}/v1/secret/data/${encodedPath}`, { headers: { 'X-Vault-Token': token } }, 'read');
       if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
       if (!res.ok && res.status !== 404) return { kind: 'error', status: res.status };
       // A 404 says the version too when the last value was deleted.
       const { data } = this.assertObject(await res.json(), 'read', 'root');
       if (res.status === 404) {
-        const metadata = (data as { metadata?: { version?: unknown } } | null | undefined)?.metadata;
-        return { kind: 'ok', value: { value: null, version: metadata ? this.assertNumber(metadata.version, 'read', 'data.metadata.version') : 0 } };
+        const metadata = (data as { metadata?: Record<string, unknown> } | null | undefined)?.metadata;
+        return { kind: 'ok', value: { value: null, ...(metadata ? this.versionOf(metadata) : { version: 0, writtenAt: null }) } };
       }
       const outer = this.assertObject(data, 'read', 'data');
       const value = this.assertString(this.assertObject(outer.data, 'read', 'data.data').value, 'read', 'data.data.value');
-      return { kind: 'ok', value: { value, version: this.assertNumber(this.assertObject(outer.metadata, 'read', 'data.metadata').version, 'read', 'data.metadata.version') } };
+      return { kind: 'ok', value: { value, ...this.versionOf(this.assertObject(outer.metadata, 'read', 'data.metadata')) } };
     });
+  }
+
+  private versionOf(metadata: Record<string, unknown>): Omit<StoredVersion, 'value'> {
+    const writtenAt = typeof metadata.created_time === 'string' ? new Date(metadata.created_time) : null;
+    return { version: this.assertNumber(metadata.version, 'read', 'data.metadata.version'), writtenAt: writtenAt && !Number.isNaN(writtenAt.getTime()) ? writtenAt : null };
   }
 
   /** Writes only when the path still has this version (0: nothing). Returns the new version, or null when somebody else wrote meanwhile. */
@@ -409,6 +421,17 @@ export class VaultClient {
       },
       recordAccess,
     );
+  }
+
+  /** Removes these versions for ever; the path and its count of versions stay. Vault passes over numbers that it does not have. */
+  async destroyVersions(path: string, versions: number[], ctx: AccessContext): Promise<void> {
+    const encodedPath = this.encodePath(path);
+    await this.execute<void>(path, ctx, SecretAccessActionENUM.DELETE, async (token) => {
+      const res = await this.vaultFetch(`${this.deps.baseUrl}/v1/secret/destroy/${encodedPath}`, { method: 'POST', headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ versions }) }, 'destroyVersions');
+      if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
+      if (!res.ok) return { kind: 'error', status: res.status };
+      return { kind: 'ok', value: undefined };
+    });
   }
 
   // ---------------------------------------------------------------------------

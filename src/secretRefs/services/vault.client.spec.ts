@@ -559,12 +559,33 @@ describe('VaultClient', () => {
 
   describe('readWithVersion', () => {
     it.each([
-      ['whose last value was deleted', { data: { data: null, metadata: { version: 3 } } }, 3],
-      ['that never had a value', { errors: [] }, 0],
-    ])('a 404 of a path %s says its version, so that the next write is accepted', async (_name, body, version) => {
+      ['whose last value was deleted', { data: { data: null, metadata: { version: 3, created_time: '2026-12-01T02:24:06.945319214Z' } } }, 3, new Date('2026-12-01T02:24:06.945Z')],
+      ['that never had a value', { errors: [] }, 0, null],
+    ])('a 404 of a path %s says its version, so that the next write is accepted', async (_name, body, version, writtenAt) => {
       fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, json: () => Promise.resolve(body), text: () => Promise.resolve('') });
       const client = new VaultClient({ baseUrl: 'http://vault.test', tokenProvider: makeProvider(['t']), recordAccess: makeRecordAccess() });
-      await expect(client.readWithVersion('connector-apps/monday', baseCtx)).resolves.toEqual({ value: null, version });
+      await expect(client.readWithVersion('connector-apps/monday', baseCtx)).resolves.toEqual({ value: null, version, writtenAt });
+    });
+
+    it('says when Vault made the value', async () => {
+      mockJson(200, { data: { data: { value: 'v' }, metadata: { version: 2, created_time: '2026-12-01T02:24:06.945319214Z' } } });
+      const client = new VaultClient({ baseUrl: 'http://vault.test', tokenProvider: makeProvider(['t']), recordAccess: makeRecordAccess() });
+      await expect(client.readWithVersion('connector-apps/monday', baseCtx)).resolves.toEqual({ value: 'v', version: 2, writtenAt: new Date('2026-12-01T02:24:06.945Z') });
+    });
+  });
+
+  describe('destroyVersions', () => {
+    it('destroys only these versions, and leaves a record of the access', async () => {
+      const recordAccess = makeRecordAccess();
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: makeProvider(['t', 't2']), recordAccess });
+      mockJson(204, {});
+      await client.destroyVersions('connector-apps/monday', [1, 2], baseCtx);
+      expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/secret/destroy/connector-apps/monday', expect.objectContaining({ method: 'POST', body: '{"versions":[1,2]}' }));
+      expect(recordAccess).toHaveBeenCalledWith(expect.objectContaining({ action: 'DELETE', succeeded: true }));
+
+      mockJson(503, {});
+      await expect(client.destroyVersions('connector-apps/monday', [1], baseCtx)).rejects.toThrow('503');
+      expect(recordAccess).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'DELETE', succeeded: false }));
     });
   });
 

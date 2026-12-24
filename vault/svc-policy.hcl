@@ -22,6 +22,9 @@ path "secret/data/connector-apps/*" {
 path "secret/metadata/connector-apps/*" {
   capabilities = ["delete"]
 }
+path "secret/destroy/connector-apps/*" {
+  capabilities = ["create", "update"]
+}
 path "secret/data/assist/platform/*" {
   capabilities = ["create", "update", "read"]
 }

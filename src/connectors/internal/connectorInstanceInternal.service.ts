@@ -400,6 +400,18 @@ export class ConnectorInstanceInternalService {
     }
   }
 
+  /** `renewStoredToken`, and for a sign-in whose access token is not stored, use it once: a vendor ends one that nothing uses (D125). */
+  async keepSignIn(instance: ConnectorInstance): Promise<void> {
+    const { connectorInstanceId, organizationId, secretRefId } = instance;
+    const authType = instance.authType ?? instance.connector?.authType;
+    const entry = authType && materialiserOf(authType, instance.connector?.vendor);
+    if (secretRefId && entry?.renewsStoredToken && entry.useSignIn) {
+      const { value } = await this.readSecret(connectorInstanceId, instance, secretRefId);
+      if (await entry.useSignIn(parseSecret(connectorInstanceId, value), this.materialiserDeps)) return this.secretRefService.restartAge(organizationId, secretRefId);
+    }
+    return this.renewStoredToken(instance);
+  }
+
   private async materialiseRenewed(instance: ConnectorInstance, secretRefId: string, authType: ConnectorAuthTypeENUM, vendor: string | undefined): Promise<ResolvedConnectorCredentialsEnvelope> {
     const { connectorInstanceId } = instance;
     const entry = materialiserOf(authType, vendor);

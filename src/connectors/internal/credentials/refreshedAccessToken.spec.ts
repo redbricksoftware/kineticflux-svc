@@ -1,5 +1,6 @@
-import { ServiceUnavailableException } from '@nestjs/common';
-import { TransientMintError } from '../mintErrorClassifier.js';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { ReconnectException } from './helpers.js';
+import { isSignInEnded, SignInEndedException, TransientMintError } from '../mintErrorClassifier.js';
 import type { RenewingMaterialiseContext } from './context.js';
 import { refreshedAccessToken } from './refreshedAccessToken.js';
 
@@ -69,6 +70,19 @@ describe('refreshedAccessToken', () => {
     refresh.mockRejectedValue(new TransientMintError('Airtable token endpoint returned HTTP 502'));
     await expect(refreshedAccessToken('airtable', ctx)).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('says whether the sign-in is over or the renewal was refused for another reason (D125)', async () => {
+    for (const [refusal, isOver] of [
+      [new SignInEndedException('over'), true],
+      [new BadRequestException('our app'), false],
+    ] as const) {
+      const { ctx, refresh } = ctxOf({});
+      refresh.mockRejectedValue(refusal);
+      const err: unknown = await refreshedAccessToken('airtable', ctx).catch((thrown: unknown) => thrown);
+      expect(err).toBeInstanceOf(ReconnectException);
+      expect(isSignInEnded(err)).toBe(isOver);
+    }
   });
 
   it('a failed write does not fail the run, but is an error in the log', async () => {

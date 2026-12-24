@@ -176,6 +176,13 @@ export const googleEntries: MaterialiserEntry[] = [
     renewsStoredToken: ({ clientSecret }) => Boolean(clientSecret),
     // "has not been used for six months", https://developers.google.com/identity/protocols/oauth2. Those of an app in test mode end after 7 days whatever is done.
     refreshTokenDays: 180,
+    // With the platform's app the runner renews and stores nothing, so nobody knows when it last did. Google's refresh token stays the same.
+    useSignIn: async ({ refreshToken, clientSecret }, deps) => {
+      const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: appSecret } = process.env;
+      if (clientSecret || typeof refreshToken !== 'string' || !refreshToken || !clientId || !appSecret) return false;
+      await deps.googleToken.refresh({ clientId, clientSecret: appSecret, refreshToken });
+      return true;
+    },
     // The client ID can change without the secret (svc-1009-03).
     storedTokenFits: ({ instance, parsed }) => parsed.accessTokenFor === (parsed.clientId ?? instance.metadata?.clientId),
     materialise: async (ctx: RenewingMaterialiseContext) => ({ authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2 as const, creds: await materialiseGoogleOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),

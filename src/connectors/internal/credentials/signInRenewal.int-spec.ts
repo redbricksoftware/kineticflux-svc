@@ -18,6 +18,8 @@ import type { VaultLockService } from '../../../orgVault/services/vaultLock.serv
 import { SecretValuePurgeService } from '../../../secretRefs/services/secretValuePurge.service.js';
 import type { SecretAccessLogService } from '../../../secretRefs/services/secretAccessLog.service.js';
 import type { ConnectorInstanceInternalService } from '../connectorInstanceInternal.service.js';
+import { ShutdownCoordinator } from '../../../shared/shutdownCoordinator.js';
+import { SignInEndedException } from '../mintErrorClassifier.js';
 import { SignInRenewalSchedule } from './signInRenewal.schedule.js';
 
 const NOW = new Date('2026-06-30T12:00:00Z');
@@ -29,6 +31,8 @@ describe('SignInRenewalSchedule — integration', () => {
   const madeConnectors: string[] = [];
   const orgs: string[] = [];
   const renewed: string[] = [];
+  /** Those that the vendor refuses. */
+  const over = new Set<string>();
   let inOrder: string[] = [];
   let organizationId: string;
 
@@ -89,9 +93,9 @@ describe('SignInRenewalSchedule — integration', () => {
     renewed.length = 0;
     const redis = { mget: (keys: string[]) => Promise.resolve(keys.map(() => null)), set: () => Promise.resolve('OK') };
     const credentials = {
-      renewStoredToken: ({ name, connector }: ConnectorInstance) => Promise.resolve(void (connector && renewed.push(name))),
+      keepSignIn: ({ name, connector }: ConnectorInstance) => (over.has(name) ? Promise.reject(new SignInEndedException()) : Promise.resolve(void (connector && renewed.push(name)))),
     };
-    const job = new SignInRenewalSchedule(ds, ds.getRepository(ConnectorInstance), redis as unknown as Redis, {} as RedisLeaderLockService, credentials as unknown as ConnectorInstanceInternalService);
+    const job = new SignInRenewalSchedule(ds, ds.getRepository(ConnectorInstance), redis as unknown as Redis, {} as RedisLeaderLockService, credentials as unknown as ConnectorInstanceInternalService, new ShutdownCoordinator());
     await job.renewDue(NOW);
     inOrder = [...renewed];
     return renewed.sort();
@@ -166,6 +170,19 @@ describe('SignInRenewalSchedule — integration', () => {
     expect(await due()).toHaveLength(1);
   });
 
+  it('marks the connections of a sign-in that is over, and no other (svc-1030-02)', async () => {
+    const shared = await secret(daysAgo(25));
+    const ids = [await connection('over', 'linear', LINEAR_OAUTH2, shared), await connection('over too', 'linear', LINEAR_OAUTH2, shared), await connection('good', 'linear', LINEAR_OAUTH2, await secret(daysAgo(25)))];
+    for (const name of ['over', 'over too']) over.add(name);
+    expect(await due()).toEqual(['good']);
+    const rows = await ds.getRepository(ConnectorInstance).find({ where: { organizationId, connectorInstanceId: In(ids) }, order: { name: 'ASC' } });
+    expect(rows.map(({ name, lastTestStatus, lastTestedAt }) => [name, lastTestStatus, lastTestedAt !== null])).toEqual([
+      ['good', null, false],
+      ['over', 'FAILED', true],
+      ['over too', 'FAILED', true],
+    ]);
+  });
+
   it('a new secret has its age, and a new name does not make it younger', async () => {
     const age = async (secretRefId: string) => (await ds.query<Array<{ at: Date | null }>>(`SELECT "valueChangedAt" AS at FROM "secret_refs" WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]))[0].at;
     const fresh = await ds.getRepository(SecretRef).save({ organizationId, name: uuidv7(), kind: SecretKindENUM.GENERIC, vaultPath: `test/${uuidv7()}`, isActive: true });
@@ -173,6 +190,11 @@ describe('SignInRenewalSchedule — integration', () => {
     const old = await secret(daysAgo(25));
     await secrets().update(organizationId, old, { name: uuidv7() }, 'system');
     expect((await age(old))!.toISOString()).toBe(daysAgo(25));
+    // Another secret with the same refresh token, such as after a new client secret, is as old.
+    await ds.transaction((em) => secrets().takeAgeOf(em, organizationId, fresh.secretRefId, old));
+    expect((await age(fresh.secretRefId))!.toISOString()).toBe(daysAgo(25));
+    await secrets().restartAge(organizationId, fresh.secretRefId);
+    expect(Math.abs((await age(fresh.secretRefId))!.getTime() - Date.now())).toBeLessThan(60_000);
     await secrets().update(organizationId, old, { value: 'renewed' }, 'system');
     expect(Math.abs((await age(old))!.getTime() - Date.now())).toBeLessThan(60_000);
   });

@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -41,9 +42,8 @@ interface PinterestUserAccountResponse {
  *   - Authorization URL: https://www.pinterest.com/oauth/
  *   - Token URL: https://api.pinterest.com/v5/oauth/token
  *   - Token exchange uses HTTP Basic auth (Authorization: Basic base64(client_id:client_secret))
- *     with form-urlencoded body. Includes `continuous_refresh=true` so the refresh token
- *     rolls forward indefinitely while in use (without this flag, refresh tokens expire in
- *     60 days).
+ *     with form-urlencoded body. Includes `continuous_refresh=true` so that each renewal gives a
+ *     new refresh token with another 60 days; without it the first one ends for good.
  *   - After token exchange, call GET https://api.pinterest.com/v5/user_account with
  *     Bearer {accessToken}. Returns { username, account_type, ... }.
  *     QUIRK: Pinterest does NOT return a stable numeric user id. `username` is the only
@@ -53,7 +53,7 @@ interface PinterestUserAccountResponse {
  *     user_accounts:read,boards:read,boards:write,pins:read,pins:write
  *   - username is persisted on ConnectorInstance.metadata (non-secret).
  *   - accessToken and refreshToken live in Vault via SecretRef.
- *   - Access tokens: ~30 days. Refresh tokens: ~1 year (rolling with continuous_refresh=true).
+ *   - Access tokens: ~30 days. Refresh tokens: 60 days, again with each renewal.
  *   - Single-use state in Redis at kf:oauth:pinterest:state:{nonce}.
  *
  * Env vars required:
@@ -62,10 +62,7 @@ interface PinterestUserAccountResponse {
  *   PINTEREST_OAUTH_STATE_SECRET   — HMAC key for signing state tokens
  *   PINTEREST_OAUTH_REDIRECT_URI   — Registered redirect URI (must match exactly in Pinterest app)
  *
- * NOTE (v1): The runner re-resolves credentials from svc on each run — it does NOT
- * automatically refresh the access token between runs. Re-connection through the OAuth
- * modal is the recovery path if the access token expires or is revoked. Token refresh
- * support is a v2 concern.
+ * svc renews the access token with the refresh token (refreshedAccessToken), also of a connection that no run uses (SignInRenewalSchedule).
  */
 @Injectable()
 export class PinterestOauthService extends AuthCodeOauthBaseService {
@@ -158,6 +155,7 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
     const secretValue = JSON.stringify({
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token,
+      accessTokenExpiresAt: Date.now() + oauthExpiresInSec('pinterest', tokens.expires_in) * 1000,
     });
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
