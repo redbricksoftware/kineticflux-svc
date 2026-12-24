@@ -13,7 +13,8 @@ export const WEBHOOK_REPLAY_KEY_PREFIX = process.env['KF_WEBHOOK_REPLAY_KEY_PREF
 /**
  * The replay identity of one inbound delivery.
  *
- * `bodyHash` is the sha256 of the RAW request bytes — the same value the
+ * `bodyHash` is the sha256 of the RAW request bytes, with what else makes a delivery another event if the
+ * vendor names that in a header (the topic of Shopify) — the same value the
  * `webhook_deliveries` dedup claim keys on. It is scoped by `triggerId` so a
  * body-hash collision across two triggers can never suppress a legitimate run,
  * exactly as `WebhookDeliveryService.claimAccepted` scopes its claim.

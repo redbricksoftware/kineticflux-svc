@@ -2037,6 +2037,69 @@ describe('WebhookIngressService — lastTriggeredAt update is org-scoped (F3)', 
   });
 });
 
+describe('WebhookIngressService — what tells one delivery from another', () => {
+  const row = (config: object) => ({ ...makeHappyTrigger(), config, signingSecretRefId: 'sr-1' });
+  const make = (config: object, more: Parameters<typeof makeSvc>[0] = {}) => {
+    let runs = 0;
+    const enqueue = jest.fn(() => Promise.resolve({ flowRunId: `run-${(runs += 1)}`, enqueuedAt: new Date(), status: 'QUEUED' }));
+    const table = makeClaimTable();
+    const step = { id: 'v-1', data: config };
+    const made = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(row(config)) },
+      flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [step] } }) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-1', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('secret') },
+      enqueue: { enqueue },
+      delivery: table.delivery,
+      ...more,
+    });
+    const send = async (more: Partial<WebhookIngressArgs> = {}) => (await ingressRun(made.svc, { ...baseArgs, ...more })).flowRunId;
+    const age = () => table.rows.forEach((claim) => (claim.receivedAt = new Date(Date.now() - 6 * 60_000)));
+    return { ...made, send, age, rows: table.rows, enqueue };
+  };
+  const shopify = { signatureStrategy: SignatureStrategyENUM.SHOPIFY_HMAC, signatureHeader: 'X-Shopify-Hmac-Sha256', componentId: 'shopify.shopify_events_trigger' };
+  const apiKey = { signatureStrategy: SignatureStrategyENUM.API_KEY, signatureHeader: 'X-Api-Key' };
+  const hmac = { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256, signatureHeader: 'X-Kf-Signature' };
+
+  it('the same body with another query is another call, where nobody signs the body (svc-119-02)', async () => {
+    const { send } = make(apiKey);
+    expect([await send({ query: { env: 'staging' } }), await send({ query: { env: 'prod' } }), await send({ query: { env: 'prod' } })]).toEqual(['run-1', 'run-2', 'run-2']);
+  });
+
+  it('a signed body sent again with another query is a repeat: the query is not signed', async () => {
+    const { send } = make(hmac);
+    expect([await send({ query: { a: '1' } }), await send({ query: { a: '2' } })]).toEqual(['run-1', 'run-1']);
+  });
+
+  it('Shopify sends one order for several topics; types that it does not know count as one (svc-119-02)', async () => {
+    const { send } = make(shopify);
+    const topic = (type: string) => send({ headers: { 'x-shopify-topic': type } });
+    expect([await topic('orders/create'), await topic('orders/paid'), await topic('orders/paid'), await topic('made/up'), await topic('made/up2')]).toEqual(['run-1', 'run-2', 'run-2', 'run-3', 'run-3']);
+  });
+
+  it('a call with a key and always the same body runs again after the window of the database (svc-119-03)', async () => {
+    const { send, age, replayGuard } = make(apiKey);
+    expect([await send(), await send()]).toEqual(['run-1', 'run-1']);
+    age();
+    expect(await send()).toBe('run-2');
+    expect(replayGuard.claim).not.toHaveBeenCalled();
+  });
+
+  it('a delivery whose run is made is accepted, also if the time of it cannot be stored (svc-118-01, svc-119-01)', async () => {
+    const { send, rows, replayGuard } = make(hmac, { triggers: { update: jest.fn().mockRejectedValue(new Error('connection lost')) } });
+    expect(await send()).toBe('run-1');
+    expect([...rows.values()]).toMatchObject([{ flowRunId: 'run-1' }]);
+    expect(replayGuard.commit).toHaveBeenCalledWith(expect.anything(), 'run-1', expect.any(Date));
+  });
+
+  it('keeps a secret and a time in headers of other names out of the inputs of the run (svc-118-02)', async () => {
+    const gitlab = make({ ...apiKey, signatureHeader: 'X-Gitlab-Token', timestampHeader: 'X-Sent-At' });
+    await gitlab.send({ headers: { 'x-gitlab-token': 'secret', 'x-sent-at': '1', 'x-gitlab-event': 'Push Hook' } });
+    const [[{ inputs }]] = gitlab.enqueue.mock.calls as unknown as Array<[{ inputs: Record<string, { headers: object }> }]>;
+    expect(inputs['v-1'].headers).toEqual({ 'x-gitlab-event': 'Push Hook' });
+  });
+});
+
 describe('WebhookIngressService — duplicate-delivery envelope reports the prior run’s REAL current status (F4)', () => {
   const TRIGGER_ROW = {
     triggerId: 'trigger-1',

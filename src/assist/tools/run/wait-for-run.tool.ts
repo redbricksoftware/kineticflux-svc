@@ -43,16 +43,16 @@ export const waitForRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, O
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       // svc-07-F1: pass flowId so each poll is constrained to the declared flow.
-      const r = await ctx.services.runsQuery.get(ctx.organizationId, args.flowRunId, { flowId: ctx.flowId });
+      const r = await ctx.services.runsQuery.getStatus(ctx.organizationId, args.flowRunId, { flowId: ctx.flowId });
       const status = r.status;
       if (TERMINAL.has(status)) {
-        return { flowRunId: r.flowRunId, status: r.status, finished: true, hasError: !!r.error, timedOut: false };
+        return { flowRunId: r.flowRunId, status: r.status, finished: true, hasError: r.hasError, timedOut: false };
       }
       if (Date.now() >= deadline) {
-        return { flowRunId: r.flowRunId, status: r.status, finished: false, hasError: !!r.error, timedOut: true };
+        return { flowRunId: r.flowRunId, status: r.status, finished: false, hasError: r.hasError, timedOut: true };
       }
       if (ctx.signal?.aborted) {
-        return { flowRunId: r.flowRunId, status: r.status, finished: false, hasError: !!r.error, timedOut: false };
+        return { flowRunId: r.flowRunId, status: r.status, finished: false, hasError: r.hasError, timedOut: false };
       }
       await sleep(Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now())), ctx.signal);
     }

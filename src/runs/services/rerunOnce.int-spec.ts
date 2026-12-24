@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
-import { assertNotRerun, failedRunsToRerun, lockForRerun, newestRerunsOf, RunAlreadyRerunError } from './rerunOnce.js';
+import { assertNotRerun, failedRunsToRerun, lockForRerun, newestRerunsOf, RunAlreadyRerunError, type RunPosition } from './rerunOnce.js';
 
 /** web-916-01. A schema of its own takes the place of the real `flow_runs`, so nothing else is needed or touched. */
 describe('a rerun that is to happen once (real Postgres)', () => {
@@ -21,7 +21,7 @@ describe('a rerun that is to happen once (real Postgres)', () => {
     }).initialize();
     await ds.query(`CREATE SCHEMA ${SCHEMA}`);
     await ds.query(
-      `CREATE TABLE "flow_runs" ("organizationId" uuid, "parentFlowRunId" uuid, "triggeredBy" text, "flowRunId" uuid DEFAULT gen_random_uuid(), "enqueuedAt" timestamptz DEFAULT clock_timestamp(), "flowId" uuid, "status" text, "kind" text DEFAULT 'FULL')`,
+      `CREATE TABLE "flow_runs" ("organizationId" uuid, "parentFlowRunId" uuid, "triggeredBy" text, "flowRunId" uuid DEFAULT gen_random_uuid(), "enqueuedAt" timestamptz DEFAULT clock_timestamp(), "flowId" uuid, "status" text, "kind" text DEFAULT 'FULL', "rootFlowRunId" uuid)`,
     );
   });
   afterAll(async () => {
@@ -55,13 +55,34 @@ describe('a rerun that is to happen once (real Postgres)', () => {
     await add(15, 'FAILED', { kind: 'PARTIAL' });
     await add(15, 'FAILED', { flowId: randomUUID() });
     await add(50, 'FAILED');
-    const next = () => failedRunsToRerun(ds, { organizationId: ORG, flowId, since: at(0), until: at(40), limit: 2 });
+    const found = (after?: RunPosition) => failedRunsToRerun(ds, { organizationId: ORG, flowId, since: at(0), until: at(40), limit: 2, after });
+    const next = async () => (await found()).map((r) => r.flowRunId);
     const first = await next();
     expect(first).toEqual([early, middle]);
+    // Behind those that were looked at, also when nothing was made of them (svc-971-01).
+    expect(await found((await found())[1])).toEqual([{ flowRunId: late, at: '2026-12-22T10:30:00.000000Z' }]);
     for (const id of first) await ds.query(INSERT, [ORG, id, 'MANUAL_RERUN']);
     expect(await next()).toEqual([late]);
     await ds.query(INSERT, [ORG, late, 'MANUAL']);
     expect(await next()).toEqual([late]);
+  });
+
+  it('leaves out a run of a chain in which a later one succeeded', async () => {
+    const flowId = randomUUID();
+    const add = async (minute: number, status: string, root: string | null = null, kind = 'FULL') => {
+      const id = randomUUID();
+      const at = new Date(Date.UTC(2026, 11, 22, 10, minute));
+      await ds.query(`INSERT INTO "flow_runs" ("organizationId", "flowRunId", "enqueuedAt", "flowId", "status", "kind", "rootFlowRunId") VALUES ($1, $2, $3, $4, $5, $6, $7)`, [ORG, id, at, flowId, status, kind, root]);
+      return id;
+    };
+    const done = await add(1, 'FAILED');
+    await add(2, 'FAILED', done);
+    await add(3, 'SUCCEEDED', done);
+    const again = await add(4, 'FAILED', done);
+    const partly = await add(5, 'FAILED');
+    await add(6, 'SUCCEEDED', partly, 'PARTIAL');
+    const found = await failedRunsToRerun(ds, { organizationId: ORG, flowId, since: new Date(0), until: new Date(Date.UTC(2027, 0)), limit: 10 });
+    expect(found.map((r) => r.flowRunId)).toEqual([again, partly]);
   });
 
   it('a second request waits for the first one, and then creates nothing', async () => {

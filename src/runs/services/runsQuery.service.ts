@@ -15,6 +15,11 @@ import { TERMINAL_STATUSES_ALL } from './runsRerun.service.js';
 /** `wasRerun` is there for failed, timed-out and cancelled runs. */
 export type ListedRun = FlowRun & { wasRerun?: boolean };
 
+/** What `getStatus` tells of a run. */
+export interface RunProgress extends Pick<FlowRun, 'flowRunId' | 'status' | 'startedAt' | 'finishedAt'> {
+  hasError: boolean;
+}
+
 @Injectable()
 export class RunsQueryService {
   constructor(
@@ -41,8 +46,9 @@ export class RunsQueryService {
       .createQueryBuilder('run')
       .where('run.flowRunId = :flowRunId', { flowRunId })
       .andWhere('run.organizationId = :organizationId', { organizationId })
-      .leftJoinAndSelect('run.flowVersion', 'flowVersion')
-      .addSelect(['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes']);
+      // The graph of the version is in flowSnapshot already (svc-097-06).
+      .leftJoin('run.flowVersion', 'flowVersion')
+      .addSelect(['flowVersion.flowVersionId', 'flowVersion.versionNumber', 'run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes']);
     if (opts?.flowId) {
       qb.andWhere('run.flowId = :flowId', { flowId: opts.flowId });
     }
@@ -57,15 +63,23 @@ export class RunsQueryService {
     }
 
     // Opt-in only (svc-rerun-t4fix): computing this costs 2 extra read-replica
-    // queries (Flow + FlowVersion). The MCP wait-for-run tool polls get() every
-    // ~1.5s and never reads this field — leave it undefined there. The REST
-    // run-detail route opts in explicitly.
+    // queries (Flow + FlowVersion). The REST run-detail route opts in explicitly.
     if (opts?.includeRerunOptions) {
       row.rerunOptions = await this.computeRerunOptions(organizationId, row);
       Object.assign(row, await this.computeOf(organizationId, flowRunId));
     }
 
     return row;
+  }
+
+  /** How a run is doing, for those who ask again and again: without its graph and its outputs (svc-097-06). */
+  async getStatus(organizationId: string, flowRunId: string, opts?: { flowId?: string }): Promise<RunProgress> {
+    const run = await this.runsReadRepo.findOne({
+      where: { flowRunId, organizationId, ...(opts?.flowId ? { flowId: opts.flowId } : {}) },
+      select: { flowRunId: true, status: true, startedAt: true, finishedAt: true, error: true },
+    });
+    if (!run) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
+    return { flowRunId: run.flowRunId, status: run.status, startedAt: run.startedAt, finishedAt: run.finishedAt, hasError: !!run.error };
   }
 
   /** What the run is charged for (`billableCompute`), and the attempts that this comes from. None for a run from before they were recorded. */
@@ -157,7 +171,6 @@ export class RunsQueryService {
     'finishedAt',
     'heartbeatAt',
     'enqueuedAt',
-    'enqueueNonce',
     'rescueAttempt',
     'executionTargetAgentId',
     'retryAvailableAt',

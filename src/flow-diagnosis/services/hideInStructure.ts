@@ -116,6 +116,8 @@ const ENDS_WORD = new Set([...',:{}[]"`=\\'].map((c) => c.charCodeAt(0)));
 const FIRST_NAME = /\\{0,15}(["'`])[\w .-]{1,100}\\{0,15}\1\s{0,20}:/y;
 /** The same for a list: the name of a credential, and then another text. */
 const FIRST_ITEM = /\\{0,15}(["'])([\w .-]{1,100})\\{0,15}\1\s{0,20}(?:([{[])|,\s{0,20}\S|\\{0,15}["'])/y;
+/** `X-Api-Key","val":`: the end of a first text that lost its beginning, and what follows it. */
+const TORN_FIRST = /^([^"'`\\{}[\]]{1,300})\\{0,15}["'`]\s{0,20},\s{0,20}(?=\\{0,15}(["'`])([\w .-]{1,100}\\{0,15}\2\s{0,20}:)?)/;
 /** `X-Api-Key','val`: one that begins with one kind of quotation mark and ends with another. */
 const IS_TWO_TEXTS = /^[\w .-]{1,100}\\*["'`]\s*[,:]/;
 const IS_NAME = /^[\w .-]{1,100}$/;
@@ -188,6 +190,11 @@ class Reader {
     const open: Container[] = [];
     let proseFrom = from;
     let i = from;
+    const torn = from === 0 && level === 0 ? TORN_FIRST.exec(text) : null;
+    if (torn) {
+      open.push(this.tornContainer(torn));
+      i = torn[0].length;
+    }
     while (i < to) {
       const around = open.at(-1);
       if (i >= cut && !open.some((c) => c.isUndecided)) break;
@@ -277,7 +284,7 @@ class Reader {
   /** `name` is that of what comes now. A quotation mark in it was one too many: the name is what stands behind it. */
   private named(around: Container, name: string, quote: string, isQuoted: boolean): void {
     const parts = name.split(/["'`]/);
-    const kind = kindOf(name.length > LONGEST_NAME ? '' : bare(parts.findLast((part) => part.trim()) ?? '')) ?? parts.map(nameKind).find((k) => k !== null) ?? null;
+    const kind = kindOf(bare((parts.findLast((part) => part.trim()) ?? '').slice(-LONGEST_NAME))) ?? parts.map(nameKind).find((k) => k !== null) ?? null;
     if (around.isPending && around.kind && isQuoted) {
       // `"secrets":"crm":…`: the bracket between them is missing.
       this.isBroken = true;
@@ -296,6 +303,17 @@ class Reader {
       around.mayBePairs = false;
       around.holdsNames = true;
     }
+  }
+
+  /** In a text whose beginning was cut off within its first text, which can be a value, or the name of what follows. */
+  private tornContainer([, first, , isNameNext]: RegExpExecArray): Container {
+    const container = new Container(isNameNext ? '}' : ']', false, null, true);
+    if (isNameNext) {
+      container.named = nameKind(first);
+      container.values.push({ place: { start: 0, end: first.length, by: HIDDEN }, isHarmlessFor: (kind) => isHarmless(kind, first.trim()) });
+    } else this.item(container, first);
+    container.isNewItem = true;
+    return container;
   }
 
   /** Two values with no mark between them, one of them in quotes: the first can be the name of the second. */

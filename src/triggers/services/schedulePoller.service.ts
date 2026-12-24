@@ -44,6 +44,8 @@ const POLLER_NAME = 'schedule-poller';
 
 type CreditBlockReason = Awaited<ReturnType<RunsEnqueueService['creditBlockReason']>>;
 
+type DueTrigger = Pick<Trigger, 'triggerId' | 'organizationId' | 'flowId'>;
+
 @Injectable()
 export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('SchedulePoller');
@@ -111,7 +113,7 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
           deferred++;
           continue;
         }
-        const descriptor = await this.claimAndFire(c.triggerId, now, creditBlock);
+        const descriptor = await this.claimAndFire(c, now, creditBlock);
         if (descriptor) await this.enqueue.enqueueRun(descriptor);
       } catch (err) {
         this.log.warn(`schedule claim/fire failed (retry next tick): trigger=${c.triggerId} ${(err as Error).message}`);
@@ -126,7 +128,7 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
    * Cheap UNLOCKED candidate read. SCHEDULE-kind, enabled, due, on a published +
    * not-soft-deleted flow. KEEP the `flow.deletedDate IS NULL` join.
    */
-  async pickDueScheduleTriggers(now: Date = new Date()): Promise<Array<{ triggerId: string; organizationId: string }>> {
+  async pickDueScheduleTriggers(now: Date = new Date()): Promise<DueTrigger[]> {
     const rows = await this.triggersRead
       .createQueryBuilder('trigger')
       // System poller intentionally scans ALL orgs for due triggers — no
@@ -141,9 +143,9 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
       .andWhere('trigger.nextFireAt <= :now', { now })
       .orderBy('trigger.nextFireAt', 'ASC')
       .limit(CANDIDATE_LIMIT)
-      .select(['trigger.triggerId', 'trigger.organizationId'])
-      .getRawMany<{ trigger_triggerId: string; trigger_organizationId: string }>();
-    return rows.map((r) => ({ triggerId: r.trigger_triggerId, organizationId: r.trigger_organizationId }));
+      .select(['trigger.triggerId', 'trigger.organizationId', 'trigger.flowId'])
+      .getRawMany<{ trigger_triggerId: string; trigger_organizationId: string; trigger_flowId: string }>();
+    return rows.map((r) => ({ triggerId: r.trigger_triggerId, organizationId: r.trigger_organizationId, flowId: r.trigger_flowId }));
   }
 
   /**
@@ -152,8 +154,13 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
    * Returns a QueueDescriptor on a successful fire (caller enqueues post-commit),
    * or null when the trigger was claimed by a peer / disabled / skipped.
    */
-  private async claimAndFire(triggerId: string, now: Date, creditBlock: CreditBlockReason): Promise<QueueDescriptor | null> {
+  private async claimAndFire({ triggerId, organizationId, flowId }: DueTrigger, now: Date, creditBlock: CreditBlockReason): Promise<QueueDescriptor | null> {
     return this.dataSource.transaction(async (em): Promise<QueueDescriptor | null> => {
+      // The flow first, as its save and publish do: they lock it, then its triggers. The run needs this lock
+      // anyway, and to wait for it with the trigger in hand would be a deadlock. The next tick tries again.
+      const flow = await em.createQueryBuilder(Flow, 'flow').select('flow.flowId').setLock('for_key_share').setOnLocked('skip_locked').where('flow.flowId = :flowId AND flow.organizationId = :organizationId', { flowId, organizationId }).getOne();
+      if (!flow) return null;
+
       const row = await em
         .createQueryBuilder(Trigger, 'trigger')
         .setLock('pessimistic_write')

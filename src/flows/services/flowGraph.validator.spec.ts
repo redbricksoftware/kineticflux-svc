@@ -2158,3 +2158,20 @@ describe('FlowGraphValidator.findWarnings — steps that can never run (D26)', (
     expect(validator.findWarnings(graph('b'))).toEqual([]);
   });
 });
+
+describe('how long an artifact is kept (shared-dto-011-02)', () => {
+  const manifest: ComponentManifestDTO = { ...FULL_MANIFEST, componentId: 'kineticflux.record_artifact', inputs: [{ type: InputTypeENUM.DATA, name: 'destination', displayName: 'Destination', required: true }] };
+  const check = (destination: unknown) =>
+    new FlowGraphValidator([manifest]).validateCompleteness({ nodes: [{ id: 'a', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: manifest.componentId, destination } }], edges: [] }, ORG, buildEntityManager([]));
+  const s3 = (expirySeconds?: unknown) => ({ kind: 'S3', connectorInstanceId: 'c', bucketKey: 'k', expirySeconds });
+
+  it.each([undefined, 1, 2_592_000, '{{form.seconds}}'])('%j is fine', async (seconds) => {
+    expect(await check(s3(seconds))).toEqual([]);
+  });
+
+  it.each([7_776_000, 0, 1.5, null])('%j is refused on publish, not after the upload', async (seconds) => {
+    const refused = [expect.objectContaining({ code: 'INVALID_COMPONENT_CONFIG', field: 'destination.expirySeconds' })];
+    expect(await check(s3(seconds))).toEqual(refused);
+    expect(await check(JSON.stringify(s3(seconds)))).toEqual(refused);
+  });
+});

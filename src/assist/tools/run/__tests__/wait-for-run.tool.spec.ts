@@ -21,7 +21,7 @@ function buildCtx(get: jest.Mock): AssistToolContext {
       connectorInstances: {},
       connectorRegistry: {},
       runsEnqueue: {} as never,
-      runsQuery: { get } as unknown as AssistToolContext['services']['runsQuery'],
+      runsQuery: { getStatus: get } as unknown as AssistToolContext['services']['runsQuery'],
       runsRerun: {} as never,
       runsCancel: {} as never,
       runInspector: {} as never,
@@ -38,14 +38,14 @@ describe('wait_for_run tool', () => {
     expect(waitForRunTool.requiredPermissions).toBe(PermissionENUM.FLOW_READ);
   });
   it('returns finished:true immediately when already terminal', async () => {
-    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.FAILED, error: { message: 'boom' } });
+    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.FAILED, hasError: true });
     const out = await waitForRunTool.handler({ flowRunId: 'r1' }, buildCtx(get));
     // svc-07-F1: flowId is now passed as third arg.
     expect(get).toHaveBeenCalledWith('org-abc', 'r1', { flowId: 'flow-1' });
     expect(out).toEqual({ flowRunId: 'r1', status: RunStatusENUM.FAILED, finished: true, hasError: true, timedOut: false });
   });
   it('polls until terminal', async () => {
-    const get = jest.fn().mockResolvedValueOnce({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, error: null }).mockResolvedValueOnce({ flowRunId: 'r1', status: RunStatusENUM.SUCCEEDED, error: null });
+    const get = jest.fn().mockResolvedValueOnce({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, hasError: false }).mockResolvedValueOnce({ flowRunId: 'r1', status: RunStatusENUM.SUCCEEDED, hasError: false });
     const out = (await waitForRunTool.handler({ flowRunId: 'r1', timeoutMs: 5000 }, buildCtx(get))) as {
       flowRunId: string;
       status: string;
@@ -58,14 +58,14 @@ describe('wait_for_run tool', () => {
     expect(get).toHaveBeenCalledTimes(2);
   }, 10_000);
   it('returns timedOut:true when never terminal before the deadline', async () => {
-    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, error: null });
+    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, hasError: false });
     const out = await waitForRunTool.handler({ flowRunId: 'r1', timeoutMs: 1000 }, buildCtx(get));
     expect(out).toEqual({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, finished: false, hasError: false, timedOut: true });
   }, 10_000);
 
   it('stops waiting when the user stops the turn', async () => {
     const stop = new AbortController();
-    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, error: null });
+    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, hasError: false });
     const waiting = waitForRunTool.handler({ flowRunId: 'r1' }, { ...buildCtx(get), signal: stop.signal });
     setTimeout(() => stop.abort(), 20);
     expect(await waiting).toMatchObject({ finished: false, timedOut: false });
@@ -96,7 +96,7 @@ describe('wait_for_run tool', () => {
     it('defaults to a 60s wait when timeoutMs is omitted — neither shorter nor longer (fake timers)', async () => {
       jest.useFakeTimers();
       try {
-        const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, error: null });
+        const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, hasError: false });
         let resolved = false;
         const promise = waitForRunTool.handler({ flowRunId: 'r1' }, buildCtx(get)).then((out) => {
           resolved = true;
@@ -133,7 +133,7 @@ describe('wait_for_run — TERMINAL status membership (SVC-TEST-141)', () => {
   });
 
   it.each(TERMINAL_STATUSES.map((s) => [s]))('treats %s as terminal — resolves on the FIRST poll with finished:true, timedOut:false', async (status) => {
-    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status, error: null });
+    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status, hasError: false });
     const out = await waitForRunTool.handler({ flowRunId: 'r1' }, buildCtx(get));
     expect(out).toMatchObject({ finished: true, timedOut: false, status });
     expect(get).toHaveBeenCalledTimes(1);
@@ -148,7 +148,7 @@ describe('wait_for_run — TERMINAL status membership (SVC-TEST-141)', () => {
   it.each(NON_TERMINAL.map((s) => [s]))(
     'treats %s as NON-terminal — spins until the timeout instead of resolving early',
     async (status) => {
-      const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status, error: null });
+      const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status, hasError: false });
       const out = await waitForRunTool.handler({ flowRunId: 'r1', timeoutMs: 1000 }, buildCtx(get));
       expect(out).toMatchObject({ finished: false, timedOut: true, status });
     },

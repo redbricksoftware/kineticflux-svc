@@ -60,14 +60,6 @@ describe('AlertService.create on Postgres', () => {
     expect(sendMessage).toHaveBeenCalledTimes(2);
   });
 
-  it('a recovery resolves its incident with the org filter guard on (svc-1021-03)', async () => {
-    const input = { organizationId, severity: AlertSeverityENUM.WARNING, title: 'flow', source: AlertSourceENUM.FLOW, sourceId: randomUUID() };
-    const incident = await service.create({ ...input, kind: AlertKindENUM.RUN_FAILED });
-    const recovery = await service.create({ ...input, kind: AlertKindENUM.RUN_RECOVERED, recoversKind: AlertKindENUM.RUN_FAILED });
-    expect(recovery?.relatedAlertId).toBe(incident?.alertId);
-    expect((await ds.getRepository(Alert).findOneByOrFail({ organizationId, alertId: incident!.alertId })).resolvedAt).not.toBeNull();
-  });
-
   const failed: CreateAlertInput = { organizationId, kind: AlertKindENUM.RUN_FAILED, severity: AlertSeverityENUM.ERROR, title: 'failed', source: AlertSourceENUM.FLOW, sourceId: 'flow' };
   const recovered: CreateAlertInput = { ...failed, kind: AlertKindENUM.RUN_RECOVERED, severity: AlertSeverityENUM.SUCCESS, title: 'recovered', recoversKind: AlertKindENUM.RUN_FAILED, forceNew: true };
   const sent = (name: string): number => sendMessage.mock.calls.filter(([event]) => event === name).length;
@@ -90,5 +82,13 @@ describe('AlertService.create on Postgres', () => {
     expect(results.filter(Boolean)).toMatchObject([{ relatedAlertId: newest?.alertId }]);
     expect(await ds.getRepository(Alert).findBy({ organizationId, kind: AlertKindENUM.RUN_FAILED, resolvedAt: IsNull() })).toMatchObject([{ sourceId: 'another flow' }]);
     expect(sent('alert.resolved')).toBe(2);
+  });
+
+  it('a recovery resolves its incident with the org filter guard on (svc-1021-03)', async () => {
+    const input = { organizationId, severity: AlertSeverityENUM.WARNING, title: 'flow', source: AlertSourceENUM.FLOW, sourceId: randomUUID() };
+    const incident = await service.create({ ...input, kind: AlertKindENUM.RUN_FAILED });
+    const recovery = await service.create({ ...input, kind: AlertKindENUM.RUN_RECOVERED, recoversKind: AlertKindENUM.RUN_FAILED });
+    expect(recovery?.relatedAlertId).toBe(incident?.alertId);
+    expect((await ds.getRepository(Alert).findOneByOrFail({ organizationId, alertId: incident!.alertId })).resolvedAt).not.toBeNull();
   });
 });

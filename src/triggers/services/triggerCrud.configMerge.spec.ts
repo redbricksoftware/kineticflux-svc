@@ -88,7 +88,7 @@ function asCreateDto(body: Record<string, unknown>): CreateTriggerDTO {
 describe('TriggerCrudService — stored-config merge does not wipe unsent fields', () => {
   let service: TriggerCrudService;
   let triggers: { findOne: jest.Mock; find: jest.Mock; save: jest.Mock };
-  let em: { save: jest.Mock; softDelete: jest.Mock };
+  let em: { findOne: jest.Mock; update: jest.Mock; save: jest.Mock; softDelete: jest.Mock };
   let flowsRead: { findOne: jest.Mock };
 
   /** The `config` blob as it was handed to `em.save(Trigger, ...)`. */
@@ -110,6 +110,8 @@ describe('TriggerCrudService — stored-config merge does not wipe unsent fields
 
   beforeEach(() => {
     em = {
+      findOne: jest.fn((_cls: unknown, options: unknown) => triggers.findOne(options) as Promise<Trigger | null>),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       save: jest.fn((_cls: unknown, data: unknown) => Promise.resolve({ ...slackRow(), ...(data as Partial<Trigger>) })),
       softDelete: jest.fn().mockResolvedValue({ affected: 1 }),
     };

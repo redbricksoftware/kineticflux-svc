@@ -410,6 +410,7 @@ export class TriggerCrudService {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
       ...omitUndefined(dto.config ?? {}),
     };
+    this.assertSigned(config);
 
     // W3: extend the transaction over the optional name/enabled patch so the
     // trigger row and its scalar fields are committed atomically.  A failure
@@ -470,11 +471,111 @@ export class TriggerCrudService {
   }
 
   async update(organizationId: string, flowId: string, triggerId: string, dto: UpdateTriggerDTO, actorUserId: string): Promise<TriggerWithSecretDTO> {
-    const row = await this.triggers.findOne({
-      where: { triggerId, organizationId, flowId },
-    });
-    if (!row) throw new NotFoundException(`Trigger not found: ${triggerId}`);
+    const where = { triggerId, organizationId, flowId };
+    const found = await this.triggers.findOne({ where });
+    if (!found) throw new NotFoundException(`Trigger not found: ${triggerId}`);
+    // On a copy, to refuse the request before a secret is made for it.
+    this.applyPatch(Object.assign(new Trigger(), found), dto);
 
+    const rotated: Record<string, CreateSecretRefDTO> = {
+      ...(dto.rotateSecret === true ? { signing: newSigningSecret(`webhook-signing-${flowId}-${found.vertexId}-rot`) } : {}),
+      ...(dto.rotatePollingSecret === true ? { polling: newPollingSecret(`webhook-polling-${flowId}-${found.vertexId}-rot`) } : {}),
+    };
+    /** What the trigger had before. */
+    const old: { signing?: string | null; polling?: string | null } = {};
+
+    // svc-35-F1: the new SecretRef rows and the trigger row are one transaction, so
+    // a failure cannot leave a SecretRef with no owning trigger.
+    const saved = await this.secretRefs.transactionWithNewSecrets(organizationId, rotated, actorUserId, async (em, secrets) => {
+      const row = await this.lockTrigger(em, where);
+      this.applyPatch(row, dto);
+      if (rotated.signing) {
+        old.signing = row.signingSecretRefId;
+        row.signingSecretRefId = (await secrets.create('signing')).ref.secretRefId;
+      }
+      if (rotated.polling) {
+        old.polling = row.pollingSecretRefId;
+        row.pollingSecretRefId = (await secrets.create('polling')).ref.secretRefId;
+      }
+
+      // Persist the trigger row BEFORE soft-deleting old SecretRefs. SecretRef
+      // softDelete hard-DELETEs when bindingCount === 0; if the trigger row's
+      // FK still points at the old ref, that DELETE trips FK RESTRICT
+      // ("update or delete on table secret_refs violates RESTRICT setting of
+      // foreign key constraint on table triggers"). Save first so the FK
+      // points at the new ref, then archive the orphaned old refs. See bug #2.
+      return em.save(Trigger, row);
+    });
+
+    if (old.signing) {
+      try {
+        await this.secretRefs.softDelete(organizationId, old.signing, actorUserId);
+      } catch (err) {
+        this.logger.warn(`Failed to soft-delete rotated signing SecretRef ${old.signing}: ${(err as Error).message}`);
+      }
+    }
+
+    if (old.polling) {
+      try {
+        await this.secretRefs.softDelete(organizationId, old.polling, actorUserId);
+      } catch (err) {
+        this.logger.warn(`Failed to soft-delete rotated polling SecretRef ${old.polling}: ${(err as Error).message}`);
+      }
+    }
+
+    // Post-commit emit: the trigger row (and any rotated SecretRef) is already
+    // durably committed above. KFEventEmitterV2.sendMessage runs its
+    // EventEmitter2 listeners SYNCHRONOUSLY, so a throwing listener would
+    // otherwise surface as a failed PATCH even though the mutation persisted —
+    // and a client retrying a rotation on that 5xx would mint a SECOND secret
+    // and orphan the one it just rotated to. Degrade like the sibling
+    // secretRefs.softDelete calls above: warn and continue, never rethrow.
+    try {
+      await this.events.sendMessage('trigger.updated', {
+        triggerId: saved.triggerId,
+        organizationId,
+        flowId,
+        actorUserId,
+      });
+    } catch (err) {
+      this.logger.warn(`Failed to emit trigger.updated event for trigger ${saved.triggerId}: ${(err as Error).message}`);
+    }
+
+    // Sync POLLING trigger schedule when enabled state changes.
+    if (saved.kind === TriggerKindENUM.POLLING) {
+      if (saved.enabled) {
+        await this.pollScheduler
+          .scheduleTrigger({
+            triggerId: saved.triggerId,
+            organizationId,
+            config: saved.config ?? {},
+          })
+          .catch((err: unknown) => {
+            this.logger.warn('Failed to schedule poll job after update', { err, triggerId: saved.triggerId });
+          });
+      } else {
+        await this.pollScheduler.unscheduleTrigger(saved.triggerId).catch((err: unknown) => {
+          this.logger.warn('Failed to unschedule poll job after disable', { err, triggerId: saved.triggerId });
+        });
+      }
+    }
+
+    return this.toResponse(saved, rotated.signing?.value ?? null, rotated.polling?.value ?? null);
+  }
+
+  /**
+   * The row as it is now, which nobody changes until the end of the transaction. To save one that was read
+   * before would write back what a publish, the poller or another request changed meanwhile: the secret, the
+   * event types, the time of the next run (svc-116-02).
+   */
+  private async lockTrigger(em: EntityManager, where: { triggerId: string; organizationId: string; flowId: string }): Promise<Trigger> {
+    const row = await em.findOne(Trigger, { where, lock: { mode: 'pessimistic_write' } });
+    if (!row) throw new NotFoundException(`Trigger not found: ${where.triggerId}`);
+    return row;
+  }
+
+  /** What a PATCH changes in the row, or the refusal of it. */
+  private applyPatch(row: Trigger, dto: UpdateTriggerDTO): void {
     const wasEnabled = row.enabled;
     if (dto.name !== undefined) row.name = dto.name;
     if (dto.enabled !== undefined) {
@@ -534,6 +635,7 @@ export class TriggerCrudService {
       // cap, and the flow-save path bypasses class-validator entirely. Apply the
       // SAME normalizer both write paths use so the two cannot disagree about
       // what lands in the jsonb the runner walks on every delivery.
+      if (patch['signatureStrategy'] !== undefined) this.assertSigned(row.config);
       if (patch[EVENT_TYPES_KEY] !== undefined) {
         row.config[EVENT_TYPES_KEY] = normalizeEventTypes(row.config[EVENT_TYPES_KEY]);
       }
@@ -547,15 +649,6 @@ export class TriggerCrudService {
       throw new BadRequestException({ error: 'cannot_rotate_schedule_trigger' });
     }
 
-    const rotated: Record<string, CreateSecretRefDTO> = {
-      ...(dto.rotateSecret === true ? { signing: newSigningSecret(`webhook-signing-${flowId}-${row.vertexId}-rot`) } : {}),
-      ...(dto.rotatePollingSecret === true ? { polling: newPollingSecret(`webhook-polling-${flowId}-${row.vertexId}-rot`) } : {}),
-    };
-    const oldSigning = rotated.signing ? row.signingSecretRefId : null;
-    const oldPolling = rotated.polling ? row.pollingSecretRefId : null;
-
-    // Validate rotation guards BEFORE any Vault writes so we never mint an
-    // orphaned Vault secret only to reject the request afterwards.
     if (dto.rotateSecret === true) {
       const cfg = row.config as unknown as WebhookTriggerConfig;
       if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) {
@@ -576,79 +669,9 @@ export class TriggerCrudService {
         throw new BadRequestException({ error: 'cannot_rotate_none_strategy' });
       }
     }
-
-    // svc-35-F1: the new SecretRef rows and the trigger row are one transaction, so
-    // a failure cannot leave a SecretRef with no owning trigger.
-    const saved = await this.secretRefs.transactionWithNewSecrets(organizationId, rotated, actorUserId, async (em, secrets) => {
-      if (rotated.signing) row.signingSecretRefId = (await secrets.create('signing')).ref.secretRefId;
-      if (rotated.polling) row.pollingSecretRefId = (await secrets.create('polling')).ref.secretRefId;
-
-      // Persist the trigger row BEFORE soft-deleting old SecretRefs. SecretRef
-      // softDelete hard-DELETEs when bindingCount === 0; if the trigger row's
-      // FK still points at the old ref, that DELETE trips FK RESTRICT
-      // ("update or delete on table secret_refs violates RESTRICT setting of
-      // foreign key constraint on table triggers"). Save first so the FK
-      // points at the new ref, then archive the orphaned old refs. See bug #2.
-      return em.save(Trigger, row);
-    });
-
-    if (oldSigning) {
-      try {
-        await this.secretRefs.softDelete(organizationId, oldSigning, actorUserId);
-      } catch (err) {
-        this.logger.warn(`Failed to soft-delete rotated signing SecretRef ${oldSigning}: ${(err as Error).message}`);
-      }
-    }
-
-    if (oldPolling) {
-      try {
-        await this.secretRefs.softDelete(organizationId, oldPolling, actorUserId);
-      } catch (err) {
-        this.logger.warn(`Failed to soft-delete rotated polling SecretRef ${oldPolling}: ${(err as Error).message}`);
-      }
-    }
-
-    // Post-commit emit: the trigger row (and any rotated SecretRef) is already
-    // durably committed above. KFEventEmitterV2.sendMessage runs its
-    // EventEmitter2 listeners SYNCHRONOUSLY, so a throwing listener would
-    // otherwise surface as a failed PATCH even though the mutation persisted —
-    // and a client retrying a rotation on that 5xx would mint a SECOND secret
-    // and orphan the one it just rotated to. Degrade like the sibling
-    // secretRefs.softDelete calls above: warn and continue, never rethrow.
-    try {
-      await this.events.sendMessage('trigger.updated', {
-        triggerId: saved.triggerId,
-        organizationId,
-        flowId,
-        actorUserId,
-      });
-    } catch (err) {
-      this.logger.warn(`Failed to emit trigger.updated event for trigger ${saved.triggerId}: ${(err as Error).message}`);
-    }
-
-    // Sync POLLING trigger schedule when enabled state changes.
-    if (saved.kind === TriggerKindENUM.POLLING) {
-      if (saved.enabled) {
-        await this.pollScheduler
-          .scheduleTrigger({
-            triggerId: saved.triggerId,
-            organizationId,
-            config: saved.config ?? {},
-          })
-          .catch((err: unknown) => {
-            this.logger.warn('Failed to schedule poll job after update', { err, triggerId: saved.triggerId });
-          });
-      } else {
-        await this.pollScheduler.unscheduleTrigger(saved.triggerId).catch((err: unknown) => {
-          this.logger.warn('Failed to unschedule poll job after disable', { err, triggerId: saved.triggerId });
-        });
-      }
-    }
-
-    return this.toResponse(saved, rotated.signing?.value ?? null, rotated.polling?.value ?? null);
   }
 
-  /** See the comment in {@link update}. */
+  /** See the comment in {@link applyPatch}. */
   private reseedNextFireAt(row: Trigger): void {
     const { cron, timezone } = (row.config ?? {}) as Partial<ScheduleTriggerConfig>;
     if (row.kind !== TriggerKindENUM.SCHEDULE || !cron) return;
@@ -700,9 +723,8 @@ export class TriggerCrudService {
    * `TriggersAdminController`, not assumed).
    */
   async setSigningSecret(organizationId: string, flowId: string, triggerId: string, plaintext: string, actorUserId: string): Promise<void> {
-    const row = await this.triggers.findOne({
-      where: { triggerId, organizationId, flowId },
-    });
+    const where = { triggerId, organizationId, flowId };
+    const row = await this.triggers.findOne({ where });
     if (!row) throw new NotFoundException(`Trigger not found: ${triggerId}`);
 
     if (row.kind === TriggerKindENUM.SCHEDULE) {
@@ -757,30 +779,33 @@ export class TriggerCrudService {
       });
     }
 
-    const oldSigningRefId = row.signingSecretRefId;
+    /** What the trigger had before. */
+    const old: { signing?: string | null } = {};
 
     // Same transaction shape as the rotate arm (svc-35-F1): the SecretRef DB
     // row and the trigger row move together, so a failure can never commit a
     // SecretRef pointing at live Vault material with no owning trigger.
     const signing = { ...newSigningSecret(`webhook-signing-${flowId}-${row.vertexId}-vendor`), value: plaintext };
     const saved = await this.secretRefs.transactionWithNewSecrets(organizationId, { signing }, actorUserId, async (em, secrets) => {
-      row.signingSecretRefId = (await secrets.create('signing')).ref.secretRefId;
+      const locked = await this.lockTrigger(em, where);
+      old.signing = locked.signingSecretRefId;
+      locked.signingSecretRefId = (await secrets.create('signing')).ref.secretRefId;
       // Explicit supplied-marker rather than "signingSecretRefId != null": a
       // row provisioned before HIGH-1 landed already holds a platform-minted
       // ref that provably cannot verify this vendor's signature, and must keep
       // reading as "awaiting" until a real vendor secret arrives.
-      row.config = { ...(row.config ?? {}), [SIGNING_SECRET_SUPPLIED_KEY]: true, [SIGNING_SECRET_PROVEN_KEY]: false };
-      return em.save(Trigger, row);
+      locked.config = { ...(locked.config ?? {}), [SIGNING_SECRET_SUPPLIED_KEY]: true, [SIGNING_SECRET_PROVEN_KEY]: false };
+      return em.save(Trigger, locked);
     });
 
     // Archive the superseded ref AFTER the trigger row's FK has moved off it —
     // softDelete hard-DELETEs at bindingCount 0 and would trip FK RESTRICT
     // otherwise (same ordering rationale as the rotate arm).
-    if (oldSigningRefId) {
+    if (old.signing) {
       try {
-        await this.secretRefs.softDelete(organizationId, oldSigningRefId, actorUserId);
+        await this.secretRefs.softDelete(organizationId, old.signing, actorUserId);
       } catch (err) {
-        this.logger.warn(`Failed to soft-delete superseded signing SecretRef ${oldSigningRefId}: ${(err as Error).message}`);
+        this.logger.warn(`Failed to soft-delete superseded signing SecretRef ${old.signing}: ${(err as Error).message}`);
       }
     }
 
@@ -854,9 +879,8 @@ export class TriggerCrudService {
     if (!row) throw new NotFoundException(`Trigger not found: ${triggerId}`);
 
     await this.dataSource.transaction(async (em) => {
-      row.enabled = false;
-      await em.save(Trigger, row);
-      // Org-scoped criteria, not a bare PK (org-filter-guard anti-pattern).
+      // Org-scoped criteria, not a bare PK (org-filter-guard anti-pattern). Nothing else of the row, see lockTrigger.
+      await em.update(Trigger, { triggerId, organizationId, flowId }, { enabled: false });
       await em.softDelete(Trigger, { triggerId, organizationId, flowId });
     });
 
@@ -951,6 +975,18 @@ export class TriggerCrudService {
     throw new BadRequestException({
       error: 'event_types_follow_the_flow',
       message: 'Select the event types in the trigger step of the flow, then publish the flow.',
+    });
+  }
+
+  /**
+   * D67: a webhook that takes requests of anybody is refused. What a step with "Require signature" switched
+   * off gets is a key in a header, not that. A row that has it from before keeps it until somebody edits it.
+   */
+  private assertSigned(config: Record<string, unknown> | WebhookTriggerConfig): void {
+    if ((config as Partial<WebhookTriggerConfig>).signatureStrategy !== SignatureStrategyENUM.NONE) return;
+    throw new BadRequestException({
+      code: 'WEBHOOK_SIGNATURE_REQUIRED',
+      message: 'A webhook needs a signature or a key: anybody who knows its address could start runs otherwise.',
     });
   }
 
