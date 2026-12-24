@@ -3,6 +3,9 @@ import { DnsUnavailableError, fetchPinned, SsrfPolicyError } from '../../shared/
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 import { MAX_TOKEN_ANSWER_BYTES, readTokenText } from '../internal/tokenAnswer.js';
 
+/** For a server that names no end of its tokens in earnest; it also keeps the date within what a Date can hold. */
+const MAX_LIFETIME_SECONDS = 365 * 24 * 3600;
+
 /**
  * generic_http (BYO) OAuth2 client-credentials token service.
  *
@@ -27,7 +30,7 @@ import { MAX_TOKEN_ANSWER_BYTES, readTokenText } from '../internal/tokenAnswer.j
 export class GenericHttpTokenService {
   private readonly logger = new Logger(GenericHttpTokenService.name);
 
-  async mintClientCredentials(opts: { clientId: string; clientSecret: string; tokenUrl: string; scopes?: string }): Promise<string> {
+  async mintClientCredentials(opts: { clientId: string; clientSecret: string; tokenUrl: string; scopes?: string }): Promise<{ accessToken: string; expiresAt?: Date }> {
     const { clientId, clientSecret, tokenUrl, scopes } = opts;
 
     const bodyParams = new URLSearchParams({
@@ -46,6 +49,8 @@ export class GenericHttpTokenService {
     // redirect; fail closed on any 3xx.
     let answer: unknown;
     let status: number;
+    // Before the request: the token is never valid for longer than this says.
+    const askedAt = Date.now();
     try {
       [answer, status] = await fetchPinned(
         tokenUrl,
@@ -113,6 +118,8 @@ export class GenericHttpTokenService {
       throw new BadRequestException('OAuth2 token response did not include an access_token');
     }
 
-    return body.access_token;
+    // Some servers send the number as text. Without one the runner keeps the token as long as other credentials.
+    const seconds = Number(body.expires_in);
+    return { accessToken: body.access_token, ...(seconds > 0 ? { expiresAt: new Date(askedAt + Math.min(seconds, MAX_LIFETIME_SECONDS) * 1000) } : {}) };
   }
 }

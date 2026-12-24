@@ -591,7 +591,7 @@ export class ConnectorInstanceInternalService {
           return {
             vendor: 'generic_http',
             authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
-            creds: await materialiseGenericHttpOAuth2(connectorInstanceId, instance, parsed, deps),
+            ...(await materialiseGenericHttpOAuth2(connectorInstanceId, instance, parsed, deps)),
           };
         default:
           throw new BadRequestException(`generic_http does not support authType='${authType}'`);

@@ -40,6 +40,7 @@ import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, ConfirmedVersion, isDeferredResult } from '../tools/types.js';
 import { hideSecretsInGraph, hideSecretsInToolArgs, hideSecretsInValue, holdsSentinel } from '../tools/mutation/config-secrets.js';
+import { hideInAnswer } from '../../shared/hideInAnswer.js';
 import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
@@ -2565,11 +2566,11 @@ export class AssistService {
     // results, but the model's OWN free-text blocks had no backstop — a model that read a
     // raw tool result (e.g. get_vertex_output on a run whose output echoed an OAuth token)
     // could restate that secret in its prose, which was then persisted verbatim to
-    // assist_messages. Scrub secret-shaped substrings out of every text block before the
-    // durable write (mirrors the run-inspector getError redactSecretsFromText pass). A new
+    // assist_messages. Every text block is written without its credentials, by the rule for what
+    // a model has written, which leaves ids alone (svc-1017-02). A new
     // array is built so the caller's `blocks` reference is not mutated; non-text blocks
     // (tool-call args already redacted, tool-result, form-prompt) pass through untouched.
-    const persistedBlocks = blocks.map((b) => (b.kind === 'text' ? { ...b, text: redactSecretsFromText(b.text) } : b));
+    const persistedBlocks = blocks.map((b) => (b.kind === 'text' ? { ...b, text: hideInAnswer(b.text) } : b));
     // Org-scope the predicate so the dev-only MissingOrgFilterGuard accepts
     // the UPDATE. Direct UpdateQueryBuilder calls (unlike `save()`) bypass
     // the EntityPersistExecutor exemption in the guard.

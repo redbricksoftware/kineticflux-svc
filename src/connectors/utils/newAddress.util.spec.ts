@@ -37,7 +37,7 @@ describe('a new address needs the secret again (D70)', () => {
     expect(check(entered, entered)).toBe(true);
   });
 
-  it.each(['scopes', 'platform'])('another %s is no other address, also when it is new: the stored secrets stay (runner-056-07)', (key) => {
+  it.each(['scopes', 'platform', 'signInEndsAt', 'hasRefreshToken'])('another %s is no other address, also when it is new: the stored secrets stay (runner-056-07)', (key) => {
     const vault = { clientSecret: 'stored' };
     for (const before of ['one', undefined]) {
       expect(assertSecretsForNewAddress(byKey([{ key, type: 'text' } as CredentialFieldDTO]), { metadata: { [key]: before }, vault }, { metadata: { [key]: 'two' }, vault }, {}, false)).toBe(false);

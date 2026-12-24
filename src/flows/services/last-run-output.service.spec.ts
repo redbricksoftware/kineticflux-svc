@@ -86,10 +86,12 @@ describe('LastRunOutputService', () => {
 
   it('does not give the note about an output that was too large as the output', async () => {
     const run: Partial<FlowRun> = { flowRunId: RUN_ID, finishedAt: new Date('2026-05-24T12:00:00Z') };
-    const outputOf = async (outputPayload: Record<string, unknown>) => (await (await buildService(run, { outputPayload })).svc.getLastRunOutput(ORG, FLOW_ID, VERTEX_ID)).outputJson;
+    const outputOf = async (outputPayload: Record<string, unknown>) => (await buildService(run, { outputPayload })).svc.getLastRunOutput(ORG, FLOW_ID, VERTEX_ID);
     const note = { truncated: true, note: 'Too large to keep for the run history (99 bytes).' };
-    expect(await outputOf(note)).toBeNull();
-    expect(await outputOf({ ...note, rows: [] })).toEqual({ ...note, rows: [] });
+    expect(await outputOf(note)).toMatchObject({ outputJson: null, runId: RUN_ID, notKept: { everything: true, fields: [] } });
+    expect(await outputOf({ body: note, status: 200 })).toMatchObject({ outputJson: { status: 200 }, notKept: { everything: false, fields: ['body'] } });
+    // What only looks like it is an output.
+    expect(await outputOf({ ...note, rows: [] })).toEqual({ outputJson: { ...note, rows: [] }, runId: RUN_ID, runEndedAt: '2026-05-24T12:00:00.000Z' });
   });
 
   it('filters the result query by organizationId', async () => {

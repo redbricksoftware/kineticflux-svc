@@ -12,7 +12,7 @@ import { credentialPlacesInRows, endOfQuoted, joined, type Place, withoutInvisib
  *
  * So this rule is not complete. It leaves:
  * - a random word that neither its form nor a name gives away, if it has less than 32 characters or no word for a
- *   credential stands in its line, in the one before it that ends with a colon, in a row above it, or in the one before its block of code;
+ *   credential stands near it (see `besideWords`). Near one, a long name in a program or a path can be taken for a credential;
  * - behind a name in a sentence ("Password: …", "the password is …") a value without a digit or a sign that
  *   reads like a word, such as "swordfish". Of generated passwords of 12 letters and digits about 1% stay
  *   visible there, of 12 letters 8%, and with all signs of the keyboard 20%, or their last part, because
@@ -310,32 +310,48 @@ function afterNames(text: string): Place[] {
 }
 
 /** Of a credential, also where nothing of the kind follows that `NAME` asks for: `It uses the key …`. */
-const WORD_FOR_CREDENTIAL = new RegExp(`${PASSWORDS}|${OTHERS}|(?<![a-z])keys?(?![a-z])|schlüssel|zugangsdaten|jeton|(?<!\\p{L})clés?(?!\\p{L})|(?<![a-z])(?:clave|llave|chiave|chave|sleutel|klucz|nyckel)|ключ|токен|密钥|令牌|キー`, 'iu');
+const WORD_FOR_CREDENTIAL = new RegExp(
+  `${PASSWORDS}|${OTHERS}|(?<![a-z])(?:keys?|jwts?|auth(?:entication)?|signatures?|log-?ins?|sign-?ins?|sign in|log in)(?![a-z])|schlüssel|zugangsdaten|signatur|anmeld|jeton|(?<!\\p{L})clés?(?!\\p{L})|(?<![a-z])(?:clave|llave|chiave|chave|sleutel|klucz|nyckel)|ключ|токен|密钥|令牌|キー`,
+  'iu',
+);
 /** The number of a version, a file or a thing in a flow, which is as random. */
 const NUMBER_OF_VERSION = /(?<![a-z])(?:commits?|sha-?\d{0,3}|hash|digest|checksum|etag|rev(?:ision)?|step|run|node|flow|document|order|id)[ \t:=`"'@-]{0,4}$/i;
 const FENCE = /^[ \t>]*(?:```|~~~)/;
+const ITEM_OR_ROW = /^[ \t>]*(?:[-*+•][ \t]|\d{1,3}[.)][ \t]|\|)/;
 
-/** A long random word beside a word for a credential: in the same line, in the next one, in the table or in the block of code that follows. */
+/** So many lines behind one that has a word for a credential may still speak of it, and so many before it. */
+const LINES_BEHIND = 3;
+const LINES_BEFORE = 1;
+
+/**
+ * A long random word near a word for a credential: in its line, the one before and the next three. An item of a list and
+ * a row of a table use up none, so that all of a list belongs to what introduces it, and a block of code counts as one line.
+ */
 function besideWords(text: string): Place[] {
-  const places: Place[] = [];
+  const lines = text.split('\n').map((line) => ({ line, isFence: FENCE.test(line), names: WORD_FOR_CREDENTIAL.test(line), isCovered: false }));
+  const cover = (inOrder: typeof lines, count: number): void => {
+    let left = 0;
+    let isInBlock = false;
+    let blockIsCovered = false;
+    for (const at of inOrder) {
+      if (at.isFence) {
+        isInBlock = !isInBlock;
+        blockIsCovered = isInBlock && (left > 0 || at.names);
+        if (isInBlock && left > 0) left--;
+      } else if (at.line.trim() && !(at.isCovered ||= at.names || blockIsCovered || left > 0)) continue;
+      if (at.names) left = count;
+      else if (!at.isFence && !isInBlock && at.line.trim() && left > 0 && !ITEM_OR_ROW.test(at.line)) left--;
+    }
+  };
+  cover(lines, LINES_BEHIND);
+  cover([...lines].reverse(), LINES_BEFORE);
+
   let start = 0;
-  let isInBlock = false;
-  /** The last line that is not empty, and what it says of those behind it. */
-  let last = { names: false, opens: false, isRow: false };
-  for (const line of text.split('\n')) {
-    const names = WORD_FOR_CREDENTIAL.test(line);
-    const isRow = /^[ \t]*\|/.test(line);
-    if (FENCE.test(line)) {
-      isInBlock = !isInBlock;
-      last = { names: isInBlock && (last.names || names), opens: false, isRow: false };
-    } else if (line.trim()) {
-      const follows = isInBlock ? last.names : last.opens || (isRow && last.isRow && last.names);
-      if (names || follows) places.push(...randomWords(line).map(([from, to]): Place => [start + from, start + to]));
-      last = isInBlock ? last : { names: names || (isRow && follows), opens: names && /[:：][ \t*_]*$/.test(line), isRow };
-    } else if (!isInBlock) last.isRow = false;
+  return lines.flatMap(({ line, isCovered }) => {
+    const from = start;
     start += line.length + 1;
-  }
-  return places;
+    return isCovered ? randomWords(line).map(([a, b]): Place => [from + a, from + b]) : [];
+  });
 }
 
 const randomWords = (line: string): Place[] =>
@@ -375,7 +391,7 @@ const marked = (text: string): Place[] =>
       const value = m[1] ?? m[0];
       const start = m.index + m[0].lastIndexOf(value);
       const written = value.replace(VARIABLE, '');
-      return written === '' || isPlaceholder(written) || isCode(value) || (holds && !holds(value)) ? [] : [[start, start + value.length]];
+      return written === '' || isPlaceholder(written) || (holds && !holds(value)) ? [] : [[start, start + value.length]];
     }),
   );
 

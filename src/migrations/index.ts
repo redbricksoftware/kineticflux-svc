@@ -117,6 +117,7 @@ import { AddConversationsOwnerForeignKeys1781490000000 } from './1781490000000-A
 import { AddFlowRunsOffloadedInputsKey1781500000000 } from './1781500000000-AddFlowRunsOffloadedInputsKey.js';
 import { DeleteOrphanedConversations1781510000000 } from './1781510000000-DeleteOrphanedConversations.js';
 import { AddSecretRefsValueChangedAt1781520000000 } from './1781520000000-AddSecretRefsValueChangedAt.js';
+import { KeepFlowWebhookSecret1781530000000 } from './1781530000000-KeepFlowWebhookSecret.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -244,4 +245,5 @@ export const MIGRATIONS = [
   AddFlowRunsOffloadedInputsKey1781500000000,
   DeleteOrphanedConversations1781510000000,
   AddSecretRefsValueChangedAt1781520000000,
+  KeepFlowWebhookSecret1781530000000,
 ];
