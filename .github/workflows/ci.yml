@@ -151,10 +151,10 @@ jobs:
     # The full e2e tier (81 suites) — the comprehensive integration gate. Brings up
     # Postgres + Redis as service containers; Vault is spun as a testcontainer by
     # test/global-setup-vault.ts (ubuntu-latest provides the Docker daemon). All
-    # app secrets (JWT, REDIS_URL, TOKEN_SVC/EVAL hosts, PRO_SERVICE key, cloud
+    # app secrets (JWT, TOKEN_SVC/EVAL hosts, PRO_SERVICE key, cloud
     # credential-probe suppressors, the e2e Redis-stream namespace) are defaulted by
     # test/setup-env.ts, which jest-e2e.json loads via setupFiles — so this job only
-    # provides the DB connection + the two service containers. `npm run test:e2e`
+    # provides the DB and Redis addresses + the two service containers. `npm run test:e2e`
     # self-pins NODE_ENV=test + the *_test DB.
     name: e2e (postgres + redis + vault-testcontainer)
     # Gates every push/PR (SVC-TEST-001, 2026-07-02) — ~8 min locally. A manual
@@ -198,6 +198,7 @@ jobs:
       DB_READ_USER: postgres
       DB_READ_PASSWORD: postgres
       DB_READ_NAME: kineticflux_svc_test
+      REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v4
         with:
@@ -283,6 +284,7 @@ jobs:
       DB_READ_USER: postgres
       DB_READ_PASSWORD: postgres
       DB_READ_NAME: kineticflux_svc_test
+      REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v4
         with:

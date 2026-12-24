@@ -44,9 +44,9 @@ export function postgresOfTests(env: NodeJS.ProcessEnv): pg.ClientConfig {
   };
 }
 
-/** CI has a Redis of its own on localhost:6379 and does not name it. Anywhere else, that one is somebody's own. */
+/** As for Postgres: the one on localhost:6379 may be somebody's own. */
 export function assertRedisGiven(env: NodeJS.ProcessEnv): void {
-  if (!env.REDIS_URL && !env.CI) throw new Error('These tests need a Redis: set REDIS_URL, in .env or for this command (REDIS_HOST and REDIS_PORT are not read). None is taken by default.');
+  if (!env.REDIS_URL) throw new Error('These tests need a Redis: set REDIS_URL, in .env or for this command (REDIS_HOST and REDIS_PORT are not read). None is taken by default.');
 }
 
 function adminClient(): pg.Client {

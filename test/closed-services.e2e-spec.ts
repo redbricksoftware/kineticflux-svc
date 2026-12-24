@@ -43,9 +43,9 @@ describe('the services beside svc in the tests (svc-952-04)', () => {
     expect(postgresOfTests({ DB_HOST: 'db', DB_PORT: '55001' })).toMatchObject({ host: 'db', port: 55001 });
   });
 
-  it('do not include a Redis that nobody has named, except in CI', () => {
-    expect(() => assertRedisGiven({ REDIS_HOST: 'redis', REDIS_PORT: '55002' })).toThrow(/REDIS_URL/);
-    for (const env of [{ REDIS_URL: 'redis://redis:55002' }, { CI: 'true' }]) expect(() => assertRedisGiven(env)).not.toThrow();
+  it('do not include a Redis that nobody has named', () => {
+    for (const env of [{ REDIS_HOST: 'redis', REDIS_PORT: '55002' }, { CI: 'true' }]) expect(() => assertRedisGiven(env)).toThrow(/REDIS_URL/);
+    expect(() => assertRedisGiven({ REDIS_URL: 'redis://redis:55002' })).not.toThrow();
   });
 
   it('do not include the Postgres of .env for reading when another one is given', () => {
