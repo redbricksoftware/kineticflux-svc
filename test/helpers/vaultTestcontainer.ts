@@ -73,8 +73,8 @@ export async function stopVault(handle: VaultHandle | undefined): Promise<void> 
 
 /**
  * Suites read this to decide whether to skip themselves. `KF_E2E_VAULT=skip`
- * is the explicit opt-out (CI without Docker); `VAULT_ADDR` is the implicit
- * signal that globalSetup successfully booted a container.
+ * is the only opt-out (CI without Docker). `VAULT_ADDR` alone says nothing: it
+ * is always set, without the container to an address where no Vault is.
  */
 export function isVaultE2EEnabled(): boolean {
   if (process.env.KF_E2E_VAULT === 'skip') return false;
