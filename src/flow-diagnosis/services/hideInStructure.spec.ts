@@ -66,6 +66,65 @@ describe('credentials that only the structure of a text gives away', () => {
     for (const [what, value] of Object.entries(holders)) expect([what, hidden(form(JSON.stringify(value)))]).toEqual([what, expect.not.stringContaining(SECRET)]);
   });
 
+  describe('in XML, YAML and forms (svc-1022-01)', () => {
+    const texts: Record<string, string> = {
+      'an element': `<password>${SECRET}</password>`,
+      'an element in others': `<Request><Id>7</Id><ApiKey>${SECRET}</ApiKey></Request>`,
+      'an element with a prefix and attributes': `<w:Password Type="Text">${SECRET}</w:Password>`,
+      'an attribute': `<add key="ApiKey" value="${SECRET}" />`,
+      'an attribute before its name': `<add value="${SECRET}" key="ApiKey" />`,
+      'lines below a name': `secrets:\n  crm: ${SECRET}\n  port: 80\nregion: eu`,
+      'a list below a name': `api_keys:\n- ${SECRET}\n- "${SECRET}"\nregion: eu`,
+      'deeper lines below a name': `secrets:\n  # both\n  crm:\n    prod:\n      - ${SECRET}\n\n    test: ${SECRET}\nregion: eu`,
+      'a row': `env:\n  - name: API_KEY\n    value: ${SECRET}\n  - name: REGION\n    value: eu`,
+      'a row, its value first': `env:\n  - value: ${SECRET}\n    name: API_KEY\n  - name: REGION\n    value: eu`,
+      'a row that is the first line': `- name: API_KEY\n  value: ${SECRET}\n- name: REGION\n  value: eu`,
+      'a row with a text of lines': `- name: API_KEY\n  value: |\n    ${SECRET}\n- name: REGION\n  value: eu`,
+      'a text of lines': `password: |\n  ${SECRET}\n  a: ${SECRET}\nregion: eu`,
+      'a part of a form': `--b\nContent-Disposition: form-data; name="password"\nContent-Type: text/plain\n\n${SECRET}\n--b\nContent-Disposition: form-data; name="region"\n\nregion: eu\n--b--`,
+      'a field of a form': `auth[password]=${SECRET}`,
+      'a field of a form, encoded': `auth%5Bpassword%5D=${SECRET}&items%5B0%5D=1`,
+      'a field of a form behind others': `a=1&auth[password]=${SECRET}`,
+    };
+    it.each<[string, (text: string) => string]>([
+      ['as it is', (t) => t],
+      ['in the message of a step', (t) => `Component 'http' at vertex 'v1' threw: HTTP 400 ${t}`],
+      ['in JSON', (t) => JSON.stringify({ status: 400, body: t, next: 'region: us' })],
+      ['in JSON with line breaks', (t) => JSON.stringify({ status: 400, body: t }, null, 2)],
+      ['in JSON in a text of JSON', (t) => JSON.stringify({ response: JSON.stringify({ body: t }) })],
+      ['in JSON in the message of a step', (t) => `Component 'http' at vertex 'v1' threw: HTTP 400 ${JSON.stringify({ body: t })}`],
+      ['with the line ends of Windows', (t) => t.replaceAll('\n', '\r\n')],
+      ['in XML', (t) => `<Body>${t.replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')}</Body>`],
+    ])('are hidden %s', (_what, form) => {
+      for (const [what, text] of Object.entries(texts)) {
+        const shown = hidden(form(text));
+        expect([what, shown]).toEqual([what, expect.not.stringContaining(SECRET)]);
+        if (text.includes('region')) expect([what, shown]).toEqual([what, expect.stringContaining('region: eu')]);
+        if (text.includes('REGION')) expect([what, shown]).toEqual([what, expect.stringMatching(/REGION[^]*value: eu/)]);
+      }
+    });
+
+    it('are hidden when their name or their end is behind the cut', () => {
+      const pad = `${'some words '.repeat(1089)}\n`;
+      for (const text of [`<add value="${SECRET}" key="${'x'.repeat(20)} ApiKey" />`, `- value: ${SECRET}\n  name: API_KEY`, `<password>${SECRET} ${'and more '.repeat(20)}</password>`]) {
+        const cut = hidden(pad + text);
+        expect(cut).toMatch(/characters left out/);
+        expect(cut).not.toContain(SECRET);
+      }
+    });
+
+    it.each([
+      '<title>Not found</title><p class="x">No such page</p>',
+      '<property name="region">eu-west</property>',
+      'region: eu\nservice:\n  name: crm\n  replicas: 3\nitems:\n- first\n- second',
+      '- name: REGION\n  value: eu-west',
+      'items[0]=1&filter[status]=open',
+      'Error: Invalid token:\n    at parse (/app/dist/x.js:10:5)\n    at async run (/app/dist/y.js:1:2)',
+      'auth:\n  type: basic',
+      '{"path":"C:\\\\new\\\\table","note":"a \\"b\\"\\nregion: eu"}',
+    ])('leave the others as they are: %s', (text) => expect(hidden(text)).toBe(text));
+  });
+
   it('are hidden when one mark is missing or one too many', () => {
     for (const value of Object.values({ ...holders, 'a value before its name': [{ value: SECRET, key: 'X-Api-Key' }] })) {
       const text = JSON.stringify(value);
@@ -181,7 +240,42 @@ describe('credentials that only the structure of a text gives away', () => {
   });
 
   it('are looked for in a short time, however the text is made', () => {
-    for (const part of ['{', '{{ "a', "{{'", '["', "['", '["\'[', '{"a":"', '/*', '[/*', '[//', '\\', '\\\\"', '["\\', '\\u0022', '["a" ', '" ', '{"val":[', '{"val":"x",', '}', '\\u007b', '["{\\"', '[${', '%7B']) {
+    for (const part of [
+      '{',
+      '{{ "a',
+      "{{'",
+      '["',
+      "['",
+      '["\'[',
+      '{"a":"',
+      '/*',
+      '[/*',
+      '[//',
+      '\\',
+      '\\\\"',
+      '["\\',
+      '\\u0022',
+      '["a" ',
+      '" ',
+      '{"val":[',
+      '{"val":"x",',
+      '}',
+      '\\u007b',
+      '["{\\"',
+      '[${',
+      '%7B',
+      '<password>',
+      '<a b="',
+      '&lt;',
+      'secrets:\n ',
+      '- name: API_KEY\n',
+      '- ',
+      'a: ',
+      '- value: |\n',
+      'form-data; name="pwd"\n\n',
+      '\\n',
+      ' value: x\n',
+    ]) {
       const text = part.repeat(2_000_000 / part.length);
       const started = performance.now();
       hiderForModel().hide({ a: text, b: `["${text}`, c: `[{"val":"x", ${text}`, many: Array.from({ length: 100 }, () => part.repeat(1000 / part.length)) });
