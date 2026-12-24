@@ -69,6 +69,16 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     '**Change password:** `POST /auth/change-password` with an empty password: `Basic base64(apiKey:)`.',
     '{ mintClientCredentials: genericHttpMintFn, password: "a", secret: 1 }',
     'Use sk-ant-xxxxxxxxxxxxxxxxxxxxxxxxxxxx as the key.',
+    // Labels, messages and code that a model writes often
+    '{"password": "Mot de passe oublié", "pwd": "Password forgotten"}',
+    '{ password: "Too short", confirm: "x" }',
+    '{"password": "error.password.tooShort"}',
+    'tokens: cache?.tokens ?? 0, hasToken: !!token || false',
+    "case 'password': return",
+    '**Re-pin** — `npm install left-pad@1.2.3`',
+    'Password: 90days, 128bits, 12characters, 24h, 72bytes, 3months.',
+    'Password.string("Enter your password")',
+    'sid: SM0123456789abcdef0123456789abcdef, session_id=cs_test_a1B2c3D4e5F6g7H8i9J0, account_sid: a1b2c3d4e5f6a7b8c9d0',
   ])('leaves %j', (text) => {
     expect(hideInAnswer(text)).toBe(text);
   });
@@ -105,6 +115,8 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     ['Authorization: Basic YW5uOmh1bnRlcjI=', 'Authorization: Basic [REDACTED]'],
     ['Cookie: sid=a1b2c3d4; theme=dark', 'Cookie: [REDACTED]'],
     ['session_id: a1b2c3d4e5f6a7b8c9d0', 'session_id: [REDACTED]'],
+    ['connect.sid=s%3Aa1b2c3d4e5f6a7b8c9d0.Zq7%2Bx1Lm; Path=/', 'connect.sid=[REDACTED]; Path=/'],
+    ['`koa.sess=a1b2c3d4e5f6a7b8c9d0`, `sid: a1b2c3d4e5f6a7b8c9d0`', '`koa.sess=[REDACTED]`, `sid: [REDACTED]`'],
     ['grant=x&password=swordfish&user=ann', 'grant=x&password=[REDACTED]&user=ann'],
     ['mytool --password swordfish --verbose', 'mytool --password [REDACTED] --verbose'],
     ['curl -u ann:hunter2 https://api.example.com', 'curl -u ann:[REDACTED] https://api.example.com'],
@@ -143,6 +155,22 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     [`token: ${'a1b2'.repeat(3_000)} end`, 'token: [REDACTED] end'],
     [`Cookie: sid=${'a1b2'.repeat(3_000)}; a=b end`, 'Cookie: [REDACTED] end'],
     [`Cookie: sid=a1b2c3d4${'; a=bc12'.repeat(60)} end`, 'Cookie: [REDACTED] end'],
+    ['password_confirmation: "swordfish"', 'password_confirmation: "[REDACTED]"'],
+    ['char password[] = "swordfish";', 'char password[] = "[REDACTED]";'],
+    ['let password: &str = "swordfish";', 'let password: &str = "[REDACTED]";'],
+    ['password = process.env.DB_PASS || "swordfish"', 'password = process.env.DB_PASS || "[REDACTED]"'],
+    ['password: process.env.DB_PASS ?? "swordfish",', 'password: process.env.DB_PASS ?? "[REDACTED]",'],
+    ['.user("ann").password("swordfish").build()', '.user("ann").password("[REDACTED]").build()'],
+    ['password = SecretStr("swordfish")', 'password = SecretStr("[REDACTED]")'],
+    ['password: str = Field(default="swordfish")', 'password: str = Field(default="[REDACTED]")'],
+    ['password = """swordfish"""', 'password = """[REDACTED]"""'],
+    ['dbPass = "swordfish"', 'dbPass = "[REDACTED]"'],
+    ['Password is: hunter2', 'Password is: [REDACTED]'],
+    // Beside a table a bar belongs to the value, in one it ends it.
+    ['Password: hun|ter2', 'Password: [REDACTED]'],
+    ['| Password: hunter2| ok |', '| Password: [REDACTED]| ok |'],
+    ['Password: kXq"9z7', 'Password: [REDACTED]'],
+    ['Password: 90daze, 12charms', 'Password: [REDACTED], 12charms'],
     ['password: z.string().min(8),\npassword: hunter2', 'password: z.string().min(8),\npassword: [REDACTED]'],
   ])('hides only the credential in %j', (text, shown) => {
     expect(hideInAnswer(text)).toBe(shown);

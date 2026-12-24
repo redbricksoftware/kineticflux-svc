@@ -3,7 +3,7 @@ import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMP
 import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import type { AssistToolWorkingFlowData } from '../types.js';
 import { ADDRESS_CREDENTIALS, hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, isTooLongToRead, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
-import { credentialPlacesIn, type JsonPart, jsonPartsOf, type Place, withoutNamesOfCookie } from './secrets-in-text.js';
+import { credentialPlacesIn, joined, type JsonPart, jsonPartsOf, type Place, withoutInvisible, withoutNamesOfCookie } from './secrets-in-text.js';
 
 /**
  * Secrets in the configuration of a step, told apart from ordinary values (svc-016-02, svc-023-02).
@@ -55,6 +55,9 @@ const THINGS = words(
 /** The places in a list, and other things that are called by an identifier without the word `id`. */
 const PLACES = words('next previous prev start starting end ending after before since page cursor offset marker bookmark voice view');
 
+/** `token_count`, `password_policy`: what is said about a credential, not the credential. */
+const ABOUT = words('count limit usage policy length type expiry expires ttl');
+
 const restOf = (name: string, last: ReadonlySet<string>): string[] | null => {
   const segments = segmentsOf(name);
   return last.has(segments.at(-1) ?? '') ? segments.slice(0, -1) : null;
@@ -64,9 +67,13 @@ const isListToken = (name: string): boolean => isOnly(restOf(name, words('token'
 
 function holdsCredential({ name, declared }: Label): boolean {
   if (declared) return isCredentialName(name);
-  if (['cookie', 'cookies', 'set cookie'].includes(segmentsOf(name.replace(INVISIBLE, '')).join(' '))) return true;
-  // A bare `key` is judged with its text, see `isSecretText`.
-  return isSensitiveKey(name.replace(INVISIBLE, '')) && !isListToken(name) && !isOnly(restOf(name, words('key')), HARMLESS_KEY) && !['key', 'token type'].includes(segmentsOf(name).join(' '));
+  // First what is quickly asked: a text of 2 MB can have 300,000 names.
+  const seen = name.replace(INVISIBLE, '');
+  if (/cookie/i.test(seen) && ['cookie', 'cookies', 'set cookie'].includes(segmentsOf(seen).join(' '))) return true;
+  // A bare `key` is judged with its text, see `isWhollySecret`.
+  if (!isSensitiveKey(seen)) return false;
+  const segments = segmentsOf(name);
+  return !ABOUT.has(segments.at(-1) ?? '') && !isListToken(name) && !isOnly(restOf(name, words('key')), HARMLESS_KEY) && segments.join(' ') !== 'key';
 }
 
 const IDENTIFIER_WORDS = words('id ids key token cursor arn urn url uri link path hash sha checksum etag digest ref guid uuid name file folder directory bucket object sid model version range table dataset topic queue channel prefix filename slug');
@@ -121,11 +128,11 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isRandomWord = (text: string): boolean => /^[A-Za-z0-9+/=_~.-]{16,}$/.test(text) && !UUID.test(text) && !isMadeOfWords(text);
 
 /** `session_id`, `JSESSIONID`: who has it is signed in (svc-1002-03). That of a conversation has the same name, but is a UUID or made of words. */
-const namesSession = (name: string): boolean => /^sid$|(?:^| )(?:session(?: ids?)?|(?:php|j|asp)?sess(?:ion)?id|connect sid|koa sess)$/.test(segmentsOf(name).join(' '));
+const namesSession = (name: string): boolean => /s(?:ess|id)/i.test(name) && /^sid$|(?:^| )(?:session(?: ids?)?|(?:php|j|asp)?sess(?:ion)?id|connect sid|koa sess)$/.test(segmentsOf(name).join(' '));
 /** A checkout at Stripe, which is called a session too, and a thing at Twilio, whose `sid` it is (svc-1008-05). They open nothing. */
 const ID_OF_THING = /^(?:(?:cs|bps)_(?:test|live)_[A-Za-z0-9]+|[A-Z]{2}[0-9a-f]{32})$/;
 /** Express writes `s:` and a signature into its cookie, and encodes both. */
-const isSession = (text: string): boolean => !ID_OF_THING.test(text) && isRandomWord(text.replace(/^s(?::|%3A)/i, '').replace(/%(?:2B|2F|3D)/gi, '+'));
+export const isSession = (text: string): boolean => !ID_OF_THING.test(text) && isRandomWord(text.replace(/^s(?::|%3A)/i, '').replace(/%(?:2B|2F|3D)/gi, '+'));
 const holdsSession = (name: string, text: string): boolean => namesSession(name) && isLiteral(text) && isSession(text.trim());
 
 /** Credentials that a mark beside or around them gives away. Each has to be linear in the length of the text: it is applied to what a vendor or a webhook sends. */
@@ -148,10 +155,8 @@ export const MARKED_WITHOUT_NAME: ReadonlyArray<[form: RegExp, holds?: (value: s
   [/\bbearer\s+([A-Za-z0-9+/=_~.-]{8,})/gi, (token) => looksLikeBearerToken(splitTrailing(token, '.')[0])],
 ];
 
-/** With those that a name in the text gives away, and the first line of a private key. */
-const MARKED: typeof MARKED_WITHOUT_NAME = [
-  [/-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g],
-  ...MARKED_WITHOUT_NAME,
+/** Those that a name in the text gives away. */
+const MARKED_BY_NAME: typeof MARKED_WITHOUT_NAME = [
   [/\b(?:api_?key|access_?token|client_?secret|password|pwd)=([^\s&;"',]{8,})/gi, hasLetterAndDigit],
   [
     new RegExp(
@@ -161,6 +166,9 @@ const MARKED: typeof MARKED_WITHOUT_NAME = [
     hasLetterAndDigit,
   ],
 ];
+
+/** With the first line of a private key. */
+const MARKED: typeof MARKED_WITHOUT_NAME = [[/-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g], ...MARKED_WITHOUT_NAME, ...MARKED_BY_NAME];
 
 /** No credential is longer. Of a longer run the start decides: whatever follows is of the same characters. */
 const LONGEST = 16_384;
@@ -191,16 +199,73 @@ const isNamedCredential = (label: Label | undefined, text: string): boolean =>
 function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean): boolean {
   if (isNamedCredential(label, raw)) return true;
   const text = withoutTemplates(raw.replace(INVISIBLE, ''));
+  if (isWhollySecret(raw, label, formsOnly)) return true;
+  if (MARKED.some(([form, holds]) => (holds ? [...text.matchAll(form)].some(([, value]) => holds(value)) : text.search(form) >= 0))) return true;
+  return wordsWithSecretForm(text).length > 0;
+}
+
+/** What only the text as a whole can say: that it is random, or too long to be read. */
+function isWhollySecret(raw: string, label: Label | undefined, formsOnly: boolean): boolean {
+  const text = withoutTemplates(raw.replace(INVISIBLE, ''));
   // Asked of what is read from here on: what was left out stood between two runs.
   if (isTooLongToRead(text)) return true;
-  if (MARKED.some(([form, holds]) => (holds ? [...text.matchAll(form)].some(([, value]) => holds(value)) : text.search(form) >= 0))) return true;
-  if (wordsWithSecretForm(text).length > 0) return true;
   if (formsOnly) return false;
   const trimmed = text.trim();
   // Inside a value a bare `key` is a credential to `isSensitiveKey`, unless the text is that of a thing.
   if (label && !label.declared && segmentsOf(label.name).join() === 'key' && isLiteral(raw) && !KEY_OF_THING.test(trimmed)) return true;
   const isRandom = secretKind(text) === 'entropy' || (/^[0-9a-f]{32,}$/i.test(trimmed) && /\d/.test(trimmed) && /[a-f]/i.test(trimmed));
   return isRandom && !ID_OF_THING.test(trimmed) && !(label && namesIdentifier(label)) && !isMadeOfWords(trimmed);
+}
+
+/** The rest of a value, up to the next name (`password=…,user=…`) or to a sign that closes something: `"}`, `</`. */
+const REST_OF_VALUE = /(?:[^\s"'`<>&,;]|[,;"'`<>&](?![\s"'`<>&,;:)\]}/\\]|[\w-]{1,60}[=:]|$))*/y;
+/** Where a value ends that a form or a name found only up to a sign, or up to a length. */
+function endOfValue(text: string, from: number): number {
+  REST_OF_VALUE.lastIndex = from;
+  return from + splitTrailing(REST_OF_VALUE.exec(text)?.[0] ?? '', '.,;:!?)]}')[0].length;
+}
+/** `${DB_PASSWORD_1}` and `getPassword1()` stand for a value. */
+const STANDS_FOR_VALUE = /^(?:\$\{[^{}]*\}?|[A-Za-z_$][\w$.]*\((?:.*\))?)[;,.]*$/;
+
+/** The credentials that a mark beside them gives away, by their place. */
+const markedPlaces = (text: string): Place[] =>
+  [...MARKED_WITHOUT_NAME, ...MARKED_BY_NAME].flatMap(([form, holds], i) => {
+    const goesOn = i >= MARKED_WITHOUT_NAME.length;
+    let done = 0;
+    return [...text.matchAll(form)].flatMap((m): Place[] => {
+      const value = m[1] ?? m[0];
+      const start = m.index + m[0].lastIndexOf(value);
+      const written = value.replaceAll('\0', '');
+      if (start < done || written === '' || STANDS_FOR_VALUE.test(written) || (holds && !holds(written))) return [];
+      done = goesOn ? endOfValue(text, start + value.length) : start + value.length;
+      return [[start, done]];
+    });
+  });
+
+const BEGINNING_OF_KEY = /-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g;
+const END_OF_KEY = /-----END [A-Z ]{1,60}-----/g;
+const LINE_OF_KEY = /[A-Za-z0-9+/=]{16}/;
+
+/** Private keys. One without its end was cut off, and goes on to the end of the text. The mention of a first line is none. */
+function keyPlaces(text: string): Place[] {
+  const ends = [...text.matchAll(END_OF_KEY)].map((m) => m.index + m[0].length);
+  const places: Place[] = [];
+  let next = 0;
+  for (const { index, 0: line } of text.matchAll(BEGINNING_OF_KEY)) {
+    if (index < (places.at(-1)?.[1] ?? 0)) continue;
+    while (next < ends.length && ends[next] <= index) next++;
+    const from = index + line.length;
+    const end = ends[next] ?? text.length;
+    if (LINE_OF_KEY.test(text.slice(from, Math.min(end, from + 1_000)))) places.push([index, end]);
+  }
+  return places;
+}
+
+/** The credentials that their form gives away, by their place. An expression is none, and what is behind it does not belong to what is before it. */
+function placesByForm(raw: string): Place[] {
+  const { text: seen, placeIn } = withoutInvisible(raw);
+  const text = seen.replace(/\{\{[^{}]*\}\}/g, (t) => '\0'.repeat(t.length));
+  return [...markedPlaces(text), ...keyPlaces(text), ...wordsWithSecretForm(text)].map(([start, end]) => [placeIn(start), placeIn(end - 1) + 1]);
 }
 
 /** Of a longer text nobody waits for the parts. It is hidden as a whole if a word in it can be the name of a credential. */
@@ -210,6 +275,16 @@ const WORD_OF_CREDENTIAL = /key|token|secret|passw|pwd|authorization|bearer|cred
 interface Hidden<T = unknown> {
   hidden: T;
   found: boolean;
+}
+interface How {
+  /** Random text is not taken for a secret, because nothing says what it is. */
+  formsOnly?: boolean;
+  /**
+   * Of a text in which a form gives a credential away, only the place of it is hidden, not all of the text (svc-1023-01).
+   * Only for what is shown. What can come back, as the configuration of a step or the stored arguments of a call,
+   * is hidden whole: a mark inside a text cannot be told from a text that mentions the mark, and would be written.
+   */
+  byPlace?: boolean;
 }
 const WHOLE: Hidden<string> = { hidden: SECRET_REDACTION_SENTINEL, found: true };
 
@@ -237,21 +312,21 @@ function labelsIn(row: Record<string, unknown>): (key: string) => Label | undefi
 }
 
 /** The secrets in a JSON text, by their place. Null if one stands where a name does. */
-function placesInJson(part: JsonPart, label: Label | undefined, formsOnly: boolean, parents: readonly object[]): Array<readonly [number, number, string]> | null {
+function placesInJson(part: JsonPart, label: Label | undefined, how: How, parents: readonly object[]): Array<readonly [number, number, string]> | null {
   if (part.kind === 'text') {
-    const { hidden, found } = hideInText(part.value, label, formsOnly, parents);
+    const { hidden, found } = hideInText(part.value, label, how, parents);
     return found ? [[part.start, part.end, part.write(hidden)]] : [];
   }
   if (part.kind === 'number') return label && holdsCredential(label) ? [[part.start, part.end, JSON.stringify(SECRET_REDACTION_SENTINEL)]] : [];
   if (part.kind === 'other') return [];
   if (part.kind === 'row' && part.entries.some(([name]) => isSecretText(name, undefined, true))) return null;
   const labelOf = part.kind === 'row' ? labelsIn(Object.fromEntries(part.entries.map(([name, p]) => [name, p.kind === 'text' ? p.value : undefined]))) : undefined;
-  const inside = part.kind === 'row' ? part.entries.map(([name, p]) => placesInJson(p, labelOf?.(name), formsOnly, parents)) : part.items.map((p) => placesInJson(p, label, formsOnly, parents));
+  const inside = part.kind === 'row' ? part.entries.map(([name, p]) => placesInJson(p, labelOf?.(name), how, parents)) : part.items.map((p) => placesInJson(p, label, how, parents));
   return inside.some((i) => i === null) ? null : inside.flatMap((i) => i ?? []);
 }
 
 /** A text without the secrets in it. What stands around one stays as it was, if the text says where the secret begins and ends. */
-function hideInText(text: string, label: Label | undefined, formsOnly: boolean, parents: readonly object[]): Hidden<string> {
+function hideInText(text: string, label: Label | undefined, how: How, parents: readonly object[]): Hidden<string> {
   if (isNamedCredential(label, text)) return WHOLE;
   if (text.length > LONGEST_TEXT && WORD_OF_CREDENTIAL.test(text)) return WHOLE;
   if (parents.length > 64) return WHOLE;
@@ -263,7 +338,7 @@ function hideInText(text: string, label: Label | undefined, formsOnly: boolean, 
   }
   if (json) {
     // The text is one level itself, so that JSON in JSON in JSON comes to an end.
-    const inside = json.map((part) => placesInJson(part, label, formsOnly, [...parents, {}]));
+    const inside = json.map((part) => placesInJson(part, label, how, [...parents, {}]));
     if (inside.some((i) => i === null)) return WHOLE;
     const places = inside.flatMap((i) => i ?? []);
     return { hidden: replaceIn(text, places), found: places.length > 0 };
@@ -273,27 +348,36 @@ function hideInText(text: string, label: Label | undefined, formsOnly: boolean, 
     (name) => holdsCredential({ name, declared: false }) || namesSession(name),
     (value, name) => (name === undefined || holdsCredential({ name, declared: false }) ? isLiteral(value) : holdsSession(name, value)),
   );
-  const rest = replaceIn(
-    text,
-    places.map(([start, end]) => [start, end, SECRET_REDACTION_SENTINEL]),
-  );
-  return isSecretText(rest, label, formsOnly) ? WHOLE : { hidden: rest, found: places.length > 0 };
+  const hide = (found: Place[], mark = (_: number): string => SECRET_REDACTION_SENTINEL): string =>
+    replaceIn(
+      text,
+      found.map(([start, end]) => [start, end, mark(end - start)]),
+    );
+  const rest = hide(places);
+  if (!how.byPlace) return isSecretText(rest, label, how.formsOnly ?? false) ? WHOLE : { hidden: rest, found: places.length > 0 };
+  if (isWhollySecret(rest, label, how.formsOnly ?? false)) return WHOLE;
+  // Without what was found, and with each other sign where it was.
+  const others = placesByForm(hide(places, (length) => '\0'.repeat(length)));
+  if (others.length === 0) return { hidden: rest, found: places.length > 0 };
+  let done = 0;
+  const longer = places.map(([start, end]): Place => [start, (done = end < done ? done : endOfValue(text, end))]);
+  return { hidden: hide(joined([...longer, ...others])), found: true };
 }
 
 /** A copy of a value with each secret in it replaced, and whether there was one. */
-function hideKnownSecrets(value: unknown, label: Label | undefined, formsOnly = false, parents: readonly object[] = []): Hidden {
-  if (typeof value === 'string') return hideInText(value, label, formsOnly, parents);
+function hideKnownSecrets(value: unknown, label: Label | undefined, how: How = {}, parents: readonly object[] = []): Hidden {
+  if (typeof value === 'string') return hideInText(value, label, how, parents);
   if (typeof value === 'number') return label && holdsCredential(label) ? WHOLE : { hidden: value, found: false };
   if (typeof value !== 'object' || value === null || isOpaqueBuiltin(value)) return { hidden: value, found: false };
   if (parents.length > 64 || parents.includes(value)) return { hidden: SECRET_REDACTION_SENTINEL, found: true };
   const path = [...parents, value];
   if (Array.isArray(value)) {
-    const items = value.map((v) => hideKnownSecrets(v, label, formsOnly, path));
+    const items = value.map((v) => hideKnownSecrets(v, label, how, path));
     return { hidden: items.map((i) => i.hidden), found: items.some((i) => i.found) };
   }
   const row = value as Record<string, unknown>;
   const labelOf = labelsIn(row);
-  const entries = Object.entries(row).map(([k, v]) => [k, hideKnownSecrets(v, labelOf(k), formsOnly, path)] as const);
+  const entries = Object.entries(row).map(([k, v]) => [k, hideKnownSecrets(v, labelOf(k), how, path)] as const);
   return { hidden: Object.fromEntries(entries.map(([k, h]) => [k, h.hidden])), found: entries.some(([, h]) => h.found) };
 }
 
@@ -303,14 +387,14 @@ export const holdsConnection = (input: { type: unknown }, value: unknown): boole
 const REFERENCE = /^(?:KF_VAR_[A-Za-z0-9_]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 
 /** The value of one field with every secret replaced by the sentinel, and whether there was one. */
-export function hideSecretsInField(input: ConfigInput | undefined, value: unknown): Hidden {
+export function hideSecretsInField(input: ConfigInput | undefined, value: unknown, how: How = {}): Hidden {
   if (!input) return broad(value);
   if (holdsConnection(input, value)) return { hidden: value, found: false };
   if (input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE) {
     // It takes a reference. Any other text in it is the secret, whatever it looks like.
     return typeof value === 'string' && value !== '' && !REFERENCE.test(value) ? { hidden: SECRET_REDACTION_SENTINEL, found: true } : broad(value);
   }
-  if (!isCredentialName(input.name)) return hideKnownSecrets(value, { name: input.name, declared: true });
+  if (!isCredentialName(input.name)) return hideKnownSecrets(value, { name: input.name, declared: true }, how);
   // An ordinary input that holds a credential all the same: the `apiKey` of the webhook trigger, the `verifyToken` of WhatsApp. Any text in it is the secret.
   if (holdsWrittenCredential(input.name, value)) return { hidden: SECRET_REDACTION_SENTINEL, found: true };
   const known = hideKnownSecrets(value, undefined);
@@ -329,9 +413,10 @@ const withoutSecrets = (value: unknown): unknown => broad(value).hidden;
  * A copy without the secrets of a value that comes with no manifest, such as the result of a tool or
  * an answer in a form. The names beside the values say what they are for. `formsOnly` is for values
  * that nothing names at all, the free inputs of a run: random text in them is not taken for a secret.
+ * Of a longer text only the credentials are hidden, unless `byPlace` is false.
  */
-export function hideSecretsInValue(value: unknown, name?: string, formsOnly = false): unknown {
-  return hideKnownSecrets(value, name === undefined ? undefined : { name, declared: false }, formsOnly).hidden;
+export function hideSecretsInValue(value: unknown, name?: string, formsOnly = false, byPlace = true): unknown {
+  return hideKnownSecrets(value, name === undefined ? undefined : { name, declared: false }, { formsOnly, byPlace }).hidden;
 }
 
 const RUN_INPUTS_SHOWN = 2_000;
@@ -347,7 +432,7 @@ export function describeRunInputs(inputs: Record<string, unknown> | undefined): 
 /** Why a run cannot take these inputs, or null. A production run is confirmed first, and then runs from the stored arguments, which hold no secrets. */
 export function runInputsProblem(mode: 'test' | 'prod', inputs: Record<string, unknown> | undefined): string | null {
   if (holdsSentinel(inputs)) return `inputs contain ${SECRET_REDACTION_SENTINEL}, which stands for a value that is hidden from you. Ask the user for the value.`;
-  if (mode === 'prod' && hideKnownSecrets(inputs, undefined, true).found) return 'inputs contain a credential. Keep it in a secret field or a connection of the flow, not in the inputs of a run.';
+  if (mode === 'prod' && hideKnownSecrets(inputs, undefined, { formsOnly: true }).found) return 'inputs contain a credential. Keep it in a secret field or a connection of the flow, not in the inputs of a run.';
   return null;
 }
 
@@ -364,7 +449,7 @@ export function holdsSentinel(value: unknown): boolean {
   if (marksIn(value) === 0) return false;
   if (wholeMarksIn(value) > 0) return true;
   const probe = withOrdinary(value);
-  return countOf(hideKnownSecrets(probe, undefined, true).hidden, ORDINARY) < countOf(probe, ORDINARY);
+  return countOf(hideKnownSecrets(probe, undefined, { formsOnly: true }).hidden, ORDINARY) < countOf(probe, ORDINARY);
 }
 
 type Manifests = ReadonlyArray<{ componentId: string; inputs?: readonly unknown[] }>;
@@ -476,7 +561,7 @@ export function hideSecretsInToolArgs(toolName: string, args: unknown, flow: Ass
   if (typeof edit !== 'object' || edit === null) return withoutSecrets(args);
   if (toolName === (AssistToolNameENUM.RUN_FLOW as string) || toolName === (AssistToolNameENUM.RUN_FLOW_BY_ID as string)) {
     const { inputs, ...rest } = edit;
-    return { ...(withoutSecrets(rest) as object), ...(inputs === undefined ? {} : { inputs: hideSecretsInValue(inputs, undefined, true) }) };
+    return { ...(withoutSecrets(rest) as object), ...(inputs === undefined ? {} : { inputs: hideKnownSecrets(inputs, undefined, { formsOnly: true }).hidden }) };
   }
   if (!flow) return withoutSecrets(args);
   const inputOf = (componentId: unknown, field: unknown) =>

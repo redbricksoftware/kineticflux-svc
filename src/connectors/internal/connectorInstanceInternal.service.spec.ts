@@ -3066,6 +3066,17 @@ describe('ConnectorInstanceInternalService', () => {
       await expect(built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
 
+    it.each([
+      ['com', 'desk.zoho.com'],
+      ['com.au', 'desk.zoho.com.au'],
+      ['ca', 'desk.zohocloud.ca'],
+    ])('zoho-desk: the server of the data center %s is %s (runner-147-02)', async (dataCenter, host) => {
+      const instance = buildZohoDeskInstance({ metadata: { clientId: 'zoho-client-id-1234', dataCenter, orgId: '700123456' } });
+      const built = build({ instance, vaultValue: JSON.stringify({ ...(JSON.parse(ZOHO_VAULT) as object), dataCenter }) });
+      const { creds } = await built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect((creds as { baseUrl?: string }).baseUrl).toBe(`https://${host}/api/v1`);
+    });
+
     // (a) Desk: correct envelope shape.
     it('zoho-desk: returns { accessToken, orgId, baseUrl } — no authToken, no dataCenter', async () => {
       const instance = buildZohoDeskInstance();

@@ -74,5 +74,10 @@ describe('FlowSecretsForReadersInterceptor', () => {
     const shown = { ...input, headers: [{ key: 'Authorization', value: '[REDACTED]' }], formerField: '[REDACTED]', token: '[REDACTED]' };
     expect(await one({ user: READER }, `${RUN}/vertices/:vertexId/input`, { input, componentId: 'kineticflux.http_request', wiredInputs: ['dynamic', 'token'] })).toMatchObject({ input: shown });
     expect(await one({ user: READER }, `${RUN}/vertices/:vertexId/input`, { input: null })).toEqual({ input: null });
+    // Of a text from another step only the credential is hidden, of one in the configuration all (svc-1023-01).
+    const url = 'one line\nhttps://ann:kX9qLmZ2p@a.invalid/x\nanother';
+    const of = (wiredInputs: string[]) => one({ user: READER }, `${RUN}/vertices/:vertexId/input`, { input: { url }, componentId: 'kineticflux.http_request', wiredInputs });
+    expect(await of(['url'])).toMatchObject({ input: { url: 'one line\nhttps://ann:[REDACTED]@a.invalid/x\nanother' } });
+    expect(await of([])).toMatchObject({ input: { url: '[REDACTED]' } });
   });
 });
