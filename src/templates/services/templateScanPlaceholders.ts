@@ -26,6 +26,11 @@ const NAME_OF_SECRET_RE = /(?:key|token|secret|password|authorization|bearer)["'
 /** An id, a date or a time: they stand beside many placeholders and are no key. */
 const ID_OR_TIME_RE = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?:\d{4}-\d\d-\d\d)?T?(?:\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?)?(?:Z|[+-]\d\d:?\d\d)?)[.:]?$/i;
 
+/** An order number, a version, a model or a host: words and numbers with a mark between them. In a key they are mixed (svc-1024-04). */
+const PART = String.raw`(?:v?\d{1,8}|[A-Z]?[a-z]{1,14}|[A-Z]{1,5}|\d?[a-z]\d?)`;
+const MADE_OF_WORDS_RE = new RegExp(`^${PART}(?:[-._/]${PART})+[.:]?$`);
+const isOrdinary = (word: string): boolean => ID_OR_TIME_RE.test(word) || MADE_OF_WORDS_RE.test(word);
+
 /**
  * The words that share a line with a placeholder for a secret and come after it. In `api_key = "YOUR_API_KEY" # Zx9k…`
  * the key itself follows, and nothing there says any more that it is one (svc-1024-02).
@@ -35,7 +40,7 @@ export function wordsAfterPlaceholders(text: string): string[] {
     const first = [...line.matchAll(VALUE_RE_G)].find((found) => FOR_SECRET_RE.test(found[0]) || NAME_OF_SECRET_RE.test(line.slice(Math.max(0, found.index - 40), found.index)));
     if (!first) return [];
     const rest = withoutValuePlaceholders(line.slice(first.index)).replace(NAMED_VALUE_RE_G, ' ');
-    return rest.split(/[\s"'`,;()[\]{}<>]+/).filter((word) => word.length >= SHORTEST_SECRET && !/^https?:/i.test(word) && !ID_OR_TIME_RE.test(word)); // an address has rules of its own
+    return rest.split(/[\s"'`,;()[\]{}<>]+/).filter((word) => word.length >= SHORTEST_SECRET && !/^https?:/i.test(word) && !isOrdinary(word)); // an address has rules of its own
   });
   return [...new Set(words)];
 }
