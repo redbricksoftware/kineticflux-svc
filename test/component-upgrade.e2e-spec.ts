@@ -132,6 +132,15 @@ describe('steps of an older version of their component (D122, runner-161-03)', (
     expect(await ds.getRepository(FlowVersion).countBy({ flowId, organizationId: org.org.organizationId })).toBe(1);
   });
 
+  it.each([0, -1_000_000_000, 1.5, '4', null, [4]])('refuses the version %j of a step before it is moved or saved', async (componentVersion) => {
+    const graph = delay();
+    graph.nodes[1].data.componentVersion = componentVersion;
+    const refused = [422, { message: 'Flow graph invalid', errors: [{ code: 'INVALID_TYPE', nodeId: 'wait', inputName: 'componentVersion', expected: 'a whole number of at least 1' }] }];
+    for (const res of [await send('patch', `/${org.flow.flowId}`, { data: graph }), await send('post', '', { name: 'version', data: graph }), await send('post', `/${org.flow.flowId}/component-upgrade`, { graph })]) {
+      expect([res.status, res.body as unknown]).toEqual(refused);
+    }
+  });
+
   it('the readiness check finds nothing at a step that a run moves, and the open question of another', async () => {
     const readiness = (graph: FlowGraph) => app.get(FlowService).collectReadiness(org.org.organizationId, graph);
     expect(await readiness(delay())).toEqual([]);

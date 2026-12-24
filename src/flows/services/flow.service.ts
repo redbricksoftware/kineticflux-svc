@@ -376,6 +376,7 @@ export class FlowService {
     graphData: FlowGraph,
     actorUserId: string,
   ): Promise<{ created: Flow; triggerSecrets: TriggerSecretReveal[]; events: PendingEmit[] }> {
+    if (fields.validate) this.refuseNoVersion(graphData);
     const { graph: live, steps: liveSteps } = liveGraph(graphData);
     if (fields.validate) {
       this.refuseNewerSteps(liveSteps, 'saved');
@@ -711,6 +712,7 @@ export class FlowService {
         // Whoever loaded the flow without the right to edit has marks in place of its secrets.
         const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
         const graph = this.withSecretIds(this.withHiddenValues(patch.data, current?.data ?? null));
+        this.refuseNoVersion(graph);
         const { graph: live, steps } = liveGraph(graph);
         this.refuseNewerSteps(steps, 'saved');
         await this.validateGraphStructure(live, organizationId, em);
@@ -1163,6 +1165,7 @@ export class FlowService {
     this.enforceSizeLimits(graph);
     const isObject = (item: unknown): boolean => item !== null && typeof item === 'object';
     if (![...graph.nodes, ...graph.edges].every(isObject)) throw new UnprocessableEntityException({ code: 'FLOW_GRAPH_MALFORMED', message: 'Every node and edge must be an object' });
+    this.refuseNoVersion(graph);
     const result = liveGraph(graph, { ...(nodeIds ? { only: new Set(nodeIds) } : {}), decisions, unstamped });
     for (const { status, componentId, from, failedAt } of result.steps) {
       if (status === 'failed') this.logger.error(`A step of ${componentId} version ${from} could not be updated: the migrator of version ${failedAt} failed`);
@@ -1177,6 +1180,15 @@ export class FlowService {
     const errors = openUpgrades(steps);
     if (errors.length > 0) throw new UnprocessableEntityException({ message: 'Flow graph invalid', errors });
     return graph;
+  }
+
+  /** Of a graph that somebody sends. In a stored one, such a step counts as one without a version. */
+  private refuseNoVersion(graph: FlowGraph): void {
+    if (!Array.isArray(graph.nodes)) return; // refused by enforceSizeLimits()
+    const errors = graph.nodes
+      .filter((node) => node?.data?.componentVersion !== undefined && !(Number.isInteger(node.data.componentVersion) && Number(node.data.componentVersion) >= 1))
+      .map(({ id }) => ({ code: 'INVALID_TYPE', nodeId: id, inputName: 'componentVersion', expected: 'a whole number of at least 1' }));
+    if (errors.length > 0) throw new UnprocessableEntityException({ message: 'Flow graph invalid', errors });
   }
 
   /** While a release rolls out, a server can be older than the page that made the step. */
