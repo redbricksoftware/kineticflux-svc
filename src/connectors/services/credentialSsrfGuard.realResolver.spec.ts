@@ -1,5 +1,7 @@
 import { BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { jest as jestEsm } from '@jest/globals';
+import type { CredentialSchemaDTO } from '@kineticflux/shared-dto/connectors/credential-schema.dto';
+import { join } from 'node:path';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Why this suite exists, separately from credentialSsrfGuard.service.spec.ts.
@@ -309,11 +311,32 @@ describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () 
       expect(lookupMock).not.toHaveBeenCalled();
     });
 
-    it.each(['datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com', 'us5.datadoghq.com', 'ap1.datadoghq.com', 'ddog-gov.com'])('accepts an allowlisted site %j and guards api.${site}', async (site) => {
-      lookupMock.mockImplementation((hostname: string) => (hostname === `api.${site}` ? Promise.resolve([{ address: '93.184.216.10', family: 4 }]) : Promise.reject(enotfound(hostname))));
-      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('datadog', { site })).resolves.toBeUndefined();
-      // The DIALLED host is api.${site}, NOT the bare site.
-      expect(lookupMock).toHaveBeenCalledWith(`api.${site}`, expect.anything());
+    it.each(['datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com', 'us5.datadoghq.com', 'ap1.datadoghq.com', 'ap2.datadoghq.com', 'uk1.datadoghq.com', 'ddog-gov.com', 'us2.ddog-gov.com'])(
+      'accepts an allowlisted site %j and guards api.${site}',
+      async (site) => {
+        lookupMock.mockImplementation((hostname: string) => (hostname === `api.${site}` ? Promise.resolve([{ address: '93.184.216.10', family: 4 }]) : Promise.reject(enotfound(hostname))));
+        await expect(service.enforceSchemaRegisteredUrlSsrfGuard('datadog', { site })).resolves.toBeUndefined();
+        // The DIALLED host is api.${site}, NOT the bare site.
+        expect(lookupMock).toHaveBeenCalledWith(`api.${site}`, expect.anything());
+      },
+    );
+
+    it('knows every site that the installed runner offers (runner-058-06)', async () => {
+      const sitesIn = (err: unknown): string[] => (/\b(?:Allowed values: |Datadog site \()([^)]*?)\)?\.$/.exec((err as Error).message)?.[1] ?? '').split(', ').sort();
+      // Loaded here, after the mocks above.
+      const { datadogCredentialSchema } = await import('@kineticflux/runner/credentials');
+      // Not among the exports of the package, therefore by its path.
+      const { assertDatadogSite } = (await import(join(process.cwd(), 'node_modules/@kineticflux/runner/dist/connectors/datadog/_shared.js'))) as { assertDatadogSite: (site: string) => void };
+      const refusal = await Promise.resolve()
+        .then(() => assertDatadogSite('evil.invalid'))
+        .catch((e: unknown) => e);
+      const ofRunner = sitesIn(refusal);
+      const ofSvc = sitesIn(await service.enforceSchemaRegisteredUrlSsrfGuard('datadog', { site: 'evil.invalid' }).catch((e: unknown) => e));
+      expect(ofRunner).toContain('datadoghq.com');
+      expect(ofSvc).toEqual(expect.arrayContaining(ofRunner));
+      // Since the runner's form offers them as a list, svc may not know more either.
+      const offered = (datadogCredentialSchema as CredentialSchemaDTO).fields.find((f) => f.key === 'site')?.options;
+      if (offered) expect(ofSvc).toEqual(offered.map((o) => o.value).sort());
     });
 
     it('accepts an allowlisted site case-insensitively (DNS is case-insensitive) and dials the normalised api host', async () => {

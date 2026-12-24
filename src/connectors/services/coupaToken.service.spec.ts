@@ -33,6 +33,20 @@ describe('CoupaTokenService', () => {
   });
 
   describe('mintToken', () => {
+    it.each([
+      [undefined, 'core.purchase_order.read core.supplier.read core.invoice.read core.user.read'],
+      [' \n ', 'core.purchase_order.read core.supplier.read core.invoice.read core.user.read'],
+      ['core.invoice.read,core.invoice.write\n core.expense.read ', 'core.invoice.read core.invoice.write core.expense.read'],
+      ['a&grant_type=password', 'a&grant_type=password'],
+    ])('asks for the scopes of the connection: %j (runner-056-07)', async (scopes, scope) => {
+      fetchSpy.mockResolvedValueOnce(Response.json({ access_token: MOCK_ACCESS_TOKEN }));
+      await service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, scopes);
+      expect([...new URLSearchParams(fetchSpy.mock.calls[0][1]?.body as string)]).toEqual([
+        ['grant_type', 'client_credentials'],
+        ['scope', scope],
+      ]);
+    });
+
     it('returns access token on success (happy path)', async () => {
       fetchSpy.mockResolvedValueOnce(
         stubResponse({

@@ -41,6 +41,8 @@ export const zoomEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2,
     renewsStoredToken: true,
+    // https://developers.zoom.us/docs/integrations/oauth/
+    refreshTokenDays: 90,
     hasApp: hasAppOf('zoom'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, creds: await materialiseZoomOAuth2(ctx) }),
   },

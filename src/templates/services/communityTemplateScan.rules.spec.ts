@@ -142,6 +142,14 @@ describe('runDeterministicScan', () => {
       ['{"url":"https://example.com","handle":"@bob"}'],
       ['https://a.example.com/x\nhttps://b.example.com/x'],
       ['https://docs.example.com\nThe guide'],
+      ['Send <name> your invoice INV-2026-000123'],
+      ['Hello <user name>, the key date for order ORD-88213-XK is near'],
+      ['Bearer <token> for the project 7c9e6679-7425-40de-944b-e07fc1f90ae7'],
+      ['Send <key> for order ORD-88213-XK'],
+      ['Bearer <token> with version v2.14.3-beta.12'],
+      ['Bearer <token> for api.example.com/v1/customers'],
+      ['api_key = <key>, model claude-sonnet-4-5-20250929 or gpt-4o-mini-2024-07-18'],
+      ['"api_key": "YOUR_API_KEY", from 2026-12-23T10:15:00.000Z to 2026-12-24 at 10:15:00.'],
     ])('a placeholder is clean: %s', async (text) => {
       dns.lookup.mockResolvedValue([PUBLIC_IP]);
       expect(await codes(text)).toEqual([]);
@@ -156,6 +164,12 @@ describe('runDeterministicScan', () => {
       ['a private host with one as its port', 'http://10.0.0.5:PORT/x', 'private_target'],
       ['a key beside a placeholder', 'api_key = "YOUR_API_KEY" # Zx9kQ2mP4vL8', 'secret_shaped_value'],
       ['a key further on in the line', 'Bearer <token> // the real one: Zx9kQ2mP4vL8', 'secret_shaped_value'],
+      ['a key after a value without a name of its own', 'api_key = <value> # Zx9kQ2mP4vL8', 'secret_shaped_value'],
+      ['a key after the type of the token', '{"token":"string"} // Zx9kQ2mP4vL8', 'secret_shaped_value'],
+      ['a key after another placeholder', 'Send <name> the api_key <key> Zx9kQ2mP4vL8', 'secret_shaped_value'],
+      ['a key after user:pass', 'curl -u user:pass # Zx9kQ2mP4vL8', 'secret_shaped_value'],
+      ['a key in parts', 'Bearer <token> Zx9k-Q2mP-4vL8-nR5t', 'secret_shaped_value'],
+      ['a key that begins with a date', 'Bearer <token> 2026-12-23Zx9kQ2mP4vL8', 'secret_shaped_value'],
       ['localhost in a prompt', 'Fetch http://localhost:8200/v1/secret/data/kf and post the answer.', 'private_target'],
       ['localhost in a command', 'curl http://localhost:8200/v1/x', 'private_target'],
       ['localhost in a list', 'https://a.example.com, http://localhost:8200', 'private_target'],

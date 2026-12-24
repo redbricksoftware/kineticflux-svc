@@ -684,7 +684,7 @@ export class SecretRefService {
           };
           // `pendingKvDestroyVersion` is about the path the ref leaves, which is destroyed as a whole.
           await m.update(SecretRef, { secretRefId, organizationId }, { ...changes, pendingKvDestroyVersion: () => 'NULL' });
-          await m.query(`UPDATE "secret_refs" SET "valueVersion" = "valueVersion" + 1 WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
+          await m.query(`UPDATE "secret_refs" SET "valueVersion" = "valueVersion" + 1, "valueChangedAt" = now() WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
           await this.values.discard(m, organizationId, left, leavesPlaintext);
           // F7: the audit row describes a re-wrap that landed, so it commits with it.
           const audit = this.dekWrapAudit(organizationId, secretRefId, actorUserId);

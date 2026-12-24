@@ -248,6 +248,15 @@ const CASES: readonly ShapeCase[] = [
     expectedCredsKeys: ['environment', 'accountId', 'extensionId', 'accessToken'],
   },
   {
+    name: 'outreach (API_KEY, signed in)',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    vendor: 'outreach',
+    metadata: { oauthAccountId: '7:ann@acme.test' },
+    vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
+    expectedCredsKeys: ['accessToken'],
+    refreshEnv: { OUTREACH_OAUTH_CLIENT_ID: 'id', OUTREACH_OAUTH_CLIENT_SECRET: 'secret' },
+  },
+  {
     name: 'linear (LINEAR_OAUTH2)',
     authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2,
     vendor: 'linear',

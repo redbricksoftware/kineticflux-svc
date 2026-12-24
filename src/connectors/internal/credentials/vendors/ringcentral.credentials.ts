@@ -44,6 +44,8 @@ export const ringcentralEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2,
     renewsStoredToken: true,
+    // https://developers.ringcentral.com/guide/authentication/refresh-tokens
+    refreshTokenDays: 7,
     hasApp: hasAppOf('ringcentral'),
     renewalMarginMs: RINGCENTRAL_SAFETY_MS,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, creds: await materialiseRingcentralOAuth2(ctx) }),

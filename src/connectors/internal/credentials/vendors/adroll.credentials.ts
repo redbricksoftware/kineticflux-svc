@@ -50,6 +50,8 @@ export const adrollEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2,
     renewsStoredToken: true,
+    // https://apidocs.nextroll.com/guides/oauth.html
+    refreshTokenDays: 365,
     hasApp: hasAppOf('adroll'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2, creds: await materialiseAdrollOAuth2(ctx) }),
   },

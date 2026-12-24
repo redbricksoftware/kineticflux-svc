@@ -53,6 +53,15 @@ describe('OauthRefreshTokenService', () => {
     expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value', client_id: 'client-id', client_secret: 'client-secret-value' });
   });
 
+  it('Outreach: client credentials in the body, and two hours when the answer does not say', async () => {
+    await service.refresh('outreach', OPTS);
+    const { url, headers, body } = sent();
+    expect(url).toBe('https://api.outreach.io/oauth/token');
+    expect(headers.Authorization).toBeUndefined();
+    expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value', client_id: 'client-id', client_secret: 'client-secret-value' });
+    expect(oauthExpiresInSec('outreach', undefined)).toBe(7_200);
+  });
+
   it.each([
     ['docusign', 'https://account.docusign.com/oauth/token'],
     ['docusign-demo', 'https://account-d.docusign.com/oauth/token'],

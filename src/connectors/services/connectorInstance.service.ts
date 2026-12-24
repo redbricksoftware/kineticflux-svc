@@ -39,8 +39,9 @@ import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
 import { assertZuoraUrl } from '../utils/zuoraUrl.util.js';
 import { assertSecretsForNewAddress, changedAddress } from '../utils/newAddress.util.js';
+import type { CredentialSchemaDTO } from '@kineticflux/shared-dto/connectors/credential-schema.dto';
 import { isVaultField } from '../utils/vaultField.util.js';
-import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
+import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch, withoutUnchosenFields } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
 /**
@@ -172,10 +173,18 @@ function rethrowInstanceNameCollision(err: unknown, name: string): never {
 /** Written by the token refresh, which renews the token at the next run when it is absent. */
 const TOKEN_EXPIRY_KEY = 'accessTokenExpiresAt';
 
-/** For a vault envelope that gets new credentials: the known expiry belonged to the old ones. */
-function withoutTokenExpiry(vault: Record<string, unknown>): Record<string, unknown> {
+/** What a sign-in puts into the vault, under names that the form of the vendor may not have. */
+const TOKENS_OF_SIGN_IN = new Set(['accessToken', 'accessTokenFor', 'refreshToken']);
+
+/**
+ * What the form of the vendor does not have, for a vault envelope that gets new credentials: the known expiry
+ * belonged to the old ones. So did the tokens of a sign-in when somebody enters a token instead: they would stay
+ * usable, and the next run could put the old account back (runner-104-03, runner-044-01).
+ */
+function withoutOldToken(vault: Record<string, unknown>, authType: ConnectorAuthTypeENUM, schema: CredentialSchemaDTO | null, supplied: Record<string, unknown>): Record<string, unknown> {
   const { [TOKEN_EXPIRY_KEY]: _expiry, ...rest } = vault;
-  return rest;
+  const isEntered = !authType.endsWith('_OAUTH2') && schema?.fields.some((f) => isVaultField(f) && supplied[f.key] !== undefined && !isCredsFieldRemoval(supplied[f.key]));
+  return isEntered ? Object.fromEntries(Object.entries(rest).filter(([key]) => !TOKENS_OF_SIGN_IN.has(key))) : rest;
 }
 
 /**
@@ -529,7 +538,7 @@ export class ConnectorInstanceService {
         const credentials = dto.credsJson ?? dto.credsJsonPatch;
         const stored = credentials && (await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId } }));
         const update = () => this.updateFromStored(organizationId, connectorInstanceId, dto, actorUserId, caller, stored);
-        return await (stored?.secretRefId ? this.refreshLease.runExclusive(stored.secretRefId, update) : update());
+        return await (stored?.secretRefId ? this.refreshLease.runEdit(stored.secretRefId, update) : update());
       } catch (err) {
         if (!(err instanceof ConnectionChangedMeanwhile)) throw err;
       }
@@ -807,11 +816,12 @@ export class ConnectorInstanceService {
         // SecretRef rather than written as an empty string; if the field is
         // still required, validateCredsShape below reports it missing.
         // The patch may also have switched `authMode`, and the authType must follow it.
-        const { authType: mergedAuthType, creds: mergedCredsJson } = this.resolveAuthMode(connector, {
+        const { authType: mergedAuthType, creds } = this.resolveAuthMode(connector, {
           stored: storedAuthTypeOf(instance, connector),
           supplied: credsJsonPatch,
           merged: mergeCredsPatch(currentCredsJson, credsJsonPatch),
         });
+        const mergedCredsJson = withoutUnchosenFields(schema, creds, credsJsonPatch);
         if (connector.allowedAuthTypes.length > 1) instance.authType = mergedAuthType;
 
         // Validate the merged shape — patch could produce an invalid combination.
@@ -822,7 +832,7 @@ export class ConnectorInstanceService {
         // txn block below so old.isActive=false and new INSERT land atomically
         // (the partial unique index would otherwise reject the new INSERT).
         const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, mergedAuthType, mergedCredsJson);
-        pendingRotation = { vaultJson: { ...withoutTokenExpiry(storedVault.undeclared), ...vaultJson } };
+        pendingRotation = { vaultJson: { ...withoutOldToken(storedVault.undeclared, mergedAuthType, schema, credsJsonPatch), ...vaultJson } };
         instance.metadata = { ...storedMetadata.undeclared, ...metadata };
       }
     }
@@ -869,7 +879,7 @@ export class ConnectorInstanceService {
         }
         storedVaultJson = existingEnvelope;
         const storedVault = this.storedCreds(connector, effectiveAuthType, existingEnvelope);
-        undeclaredVault = withoutTokenExpiry(storedVault.undeclared);
+        undeclaredVault = withoutOldToken(storedVault.undeclared, effectiveAuthType, this.connectorRegistry.tryGetSchema(connector.vendor), supplied.credsJson);
         effectiveCredsJson = { ...storedMetadata.declared, ...storedVault.declared, ...supplied.credsJson };
       }
       ({ authType: effectiveAuthType, creds: effectiveCredsJson } = this.resolveAuthMode(connector, {
@@ -878,6 +888,9 @@ export class ConnectorInstanceService {
         supplied: supplied.credsJson,
         merged: effectiveCredsJson,
       }));
+      const chosenCreds = withoutUnchosenFields(this.connectorRegistry.tryGetSchema(connector.vendor), effectiveCredsJson, supplied.credsJson);
+      for (const key of Object.keys(effectiveCredsJson)) if (!(key in chosenCreds)) delete storedMetadata.declared[key];
+      effectiveCredsJson = chosenCreds;
 
       await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, effectiveCredsJson);
 
@@ -1500,6 +1513,10 @@ export class ConnectorInstanceService {
       // NONE-mode vaultless instance (e.g. generic_http/NONE) — no vault to load.
       mergedCredsJson = mergeCredsPatch(this.storedCreds(connector, authType, instance.metadata ?? {}).declared, credsJsonPatch);
     }
+
+    // As update() would save it. For a vendor with a type for each way, the type says which one the runs use.
+    const usedMode = 'authMode' in credsJsonPatch ? undefined : authModeOf(vendor, authType);
+    mergedCredsJson = withoutUnchosenFields(this.connectorRegistry.tryGetSchema(vendor), mergedCredsJson, credsJsonPatch, usedMode === undefined ? mergedCredsJson : { ...mergedCredsJson, authMode: usedMode });
 
     this.logger.debug(`testInstance org=${organizationId} vendor=${vendor} instanceId=${connectorInstanceId} patchKeys=[${Object.keys(credsJsonPatch).join(',')}]`);
 

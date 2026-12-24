@@ -19,6 +19,7 @@ import { NotionOauthController } from './controllers/notionOauth.controller.js';
 import { IntercomOauthController } from './controllers/intercomOauth.controller.js';
 import { ShopifyOauthController } from './controllers/shopifyOauth.controller.js';
 import { JiraOauthController } from './controllers/jiraOauth.controller.js';
+import { OutreachOauthController } from './controllers/outreachOauth.controller.js';
 import { LinearOauthController } from './controllers/linearOauth.controller.js';
 import { MicrosoftOauthController } from './m365/microsoft-oauth.controller.js';
 import { PowerBiOauthController } from './controllers/powerBiOauth.controller.js';
@@ -34,6 +35,7 @@ import { ConnectorInstanceService } from './services/connectorInstance.service.j
 import { CredentialSsrfGuardService } from './services/credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './services/credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from './internal/connectorInstanceInternal.service.js';
+import { SignInRenewalSchedule } from './internal/credentials/signInRenewal.schedule.js';
 import { RotatedSecretStore } from './internal/credentials/rotatedSecret.store.js';
 import { ConnectorRefreshLeaseService } from './internal/credentials/refreshLease.service.js';
 import { ConnectorSeedService } from './services/connectorSeed.service.js';
@@ -50,6 +52,7 @@ import { Dynamics365OauthService } from './services/dynamics365Oauth.service.js'
 import { JiraOauthService } from './services/jiraOauth.service.js';
 import { XeroOauthService } from './services/xeroOauth.service.js';
 import { QuickbooksOauthService } from './services/quickbooksOauth.service.js';
+import { OutreachOauthService } from './services/outreachOauth.service.js';
 import { LinearOauthService } from './services/linearOauth.service.js';
 import { ZoomOauthService } from './services/zoomOauth.service.js';
 import { LinkedinOauthService } from './services/linkedinOauth.service.js';
@@ -119,6 +122,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     Dynamics365OauthController,
     JiraOauthController,
     LinearOauthController,
+    OutreachOauthController,
     XeroOauthController,
     QuickbooksOauthController,
     ZoomOauthController,
@@ -144,6 +148,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     // refresh token. Vendor-agnostic: no materialiser references it.
     ConnectorRefreshLeaseService,
     RotatedSecretStore,
+    SignInRenewalSchedule,
     ConnectorInstanceInternalService,
     AdpProxyService,
     SlackOauthService,
@@ -158,6 +163,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     Dynamics365OauthService,
     JiraOauthService,
     LinearOauthService,
+    OutreachOauthService,
     XeroOauthService,
     QuickbooksOauthService,
     ZoomOauthService,

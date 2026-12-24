@@ -91,6 +91,7 @@ export class AgentSecretsService {
       // Before any value is read.
       if (!this.sealer.available) refuse(AgentSecretsRefusalENUM.TRY_AGAIN);
       await this.accept(request, proof.signature, agent);
+      await this.sealer.assertUsable(proof.replyKey);
       await this.assertNotStopped(flowRunId);
 
       const graph = await this.graphOf(flowRunId, agent);
@@ -134,6 +135,7 @@ export class AgentSecretsService {
       const request: AgentRequestToSign = { ...proof, agentId: agent.agentId, flowRunId, connectorInstanceId };
       if (!this.sealer.available) refuse(AgentSecretsRefusalENUM.TRY_AGAIN);
       await this.accept(request, proof.signature, agent);
+      await this.sealer.assertUsable(proof.replyKey);
       const secretRefId = await this.secretOfConnection(connectorInstanceId, agent);
       const credentials = await read();
       const sealed = await this.sealer.seal(proof.replyKey, agentReplyContext(request), JSON.stringify(credentials));

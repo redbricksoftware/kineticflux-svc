@@ -174,6 +174,8 @@ export const googleEntries: MaterialiserEntry[] = [
     authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
     // Only with the user's own OAuth app; the runner renews the tokens of the platform's.
     renewsStoredToken: ({ clientSecret }) => Boolean(clientSecret),
+    // "has not been used for six months", https://developers.google.com/identity/protocols/oauth2. Those of an app in test mode end after 7 days whatever is done.
+    refreshTokenDays: 180,
     // The client ID can change without the secret (svc-1009-03).
     storedTokenFits: ({ instance, parsed }) => parsed.accessTokenFor === (parsed.clientId ?? instance.metadata?.clientId),
     materialise: async (ctx: RenewingMaterialiseContext) => ({ authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2 as const, creds: await materialiseGoogleOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),

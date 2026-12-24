@@ -5,10 +5,11 @@ import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
  * Cvent event-management platform JIT token minting service.
  *
  * Cvent uses server-to-server OAuth2 (client_credentials grant) with a FIXED
- * token endpoint — there is NO browser authorization-code flow and NO per-customer
- * subdomain. The user provides:
+ * token endpoint for each region — there is NO browser authorization-code flow and NO
+ * per-customer subdomain. The user provides:
  *   - clientId     — OAuth2 client ID (non-secret, stored on instance.metadata)
  *   - clientSecret — OAuth2 client secret (sensitive, stored in Vault)
+ *   - region       — `na` or `eu`: where the account is (non-secret, `na` if absent)
  *
  * Token endpoint (HTTP Basic auth, clientId:clientSecret):
  *   POST https://api-platform.cvent.com/ea/oauth2/token
@@ -22,26 +23,33 @@ import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
  * Security: clientSecret is sent via HTTP Basic auth (Authorization header) and is never
  * logged. The Authorization header is built inline and not stored in a named variable.
  */
+/** Fixed, so that a region cannot name another host. As `cventApiBase` in the runner. (runner-190-02) */
+const TOKEN_URLS: ReadonlyMap<string, string> = new Map([
+  ['na', 'https://api-platform.cvent.com/ea/oauth2/token'],
+  ['eu', 'https://api-platform-eur.cvent.com/ea/oauth2/token'],
+]);
+
 @Injectable()
 export class CventTokenService {
   private readonly logger = new Logger(CventTokenService.name);
-
-  private static readonly TOKEN_URL = 'https://api-platform.cvent.com/ea/oauth2/token';
 
   /**
    * Mint a fresh Cvent client_credentials access token.
    *
    * @param clientId     Cvent API client ID
    * @param clientSecret Cvent API client secret (never logged)
+   * @param region       `na` or `eu`
    * @returns The minted access token string
    * @throws Error on auth failure, network error, or unexpected response shape
    */
-  async mintToken(clientId: string, clientSecret: string): Promise<string> {
+  async mintToken(clientId: string, clientSecret: string, region = 'na'): Promise<string> {
+    const tokenUrl = TOKEN_URLS.get(region);
+    if (tokenUrl === undefined) throw new Error('The region of a Cvent connection must be "na" or "eu".');
     this.logger.debug('Minting Cvent access token');
 
     let resp: Response;
     try {
-      resp = await fetchNoRedirect(CventTokenService.TOKEN_URL, {
+      resp = await fetchNoRedirect(tokenUrl, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
@@ -53,7 +61,7 @@ export class CventTokenService {
       });
     } catch (err) {
       // Network error — log the URL without credentials
-      this.logger.warn(`CventTokenService: network error calling ${CventTokenService.TOKEN_URL}`);
+      this.logger.warn(`CventTokenService: network error calling ${tokenUrl}`);
       throw new Error(`Unable to reach Cvent token endpoint: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
 

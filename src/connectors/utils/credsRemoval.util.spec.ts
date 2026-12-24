@@ -1,5 +1,5 @@
 import type { CredentialFieldDTO, CredentialFieldType, CredentialSchemaDTO } from '@kineticflux/shared-dto/connectors/credential-schema.dto';
-import { collectRemovalErrors, isCredsFieldRemoval, isFieldEffectivelyRequired, matchesRequiredWhen, mergeCredsPatch } from './credsRemoval.util.js';
+import { collectRemovalErrors, isCredsFieldRemoval, isFieldEffectivelyRequired, matchesRequiredWhen, mergeCredsPatch, withoutUnchosenFields } from './credsRemoval.util.js';
 
 const ALL_FIELD_TYPES: CredentialFieldType[] = ['text', 'password', 'url', 'pem', 'file', 'select', 'number'];
 
@@ -140,5 +140,32 @@ describe('collectRemovalErrors', () => {
   it('stays silent about undeclared keys — the unknown-key gate owns those', () => {
     const schema = schemaOf(field({ key: 'host', required: true }));
     expect(collectRemovalErrors(schema, {}, { notAField: '' })).toEqual([]);
+  });
+});
+
+describe('withoutUnchosenFields (runner-044-01)', () => {
+  const of = (key: string, equals: string | string[]) => field({ key, requiredWhen: { fieldKey: 'mode', equals } });
+  const schema = schemaOf(field({ key: 'mode' }), field({ key: 'host' }), of('token', 'token'), of('id', ['app', 'app2']), of('secret', ['app', 'app2']), of('phrase', 'app2'));
+  const all = { mode: 'app', host: 'h', token: 't', id: 'i', secret: 's', phrase: 'p', other: 'x' };
+
+  it('leaves out what only another way needs', () => {
+    expect(withoutUnchosenFields(schema, all, {})).toEqual({ mode: 'app', host: 'h', id: 'i', secret: 's', other: 'x' });
+    expect(withoutUnchosenFields(schema, { ...all, mode: 'app2' }, {})).toEqual({ mode: 'app2', host: 'h', id: 'i', secret: 's', phrase: 'p', other: 'x' });
+    expect(withoutUnchosenFields(schema, all, {}, { mode: 'token' })).toEqual({ mode: 'app', host: 'h', token: 't', other: 'x' });
+  });
+
+  it('leaves out nothing while the chosen way is not complete, is unknown, or is not named', () => {
+    for (const creds of [
+      { ...all, secret: '' },
+      { ...all, mode: 'new' },
+      { ...all, mode: undefined },
+    ])
+      expect(withoutUnchosenFields(schema, creds, {})).toEqual(creds);
+    expect(withoutUnchosenFields(null, all, {})).toEqual(all);
+  });
+
+  it('keeps what the caller sends now, unless the same request chooses another way', () => {
+    expect(withoutUnchosenFields(schema, all, { token: 't' })).toMatchObject({ token: 't' });
+    expect(withoutUnchosenFields(schema, all, { token: 't', mode: 'app' })).not.toHaveProperty('token');
   });
 });

@@ -121,7 +121,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isRandomWord = (text: string): boolean => /^[A-Za-z0-9+/=_~.-]{16,}$/.test(text) && !UUID.test(text) && !isMadeOfWords(text);
 
 /** `session_id`, `JSESSIONID`: who has it is signed in (svc-1002-03). That of a conversation has the same name, but is a UUID or made of words. */
-const namesSession = (name: string): boolean => /^sid$|(?:^| )(?:session(?: ids?)?|(?:php|j|asp)?sess(?:ion)?id|connect sid)$/.test(segmentsOf(name).join(' '));
+const namesSession = (name: string): boolean => /^sid$|(?:^| )(?:session(?: ids?)?|(?:php|j|asp)?sess(?:ion)?id|connect sid|koa sess)$/.test(segmentsOf(name).join(' '));
 /** A checkout at Stripe, which is called a session too, and a thing at Twilio, whose `sid` it is (svc-1008-05). They open nothing. */
 const ID_OF_THING = /^(?:(?:cs|bps)_(?:test|live)_[A-Za-z0-9]+|[A-Z]{2}[0-9a-f]{32})$/;
 /** Express writes `s:` and a signature into its cookie, and encodes both. */
@@ -138,7 +138,7 @@ export const MARKED_WITHOUT_NAME: ReadonlyArray<[form: RegExp, holds?: (value: s
   [/\bwebhook\.office\.com\/webhookb2\/[^\s"']{20,}/gi],
   // A link that sets a new password, signs in, or proves who somebody is, also with the user or a word in front of the token (svc-1002-03).
   [
-    /\/(?:reset|(?:reset|forgot|set|new|change)[-_]?password|password[-_]?reset|(?:magic|login|signin)[-_]?link|(?:verify|confirm)(?:[-_]?(?:email|account))?|(?:account[-_]?)?recover(?:y)?|verification|confirmation|invit(?:e|ation)s?|activate)(?:\/[A-Za-z0-9_=-]{1,12})?\/([A-Za-z0-9_~.-]{16,})/gi,
+    /\/(?:reset|(?:reset|forgot|set|new|change)[-_]?password|password[-_]?reset|(?:magic|login|signin)[-_]?link|(?:verify|confirm)(?:[-_]?(?:email|account))?|(?:account[-_]?)?recover(?:y)?|verification|confirmation|(?:accept[-_]?)?invit(?:e|ation)s?|join|activate)(?:\/[A-Za-z0-9_=-]{1,12})?\/([A-Za-z0-9_~.-]{16,})/gi,
     (token) => UUID.test(token) || isRandomWord(token),
   ],
   // Telegram bot.

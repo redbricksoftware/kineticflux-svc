@@ -88,12 +88,12 @@ const AZURE_ACCOUNT_NAME_RE = /^[a-z0-9]{3,24}$/;
  * check does not apply — the runner gates it on this CLOSED allowlist and then
  * dials `https://api.${site}`.
  *
- * Byte-identical to runner's `DATADOG_ALLOWED_SITES`
+ * All sites of https://docs.datadoghq.com/getting_started/site/, as in the runner's `DATADOG_ALLOWED_SITES`
  * (`src/connectors/datadog/_shared.ts`, used by `assertDatadogSite`). The two
  * must agree exactly: a stricter svc set rejects a site the runner would dial, a
  * looser one leaves the host-injection gap this allowlist exists to close.
  */
-const DATADOG_ALLOWED_SITES = new Set(['datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com', 'us5.datadoghq.com', 'ap1.datadoghq.com', 'ddog-gov.com']);
+const DATADOG_ALLOWED_SITES = new Set(['datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com', 'us5.datadoghq.com', 'ap1.datadoghq.com', 'ap2.datadoghq.com', 'uk1.datadoghq.com', 'ddog-gov.com', 'us2.ddog-gov.com']);
 
 /**
  * True when `err` is shared-dto's PRE-DNS "the string does not parse as a URL"

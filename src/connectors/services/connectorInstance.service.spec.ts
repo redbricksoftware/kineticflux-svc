@@ -528,7 +528,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // services are needed here (live verification runs at Test-Connection).
   const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth);
 
-  const refreshLease = { runExclusive: (_secretRefId: string, work: () => unknown) => work() } as unknown as ConnectorRefreshLeaseService;
+  const refreshLease = { runEdit: (_secretRefId: string, work: () => unknown) => work() } as unknown as ConnectorRefreshLeaseService;
   const rotatedSecrets = { newest: (_secretRefId: string, stored: string) => Promise.resolve(stored) } as unknown as RotatedSecretStore;
   const renewStoredToken = jest.fn<Promise<void>, Parameters<ConnectorInstanceInternalService['renewStoredToken']>>().mockResolvedValue(undefined);
   const internal = { renewStoredToken } as unknown as ConnectorInstanceInternalService;
@@ -1388,6 +1388,102 @@ describe('ConnectorInstanceService', () => {
       const dto: UpdateConnectorInstanceDTO = { name: 'Taken Name' };
       await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toBeInstanceOf(ConflictException);
     });
+  });
+
+  describe('changing the way to sign in to Box (runner-044-01)', () => {
+    const CCG = { authMode: 'ccg', clientId: 'id', clientSecret: 'cs', boxSubjectType: 'enterprise', boxSubjectId: '1' };
+    const buildBox = (metadata: Record<string, unknown>, vault: Record<string, unknown>) => {
+      const connector = buildSftpConnector({ vendor: 'box', authType: ConnectorAuthTypeENUM.API_KEY, allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY] });
+      const built = build([{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType: connector.authType, metadata }], [connector]);
+      built.secretRefService.resolve.mockResolvedValue(JSON.stringify(vault));
+      return built;
+    };
+    const saved = ({ instanceWrite, secretRefService }: ReturnType<typeof buildBox>) => ({
+      ...callArg<ConnectorInstance>(instanceWrite.save).metadata,
+      ...(JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value) as object),
+    });
+
+    it.each(['credsJsonPatch', 'credsJson'] as const)('%s: the old access token goes when client credentials are chosen, and the other way round', async (field) => {
+      const toCcg = buildBox({ authMode: 'developerToken' }, { accessToken: 'old' });
+      await toCcg.svc.update(ORG_A, INSTANCE_ID, { [field]: CCG }, ACTOR);
+      expect(saved(toCcg)).toEqual(CCG);
+
+      const { clientSecret, ...metadata } = CCG;
+      const toToken = buildBox(metadata, { clientSecret });
+      await toToken.svc.update(ORG_A, INSTANCE_ID, { [field]: { authMode: 'developerToken', accessToken: 'new' } }, ACTOR);
+      expect(saved(toToken)).toEqual({ authMode: 'developerToken', accessToken: 'new' });
+    });
+
+    it('a test of the connection gets the same credentials as the runs after the save', async () => {
+      const { svc, connectorRegistry } = buildBox({ authMode: 'developerToken' }, { accessToken: 'old' });
+      const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+      await svc.testInstance(ORG_A, INSTANCE_ID, CCG);
+      expect(run).toHaveBeenCalledWith('box', CCG);
+    });
+  });
+
+  it.each(['credsJsonPatch', 'credsJson'] as const)('%s: a token pasted into a signed-in Outreach connection stays, without the refresh token of the old account (runner-104-03)', async (field) => {
+    const connector = buildSftpConnector({ vendor: 'outreach', authType: ConnectorAuthTypeENUM.API_KEY, allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY] });
+    const { svc, secretRefService } = build([{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType: connector.authType, metadata: {} }], [connector]);
+    secretRefService.resolve.mockResolvedValue(JSON.stringify({ accessToken: 'old', refreshToken: 'old-refresh', accessTokenExpiresAt: 1 }));
+    await svc.update(ORG_A, INSTANCE_ID, { [field]: { accessToken: 'pasted' } }, ACTOR);
+    expect(JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value)).toEqual({ accessToken: 'pasted' });
+  });
+
+  describe('the tokens of a sign-in, when the way to sign in changes (runner-044-01)', () => {
+    const AT = ConnectorAuthTypeENUM;
+    const signedIn = (
+      vendor: string,
+      authType: ConnectorAuthTypeENUM,
+      typed: ConnectorAuthTypeENUM,
+      vault: object = { accessToken: 'old-access-token', accessTokenFor: 'app', refreshToken: 'old-refresh-token', accessTokenExpiresAt: 1 },
+      metadata = {},
+    ) => {
+      const connector = buildSftpConnector({ vendor, authType: typed, allowedAuthTypes: [typed, authType] });
+      const built = build([{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType, metadata }], [connector]);
+      built.secretRefService.resolve.mockResolvedValue(JSON.stringify(vault));
+      return built;
+    };
+    const stored = ({ secretRefService }: ReturnType<typeof signedIn>) => JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value) as object;
+
+    it.each([
+      ['linear', AT.LINEAR_OAUTH2, AT.LINEAR_API_KEY, { apiKey: 'lin_api_0123456789abcdef' }],
+      ['airtable', AT.AIRTABLE_OAUTH2, AT.AIRTABLE_PAT, { token: 'pat0123456789abcdef.0123456789' }],
+      ['notion', AT.NOTION_OAUTH2, AT.NOTION_INTERNAL, { token: 'ntn_0123456789abcdef0123456789' }],
+      ['monday', AT.MONDAY_OAUTH2, AT.API_KEY, { apiToken: 'monday-0123456789abcdef' }],
+      ['intercom', AT.INTERCOM_OAUTH2, AT.INTERCOM_ACCESS_TOKEN, { accessToken: 'dG9rOjAxMjM0NTY3ODlhYmNkZWY=' }],
+    ])('%s: a typed token takes their place', async (vendor, authType, typed, credsJson) => {
+      const built = signedIn(vendor, authType, typed);
+      await built.svc.update(ORG_A, INSTANCE_ID, { authType: typed, credsJson }, ACTOR);
+      expect(stored(built)).toEqual(credsJson);
+      expect(callArg<ConnectorInstance>(built.instanceWrite.save).authType).toBe(typed);
+    });
+
+    it('with the typed token stored, the sign-in type without credentials brings no old account back', async () => {
+      const built = signedIn('linear', AT.LINEAR_API_KEY, AT.LINEAR_API_KEY, { apiKey: 'lin_api_0123456789abcdef' });
+      built.svc.update(ORG_A, INSTANCE_ID, { authType: AT.LINEAR_OAUTH2, credsJson: {} }, ACTOR).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      for (const [, dto] of built.secretRefService.create.mock.calls as Array<[string, { value: string }]>) expect(dto.value).not.toMatch(/accessToken|refreshToken/);
+    });
+
+    it.each(['credsJsonPatch', 'credsJson'] as const)('%s: they stay when no token is entered', async (field) => {
+      const metadata = { accountId: '1b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11', baseUrl: 'https://demo.docusign.net' };
+      const built = signedIn('docusign', AT.DOCUSIGN_OAUTH2, AT.API_KEY, { accessToken: 'old-access-token', refreshToken: 'old-refresh-token', accessTokenExpiresAt: 1 }, metadata);
+      await built.svc.update(ORG_A, INSTANCE_ID, { [field]: { accountId: '0b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11', ...(field === 'credsJson' ? {} : { accessToken: 'old-access-token' }) } }, ACTOR);
+      expect(stored(built)).toMatchObject({ accessToken: 'old-access-token', refreshToken: 'old-refresh-token' });
+    });
+  });
+
+  it('a test uses the credentials of the way that the runs use, also when the stored authMode says another (runner-044-01)', async () => {
+    const connector = buildSnowflakeConnector();
+    const metadata = { account: 'myorg-myaccount', username: 'svc_user', warehouse: 'WH', authMode: 'keypair' };
+    const { svc, secretRefService, connectorRegistry } = build([{ ...buildInstance({ connectorId: SNOWFLAKE_CONNECTOR_ID }), connector, authType: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD, metadata }], [connector]);
+    secretRefService.resolve.mockResolvedValue(JSON.stringify({ password: 'in use', privateKey: 'of the old way' }));
+    const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+    await svc.testInstance(ORG_A, INSTANCE_ID, {});
+    const [, creds] = run.mock.calls[0];
+    expect(creds).toMatchObject({ password: 'in use' });
+    expect(creds).not.toHaveProperty('privateKey');
   });
 
   // ─── A new address needs the secret again (D70: svc-034-10, runner-062-03) ─

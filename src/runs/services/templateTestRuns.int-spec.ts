@@ -90,6 +90,7 @@ describe('the run of a template test (svc-1021-05), on the migrated test databas
         status: only(await new DashboardConnectorStatusService(results()).get(organizationId, TimeRangeENUM.LAST_7D, soon())),
         health: only(await new DashboardConnectorHealthService(results(), ds.getRepository(Flow)).aggregateByVendor(organizationId, new Date(Date.now() - 7 * 86_400_000), soon())),
         failures: only(await new RecentVendorFailuresProbe(results()).probe()),
+        breakdown: only(await new VendorBreakdownProbe(results()).probe()),
       };
     };
 
@@ -101,9 +102,7 @@ describe('the run of a template test (svc-1021-05), on the migrated test databas
       const tested = await failedStep(test, RunTriggerENUM.TEMPLATE_TEST);
 
       expect((await kpis()).activeConnectors.current - before).toBe(1);
-      expect(await named(work, test)).toEqual({ status: [work], health: [work], failures: [work] });
-      const breakdown = await new VendorBreakdownProbe(results()).probe();
-      expect(breakdown.map((row) => row.vendor).filter((vendor) => [work, test].includes(vendor))).toEqual([work]);
+      expect(await named(work, test)).toEqual({ status: [work], health: [work], failures: [work], breakdown: [work] });
       const health = await new DashboardConnectorHealthService(results(), ds.getRepository(Flow)).get(organizationId, TimeRangeENUM.LAST_24H, soon());
       expect(health).toMatchObject({ error: 1, paused: 0 });
 
@@ -113,7 +112,7 @@ describe('the run of a template test (svc-1021-05), on the migrated test databas
       expect(create.mock.calls.map(([alert]: [{ sourceId: string }]) => alert.sourceId)).toEqual([real.flowId]);
 
       await ds.query(`DELETE FROM "flow_runs" WHERE "flowRunId" = $1 AND "organizationId" = $2`, [tested.flowRunId, organizationId]);
-      expect(await named(work, test)).toEqual({ status: [work], health: [work], failures: [work] });
+      expect(await named(work, test)).toEqual({ status: [work], health: [work], failures: [work], breakdown: [work] });
     });
   });
 });

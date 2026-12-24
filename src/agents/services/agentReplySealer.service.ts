@@ -7,6 +7,9 @@ export abstract class AgentReplySealer {
   /** Without it nothing is sent, and the delivery cannot be turned on. */
   abstract readonly available: boolean;
 
+  /** Refuses a key that nothing can be encrypted for, before any secret is read (svc-1016-03). */
+  abstract assertUsable(replyKey: string): Promise<void>;
+
   /**
    * @param replyKey one-time X25519 key of the agent, base64url
    * @param context what the reply is bound to: the agent opens it with the same text or not at all
@@ -22,6 +25,10 @@ export const agentReplySuite = (kem = KEM_DHKEM_X25519_HKDF_SHA256) => new Ciphe
 export class HpkeAgentReplySealer extends AgentReplySealer {
   readonly available = true;
   private readonly suite = agentReplySuite();
+
+  async assertUsable(replyKey: string): Promise<void> {
+    await this.seal(replyKey, '', '');
+  }
 
   async seal(replyKey: string, context: string, plaintext: string): Promise<AgentSealedReplyDto> {
     try {

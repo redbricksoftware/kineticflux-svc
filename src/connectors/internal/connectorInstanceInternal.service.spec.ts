@@ -3370,6 +3370,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
       ['adroll', ConnectorAuthTypeENUM.ADROLL_OAUTH2, 'ADROLL', { advertisableEid: 'a' }],
       ['airtable', ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, 'AIRTABLE_OAUTH', {}],
       ['linear', ConnectorAuthTypeENUM.LINEAR_OAUTH2, 'LINEAR_OAUTH', {}],
+      ['outreach', ConnectorAuthTypeENUM.API_KEY, 'OUTREACH_OAUTH', {}],
     ])('%s: the refresh token that replaces the spent one reaches the vault, with the lease', async (vendor, authType, app, metadata) => {
       Object.assign(process.env, { [`${app}_CLIENT_ID`]: 'id', [`${app}_CLIENT_SECRET`]: 'secret' });
       const vaultStore = { value: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() - 1 }) };
@@ -3377,6 +3378,13 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
       await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect(JSON.parse(vaultStore.value)).toMatchObject({ accessToken: 'fresh-oauth-token', refreshToken: 'rotated-oauth-rt' });
       expect(runExclusiveFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('a pasted Outreach token is used as it is (runner-104-03)', async () => {
+      Object.assign(process.env, { OUTREACH_OAUTH_CLIENT_ID: 'id', OUTREACH_OAUTH_CLIENT_SECRET: 'secret' });
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance({ metadata: {}, connector: connectorStub('outreach', ConnectorAuthTypeENUM.API_KEY) }), vaultValue: JSON.stringify({ accessToken: 'pasted' }) });
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toEqual({ vendor: 'outreach', authType: ConnectorAuthTypeENUM.API_KEY, creds: { accessToken: 'pasted' } });
+      expect(runExclusiveFn).not.toHaveBeenCalled();
     });
 
     it.each([

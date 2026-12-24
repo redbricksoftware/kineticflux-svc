@@ -1,5 +1,5 @@
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { vendorEventIdOf } from './vendorEventId.js';
+import { bodyHashWithoutAttempt, vendorEventIdOf } from './vendorEventId.js';
 
 const idOf = (componentId: string, body: unknown, headers: Record<string, string> = {}) => vendorEventIdOf(componentId, body, headers);
 const whatsapp = (value: object) => ({ object: 'whatsapp_business_account', entry: [{ id: '1', changes: [{ field: 'messages', value }] }] });
@@ -9,6 +9,7 @@ describe('vendorEventIdOf (svc-1007-01)', () => {
   const hubspot = (attemptNumber: number, objectId = 7) => [{ eventId: 1, subscriptionId: 2, portalId: 3, objectId, occurredAt: 1_700_000_000_000, attemptNumber }];
   const clickup = (item: string, event = 'taskUpdated') => ({ event, webhook_id: 'w1', task_id: 't1', history_items: [{ id: item }] });
   it.each<[string, unknown, unknown, unknown]>([
+    ['adp.adp_trigger', { meta: { messageId: '0x:41', attempts: 1 } }, { meta: { messageId: '0x:41', attempts: 2 } }, { meta: { messageId: '0x:42', attempts: 1 } }],
     ['stripe.stripe_events_trigger', { id: 'evt_1', pending_webhooks: 2 }, { id: 'evt_1', pending_webhooks: 1 }, { id: 'evt_2', pending_webhooks: 1 }],
     ['notion.notion_webhook_trigger', { id: 'n1', attempt_number: 1 }, { id: 'n1', attempt_number: 2 }, { id: 'n2', attempt_number: 1 }],
     ['intercom.intercom_events_trigger', { id: 'notif_1', delivery_attempts: 1 }, { id: 'notif_1', delivery_attempts: 2 }, { id: 'notif_2' }],
@@ -42,16 +43,28 @@ describe('vendorEventIdOf (svc-1007-01)', () => {
     for (const id of ['', 7, null, {}, ['evt_1']]) expect(idOf('stripe.stripe_events_trigger', { id })).toBeNull();
   });
 
+  it('an ADP event without a short id is known by its body, without what changes with each attempt (svc-1025-01)', () => {
+    const adp = (meta: object, eventID = 'e1') => ({ meta: { orgID: 'o', ...meta }, message: { events: [{ eventID }] } });
+    const hash = (body: unknown, componentId = 'adp.adp_trigger') => bodyHashWithoutAttempt(componentId, body);
+    for (const messageId of [undefined, '', 7, 'x'.repeat(129), 'a b']) expect(idOf('adp.adp_trigger', adp({ messageId }))).toBeNull();
+    const first = hash(adp({ attempts: 1, webhookAuditTrailID: 'a_1', messageSentTime: '1' }));
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(hash(adp({ attempts: 2, webhookAuditTrailID: 'a_2', messageSentTime: '2' }))).toBe(first);
+    expect(hash(adp({ attempts: 1 }, 'e2'))).not.toBe(first);
+    expect(hash(adp({ attempts: 1, orgID: 'p' }))).not.toBe(first);
+    for (const body of [adp({}), { events: [] }, [], null, { meta: 'x' }]) expect(hash(body)).toBeNull();
+    expect(hash(adp({ attempts: 1 }), 'stripe.stripe_events_trigger')).toBeNull();
+  });
+
   it('no trigger has none by oversight', () => {
     const withoutId = ALL_MANIFESTS.filter((m) => m.webhookSignature)
       .map((m) => m.componentId)
       .filter((id) => {
         const headers = Object.fromEntries(['x-github-delivery', 'webhook-id', 'x-atlassian-webhook-identifier', 'linear-delivery', 'x-shopify-webhook-id'].map((h) => [h, 'd']));
-        const body = { id: 'a', event_id: 'a', event: { triggerUuid: 'a' }, webhook_id: 'a', history_items: [{ id: 'a' }], ...whatsapp({ messages: [{ id: 'a' }] }) };
+        const body = { id: 'a', event_id: 'a', event: { triggerUuid: 'a' }, webhook_id: 'a', history_items: [{ id: 'a' }], ...whatsapp({ messages: [{ id: 'a' }] }), meta: { messageId: 'a' } };
         return idOf(id, id.startsWith('hubspot') ? hubspot(0) : id.startsWith('clickup') ? clickup('a') : body, headers) === null;
       });
     expect(withoutId.sort()).toEqual([
-      'adp.adp_trigger',
       'airtable.airtable_webhook_trigger',
       'calendly.calendly_events_trigger',
       'generic.webhook_trigger',

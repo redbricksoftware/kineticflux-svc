@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, HttpStatus, Param, ParseUUIDPipe, Post, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, HttpStatus, Param, ParseUUIDPipe, Post, Res, UseGuards, UseInterceptors } from '@nestjs/common';
 import type { Response } from 'express';
 import { SkipThrottle } from '@nestjs/throttler';
 import {
@@ -25,7 +25,7 @@ import { ConnectorInstanceInternalService } from './connectorInstanceInternal.se
 import type { ResolvedConnectorCredentialsEnvelope, ResolvedS3Credentials, ResolvedSftpCredentials } from './credentials/envelope.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { AdpProxyService } from './adpProxy.service.js';
-import { ADP_REACHED_HEADER } from './adpReached.js';
+import { ADP_REACHED_HEADER, ADP_REFUSED_HEADER, AdpRefusedInterceptor } from './adpReached.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
@@ -141,6 +141,7 @@ export class ConnectorInstanceInternalController {
   // ── ADP mTLS egress proxy ────────────────────────────────────────────────────
 
   @Post(':id/adp-request')
+  @UseInterceptors(AdpRefusedInterceptor)
   @ApiOperation({
     summary: 'Execute an ADP API request via the svc mTLS egress proxy (runner only)',
     description:
@@ -170,7 +171,7 @@ export class ConnectorInstanceInternalController {
   })
   @ApiNotFoundResponse({ description: 'Run or ConnectorInstance not found (or wrong org).' })
   @ApiServiceUnavailableResponse({ description: `Try again; a write only with \`${ADP_REACHED_HEADER}: no\`, which says that ADP did not get it.` })
-  @ApiBadRequestResponse({ description: 'X-KF-Run-Id missing/invalid, wrong authType, path/method rejected, or ADP returned an error.' })
+  @ApiBadRequestResponse({ description: 'X-KF-Run-Id missing/invalid, wrong authType, path/method rejected, or ADP returned an error. `' + ADP_REFUSED_HEADER + '` says which, if it is for a person to correct.' })
   @ApiResponse({ status: HttpStatus.FAILED_DEPENDENCY, description: 'A write went out to ADP and its outcome is unknown. Do not send it again.' })
   async adpRequest(@Param('id', ParseUUIDPipe) connectorInstanceId: string, @Headers('x-kf-run-id') runId: string | undefined, @Body() dto: AdpProxyRequestDTO, @Res({ passthrough: true }) res: Response): Promise<{ statusCode: number; body: unknown }> {
     // Require the run-id binding — same fail-closed pattern as resolveCredentials.

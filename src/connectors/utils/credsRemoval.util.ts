@@ -88,6 +88,27 @@ export function mergeCredsPatch(base: Record<string, unknown>, patch: Record<str
 }
 
 /**
+ * `creds` without the fields of a way to sign in that is not chosen, such as the old access token of Box
+ * beside its client credentials: they stay in the vault otherwise, and can still be used (runner-044-01).
+ *
+ * `supplied` is what the caller sends now. Of that, a field is only left out when the caller chooses the way
+ * in the same request. Nothing is left out while the chosen way is not complete, or none is known: then the
+ * rest can be what works. `choices` holds the chosen ways, if not `creds`.
+ */
+export function withoutUnchosenFields(schema: CredentialSchemaDTO | null, creds: Record<string, unknown>, supplied: Record<string, unknown>, choices = creds): Record<string, unknown> {
+  const has = (from: Record<string, unknown>, key: string): boolean => from[key] !== undefined && !isCredsFieldRemoval(from[key]);
+  const isUnchosen = (field: CredentialFieldDTO): boolean => {
+    const rule = field.requiredWhen;
+    if (rule === undefined || isFieldEffectivelyRequired(field, choices)) return false;
+    if (has(supplied, field.key) && !has(supplied, rule.fieldKey)) return false;
+    const chosen = schema?.fields.filter((f) => f.requiredWhen?.fieldKey === rule.fieldKey && isFieldEffectivelyRequired(f, choices)) ?? [];
+    return chosen.length > 0 && chosen.every((f) => has(creds, f.key));
+  };
+  const unchosen = new Set(schema?.fields.filter(isUnchosen).map((f) => f.key));
+  return Object.fromEntries(Object.entries(creds).filter(([key]) => !unchosen.has(key)));
+}
+
+/**
  * Validation rows for removals the schema does not permit: a field that is
  * still (conditionally) required after the patch is applied cannot be cleared.
  *

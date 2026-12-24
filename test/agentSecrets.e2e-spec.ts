@@ -50,6 +50,9 @@ class ReadableSealer extends AgentReplySealer {
   beforeSealing: () => Promise<void> = () => Promise.resolve();
   /** The one of the app, for the test that opens its replies. */
   real?: HpkeAgentReplySealer;
+  assertUsable(replyKey: string): Promise<void> {
+    return this.real ? this.real.assertUsable(replyKey) : Promise.resolve();
+  }
   async seal(replyKey: string, context: string, plaintext: string) {
     await this.beforeSealing();
     if (this.real) return this.real.seal(replyKey, context, plaintext);

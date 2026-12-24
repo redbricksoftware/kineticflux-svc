@@ -116,6 +116,7 @@ import { AddComputeLossAllowance1781480000000 } from './1781480000000-AddCompute
 import { AddConversationsOwnerForeignKeys1781490000000 } from './1781490000000-AddConversationsOwnerForeignKeys.js';
 import { AddFlowRunsOffloadedInputsKey1781500000000 } from './1781500000000-AddFlowRunsOffloadedInputsKey.js';
 import { DeleteOrphanedConversations1781510000000 } from './1781510000000-DeleteOrphanedConversations.js';
+import { AddSecretRefsValueChangedAt1781520000000 } from './1781520000000-AddSecretRefsValueChangedAt.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -242,4 +243,5 @@ export const MIGRATIONS = [
   AddConversationsOwnerForeignKeys1781490000000,
   AddFlowRunsOffloadedInputsKey1781500000000,
   DeleteOrphanedConversations1781510000000,
+  AddSecretRefsValueChangedAt1781520000000,
 ];

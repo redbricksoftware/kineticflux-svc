@@ -2,6 +2,7 @@ import { ServiceUnavailableException } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { ConnectorRefreshLeaseService } from './refreshLease.service.js';
 import {
+  CONNECTOR_REFRESH_LEASE_EDIT_MARK_MS,
   CONNECTOR_REFRESH_LEASE_KEY_PREFIX,
   CONNECTOR_REFRESH_LEASE_TTL_MS,
   CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS,
@@ -37,18 +38,27 @@ function makeRedis(): { redis: Redis; keys: Map<string, { value: string; expires
       keys.set(key, { value, expiresAt: Date.now() + ttlMs });
       return Promise.resolve('OK');
     }),
-    // The release and the renewal script, modelled directly.
-    eval: jest.fn((script: string, _numKeys: number, key: string, token: string, ttlMs?: number): Promise<number> => {
+    // The scripts, modelled directly; refreshLease.service.int-spec.ts has them on a real Redis.
+    eval: jest.fn(async (script: string, numKeys: number, key: string, ...rest: Array<string | number>): Promise<number> => {
+      if (numKeys === 2) {
+        const [editKey, holder, leaseMs, markMs] = rest as [string, string, number, number | ''];
+        if (markMs !== '') keys.set(editKey, { value: '1', expiresAt: Date.now() + markMs });
+        else if (live(editKey)) return 0;
+        if ((await redis.set(key, holder, 'PX', leaseMs, 'NX')) !== 'OK') return 0;
+        keys.delete(editKey);
+        return 1;
+      }
+      const [token, ttlMs] = rest as [string, number | undefined];
       const entry = live(key);
       if (entry?.value === token) {
         if (script.includes('PEXPIRE')) {
           entry.expiresAt = Date.now() + ttlMs!;
-          return Promise.resolve(1);
+          return 1;
         }
         keys.delete(key);
-        return Promise.resolve(1);
+        return 1;
       }
-      return Promise.resolve(0);
+      return 0;
     }),
   };
 
@@ -214,8 +224,8 @@ describe('ConnectorRefreshLeaseService', () => {
     // Credential resolution is on the run critical path. Failing closed would
     // turn a Redis blip into every connector-using run failing, to prevent a
     // race whose worst case is one run reporting "re-authorize".
-    const evalFn = jest.fn().mockResolvedValue(0);
-    const redis = { set: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')), eval: evalFn } as unknown as Redis;
+    const evalFn = jest.fn().mockResolvedValue(0).mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const redis = { eval: evalFn } as unknown as Redis;
     const ran = jest.fn().mockResolvedValue('creds');
 
     await expect(new ConnectorRefreshLeaseService(redis).runExclusive(SECRET_REF_ID, ran)).resolves.toBe('creds');
@@ -253,6 +263,57 @@ describe('ConnectorRefreshLeaseService', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  describe('an edit while a vendor hangs and runs keep coming (svc-1016-05)', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+    const hangs = (ms: number) => () => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+    it('gets through as soon as the one that hangs is done', async () => {
+      const { redis } = makeRedis();
+      const svc = new ConnectorRefreshLeaseService(redis);
+      let runs = 0;
+      const startRun = () =>
+        void svc
+          .runExclusive(SECRET_REF_ID, () => {
+            runs++;
+            return hangs(CONNECTOR_TOKEN_MINT_TIMEOUT_MS)();
+          })
+          .catch(() => undefined);
+      startRun();
+      await jest.advanceTimersByTimeAsync(10);
+      const saved = jest.fn().mockResolvedValue('saved');
+      const edit = svc.runEdit(SECRET_REF_ID, saved).catch((err: unknown) => err);
+      for (let ms = 0; ms < CONNECTOR_TOKEN_MINT_TIMEOUT_MS + 1_000; ms += 50) {
+        startRun();
+        await jest.advanceTimersByTimeAsync(50);
+      }
+      expect(await Promise.race([edit, Promise.resolve('still waiting')])).toBe('saved');
+      // The runs go on after it.
+      expect(saved).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(runs).toBe(2);
+      await jest.advanceTimersByTimeAsync(20 * 60_000);
+    });
+
+    it('waits until a holder that hangs for good has lost the lease', async () => {
+      const { redis } = makeRedis();
+      const svc = new ConnectorRefreshLeaseService(redis);
+      void svc.runExclusive(SECRET_REF_ID, () => new Promise(() => undefined));
+      await jest.advanceTimersByTimeAsync(10);
+      const edit = svc.runEdit(SECRET_REF_ID, () => Promise.resolve('saved')).catch((err: unknown) => err);
+      await jest.advanceTimersByTimeAsync(50_000);
+      expect(await Promise.race([edit, Promise.resolve('still waiting')])).toBe('saved');
+    });
+
+    it('that was given up holds up no run for longer than two seconds', async () => {
+      const { redis, keys } = makeRedis();
+      keys.set(`${connectorRefreshLeaseKey(SECRET_REF_ID)}:edit`, { value: '1', expiresAt: Date.now() + CONNECTOR_REFRESH_LEASE_EDIT_MARK_MS });
+      const run = new ConnectorRefreshLeaseService(redis).runExclusive(SECRET_REF_ID, () => Promise.resolve('creds'));
+      await jest.advanceTimersByTimeAsync(2_500);
+      expect(await Promise.race([run, Promise.resolve('still waiting')])).toBe('creds');
+    });
   });
 
   it('a run whose time is up looks once more, for a token that nobody released the lease for (svc-1015-03)', async () => {

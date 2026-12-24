@@ -3,7 +3,7 @@ import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictRespons
 import type { Request, Response } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
-import { WebhookIngressService, isWebhookChallengeResult, isWebhookIgnoredResult } from '../services/webhookIngress.service.js';
+import { WebhookIngressService, isWebhookChallengeResult, isWebhookIgnoredResult, isWebhookVendorAnswerResult } from '../services/webhookIngress.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 interface RawBodyRequest extends Request {
@@ -137,6 +137,8 @@ export class WebhooksController {
       '',
       'A vendor endpoint-ownership challenge answers 200 with the vendor-specific body instead of the 202 envelope, and enqueues no run — see the 200 response below.',
       '',
+      'A trigger of ADP answers `{"status":"success","timestamp":"YYYY-MM-DDTHH:MM:SSZ"}` instead, with 202, or with 200 when no run was enqueued: ADP sends an event again after any other body.',
+      '',
       'Every hit is recorded in `webhook_deliveries` (accept or reject); only `bodyHash` is captured by default — the raw body is not persisted unless the trigger config sets `captureBody: true` (Phase 3 feature flag).',
     ].join('\n'),
   })
@@ -211,7 +213,7 @@ export class WebhooksController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<
     | string
-    | { status: 'ignored' }
+    | object
     | {
         flowRunId: string;
         flowId: string;
@@ -263,6 +265,10 @@ export class WebhooksController {
       // keeps the echoed bytes non-renderable in a browser.
       res.type('application/json');
       return result.challenge.body;
+    }
+    if (isWebhookVendorAnswerResult(result)) {
+      res.status(result.vendorAnswer.status);
+      return result.vendorAnswer.body;
     }
     if (isWebhookIgnoredResult(result)) {
       res.status(HttpStatus.OK);

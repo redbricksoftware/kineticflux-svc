@@ -143,6 +143,8 @@ export const microsoftEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
     renewsStoredToken: true,
+    // https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens
+    refreshTokenDays: 90,
     storedTokenFits: ({ instance, parsed }) => parsed.accessTokenFor === accessTokenForOf({ ...(instance.metadata ?? {}), ...parsed }, instance.connector?.vendor),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, creds: await materialiseMicrosoftOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.vendor, ctx.deps) }),
   },

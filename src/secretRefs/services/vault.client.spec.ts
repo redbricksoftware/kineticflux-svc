@@ -1190,6 +1190,24 @@ describe('VaultClient', () => {
   });
 
   // Callers decide by the status what a refusal means, so every method must give it.
+  describe('a write that names the version it follows (svc-1008-06)', () => {
+    const answer = (status: number, body: object): FetchResponseMock => ({ ok: status < 300, status, json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body)) });
+    const write = (version: number) => new VaultClient({ baseUrl: 'http://vault', tokenProvider: makeProvider(['t']), recordAccess: makeRecordAccess() }).writeAtVersion('connector-apps/x', 'value', version, baseCtx);
+
+    it.each([0, 3])('sends version %d as the condition, and gives the new one', async (version) => {
+      fetchSpy.mockResolvedValue(answer(200, { data: { version: version + 1 } }));
+      expect(await write(version)).toBe(version + 1);
+      expect(JSON.parse(fetchSpy.mock.calls[0][1].body as string)).toEqual({ options: { cas: version }, data: { value: 'value' } });
+    });
+
+    it('is null when somebody else has written meanwhile, and an error for any other refusal', async () => {
+      fetchSpy.mockResolvedValue(answer(400, { errors: ['check-and-set parameter did not match the current version'] }));
+      expect(await write(3)).toBeNull();
+      fetchSpy.mockResolvedValue(answer(400, { errors: ['something else'] }));
+      await expect(write(3)).rejects.toBeInstanceOf(VaultOperationError);
+    });
+  });
+
   describe('what Vault has refused (svc-925-01)', () => {
     const client = () => new VaultClient({ baseUrl: 'http://v', tokenProvider: makeProvider(['t']), recordAccess: makeRecordAccess() });
     const refused = (status: number, run: (c: VaultClient) => Promise<unknown>) => {

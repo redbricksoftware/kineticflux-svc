@@ -164,10 +164,8 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
   [
     'adp.adp_trigger',
     {
-      // ADP signs with a Bearer token OR an HMAC over the shared secret, and
-      // uses its own header. timestampHeader is null in v1: ADP's public docs
-      // carry no standard timestamp header, so the replayWindowSeconds check
-      // stays inert until they add one.
+      // ADP sends the secret as a Bearer token; the header is for other senders, see
+      // the strategy. ADP has no timestamp header, so replayWindowSeconds does nothing.
       signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET,
       signatureHeader: 'X-Adp-Signature',
       timestampHeader: null,
