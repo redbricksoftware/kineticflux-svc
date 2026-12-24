@@ -1516,6 +1516,21 @@ describe('ConnectorInstanceService', () => {
       const saved = callArg<ConnectorInstance>(built.instanceWrite.save);
       expect([saved.metadata?.signInRefusedAt, saved.lastTestStatus]).toEqual([refusedAt, status]);
     });
+
+    it.each<[string, object, boolean]>([
+      ['another name', { name: 'new' }, true],
+      ['other metadata', { metadata: { workspace: 'x', signInEndsAt: 'of the client' } }, true],
+      ['metadata without it', { metadata: { workspace: 'x' } }, true],
+      ['a test by a person', { lastTestStatus: CredentialTestStatusENUM.FAILED }, true],
+      ['new credentials', { credsJson: { apiKey: 'lin_api_0123456789abcdef' } }, false],
+      ['new credentials with the old metadata', { credsJson: { apiKey: 'lin_api_0123456789abcdef' }, metadata: { signInEndsAt: '2026-06-01T00:00:00.000Z' } }, false],
+    ])('the end of a sign-in, after %s (svc-1030-02)', async (_name, dto, kept) => {
+      const connector = buildSftpConnector({ vendor: 'linear', authType: AT.LINEAR_API_KEY, allowedAuthTypes: [AT.LINEAR_API_KEY] });
+      const signInEndsAt = '2026-06-01T00:00:00.000Z';
+      const built = build([{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType: AT.LINEAR_API_KEY, metadata: { oauthAccountId: 'a', signInEndsAt } }], [connector]);
+      await built.svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+      expect(callArg<ConnectorInstance>(built.instanceWrite.save).metadata?.signInEndsAt).toBe(kept ? signInEndsAt : undefined);
+    });
   });
 
   it('a test uses the credentials of the way that the runs use, also when the stored authMode says another (runner-044-01)', async () => {

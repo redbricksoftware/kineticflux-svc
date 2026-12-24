@@ -35,7 +35,7 @@ import { ConnectorInstanceInternalService } from '../internal/connectorInstanceI
 import { ConnectorRefreshLeaseService } from '../internal/credentials/refreshLease.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { reasonForUser } from '../internal/credentials/helpers.js';
-import { SIGN_IN_REFUSED_AT } from '../internal/credentials/signInRefusal.js';
+import { SIGN_IN_ENDS_AT, SIGN_IN_REFUSED_AT } from '../internal/credentials/signInRefusal.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
 import { assertZuoraUrl } from '../utils/zuoraUrl.util.js';
@@ -120,24 +120,18 @@ const REVOCABLE_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(REVOCAT
  * to rename or destroy.
  */
 
-/** Likewise with the mark of a renewal that was refused: it belongs to `lastTestStatus`, which only svc compares it with. */
-function withSignInRefusal(metadata: Record<string, unknown> | null, refusedAt: unknown): Record<string, unknown> | null {
-  if (metadata?.[SIGN_IN_REFUSED_AT] === refusedAt) return metadata;
-  const rest = { ...metadata };
-  delete rest[SIGN_IN_REFUSED_AT];
-  return refusedAt === undefined ? rest : { ...rest, [SIGN_IN_REFUSED_AT]: refusedAt };
-}
-
 /**
- * Metadata as given, but with the account id that svc itself recorded. A client can send any
- * metadata; the account id decides which connection a reconnect replaces and whether the
- * secret goes when the connection is deleted, so it is never taken from there.
+ * Metadata as given, but with what svc itself recorded under `key` (`undefined`: nothing). A client can
+ * send any metadata, so these are never taken from there:
+ *  - the account id decides which connection a reconnect replaces, and whether the secret goes when the connection is deleted;
+ *  - the mark of a refused renewal belongs to `lastTestStatus`, which only svc compares it with;
+ *  - the end of a sign-in belongs to the secret of that sign-in.
  */
-function withOAuthAccountId(metadata: Record<string, unknown> | null, accountId: unknown): Record<string, unknown> | null {
-  if (metadata?.[OAUTH_ACCOUNT_ID_KEY] === accountId) return metadata;
+function withOwn(metadata: Record<string, unknown> | null, key: typeof OAUTH_ACCOUNT_ID_KEY | typeof SIGN_IN_REFUSED_AT | typeof SIGN_IN_ENDS_AT, value: unknown): Record<string, unknown> | null {
+  if (metadata?.[key] === value) return metadata;
   const rest = { ...metadata };
-  delete rest[OAUTH_ACCOUNT_ID_KEY];
-  return accountId === undefined ? rest : { ...rest, [OAUTH_ACCOUNT_ID_KEY]: accountId };
+  delete rest[key];
+  return value === undefined ? rest : { ...rest, [key]: value };
 }
 
 const VENDOR_ADDRESS: Readonly<Record<string, { field: string; check: (address: unknown) => void } | undefined>> = {
@@ -429,7 +423,7 @@ export class ConnectorInstanceService {
         name: dto.name,
         secretRefId,
         authType: persistedAuthType,
-        metadata: withOAuthAccountId(resolvedMetadata, undefined),
+        metadata: withOwn(resolvedMetadata, OAUTH_ACCOUNT_ID_KEY, undefined),
         enabled: true,
         lastUsedAt: null,
         // environment defaults to PRODUCTION when omitted. lastTestStatus and
@@ -970,11 +964,12 @@ export class ConnectorInstanceService {
 
     // Credentials changed by hand can belong to another account, so a reconnect of the old one must not find this connection.
     const credsChanged = pendingRotation !== null || instance.secretRefId !== oldSecretRefId || (dto.credsJsonPatch !== undefined && !metadataPatchIsNoOp);
-    instance.metadata = withOAuthAccountId(instance.metadata, credsChanged && oauthAccountId ? null : oauthAccountId);
+    instance.metadata = withOwn(instance.metadata, OAUTH_ACCOUNT_ID_KEY, credsChanged && oauthAccountId ? null : oauthAccountId);
     // The last test, or the refused renewal, was of other credentials.
     const hasNewSecret = pendingRotation !== null || instance.secretRefId !== oldSecretRefId;
     if (hasNewSecret && dto.lastTestStatus === undefined) Object.assign(instance, { lastTestStatus: null, lastTestedAt: null });
-    instance.metadata = withSignInRefusal(instance.metadata, hasNewSecret || dto.lastTestStatus !== undefined ? undefined : previousMetadata[SIGN_IN_REFUSED_AT]);
+    instance.metadata = withOwn(instance.metadata, SIGN_IN_ENDS_AT, hasNewSecret ? undefined : previousMetadata[SIGN_IN_ENDS_AT]);
+    instance.metadata = withOwn(instance.metadata, SIGN_IN_REFUSED_AT, hasNewSecret || dto.lastTestStatus !== undefined ? undefined : previousMetadata[SIGN_IN_REFUSED_AT]);
 
     // No-op short-circuit: a metadata-only fast-path PATCH whose merged metadata
     // equals what's already stored AND which mutates nothing else. Skip the row
