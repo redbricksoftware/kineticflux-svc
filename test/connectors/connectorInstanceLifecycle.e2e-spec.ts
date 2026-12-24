@@ -244,6 +244,27 @@ describe('connector instance lifecycle (e2e)', () => {
       expect(instance.lastTestStatus).toBeNull();
     });
 
+    it('a connection that was opened before the mark, or while it was there, can be saved, and the mark stays ours (svc-1030-02)', async () => {
+      const { connectorInstanceId } = await signedIn('Outreach, saved from an older page');
+      const metadataNow = async () => (await reload(connectorInstanceId)).instance.metadata;
+      const save = (metadata: unknown) => service.update(orgId, connectorInstanceId, { metadata } as never, actor);
+      const opened = await metadataNow();
+
+      const refused = jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response('{"error":"invalid_grant"}', { status: 400 })));
+      await renewDue();
+      const marked = await metadataNow();
+      expect(marked).toHaveProperty('signInRefusedAt');
+      await save(opened ?? {});
+      expect(await metadataNow()).toEqual(marked);
+      await save({ ...opened, signInRefusedAt: '2020-01-01T00:00:00.000Z' });
+      expect(await metadataNow()).toEqual(marked);
+
+      refused.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ access_token: 'access-9', refresh_token: 'refresh-9', expires_in: 7200 }))));
+      expect(await run(connectorInstanceId)).toBe('access-9');
+      await save(marked);
+      expect(await metadataNow()).not.toHaveProperty('signInRefusedAt');
+    });
+
     it('one that is over is marked, until somebody enters new credentials (svc-1030-02)', async () => {
       const { connectorInstanceId } = await signedIn('Outreach, over');
       jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response('{"error":"invalid_grant"}', { status: 400 })));

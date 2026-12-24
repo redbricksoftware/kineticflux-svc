@@ -44,6 +44,7 @@ import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.serv
 import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 import type { MaterialiserDeps, MaterialiserEntry, RenewingMaterialiseContext } from './credentials/context.js';
+import { SIGN_IN_REFUSED_AT, unmarkSignInRefused } from './credentials/signInRefusal.js';
 
 /** generic_http and mcp have their own dispatch in `materialiseSecret` and store nothing. */
 const materialiserOf = (authType: ConnectorAuthTypeENUM, vendor: string | undefined): MaterialiserEntry | undefined => (vendor === 'generic_http' || vendor === 'mcp' ? undefined : resolveMaterialiser(authType, vendor));
@@ -407,9 +408,19 @@ export class ConnectorInstanceInternalService {
     const entry = authType && materialiserOf(authType, instance.connector?.vendor);
     if (secretRefId && entry?.renewsStoredToken && entry.useSignIn) {
       const { value } = await this.readSecret(connectorInstanceId, instance, secretRefId);
-      if (await entry.useSignIn(parseSecret(connectorInstanceId, value), this.materialiserDeps)) return this.secretRefService.restartAge(organizationId, secretRefId);
+      if (await entry.useSignIn(parseSecret(connectorInstanceId, value), this.materialiserDeps)) {
+        await this.secretRefService.restartAge(organizationId, secretRefId);
+        return this.unmarkRefused(instance);
+      }
     }
     return this.renewStoredToken(instance);
+  }
+
+  /** The sign-in works: it no longer shows as failed in the list, if that was because of an earlier renewal. */
+  private async unmarkRefused(instance: ConnectorInstance): Promise<void> {
+    await unmarkSignInRefused(this.instancePrimary, instance).catch((err: unknown) => {
+      this.logger.warn('A connection whose sign-in works may still show as failed', { connectorInstanceId: instance.connectorInstanceId, error: err instanceof Error ? err.name : 'unknown' });
+    });
   }
 
   private async materialiseRenewed(instance: ConnectorInstance, secretRefId: string, authType: ConnectorAuthTypeENUM, vendor: string | undefined): Promise<ResolvedConnectorCredentialsEnvelope> {
@@ -456,6 +467,7 @@ export class ConnectorInstanceInternalService {
             {
               update: async (organizationId, refId, { value: renewed }, actor) => {
                 renewal.superseded = (await this.rotatedSecrets.save(organizationId, refId, stored, renewed, actor, stillLeased)) !== renewed;
+                await this.unmarkRefused(instance);
               },
             },
           );
@@ -641,7 +653,14 @@ class ConnectionChangedException extends ServiceUnavailableException {
   }
 }
 
-const isSameConnection = (a: ConnectorInstance, b: ConnectorInstance): boolean => a.secretRefId === b.secretRefId && a.authType === b.authType && a.enabled === b.enabled && isDeepStrictEqual(a.metadata ?? {}, b.metadata ?? {});
+const isSameConnection = (a: ConnectorInstance, b: ConnectorInstance): boolean => a.secretRefId === b.secretRefId && a.authType === b.authType && a.enabled === b.enabled && isDeepStrictEqual(ofThePerson(a.metadata), ofThePerson(b.metadata));
+
+/** Without the mark of a renewal, which can come and go while a run uses the connection. */
+function ofThePerson(metadata: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  const rest = { ...metadata };
+  delete rest[SIGN_IN_REFUSED_AT];
+  return rest;
+}
 
 interface ReadSecret {
   readonly secretRef: SecretRef;

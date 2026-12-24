@@ -1,7 +1,7 @@
 import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { ConnectorInstance, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import { ConnectorInstance } from '@kineticflux/shared-dto';
 import type { Redis } from 'ioredis';
 import { DataSource, Repository } from 'typeorm';
 import { IB_REDIS_CLIENT } from '../../../runEvents/services/runEvents.service.js';
@@ -9,6 +9,7 @@ import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import { ShutdownCoordinator } from '../../../shared/shutdownCoordinator.js';
 import { ConnectorInstanceInternalService } from '../connectorInstanceInternal.service.js';
 import { isSignInEnded } from '../mintErrorClassifier.js';
+import { markSignInRefused } from './signInRefusal.js';
 import { ALL_MATERIALISER_ENTRIES } from './vendors/index.js';
 
 const LOCK = 'cron:sign-in-renewal';
@@ -29,17 +30,17 @@ interface DueSignIn {
   organizationId: string;
   secretRefId: string;
   vendor: string;
-  days: number;
 }
 
 /**
  * Sign-ins of which less than a third of the time is left, those that end first first. Two thirds of a day are 16
  * hours. One that is over cannot be renewed. Those of unknown age, from before the column, are taken
  * for due after the others: one that has nothing to renew stays among them and must not keep the others out.
+ * Of the connections with one secret, those that failed come last: another one may still renew it.
  */
 const DUE_SQL = `
   /* @cross-org: renews the sign-ins of every organization */
-  SELECT "connectorInstanceId", "organizationId", "secretRefId", vendor, days
+  SELECT "connectorInstanceId", "organizationId", "secretRefId", vendor
   FROM (
     SELECT due.*, ROW_NUMBER() OVER (PARTITION BY vendor ORDER BY "valueChangedAt" NULLS LAST, "secretRefId") AS place
     FROM (
@@ -51,7 +52,7 @@ const DUE_SQL = `
       JOIN "organizations" o ON o."organizationId" = i."organizationId"
       WHERE i."deletedDate" IS NULL AND s."deletedDate" IS NULL AND s."isActive" AND o."deletedDate" IS NULL AND o."isActive"
         AND (s."valueChangedAt" IS NULL OR (s."valueChangedAt" < $2::timestamptz - l.days * interval '16 hours' AND s."valueChangedAt" > $2::timestamptz - l.days * interval '1 day'))
-      ORDER BY s."secretRefId", i."connectorInstanceId"
+      ORDER BY s."secretRefId", COALESCE(i."lastTestStatus"::text = 'FAILED', false), i."connectorInstanceId"
     ) due
   ) placed
   WHERE place > $3 AND place <= $3 + ${PAGE_PER_VENDOR}
@@ -130,7 +131,7 @@ export class SignInRenewalSchedule {
   }
 
   /** False when something other than this connection seems to be wrong, so that the next ones would fail as well. */
-  private async renew({ connectorInstanceId, organizationId, secretRefId, vendor, days }: DueSignIn): Promise<boolean> {
+  private async renew({ connectorInstanceId, organizationId, secretRefId, vendor }: DueSignIn): Promise<boolean> {
     const notAgainFor = (seconds: number) => this.redis.set(TRIED_KEY + secretRefId, '1', 'EX', seconds);
     // First, so that one that stops the server is not the first of each minute.
     await notAgainFor(HOUR_SEC);
@@ -147,16 +148,15 @@ export class SignInRenewalSchedule {
         this.logger.warn('A sign-in could not be renewed now; it is tried again in an hour', { ...about, error: err instanceof Error ? err.name : 'unknown' });
         return false;
       }
-      if (!isSignInEnded(err)) {
+      // Also one that is over: some vendors answer so to a passing fault, or to a wrong app of ours.
+      await notAgainFor(DAY_SEC);
+      if (isSignInEnded(err)) {
+        // The list of the connections shows it, and its test says what to do (svc-1030-02).
+        this.logger.warn('The vendor says that a sign-in is over: somebody has to sign in again, unless a later attempt succeeds', about);
+        await markSignInRefused(this.instances, { connectorInstanceId, organizationId, secretRefId });
+      } else {
         this.logger.warn('The renewal of a sign-in was refused; it is tried again in a day', about);
-        await notAgainFor(DAY_SEC);
-        return true;
       }
-      // By the end of this time the refresh token is over, unless somebody signs in again. The list of the
-      // connections shows it, and its test says what to do (svc-1030-02).
-      this.logger.warn('The renewal of a sign-in was refused: somebody has to sign in again', about);
-      await this.instances.update({ organizationId, secretRefId }, { lastTestStatus: CredentialTestStatusENUM.FAILED, lastTestedAt: new Date() });
-      await notAgainFor((days * DAY_SEC) / 3);
       return true;
     }
   }

@@ -265,7 +265,10 @@ function build(
   });
   // One database, so that nothing is looked up a second time.
   const manager = { connection: {} };
-  const instanceRead = { findOne: instanceFindOne, manager } as unknown as Repository<ConnectorInstance>;
+  /** The connections whose mark of a refused renewal was taken away. */
+  const unmarked: unknown[] = [];
+  const unmark = { update: () => unmark, set: () => unmark, where: (which: unknown) => (unmarked.push(which), unmark), andWhere: () => unmark, execute: () => Promise.resolve() };
+  const instanceRead = { findOne: instanceFindOne, manager, createQueryBuilder: () => unmark } as unknown as Repository<ConnectorInstance>;
 
   const secretRefFindOne = jest.fn().mockResolvedValue(secretRef);
   const secretRefRead = { findOne: secretRefFindOne, manager } as unknown as Repository<SecretRef>;
@@ -437,6 +440,7 @@ function build(
     secretRefResolveFn,
     secretRefUpdateFn,
     restartAgeFn,
+    unmarked,
     vaultReadFn,
     vaultWriteFn,
     microsoftRefreshFn,
@@ -1485,10 +1489,11 @@ describe('ConnectorInstanceInternalService', () => {
 
       it('with the app of the platform: uses the refresh token once, stores nothing, and its time begins again', async () => {
         const instance = buildGoogleInstance();
-        const { svc, googleRefreshFn, secretRefUpdateFn, restartAgeFn } = build({ instance, vaultValue: JSON.stringify({ refreshToken: 'rt-platform' }) });
+        const { svc, googleRefreshFn, secretRefUpdateFn, restartAgeFn, unmarked } = build({ instance, vaultValue: JSON.stringify({ refreshToken: 'rt-platform' }) });
         await svc.keepSignIn(instance);
         expect(googleRefreshFn.mock.calls).toEqual([[{ clientId: 'platform', clientSecret: 'platform-secret', refreshToken: 'rt-platform' }]]);
         expect(restartAgeFn).toHaveBeenCalledWith(ORG_ID, SECRET_REF_ID);
+        expect(unmarked).toHaveLength(1);
         expect(secretRefUpdateFn).not.toHaveBeenCalled();
 
         googleRefreshFn.mockRejectedValue(new BadRequestException('refused'));
@@ -3606,6 +3611,27 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
     expect(runExclusiveFn).toHaveBeenCalledTimes(1);
     expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
     expect((JSON.parse(vaultStore.value) as { refreshToken: string }).refreshToken).toBe('rotated-gusto-rt');
+  });
+
+  it('a renewed sign-in no longer shows as failed because of an earlier renewal; one that needed no renewal is left alone (svc-1030-02)', async () => {
+    const vaultStore = { value: expiredGustoPayload() };
+    const instance = buildGustoInstance();
+    const { svc, unmarked, gustoRefreshFn } = build({ instance, vaultStore });
+    gustoRefreshFn.mockRejectedValueOnce(new BadRequestException('invalid_grant'));
+    await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow();
+    expect(unmarked).toEqual([]);
+    await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+    await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(2);
+    expect(unmarked).toEqual([{ connectorInstanceId: INSTANCE_ID, organizationId: ORG_ID }]);
+  });
+
+  it('a mark that comes while a run renews the sign-in is no change of the connection (svc-1030-02)', async () => {
+    const instance = buildGustoInstance();
+    const { svc, instanceFindOne } = build({ instance, vaultStore: { value: expiredGustoPayload() } });
+    instanceFindOne.mockResolvedValueOnce(instance).mockResolvedValue({ ...instance, metadata: { ...instance.metadata, signInRefusedAt: '2026-01-01T00:00:00.000Z' } });
+    await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).resolves.toBeDefined();
+    expect(instanceFindOne.mock.calls.length).toBeLessThanOrEqual(2);
   });
 
   it('renewStoredToken does not even read credentials that svc does not renew', async () => {

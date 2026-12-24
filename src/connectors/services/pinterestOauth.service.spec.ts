@@ -244,6 +244,11 @@ describe('PinterestOauthService', () => {
       // Verify username was extracted and written to instance metadata
       const createArg = mockInstanceWrite.create.mock.calls[0][0] as { metadata?: { username?: unknown } };
       expect(createArg.metadata?.username).toBe('testuser');
+
+      // Without it, the first run would renew a token that is good for a month (svc-1030-01).
+      const { value } = mockSecretRefService.reissueActive.mock.calls[0][1];
+      const { accessTokenExpiresAt } = JSON.parse(value) as { accessTokenExpiresAt: number };
+      expect(Math.abs(accessTokenExpiresAt - Date.now() - 30 * 86_400_000)).toBeLessThan(60_000);
     });
 
     it('throws when /v5/user_account returns no username', async () => {

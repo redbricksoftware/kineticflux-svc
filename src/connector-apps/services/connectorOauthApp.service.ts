@@ -5,7 +5,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7, type ConnectorOauthAppViewDTO, type UpsertConnectorOauthAppDTO } from '@kineticflux/shared-dto';
 import { IsNull, Not, Repository, type DeepPartial, type EntityManager } from 'typeorm';
 import type { AccessContext } from '../../secretRefs/services/vault.client.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { getConnectorAppRecord } from '../connectorAppConfig.store.js';
 
@@ -275,6 +275,7 @@ export class ConnectorOauthAppService {
    * reported. When somebody else has saved the registration since, theirs stays (svc-1008-06),
    * also when it is the same form sent twice, and what they took over from this change is reported.
    * A write that Vault did not confirm can have been made all the same, or be made later.
+   * What a first registration leaves gets a deleted row, so that the daily job finds it.
    */
   private async undoVaultWrite(vendor: string, own: UnsavedSecrets, actorUserId: string): Promise<void> {
     const path = connectorAppVaultPath(vendor);
@@ -284,6 +285,7 @@ export class ConnectorOauthAppService {
       const kept = await this.inTurn(vendor, async (em) => {
         const row = await em.getRepository(ConnectorOauthApp).findOne({ where: { vendor }, withDeleted: true });
         const isSavedSince = rowStateOf(row) !== own.rowState;
+        const isLive = row !== null && !row.standardFields?.deletedDate;
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
           const { value, version } = await this.vault.readWithVersion(path, ctx);
           // Not made, or not yet: another value uses up the version, so that it cannot be made later either.
@@ -291,11 +293,12 @@ export class ConnectorOauthAppService {
           const isOwn = version === own.version && (own.confirmed || value === JSON.stringify(own.blob));
           if (isSavedSince || (!isMissing && !isOwn)) {
             const current = value === null ? {} : this.parseBlob(value);
-            return isMissing ? [] : SECRET_FIELDS.filter((field) => changedFields.includes(field) && current[field] === own.blob[field]);
+            return isMissing || !isLive ? [] : SECRET_FIELDS.filter((field) => changedFields.includes(field) && current[field] === own.blob[field]);
           }
           const written = await this.vault.writeAtVersion(path, JSON.stringify(previous ?? {}), version, ctx);
           if (written === null) continue; // the late one was made just now
-          if (!previous) await this.vault.destroyVersions(path, versionsUpTo(written), ctx);
+          // Without the path, the numbers would begin again, and a late write would fit.
+          if (!previous) await this.destroyAll(path, written, ctx, !isMissing);
           return null;
         }
         throw new Error('they change all the time');
@@ -304,8 +307,41 @@ export class ConnectorOauthAppService {
       this.logger.warn(`The registration of ${vendor} was not saved, and somebody else has saved it since: theirs stays`);
       if (kept.length > 0) this.events.emit('connector_app.updated', { vendor, changedFields: kept, actorUserId });
     } catch (err) {
+      if (!previous) return this.leaveToDailyPurge(vendor, actorUserId, err);
       this.logger.error(`The registration of ${vendor} was not saved, but its secrets in Vault ${own.confirmed ? 'are' : 'may be'} the new ones: ${err instanceof Error ? err.message : String(err)}`);
       this.events.emit('connector_app.updated', { vendor, changedFields, actorUserId });
+    }
+  }
+
+  /** A first registration was not saved, and Vault may still have its secrets. No row names their path, so a deleted one is made. */
+  private async leaveToDailyPurge(vendor: string, actorUserId: string, reason: unknown): Promise<void> {
+    const why = reason instanceof Error ? reason.message : String(reason);
+    try {
+      await this.inTurn(vendor, async (em) => {
+        const apps = em.getRepository(ConnectorOauthApp);
+        const row = await apps.findOne({ where: { vendor }, withDeleted: true });
+        if (row && !row.standardFields?.deletedDate) return;
+        const deleted = { credentialsVaultPath: connectorAppVaultPath(vendor), updatedByUserId: actorUserId, standardFields: { deletedDate: new Date() } };
+        if (row) await apps.update({ vendor }, deleted);
+        else await apps.save({ ...deleted, connectorOauthAppId: uuidv7(), vendor, enabled: false });
+      });
+      this.logger.error(`The registration of ${vendor} was not saved, and what it may have left in Vault could not be destroyed; it is tried again every day: ${why}`);
+    } catch (err) {
+      this.logger.error(`The registration of ${vendor} was not saved, and what it may have left in Vault could not be destroyed. Delete the registration of ${vendor} to remove it: ${why}; ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * Destroys the versions up to this one. The policy of an older deployment does not allow that: then the
+   * path goes as a whole, as before. Only for who has the turn and has seen no live row.
+   */
+  private async destroyAll(path: string, version: number, ctx: AccessContext, mayRemovePath: boolean): Promise<void> {
+    try {
+      await this.vault.destroyVersions(path, versionsUpTo(version), ctx);
+    } catch (err) {
+      if (!mayRemovePath || !(err instanceof VaultOperationError) || err.vaultStatus !== 403) throw err;
+      this.logger.warn('The policy of svc in Vault does not allow to destroy versions of secret/connector-apps, so the path is removed. Install vault/svc-policy.hcl of this version');
+      await this.vault.kvDeleteMetadata(path, ctx);
     }
   }
 
@@ -398,11 +434,12 @@ export class ConnectorOauthAppService {
       const path = connectorAppVaultPath(vendor);
       const ctx = this.systemCtx(actorId);
       const { value, version, writtenAt } = await this.vault.readWithVersion(path, ctx);
-      if (value !== null && !isOfDeleted(row, writtenAt)) {
+      // `{}` is what the undo of a first registration has written.
+      if (value !== null && value !== '{}' && !isOfDeleted(row, writtenAt)) {
         this.logger.warn(`The secrets of the deleted connector app ${vendor} were stored after it was deleted, so they stay in Vault. Register it again, or delete it again`);
         return;
       }
-      if (version > 0) await this.vault.destroyVersions(path, versionsUpTo(version), ctx);
+      if (version > 0) await this.destroyAll(path, version, ctx, true);
       await apps.update({ vendor }, { credentialsVaultPath: null });
     }).catch((err: unknown) => {
       this.logger.error(`The secrets of the deleted connector app ${vendor} could not be removed from Vault; it is tried again every day: ${err instanceof Error ? err.message : String(err)}`);
