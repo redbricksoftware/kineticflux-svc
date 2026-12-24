@@ -2332,7 +2332,7 @@ export class AssistService {
         this.stream.emitFlowSnapshot(sink, assistantMessageId, snapshot);
         onFlowShown?.(snapshot);
       }
-      return { kind: 'result', content: JSON.stringify(result) };
+      return { kind: 'result', content: JSON.stringify(redactedResult) };
     } catch (e) {
       // ZodError's raw .message is a JSON-stringified issues array — useful
       // for code, useless for the model. Reformat as one human/model-

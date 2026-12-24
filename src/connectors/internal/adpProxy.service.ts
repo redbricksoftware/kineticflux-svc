@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, RunStatusENUM, SecretRef } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
@@ -461,12 +461,15 @@ export class AdpProxyService {
     const run = await findWithReplicaFallback('adp_request', this.flowRunRead, this.flowRunPrimary, (repo) =>
       repo.findOne({
         where: { flowRunId },
-        select: { flowRunId: true, organizationId: true },
+        select: { flowRunId: true, organizationId: true, status: true },
         comment: '@cross-org: bootstrap lookup of org from runId (adp-request)',
       }),
     );
     if (!run) {
       throw new NotFoundException(`Run ${flowRunId} not found`);
+    }
+    if (run.status !== RunStatusENUM.RUNNING) {
+      throw new ServiceUnavailableException(`Run ${flowRunId} is not running`);
     }
 
     // ── 4. Load connector instance — org-scoped ───────────────────────────────

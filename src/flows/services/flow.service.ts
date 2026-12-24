@@ -1413,7 +1413,8 @@ export class FlowService {
     const existingForVersion = existing.filter((e) => e.flowVersionId === flowVersionId);
 
     const bindingKey = (r: { nodeId: string; secretRefId: string; fieldPath: string }) => `${r.nodeId}::${r.secretRefId}::${r.fieldPath}`;
-    const targetUnchanged = existingForVersion.length === rows.length && rows.every((r) => existingForVersion.some((e) => bindingKey(e) === bindingKey(r)));
+    const existingKeySet = new Set(existingForVersion.map(bindingKey));
+    const targetUnchanged = existingForVersion.length === rows.length && rows.every((r) => existingKeySet.has(bindingKey(r)));
 
     // No-op short-circuit: the target version's rows are already exactly right,
     // nothing to GC and nothing to backfill. (On the `update()` path this rarely

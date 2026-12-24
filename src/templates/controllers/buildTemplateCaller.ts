@@ -55,9 +55,10 @@ export type AuthedRequest = Request & {
  * - membershipOrgIds: all non-null orgIds present in userPermissions.
  */
 export function buildTemplateCaller(req: AuthedRequest): TemplateCaller {
-  const userId = req.user.sub;
-  // During impersonation the rights of the target, as for the guard (svc-1003-02).
-  const userPermissions = actingUserOf(req as ActingRequest)?.userPermissions ?? [];
+  // During impersonation the rights and id of the target, as for the guard (svc-1003-02).
+  const acting = actingUserOf(req as ActingRequest);
+  const userId = acting?.sub ?? req.user.sub;
+  const userPermissions = acting?.userPermissions ?? [];
 
   // Index: orgId → Set<PermissionENUM> for O(1) look-up
   const permsByOrg = new Map<string | null, Set<PermissionENUM>>();

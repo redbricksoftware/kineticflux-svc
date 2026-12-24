@@ -5,6 +5,7 @@ import { StringUtil } from '../../utils/string.util.js';
 import { NO_PERMISSION_CHECK_KEY, PERMISSIONS_ALL_KEY, PERMISSIONS_KEY } from '../decorators/permissions.decorator.js';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator.js';
 import { actingUserOf, evaluateUserPermissions } from '../services/permission-evaluator.js';
+import { PLATFORM_EXCLUDED_PERMISSIONS } from '../services/platformExcludedPermissions.js';
 
 interface RequestUser {
   sub: string;
@@ -66,6 +67,16 @@ export class PermissionsRESTGuard implements CanActivate {
 
     if (!user || StringUtil.isUndefinedOrBlank(user.sub)) {
       throw new UnauthorizedException();
+    }
+
+    if (request.impersonation) {
+      const touchesExcluded =
+        (requireAny?.some((p) => PLATFORM_EXCLUDED_PERMISSIONS.has(p)) ?? false) ||
+        (requireAll?.some((p) => PLATFORM_EXCLUDED_PERMISSIONS.has(p)) ?? false);
+      if (touchesExcluded) {
+        this.logger.warn(`Denied ${controllerName}.${handlerName}: impersonation cannot exercise platform-excluded vault permissions`);
+        return false;
+      }
     }
 
     // When impersonation is active, evaluate against the effective user's permissions,

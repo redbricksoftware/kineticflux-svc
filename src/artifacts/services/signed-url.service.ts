@@ -180,7 +180,22 @@ export class SignedUrlService implements OnModuleDestroy {
     }
 
     try {
-      const command = new GetObjectCommand({ Bucket: ctx.bucket, Key: ctx.bucketKey });
+      const baseName = (artifact.filename || ctx.bucketKey.split('/').pop() || 'artifact').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128) || 'artifact';
+      const contentType = (artifact.mimeType ?? '').toLowerCase().split(';')[0].trim();
+      const forceOctet =
+        contentType === 'text/html' ||
+        contentType === 'image/svg+xml' ||
+        contentType === 'application/xhtml+xml' ||
+        contentType === 'text/javascript' ||
+        contentType === 'application/javascript' ||
+        contentType === 'text/xml' ||
+        contentType === 'application/xml';
+      const command = new GetObjectCommand({
+        Bucket: ctx.bucket,
+        Key: ctx.bucketKey,
+        ResponseContentDisposition: `attachment; filename="${baseName}"`,
+        ...(forceOctet ? { ResponseContentType: 'application/octet-stream' } : {}),
+      });
       return await getSignedUrl(ctx.s3, command, { expiresIn: ttlSeconds });
     } catch (err) {
       this.logger.error(`Failed to mint signed URL for artifact ${artifact.runArtifactId}: ${(err as Error).message}`);

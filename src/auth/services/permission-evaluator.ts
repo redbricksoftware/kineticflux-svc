@@ -36,26 +36,36 @@ const WILDCARD_EXEMPT_PERMISSIONS = PLATFORM_EXCLUDED_PERMISSIONS;
  * URL path) and `McpToolDispatcher` (org from JSON-RPC input arg).
  */
 export function evaluateUserPermissions(user: EvaluatedUser, organizationId: string | null, opts: EvaluateOptions): boolean {
-  // O(entries × perms) per gated request, intentionally non-memoized
-  // (svc-auth-rbac-17): the permission set is already in memory from the JWT, so
-  // there is no DB hit to amortize. Memoization is not worth it at current scale.
   const entries = user.userPermissions ?? [];
-  const effective: PermissionENUM[] = entries.filter((entry) => entry.organizationId === null || (organizationId !== null && entry.organizationId === organizationId)).flatMap((entry) => entry.permissions ?? []);
-
   const requireAny = opts.requireAny ?? [];
   const requireAll = opts.requireAll ?? [];
 
-  // The wildcard does not bypass vault-key permissions: if the route requires any
-  // exempt perm, fall through to the real grant check (which super-admin fails).
+  // Single pass without intermediate filter/flatMap array allocations.
   const touchesExemptPermission = requireAny.some((p) => WILDCARD_EXEMPT_PERMISSIONS.has(p)) || requireAll.some((p) => WILDCARD_EXEMPT_PERMISSIONS.has(p));
-  if (!touchesExemptPermission && effective.includes(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)) return true;
+  const needsAny = requireAny.length > 0;
+  const needsAll = requireAll.length > 0;
+  let anyOk = !needsAny;
+  let matchedAll = 0;
+  const allSeen = needsAll ? new Set<PermissionENUM>() : null;
 
-  if (requireAny.length === 0 && requireAll.length === 0) return false;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.organizationId !== null && (organizationId === null || entry.organizationId !== organizationId)) continue;
+    const perms = entry.permissions;
+    if (!perms) continue;
+    for (let j = 0; j < perms.length; j++) {
+      const p = perms[j]!;
+      if (!touchesExemptPermission && p === PermissionENUM.SUPER_ADMIN_SUPER_ADMIN) return true;
+      if (!anyOk && requireAny.includes(p)) anyOk = true;
+      if (allSeen && !allSeen.has(p) && requireAll.includes(p)) {
+        allSeen.add(p);
+        matchedAll++;
+      }
+    }
+  }
 
-  const anyOk = requireAny.length === 0 || effective.some((p) => requireAny.includes(p));
-  const allOk = requireAll.length === 0 || requireAll.every((p) => effective.includes(p));
-
-  return anyOk && allOk;
+  if (!needsAny && !needsAll) return false;
+  return anyOk && (!needsAll || matchedAll === requireAll.length);
 }
 
 /** The request fields that say who acts: during impersonation the target, not the administrator. */

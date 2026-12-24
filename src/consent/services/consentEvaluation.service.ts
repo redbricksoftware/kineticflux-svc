@@ -14,7 +14,7 @@ import {
   RoleENUM,
   RoleMembership,
 } from '@kineticflux/shared-dto';
-import { FindOptionsWhere, IsNull, MoreThan, QueryFailedError, Repository } from 'typeorm';
+import { FindOptionsWhere, In, IsNull, MoreThan, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { CONSENT_ACKNOWLEDGED, ConsentAcknowledgedPayload } from '../events/consent.events.js';
 import { ConsentRequiredException } from '../exceptions/consentRequired.exception.js';
@@ -257,11 +257,25 @@ export class ConsentEvaluationService {
     if (candidates.length === 0) return [];
     const callerRole = await this.getCallerOrgRoleCached(userId, organizationId, requestScope);
     const concerning = candidates.filter((notice) => concerns(notice, callerRole));
-    const evaluated: EvaluatedNotice[] = [];
-    for (const notice of concerning) {
-      const satisfied = await this.isSatisfied(notice, organizationId, userId, callerRole);
-      evaluated.push({ notice, callerRole, satisfied });
-    }
+    if (concerning.length === 0) return [];
+    // Batch all satisfaction lookups into one IN (...) query instead of N sequential findOnes.
+    const noticeIds = concerning.map((n) => n.noticeId);
+    const acks = await this.ackReadRepo.find({
+      where: { organizationId, noticeId: In(noticeIds) },
+    });
+    const nowMs = Date.now();
+    const evaluated: EvaluatedNotice[] = concerning.map((notice) => {
+      const needsOrgAck = notice.ackMode === ConsentAckModeENUM.ORG;
+      const minCreatedAtMs = notice.frequency === ConsentFrequencyENUM.EVERY_TIME ? nowMs - notice.everyTimeTtlHours * 3600_000 : -Infinity;
+      const satisfied = acks.some(
+        (ack) =>
+          ack.noticeId === notice.noticeId &&
+          ack.noticeVersion === notice.version &&
+          (needsOrgAck ? ack.userId === null : ack.userId === userId) &&
+          (minCreatedAtMs === -Infinity || ack.createdAt.getTime() > minCreatedAtMs),
+      );
+      return { notice, callerRole, satisfied };
+    });
     return evaluated;
   }
 

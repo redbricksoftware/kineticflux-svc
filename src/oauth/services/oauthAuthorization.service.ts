@@ -363,6 +363,7 @@ export class OAuthAuthorizationService {
    * token that was just stored.
    */
   async consentInForce(p: { userId: string; clientId: string; mcpServerId: string; organizationId: string }): Promise<string | null> {
+    if (!(await this.membership.isMember(p.userId, p.organizationId))) return null;
     const rows: { consentGrantId: string }[] = await this.grants.query(
       `SELECT "consentGrantId" FROM "oauth_consent_grants"
         WHERE "userId" = $1 AND "clientId" = $2 AND "mcpServerId" = $3 AND "organizationId" = $4 AND "revokedAt" IS NULL
@@ -374,6 +375,7 @@ export class OAuthAuthorizationService {
 
   /** Whether the consent an access token was issued under still holds. Reads the writer: a revocation counts at once. */
   async isConsentStanding(p: { consentGrantId: string; userId: string; clientId: string; mcpServerId: string; organizationId: string }): Promise<boolean> {
+    if (!(await this.membership.isMember(p.userId, p.organizationId))) return false;
     return this.grants.existsBy({ ...p, revokedAt: IsNull() });
   }
 

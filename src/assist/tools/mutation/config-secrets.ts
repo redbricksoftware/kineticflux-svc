@@ -461,7 +461,15 @@ type Graph = Pick<AssistToolWorkingFlowData, 'nodes'>;
 const configOf = (node: Graph['nodes'][number]): Record<string, unknown> => node.data ?? {};
 
 /** The declared inputs of each component. */
-export const componentInputs = (manifests: Manifests): ReadonlyMap<string, readonly ConfigInput[] | undefined> => new Map(manifests.map((m) => [m.componentId, m.inputs as readonly ConfigInput[] | undefined]));
+const COMPONENT_INPUTS_CACHE = new WeakMap<Manifests, { length: number; map: ReadonlyMap<string, readonly ConfigInput[] | undefined> }>();
+
+export const componentInputs = (manifests: Manifests): ReadonlyMap<string, readonly ConfigInput[] | undefined> => {
+  const cached = COMPONENT_INPUTS_CACHE.get(manifests);
+  if (cached && cached.length === manifests.length) return cached.map;
+  const map = new Map(manifests.map((m) => [m.componentId, m.inputs as readonly ConfigInput[] | undefined]));
+  COMPONENT_INPUTS_CACHE.set(manifests, { length: manifests.length, map });
+  return map;
+};
 type InputsOf = ReturnType<typeof componentInputs>;
 
 /** A stored sample is the data of a real run. That there is one may be seen. */

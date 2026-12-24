@@ -50,7 +50,7 @@ function makeQueryFailedError(code: string): QueryFailedError {
 type NoticeRepoMock = { findOne: jest.Mock };
 type NoticeReadRepoMock = { find: jest.Mock };
 type AckRepoMock = { insert: jest.Mock; findOne: jest.Mock };
-type AckReadRepoMock = { findOne: jest.Mock };
+type AckReadRepoMock = { findOne: jest.Mock; find: jest.Mock };
 type MembershipReadRepoMock = { findOne: jest.Mock };
 type EventsMock = { sendMessage: jest.Mock };
 
@@ -67,7 +67,7 @@ describe('ConsentEvaluationService', () => {
     noticeRepo = { findOne: jest.fn() };
     noticeReadRepo = { find: jest.fn() };
     ackRepo = { insert: jest.fn(), findOne: jest.fn() };
-    ackReadRepo = { findOne: jest.fn() };
+    ackReadRepo = { findOne: jest.fn(), find: jest.fn().mockResolvedValue([]) };
     membershipReadRepo = { findOne: jest.fn() };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
@@ -278,10 +278,10 @@ describe('ConsentEvaluationService', () => {
     it.each([ConsentAckModeENUM.PER_USER, ConsentAckModeENUM.ORG])('keeps a feature closed to whoever has no role until its terms are accepted (%s, D89)', async (ackMode) => {
       noticeReadRepo.find.mockResolvedValue([makeNotice({ ackMode, minAckRole: RoleENUM.ADMIN, targetRoles: [RoleENUM.ADMIN] })]);
       membershipReadRepo.findOne.mockResolvedValue(null);
-      ackReadRepo.findOne.mockResolvedValue(null);
+      ackReadRepo.find.mockResolvedValue([]);
       const enter = (): Promise<void> => service.assertFeatureConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, ORG_ID, USER_ID);
       await expect(enter()).rejects.toMatchObject({ response: { code: 'CONSENT_REQUIRED', notices: [{ canSign: false }] } });
-      ackReadRepo.findOne.mockResolvedValue({});
+      ackReadRepo.find.mockResolvedValue([{ noticeId: NOTICE_ID, noticeVersion: 1, userId: ackMode === ConsentAckModeENUM.ORG ? null : USER_ID, createdAt: new Date() }]);
       await expect(enter()).resolves.toBeUndefined();
     });
 
@@ -310,7 +310,7 @@ describe('ConsentEvaluationService', () => {
       const notice = makeNotice({ frequency: ConsentFrequencyENUM.ONCE });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
-      ackReadRepo.findOne.mockResolvedValue({ ackId: 'a1' });
+      ackReadRepo.find.mockResolvedValue([{ ackId: 'a1', noticeId: NOTICE_ID, noticeVersion: 1, userId: USER_ID, createdAt: new Date() }]);
 
       const result = await service.computePending(ORG_ID, USER_ID);
 
@@ -321,7 +321,7 @@ describe('ConsentEvaluationService', () => {
       const notice = makeNotice({ gateType: ConsentGateTypeENUM.FEATURE, frequency: ConsentFrequencyENUM.EVERY_TIME });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
-      ackReadRepo.findOne.mockResolvedValue({ ackId: 'recent' });
+      ackReadRepo.find.mockResolvedValue([{ ackId: 'recent', noticeId: NOTICE_ID, noticeVersion: 1, userId: USER_ID, createdAt: new Date() }]);
 
       const result = await service.computePending(ORG_ID, USER_ID);
 
@@ -332,7 +332,7 @@ describe('ConsentEvaluationService', () => {
     it('PER_USER mode: a member can sign', async () => {
       const notice = makeNotice({ ackMode: ConsentAckModeENUM.PER_USER, targetRoles: [] });
       noticeReadRepo.find.mockResolvedValue([notice]);
-      ackReadRepo.findOne.mockResolvedValue(null);
+      ackReadRepo.find.mockResolvedValue([]);
 
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
       const withRole = await service.computePending(ORG_ID, USER_ID);
@@ -342,7 +342,7 @@ describe('ConsentEvaluationService', () => {
     it('ORG mode: canSign is true only when the caller role meets minAckRole', async () => {
       const notice = makeNotice({ ackMode: ConsentAckModeENUM.ORG, minAckRole: RoleENUM.ADMIN });
       noticeReadRepo.find.mockResolvedValue([notice]);
-      ackReadRepo.findOne.mockResolvedValue(null);
+      ackReadRepo.find.mockResolvedValue([]);
 
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
       const belowThreshold = await service.computePending(ORG_ID, USER_ID);
@@ -358,7 +358,7 @@ describe('ConsentEvaluationService', () => {
       const notice = makeNotice({ ackMode: ConsentAckModeENUM.ORG, minAckRole: RoleENUM.ADMIN, targetRoles: [RoleENUM.MEMBER] });
       noticeReadRepo.find.mockResolvedValue([notice]);
       noticeRepo.findOne.mockResolvedValue(notice);
-      ackReadRepo.findOne.mockResolvedValue(null);
+      ackReadRepo.find.mockResolvedValue([]);
 
       for (const role of [RoleENUM.ADMIN, RoleENUM.OWNER]) {
         membershipReadRepo.findOne.mockResolvedValue(makeMembership(role));
@@ -377,7 +377,7 @@ describe('ConsentEvaluationService', () => {
       const notice = makeNotice({ ackMode: ConsentAckModeENUM.ORG, minAckRole: RoleENUM.OWNER, gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.OWNER));
-      ackReadRepo.findOne.mockResolvedValue(null);
+      ackReadRepo.find.mockResolvedValue([]);
 
       const result = await service.computePending(ORG_ID, USER_ID);
 
@@ -403,16 +403,16 @@ describe('ConsentEvaluationService', () => {
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
 
-      ackReadRepo.findOne.mockResolvedValueOnce(null);
+      ackReadRepo.find.mockResolvedValueOnce([]);
       const first = await service.computePending(ORG_ID, USER_ID);
       expect(first).toHaveLength(1);
 
-      ackReadRepo.findOne.mockResolvedValueOnce({ ackId: 'now-acked' });
+      ackReadRepo.find.mockResolvedValueOnce([{ ackId: 'now-acked', noticeId: NOTICE_ID, noticeVersion: 1, userId: USER_ID, createdAt: new Date() }]);
       const second = await service.computePending(ORG_ID, USER_ID);
       expect(second).toHaveLength(0);
 
       expect(noticeReadRepo.find).toHaveBeenCalledTimes(1);
-      expect(ackReadRepo.findOne).toHaveBeenCalledTimes(2);
+      expect(ackReadRepo.find).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -427,7 +427,7 @@ describe('ConsentEvaluationService', () => {
       const notice = makeNotice({ gateType: ConsentGateTypeENUM.FEATURE, featureKey: ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
-      ackReadRepo.findOne.mockResolvedValue(null);
+      ackReadRepo.find.mockResolvedValue([]);
 
       await expect(service.assertFeatureConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, ORG_ID, USER_ID)).rejects.toThrow(ConsentRequiredException);
       try {
@@ -465,7 +465,7 @@ describe('ConsentEvaluationService', () => {
       });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
-      ackReadRepo.findOne.mockResolvedValue({ ackId: 'recent' });
+      ackReadRepo.find.mockResolvedValue([{ ackId: 'recent', noticeId: NOTICE_ID, noticeVersion: 1, userId: USER_ID, createdAt: new Date() }]);
 
       await expect(service.assertFeatureConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, ORG_ID, USER_ID)).resolves.toBeUndefined();
     });
@@ -482,7 +482,7 @@ describe('ConsentEvaluationService', () => {
       const notice = makeNotice({ gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null, frequency: ConsentFrequencyENUM.ONCE });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
-      ackReadRepo.findOne.mockResolvedValue(null);
+      ackReadRepo.find.mockResolvedValue([]);
 
       await expect(service.assertAppWideConsent(ORG_ID, USER_ID)).rejects.toThrow(ConsentRequiredException);
     });
@@ -519,7 +519,10 @@ describe('ConsentEvaluationService', () => {
       const featureNotice = makeNotice({ gateType: ConsentGateTypeENUM.FEATURE, featureKey: ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, targetRoles: [] });
       noticeReadRepo.find.mockResolvedValue([appWideNotice, featureNotice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
-      ackReadRepo.findOne.mockResolvedValue({ ackId: 'a1' }); // satisfied — no throw
+      ackReadRepo.find.mockResolvedValue([
+        { ackId: 'a1', noticeId: 'app-wide-notice-id', noticeVersion: 1, userId: USER_ID, createdAt: new Date() },
+        { ackId: 'a2', noticeId: NOTICE_ID, noticeVersion: 1, userId: USER_ID, createdAt: new Date() },
+      ]); // satisfied — no throw
 
       const requestScope = {};
       await service.assertAppWideConsent(ORG_ID, USER_ID, requestScope);
@@ -532,7 +535,7 @@ describe('ConsentEvaluationService', () => {
       const notice = makeNotice({ gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null, targetRoles: [] });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
-      ackReadRepo.findOne.mockResolvedValue({ ackId: 'a1' });
+      ackReadRepo.find.mockResolvedValue([{ ackId: 'a1', noticeId: NOTICE_ID, noticeVersion: 1, userId: USER_ID, createdAt: new Date() }]);
 
       // Two distinct "requests" — each gets its own opaque scope object, the
       // same way ConsentGuard passes a fresh HTTP request object per call.
@@ -546,7 +549,7 @@ describe('ConsentEvaluationService', () => {
       const notice = makeNotice({ gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null, targetRoles: [] });
       noticeReadRepo.find.mockResolvedValue([notice]);
       membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
-      ackReadRepo.findOne.mockResolvedValue({ ackId: 'a1' });
+      ackReadRepo.find.mockResolvedValue([{ ackId: 'a1', noticeId: NOTICE_ID, noticeVersion: 1, userId: USER_ID, createdAt: new Date() }]);
 
       await service.assertAppWideConsent(ORG_ID, USER_ID);
       await service.assertAppWideConsent(ORG_ID, USER_ID);

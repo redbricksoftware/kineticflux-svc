@@ -1451,8 +1451,9 @@ export class OrgVaultService {
     }
 
     // From the writer: what a new value has replaced still exists for some time, so a
-    // lagging replica would not fail but return the old value (svc-919-05).
-    const refs = secretRefIds.length > 0 ? await this.secretRefWrite.find({ where: { secretRefId: In(secretRefIds), organizationId: orgId } }) : [];
+    // lagging replica would not fail but return the old value (svc-919-05). Only active
+    // refs may be decrypted — soft-deleted/inactive refs stay unreadable.
+    const refs = secretRefIds.length > 0 ? await this.secretRefWrite.find({ where: { secretRefId: In(secretRefIds), organizationId: orgId, isActive: true } }) : [];
 
     // svc-flows-runs-6: fail fast on missing / cross-org refs. The SQL predicate
     // above already prevents any cross-org VALUE leak (correct), but a requested

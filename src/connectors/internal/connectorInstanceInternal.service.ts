@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnav
 import { isDeepStrictEqual } from 'node:util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, RunStatusENUM, SecretRef } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
@@ -240,7 +240,7 @@ export class ConnectorInstanceInternalService {
     const run = await findWithReplicaFallback('connector_credentials', this.flowRunRead, this.flowRunPrimary, (repo) =>
       repo.findOne({
         where: { flowRunId },
-        select: { flowRunId: true, organizationId: true },
+        select: { flowRunId: true, organizationId: true, status: true },
         // `@cross-org:` marker opts this legitimate org-anchor lookup out of the
         // MissingOrgFilter dev guard: we cannot scope by organizationId here because
         // this very query is deriving it from the run. Mirrors the identical
@@ -261,6 +261,9 @@ export class ConnectorInstanceInternalService {
       // anti-enumeration property this codebase enforces is for the EXTERNAL,
       // unauthenticated webhook-ingress paths, not this internal one.
       throw new NotFoundException(`Run ${flowRunId} not found`);
+    }
+    if (run.status !== RunStatusENUM.RUNNING) {
+      throw new ServiceUnavailableException(`Run ${flowRunId} is not running`);
     }
     return readingForRun(flowRunId, () => this.resolveCredentialsEnvelope(connectorInstanceId, run.organizationId));
   }

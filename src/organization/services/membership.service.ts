@@ -1,6 +1,9 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
+import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAuthorizationCode.entity';
+import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGrant.entity';
+import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
 import { EntityManager, IsNull, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { keepAnAdministrator } from '../../auth/helpers/keepAnAdministrator.js';
@@ -298,6 +301,11 @@ export class MembershipService {
         await this.assertMayChangeMembership(em, organizationId, actorUserId, actingUserId, roleMembershipId, 'update');
         await em.update(RoleMembership, { roleMembershipId, organizationId }, patch).catch(rethrowDuplicateAsConflict);
         if (roleChanged || deactivated) await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
+        if (deactivated) {
+          await em.update(OAuthConsentGrant, { userId: m.userId, organizationId, revokedAt: IsNull() }, { revokedAt: () => 'now()' });
+          await em.delete(OAuthRefreshToken, { userId: m.userId, organizationId });
+          await em.delete(OAuthAuthorizationCode, { userId: m.userId, organizationId });
+        }
       }),
     );
 
@@ -477,7 +485,12 @@ export class MembershipService {
       keepAnAdministrator(em, m.userId, organizationId, async () => {
         await this.assertMayChangeMembership(em, organizationId, actorUserId, actingUserId, roleMembershipId, 'delete');
         await em.update(RoleMembership, { roleMembershipId, organizationId }, { isActive: false, deactivatedAt: new Date() });
-        if (m.isActive) await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
+        if (m.isActive) {
+          await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
+          await em.update(OAuthConsentGrant, { userId: m.userId, organizationId, revokedAt: IsNull() }, { revokedAt: () => 'now()' });
+          await em.delete(OAuthRefreshToken, { userId: m.userId, organizationId });
+          await em.delete(OAuthAuthorizationCode, { userId: m.userId, organizationId });
+        }
       }),
     );
     // PATTERN-EVENT

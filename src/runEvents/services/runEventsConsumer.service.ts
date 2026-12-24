@@ -347,6 +347,8 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    * empty after the timeout if no new entries arrived, so the loop can
    * notice a shutdown signal in bounded time.
    */
+  private pendingAckIds: string[] | null = null;
+
   private async runReadLoop(): Promise<void> {
     while (this.running) {
       try {
@@ -354,10 +356,24 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         if (!result || result.length === 0) continue;
 
         const entries = result[0][1];
-        for (const [id, fields] of entries) {
-          await this.processEntry(id, fields);
-          if (!this.running) return;
+        const batchAcks: string[] = [];
+        this.pendingAckIds = batchAcks;
+        try {
+          for (const [id, fields] of entries) {
+            await this.processEntry(id, fields);
+            if (!this.running) break;
+          }
+        } finally {
+          this.pendingAckIds = null;
+          if (batchAcks.length > 0) {
+            try {
+              await xack(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, ...batchAcks);
+            } catch (ackErr) {
+              this.logger.warn(`batched xack failed for ${batchAcks.length} entries: ${(ackErr as Error).message}`);
+            }
+          }
         }
+        if (!this.running) return;
       } catch (err) {
         // Shutting down: the read was cut off on purpose — don't log or back off.
         if (!this.running) return;
@@ -857,6 +873,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   }
 
   private async ack(id: string): Promise<void> {
+    if (this.pendingAckIds) {
+      this.pendingAckIds.push(id);
+      return;
+    }
     try {
       await xack(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, id);
     } catch (err) {

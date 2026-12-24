@@ -78,6 +78,7 @@ function buildRun(overrides: Record<string, unknown> = {}): Record<string, unkno
   return {
     flowRunId: RUN_ID,
     organizationId: ORG_ID,
+    status: 'RUNNING',
     ...overrides,
   };
 }

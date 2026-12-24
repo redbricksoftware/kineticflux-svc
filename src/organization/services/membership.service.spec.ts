@@ -59,6 +59,7 @@ function withTransaction(userRepo: RepoStub<User>, membershipRepo: RepoStub<Role
   const em = {
     query: jest.fn(() => Promise.resolve([])), // no organization at stake: test/last-administrator.e2e-spec.ts covers that
     update: (_entity: unknown, ...args: unknown[]): unknown => membershipRepo.update(...args),
+    delete: jest.fn(() => Promise.resolve({ affected: 0 })),
     increment: (_entity: unknown, ...args: unknown[]): unknown => userRepo.increment(...args),
     find: (_entity: unknown, ...args: unknown[]): unknown => membershipRepo.find(...args),
     findOne: (_entity: unknown, ...args: unknown[]): unknown => membershipRepo.findOne(...args),

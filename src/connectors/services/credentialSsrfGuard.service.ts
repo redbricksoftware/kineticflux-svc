@@ -581,6 +581,20 @@ export class CredentialSsrfGuardService {
     // vendor on both views explicitly, or (b) making every materialiser for it
     // read one canonical view and dropping the second dispatch.
     switch (vendor) {
+      case 'vertex-ai':
+        if (credsJson.location !== undefined && (typeof credsJson.location !== 'string' || !/^[a-z0-9-]{1,63}$/i.test(credsJson.location))) {
+          throw new BadRequestException({
+            code: 'CONNECTOR_HOST_NOT_ALLOWED',
+            message: 'Vertex AI location must be a valid region identifier (e.g. us-central1)',
+          });
+        }
+        if (credsJson.projectId !== undefined && (typeof credsJson.projectId !== 'string' || !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(credsJson.projectId) || credsJson.projectId.includes('..'))) {
+          throw new BadRequestException({
+            code: 'CONNECTOR_HOST_NOT_ALLOWED',
+            message: 'Vertex AI projectId is not a valid GCP project ID',
+          });
+        }
+        break;
       case 'elasticsearch':
         await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Elasticsearch');
         break;

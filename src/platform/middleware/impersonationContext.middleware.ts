@@ -10,6 +10,7 @@ import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.st
 import { verifyAccessToken } from '../../auth/utils/verifyAccessToken.js';
 import { derivePlatformActorRole } from '../../auth/helpers/auditActor.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
+import { PLATFORM_EXCLUDED_PERMISSIONS } from '../../auth/services/platformExcludedPermissions.js';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 import { auditedOrgId } from '../helpers/auditedOrgId.js';
 import { runWithImpersonationContext } from '../helpers/impersonationContext.als.js';
@@ -144,7 +145,14 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
     }
 
     // The session is for one organization, with a reason for that one. (svc-085-01)
-    const effectiveUserPermissions = (await this.userService.computeUserPermissions(active.targetUserId)).filter((entry) => entry.organizationId === active.targetOrgId);
+    // Strip PLATFORM_EXCLUDED_PERMISSIONS so impersonation never grants org vault
+    // cryptographic authority to platform staff.
+    const effectiveUserPermissions = (await this.userService.computeUserPermissions(active.targetUserId))
+      .filter((entry) => entry.organizationId === active.targetOrgId)
+      .map((entry) => ({
+        ...entry,
+        permissions: (entry.permissions ?? []).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
+      }));
 
     const initialMs = parseImpersonationEnvInt('IMPERSONATION_INITIAL_DURATION_MIN', 60) * 60_000;
     const hardCapMs = parseImpersonationEnvInt('IMPERSONATION_HARD_CAP_HOURS', 4) * 3_600_000;

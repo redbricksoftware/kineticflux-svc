@@ -108,7 +108,12 @@ const SENSITIVE_KEY_COMPOUNDS = new Set(['apikey', 'accesstoken', 'apitoken', 'a
  * redacted). Exact-segment matching (never substring) still prevents the classic
  * over-matches: `monkey`, `keywords`, `jockey`, `donkey`, `apikeyboard` stay false.
  */
+const SENSITIVE_KEY_CACHE = new Map<string, boolean>();
+const MAX_SENSITIVE_KEY_CACHE = 4_096;
+
 export function isSensitiveKey(key: string): boolean {
+  const cached = SENSITIVE_KEY_CACHE.get(key);
+  if (cached !== undefined) return cached;
   // Four boundary passes to handle all common naming conventions:
   //   1. lower→UPPER camelCase:    apiKey      → api_Key
   //   2. UPPER_run:                APIKey      → API_Key
@@ -125,7 +130,9 @@ export function isSensitiveKey(key: string): boolean {
   // compound (e.g. `apikey`). Exact per-segment equality keeps `monkey`/`keywords`
   // (single non-matching segments) and `apikeyboard` (compound is not a standalone
   // segment) from over-matching.
-  return segments.some((seg) => SENSITIVE_KEY_SEGMENTS.has(seg) || SENSITIVE_KEY_COMPOUNDS.has(seg));
+  const result = segments.some((seg) => SENSITIVE_KEY_SEGMENTS.has(seg) || SENSITIVE_KEY_COMPOUNDS.has(seg));
+  if (SENSITIVE_KEY_CACHE.size < MAX_SENSITIVE_KEY_CACHE) SENSITIVE_KEY_CACHE.set(key, result);
+  return result;
 }
 
 /**
@@ -214,6 +221,8 @@ export function isTooLongToRead(text: string): boolean {
 }
 
 /** Which layer of `looksLikeSecret` matches: a known form is certain, high entropy is a guess. */
+const PATTERN_FAST_PREFIX = /^(?:sk[_-]|pk[_-]|Bearer\s|xox[baprs]-|gh[pousr]_|github_pat_|AKIA|ASIA|AIzaSy|rk_|whsec_|xapp-|gl(?:pat|dt|rt|cbt)-|ya29\.|GOCSPX-|SG\.|shp(?:at|ss|ca|pa)_|ATATT3x|lin_(?:api|oauth)_|(?:ntn|secret)_|pat-|pat[A-Za-z0-9]{14}\.|gsk_|hf_|r8_|npm_|dop_v1_|glsa_|xkeysib-|NRAK-|PMAK-|pplx-|dapi|.{3}8Q~)/i;
+
 export function secretKind(value: string): 'pattern' | 'entropy' | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.replace(INVISIBLE, '').trim();
@@ -225,7 +234,7 @@ export function secretKind(value: string): 'pattern' | 'entropy' | null {
   // it BEFORE the entropy check so a long reference name is not mistaken for a raw
   // secret by deepScanForSecret (which would reject the blessed { variableName } form).
   if (VARIABLE_REFERENCE_NAME.test(trimmed)) return null;
-  if (THREE_PARTS.test(trimmed) || PATTERNS.some((rx) => rx.test(trimmed))) return 'pattern';
+  if (THREE_PARTS.test(trimmed) || (PATTERN_FAST_PREFIX.test(trimmed) && PATTERNS.some((rx) => rx.test(trimmed)))) return 'pattern';
   // High-entropy fallback: flag long, charset-narrow, high-entropy strings.
   if (trimmed.length >= ENTROPY_MIN_LENGTH && ENTROPY_CHARSET_RX.test(trimmed) && shannonEntropy(trimmed) >= ENTROPY_THRESHOLD) {
     return 'entropy';
