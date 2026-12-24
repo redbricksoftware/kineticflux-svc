@@ -2,6 +2,8 @@ import { hideInAnswer } from './hideInAnswer.js';
 
 const PEM = `-----BEGIN PRIVATE KEY-----\n${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n'.repeat(4)}abc=\n-----END PRIVATE KEY-----`;
 
+const LONG = 'k3J9xQ2mLp8RtV5wZ7bN_dF4gH6jK1sT0yU-aBcE';
+
 describe('hideInAnswer: what a model has written keeps all but the credentials (svc-1017-02)', () => {
   it.each([
     // Code
@@ -78,6 +80,13 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     '**Re-pin** — `npm install left-pad@1.2.3`',
     'Password: 90days, 128bits, 12characters, 24h, 72bytes, 3months.',
     'Password.string("Enter your password")',
+    'connect.sid: s%3Amorning-session-with-ann, sid=s%3Aa-b-c-d-e-f-g-h-i-j-k',
+    'session: tuesday-10-keynote-room, session=[object Object]',
+    // Beside a word for a credential: numbers of commits, ids, and names made of words
+    'Commit 3f2a9c81d7e64b05a1c9e8f7263d54b0a9c8e7f1 fixes the token, sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 is that of the key file.',
+    'The key is in KINETICFLUX_SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT_VALUE and docs/how-tos/rotate-the-signing-keys-of-a-webhook.',
+    'The token belongs to flow 0b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11, table warehouse.customers.addresses.',
+    `The file has the id ${LONG}.`,
     'sid: SM0123456789abcdef0123456789abcdef, session_id=cs_test_a1B2c3D4e5F6g7H8i9J0, account_sid: a1b2c3d4e5f6a7b8c9d0',
   ])('leaves %j', (text) => {
     expect(hideInAnswer(text)).toBe(text);
@@ -171,6 +180,25 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     ['| Password: hunter2| ok |', '| Password: [REDACTED]| ok |'],
     ['Password: kXq"9z7', 'Password: [REDACTED]'],
     ['Password: 90daze, 12charms', 'Password: [REDACTED], 12charms'],
+    // A bar in front of the name makes a table of the line, and so does one behind it.
+    ['| Password: hunter2|Zq9 |', '| Password: [REDACTED]|Zq9 |'],
+    ['Password | hunter2|Zq9', 'Password | [REDACTED]|Zq9'],
+    // A cookie of any length, and those of other frameworks
+    [`koa.sess=${'k3J9xQ2mLp'.repeat(40)}; path=/`, 'koa.sess=[REDACTED]; path=/'],
+    ['koa.sess.sig=k3J9xQ2mLp8RtV5wZ7bN; path=/', 'koa.sess.sig=[REDACTED]; path=/'],
+    ['session=k3J9xQ2mLp8RtV5wZ7bN; path=/', 'session=[REDACTED]; path=/'],
+    ['laravel_session=eyJpdiI6Ik9xQ2mLp8RtV5%3D; path=/', 'laravel_session=[REDACTED]; path=/'],
+    ['.AspNetCore.Session=CfDJ8Kx%2FQ2mLp8RtV5wZ7bN; path=/', '.AspNetCore.Session=[REDACTED]; path=/'],
+    ['connect.sid: s:k3J9xQ2mLp8RtV5wZ7bN.Zq7x', 'connect.sid: [REDACTED]'],
+    // Beside a word for a credential a long random text is one, whatever the sentence looks like (svc-1017-02)
+    [`The access token returned by step 2 is ${LONG}.`, 'The access token returned by step 2 is [REDACTED].'],
+    [`It uses the key ${LONG}.`, 'It uses the key [REDACTED].'],
+    [`Use \`${LONG}\` as the token.`, 'Use `[REDACTED]` as the token.'],
+    [`Der Schlüssel steht hier: ${LONG}`, 'Der Schlüssel steht hier: [REDACTED]'],
+    [`This is your new token:\n\n\`\`\`text\n${LONG}\n\`\`\`\nCommit ${LONG} is older.`, `This is your new token:\n\n\`\`\`text\n[REDACTED]\n\`\`\`\nCommit ${LONG} is older.`],
+    [`| Name | Token |\n|---|---|\n| ann | ${LONG} |\n\n| Id |\n| ${LONG} |`, `| Name | Token |\n|---|---|\n| ann | [REDACTED] |\n\n| Id |\n| ${LONG} |`],
+    [`Here is the key:\n- ${LONG}`, 'Here is the key:\n- [REDACTED]'],
+    [`Your token:\n${LONG}\n${LONG}`, `Your token:\n[REDACTED]\n${LONG}`],
     ['password: z.string().min(8),\npassword: hunter2', 'password: z.string().min(8),\npassword: [REDACTED]'],
   ])('hides only the credential in %j', (text, shown) => {
     expect(hideInAnswer(text)).toBe(shown);
@@ -224,6 +252,12 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
       'aB',
       'password: aB',
       '"password": "a ',
+      'sid=',
+      'sid=a1b2c3d4e5f6a7b8c9d0-',
+      'session: ',
+      `key ${LONG}\n`,
+      'key:\n',
+      'key ```\n',
     ]) {
       const text = part.repeat(256_000 / part.length);
       const started = performance.now();
