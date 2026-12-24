@@ -164,6 +164,16 @@ describe('credentials that only the structure of a text gives away', () => {
     it.each([
       '<title>Not found</title><p class="x">No such page</p>',
       '<property name="region">eu-west</property>',
+      // Why it was refused is the cause itself (svc-1034-01).
+      'token: expired',
+      'password: incorrect',
+      '{"password":"incorrect","token":"expired"}',
+      'authorization: none,',
+      'max_tokens: 1024,',
+      'client.create(max_tokens=1024, authorization=none, token: revoked);',
+      '<auth><message>refused by the server</message></auth>',
+      '<auth><message>Token expired.</message><code>17</code></auth>',
+      '<token>expired</token>',
       'region: eu\nservice:\n  name: crm\n  replicas: 3\nitems:\n- first\n- second',
       '- name: REGION\n  value: eu-west',
       'items[0]=1&filter[status]=open',
@@ -178,6 +188,20 @@ describe('credentials that only the structure of a text gives away', () => {
       'Use a Bearer <token> and not <b>this</b> one',
       '{"path":"C:\\\\new\\\\table","note":"a \\"b\\"\\nregion: eu"}',
     ])('leave the others as they are: %s', (text) => expect(hidden(text)).toBe(text));
+
+    // These may be the credential, though they are words or numbers as well (svc-1034-01).
+    it.each([
+      ['password: golden,', 'golden'],
+      ['password: 1024,', '1024'],
+      ['db:\n  password: sunshine', 'sunshine'],
+      ['<password>golden</password>', 'golden'],
+      ['<password>expired golden</password>', 'golden'],
+      ['<auth><value>golden</value></auth>', 'golden'],
+      ['<auth><message>golden</message></auth>', 'golden'],
+      ['<auth><message>refused golden99</message></auth>', 'golden99'],
+      ['<password><message>golden horse refused</message></password>', 'golden'],
+      ['token: expired-golden,', 'golden'],
+    ])('are hidden in %s', (text, credential) => expect(hidden(text)).not.toContain(credential));
   });
 
   it('are hidden when one mark is missing or one too many', () => {

@@ -1,5 +1,5 @@
 import { credentialPlacesIn, joined, type Place } from '../../assist/tools/mutation/secrets-in-text.js';
-import { decoded, HIDDEN, isCredential, isHarmless, isOrdinary, type Kind, kindOf, NAME_FIELDS, VALUE_FIELDS } from './credentialWords.js';
+import { decoded, HIDDEN, isAboutFault, isCredential, isHarmless, isOrdinary, type Kind, kindOf, NAME_FIELDS, VALUE_FIELDS, withoutEnd } from './credentialWords.js';
 
 /**
  * The text as it is meant, when it stands in JSON (`\n`, `\"`, `\u003c`), also in several layers, or in XML (`&lt;`),
@@ -179,7 +179,7 @@ function placesInElements(text: string): Place[] {
     if (!open) continue;
     const start = tag.index + whole.length;
     const value = text.slice(start, tags[i + 1]?.index ?? start);
-    if (!isHarmless(open.kind, value.trim())) places.push([start + value.length - value.trimStart().length, start + value.trimEnd().length]);
+    if (!isHarmless(open.kind, value.trim()) && !isAboutFault(value)) places.push([start + value.length - value.trimStart().length, start + value.trimEnd().length]);
   }
   return places;
 }
@@ -230,7 +230,7 @@ export function hideInMarkup(raw: string, end = raw.length): string {
   const { text, lines, placeIn } = unescaped(raw);
   // `key="Region"` names a row, and `maxTokens: 123456789` is a number of them.
   const namesOne = (name: string): boolean => !isNameField(name) && kindOf(name) !== null;
-  const isWritten = (value: string, name = ''): boolean => !isHarmless(kindOf(name), value) && !(/tokens$/i.test(name) && /^\d+$/.test(value));
+  const isWritten = (value: string, name = ''): boolean => !isHarmless(kindOf(name), value) && !(/tokens$/i.test(name) && /^\d+$/.test(withoutEnd(value))) && !isAboutFault(value);
   const places = [...credentialPlacesIn(text, namesOne, isWritten), ...placesInElements(text), ...placesInBrackets(text), ...placesInParts(text), ...placesInYaml(lines)]
     .filter(([from, to]) => from < to)
     .map(([from, to]): Place => [placeIn(from), placeIn(to)]);
