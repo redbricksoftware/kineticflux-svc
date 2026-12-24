@@ -29,6 +29,7 @@ import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { activeWhenMatches, mayBecomeActive, effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from './activeInputs.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
+import { isSecretId } from '../../secretRefs/secretRefNames.js';
 
 /**
  * True when a component input declares `templateExpressions: false`, i.e. it
@@ -794,14 +795,14 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
   }
   if (sites.length === 0) return [];
 
-  const ids = [...new Set(sites.map((s) => s.secretRefId))];
+  const ids = [...new Set(sites.map((s) => s.secretRefId).filter(isSecretId))];
   // Scope by org at the DB layer: cross-org refs simply don't come back, so
   // they fall through into SECRET_REF_NOT_FOUND below. This both satisfies the
   // MissingOrgFilter guard and avoids leaking the existence of a SecretRef in
   // a different org via a WRONG_ORG diagnostic. (The runner's snapshot-replay
   // path keeps emitting SECRET_REF_WRONG_ORG independently — that one is
   // detecting drift between a saved snapshot and the current SecretRef table.)
-  const rows = await em.find(SecretRef, { where: { secretRefId: In(ids), organizationId } });
+  const rows = ids.length > 0 ? await em.find(SecretRef, { where: { secretRefId: In(ids), organizationId } }) : [];
   const rowById = new Map<string, SecretRefRow>(
     rows.map((r) => [
       r.secretRefId,
@@ -822,7 +823,8 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
         code: 'SECRET_REF_NOT_FOUND',
         nodeId: site.nodeId,
         inputName: site.inputName,
-        secretRefId: site.secretRefId,
+        // Not a typed text: it may be a password, and this goes to logs, to MCP and to Assist. (svc-1033-01)
+        secretRefId: isSecretId(site.secretRefId) ? site.secretRefId : '',
       });
       continue;
     }

@@ -30,7 +30,7 @@ import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { namesOfMembers } from '../../shared/db/namesOfMembers.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
-import { notForFlows } from '../../secretRefs/secretRefNames.js';
+import { isSecretId, notForFlows } from '../../secretRefs/secretRefNames.js';
 import { type NewSecrets, SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { graphForTriggers, type TriggerReconcile, TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import { TEMPLATE_INSTALLED } from '../../templates/events/template.events.js';
@@ -1274,6 +1274,8 @@ export class FlowService {
       const validIds = await this.filterActiveSecretRefIds(em, organizationId, secretRefIds);
       const invalid = secretRefIds.filter((id) => !validIds.has(id));
       if (invalid.length > 0) {
+        // Without a typed text, here and in the answer: it may be a password. (svc-1033-01)
+        const invalidIds = invalid.filter(isSecretId);
         if (lenient) {
           // Trusted stored graph: drop+log the inactive/unknown refs rather than
           // 422ing the copy/restore (mirrors deriveBackfillRows on the retained
@@ -1281,10 +1283,10 @@ export class FlowService {
           rows = derivedRows.filter((r) => validIds.has(r.secretRefId));
           this.logger.warn(`Rebinding flow ${flowId} version ${flowVersionId}: dropped ${derivedRows.length - rows.length} reference(s) to a missing/inactive secret (trusted-graph path)`);
         } else {
-          const reserved = (await notForFlows(em, organizationId, invalid)).size > 0;
+          const reserved = (await notForFlows(em, organizationId, invalidIds)).size > 0;
           throw new UnprocessableEntityException({
             message: reserved ? 'One or more secrets belong to a connection, Assist or billing: a flow cannot use them' : 'One or more secret references are not found in this organization',
-            invalidSecretRefIds: invalid,
+            invalidSecretRefIds: invalidIds,
           });
         }
       }
@@ -1365,7 +1367,8 @@ export class FlowService {
   }
 
   /** Which of `secretRefIds` are ACTIVE SecretRefs in this org that a flow may have (svc-944-05). */
-  private async filterActiveSecretRefIds(em: EntityManager, organizationId: string, secretRefIds: string[]): Promise<Set<string>> {
+  private async filterActiveSecretRefIds(em: EntityManager, organizationId: string, given: string[]): Promise<Set<string>> {
+    const secretRefIds = given.filter(isSecretId); // Postgres fails at any other text, and the error repeats it
     if (secretRefIds.length === 0) return new Set();
     const validRefs = await em.find(SecretRef, {
       where: { secretRefId: In(secretRefIds), organizationId, isActive: true },

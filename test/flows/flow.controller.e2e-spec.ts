@@ -1,4 +1,5 @@
-import { INestApplication } from '@nestjs/common';
+import { inspect } from 'node:util';
+import { INestApplication, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
@@ -188,6 +189,17 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     expect(patchRes.body).toEqual({ message: 'One or more secret references are not found in this organization', invalidSecretRefIds: [ref.secretRefId] });
     expect(await ds.getRepository(FlowSecretBinding).countBy({ secretRefId: ref.secretRefId })).toBe(0);
     await ds.getRepository(SecretRef).delete({ secretRefId: ref.secretRefId });
+  });
+
+  it('refuses a password that was typed where a saved secret belongs, without repeating it (svc-1033-01)', async () => {
+    const { componentId, inputs } = ALL_MANIFESTS.find((m) => m.inputs.some((i) => i.type === InputTypeENUM.SECRET))!;
+    const { name } = inputs.find((i) => i.type === InputTypeENUM.SECRET)!;
+    const said = jest.spyOn(Logger.prototype, 'error');
+    const data = { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId, [name]: 'Hunter2-typed' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+    expect({ status: res.status, body: res.body as unknown }).toEqual({ status: 422, body: { message: 'One or more secret references are not found in this organization', invalidSecretRefIds: [] } });
+    expect(inspect(said.mock.calls, { depth: 8 })).not.toContain('Hunter2');
+    said.mockRestore();
   });
 
   it('rejects 2-cycle with 422 + CYCLE_DETECTED', async () => {
