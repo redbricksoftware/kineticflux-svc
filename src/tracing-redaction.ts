@@ -35,9 +35,14 @@ const COMMENTS = /^(?:\s|\/\*[\s\S]*?\*\/|--[^\n]*(?:\n|$))+/;
 
 const KNOWN: ReadonlySet<string> = new Set('SELECT INSERT UPDATE DELETE MERGE REPLACE WITH VALUES CALL EXEC EXECUTE DO BEGIN START COMMIT ROLLBACK SET SHOW CREATE ALTER DROP TRUNCATE EXPLAIN COPY'.split(' '));
 
-/** The text as it is if it starts with a plain word, otherwise only the first word of the query. */
-function operation(text: string, query: unknown): string {
-  if (ONE_WORD.test(text)) return text;
+/** Their commands are no SQL, and they come from our code or its libraries. */
+const NOT_SQL: ReadonlySet<unknown> = new Set(['redis', 'mongodb', 'memcached']);
+
+/** The text as it is if it starts with a plain word, one of SQL when we have the query, otherwise only the first word of the query. */
+function operation(text: string, attributes: ReadableSpan['attributes']): string {
+  const query = attributes['db.query.text'] ?? attributes['db.statement'];
+  const isKnown = (): boolean => KNOWN.has(/^\w[\w.-]*/.exec(text)![0].toUpperCase());
+  if (ONE_WORD.test(text) && (query === undefined || NOT_SQL.has(attributes['db.system.name'] ?? attributes['db.system']) || isKnown())) return text;
   const word = /^[a-z]+/i.exec((typeof query === 'string' ? query : text).replace(COMMENTS, ''))?.[0].toUpperCase();
   return word !== undefined && KNOWN.has(word) ? word : 'query';
 }
@@ -45,7 +50,7 @@ function operation(text: string, query: unknown): string {
 function cleanedName({ name, attributes }: ReadableSpan): string {
   if (attributes['db.system.name'] === undefined && attributes['db.system'] === undefined) return name;
   const [, prefix = '', text = ''] = NAME_OF_QUERY.exec(name) ?? [];
-  return prefix + operation(text, attributes['db.query.text'] ?? attributes['db.statement']);
+  return prefix + operation(text, attributes);
 }
 
 function cleaned(span: ReadableSpan): ReadableSpan {
@@ -61,7 +66,7 @@ function cleaned(span: ReadableSpan): ReadableSpan {
 
 function cleanedAttributes(attributes: ReadableSpan['attributes']): ReadableSpan['attributes'] {
   const out = { ...attributes };
-  if (typeof out[OPERATION] === 'string') out[OPERATION] = operation(out[OPERATION], out['db.query.text'] ?? out['db.statement']);
+  if (typeof out[OPERATION] === 'string') out[OPERATION] = operation(out[OPERATION], attributes);
   for (const key of [...PART_OF_URL, ...ERROR_TEXT, ...QUERY_TEXT]) delete out[key];
   for (const key of WHOLE_URL) {
     const url = out[key];

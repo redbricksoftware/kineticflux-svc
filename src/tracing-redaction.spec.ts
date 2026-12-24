@@ -46,6 +46,10 @@ describe('what a query leaves in the name of a span and in db.operation.name (ru
     ["'KEY'", "'KEY'", 'query'],
     ['/*', '/* a /* b */ KEY */ SELECT 1', 'query'],
     ['SELECT', 'SELECT 1', 'SELECT'],
+    ['SELECT--KEY', 'SELECT--KEY\n 1', 'SELECT'],
+    ['KEY', 'KEY', 'query'],
+    ['select', 'select 1', 'select'],
+    ['COMMIT;', 'COMMIT;', 'COMMIT;'],
   ])('%j becomes the operation', (word, query, operation) => {
     const attributes = { 'db.system.name': 'postgresql', 'db.query.text': query, 'db.operation.name': word };
     expect(send({ name: word, attributes })).toMatchObject({ name: operation, attributes: { 'db.system.name': 'postgresql', 'db.operation.name': operation } });
@@ -54,6 +58,11 @@ describe('what a query leaves in the name of a span and in db.operation.name (ru
 
   it.each(['pg.query:SELECT shop', 'pg.query:load-orders shop', 'pg-pool.connect', 'mongodb.find', 'redis-GET', 'EXECUTE;', 'insert orders'])('%s stays', (name) => {
     expect(send({ name, attributes: { 'db.system': 'x' } }).name).toBe(name);
+  });
+
+  it.each(['redis', 'mongodb', 'memcached'])('a command of %s stays: it is no SQL', (system) => {
+    const attributes = { 'db.system': system, 'db.statement': 'hgetall KEY' };
+    expect(send({ name: 'hgetall', attributes })).toMatchObject({ name: 'hgetall', attributes: { 'db.system': system } });
   });
 
   it('the name of another span stays', () => {

@@ -3,7 +3,7 @@ import { NodeSDK } from '@opentelemetry/sdk-node';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
-import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { PeriodicExportingMetricReader, createDenyListAttributesProcessor } from '@opentelemetry/sdk-metrics';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { SEMRESATTRS_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
 import { OTLP_TIMEOUT_MS, createOtelShutdownHandler } from './otel-shutdown.js';
@@ -27,6 +27,8 @@ export function initTracing(serviceName: string): void {
         exportIntervalMillis: 60_000,
       }),
     ],
+    // The instrumentation of pg takes the first word of the SQL for it, comments included.
+    views: [{ instrumentName: 'db.client.operation.duration', attributesProcessors: [createDenyListAttributesProcessor(['db.operation.name'])] }],
     // Unset, the SDK would start an exporter for logs. Our logs do not go this way, and nothing
     // would take the secrets out of them. (runner-224-02)
     logRecordProcessors: [],
