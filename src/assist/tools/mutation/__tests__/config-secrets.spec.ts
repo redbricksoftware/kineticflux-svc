@@ -488,3 +488,55 @@ describe('the tools that edit a flow', () => {
     expect(hide(AssistToolNameENUM.SET_FIELD_VALUE, TOKEN)).toBe('[REDACTED]');
   });
 });
+
+describe('a longer text in which a credential stands (svc-1023-01)', () => {
+  const KEY_LINES = ['MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj', 'AgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4'];
+  const around = (line: string) => `Report for May\n${line}\nAll 12 rows were written.`;
+
+  it.each([
+    ['Password: kX9qLmZ2p', 'Password: [REDACTED]'],
+    ['the key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz, use it', 'the key is [REDACTED], use it'],
+    ['cannot reach postgres://app:kX9qLmZ2p@db.invalid/x now', 'cannot reach postgres://app:[REDACTED]@db.invalid/x now'],
+    ['curl -H "Authorization: Bearer aB3xK9qLmZ2p" https://a.invalid', 'curl -H "Authorization: [REDACTED]" https://a.invalid'],
+    ['see https://a.invalid/f?sig=aB3xK9qLmZ2pQw7R&x=1 today', 'see https://a.invalid/f?sig=[REDACTED]&x=1 today'],
+    ['Passwort: kX9qLmZ2p,rest4', 'Passwort: [REDACTED]'],
+    [`пароль：${'aB3xK9qLmZ'.repeat(30)}`, 'пароль：[REDACTED]'],
+    [`-----BEGIN PRIVATE KEY-----\n${KEY_LINES.join('\n')}\n-----END PRIVATE KEY-----`, '[REDACTED]'],
+    ['AKIA\u200BIOSFODNN7EXAMPLE is old', '[REDACTED] is old'],
+  ])('loses only the credential in %j', (line, shown) => {
+    expect(hideSecretsInValue(around(line))).toBe(around(shown));
+    expect(hideSecretsInValue({ body: around(line) }, undefined, true)).toEqual({ body: around(shown) });
+    expect(hideSecretsInValue(JSON.stringify({ body: around(line) }))).toBe(JSON.stringify({ body: around(shown) }));
+  });
+
+  it.each(['password = input("Password: ")\nprint("done")', 'password: ${DB_PASSWORD_1}', 'password = getPassword1()', 'password: {{ $steps.a1.password }}', 'A key file begins with -----BEGIN PRIVATE KEY----- and ends with a like line.'])(
+    'loses nothing of %j',
+    (line) => {
+      expect(hideSecretsInValue(around(line))).toBe(around(line));
+    },
+  );
+
+  it('a private key that was cut off is hidden to the end', () => {
+    expect(hideSecretsInValue(`a\n-----BEGIN RSA PRIVATE KEY-----\n${KEY_LINES.join('\n12:00 INFO ')}`)).toBe('a\n[REDACTED]');
+  });
+
+  it('what is said about a credential is none', () => {
+    const usage = { token_count: 812, password_policy: 'at least 12 characters', secretType: 'opaque', token_expiry: '2026-12-24' };
+    expect(hideSecretsInValue(usage)).toEqual(usage);
+    expect(hideSecretsInValue({ token: 812 })).toEqual({ token: '[REDACTED]' });
+  });
+
+  // A mark inside a text cannot be told from a text that mentions it, so it would be written or run.
+  it('is hidden whole where it can come back', () => {
+    const text = around('the key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz, use it');
+    const field = hideSecretsInField({ name: 'body', type: InputTypeENUM.STRING }, text).hidden;
+    const args = hideSecretsInToolArgs(AssistToolNameENUM.RUN_FLOW, { mode: 'test', inputs: { note: text } }, undefined, undefined) as { inputs: { note: string } };
+    expect([field, args.inputs.note]).toEqual(['[REDACTED]', '[REDACTED]']);
+    expect(holdsSentinel(args)).toBe(true);
+  });
+
+  it.each([['-----BEGIN PRIVATE KEY----- '], ['password=aB3xK9qLmZ,'], ['password=ab1cdefg,']])('2 MB of %j take little time', (part) => {
+    const text = part.repeat(2_000_000 / part.length);
+    expect(cpuSeconds(() => hideSecretsInValue(text), 1)).toBeLessThan(1);
+  });
+});

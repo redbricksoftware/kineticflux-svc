@@ -1448,7 +1448,7 @@ describe('AgentRuntimeService', () => {
       await new Promise((r) => setImmediate(r));
 
       const call = streamRedis.xadd.mock.calls[0] as string[];
-      expect(JSON.parse(call[call.length - 1])).toMatchObject({ meta: { password: '[REDACTED]', target: '[REDACTED]', headers: { 'X-Api-Key': '[REDACTED]' }, rows: 3 } });
+      expect(JSON.parse(call[call.length - 1])).toMatchObject({ meta: { password: '[REDACTED]', target: 'postgres://app:[REDACTED]@db.invalid/orders', headers: { 'X-Api-Key': '[REDACTED]' }, rows: 3 } });
     });
 
     it('passes shallow well-formed meta through unchanged', async () => {

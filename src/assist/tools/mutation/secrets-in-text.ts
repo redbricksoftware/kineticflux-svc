@@ -241,8 +241,11 @@ function placesAfterNames(text: string, { isCredential, isWritten }: Rules): Pla
     for (; nextLine <= m.index; nextLine = startAfter(nextLine)) line = nextLine;
     const at = m.index + all.length;
     const quote = read(OPENING, at);
-    if (quote) add(at + quote.length, text.slice(at + quote.length, endOfQuoted(text, at + quote.length, quote)), name);
-    else add(at, valueAt(at, { name, nameEnd, sign, before: text.charAt(m.index - 1), isLine: m.index - line <= LONGEST_LEAD && LEAD.test(text.slice(line, m.index)) }), name);
+    if (quote) {
+      const value = text.slice(at + quote.length, endOfQuoted(text, at + quote.length, quote));
+      // It closes a text, as in `input("Password: ")`: up to the next quotation mark there is no value.
+      if (!/^[),;\]}](?:[\s),;\]}.:]*$|[^\r\n]*[\r\n])/.test(value)) add(at + quote.length, value, name);
+    } else add(at, valueAt(at, { name, nameEnd, sign, before: text.charAt(m.index - 1), isLine: m.index - line <= LONGEST_LEAD && LEAD.test(text.slice(line, m.index)) }), name);
   }
   return places;
 }

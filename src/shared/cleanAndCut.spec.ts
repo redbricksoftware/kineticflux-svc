@@ -137,3 +137,7 @@ describe('cleanAndCut (svc-954-01)', () => {
     expect(cleanAndCut('größe '.repeat(10), 80, '[cut]', bytes)).toBe('größe '.repeat(10));
   });
 });
+
+it('keeps the lines around a password with a blank before it (svc-1023-01)', () => {
+  expect(cleanAndCut('refused\nPasswort: kX9qLmZ2p\ntry again', 100)).toBe('refused\nPasswort: [REDACTED]\ntry again');
+});
