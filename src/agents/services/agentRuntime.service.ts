@@ -532,6 +532,8 @@ export class AgentRuntimeService {
     };
     const { affected } = await this.flowRuns.update(mine, { ...end, finishedAt: new Date() });
     if (!affected) return;
+    // Its slot is on the server that has the stream of the agent.
+    await announceAgentChange(this.ds, { kind: 'run_ended', agentId: agentCtx.agentId, flowRunId });
     const run = await this.flowRuns.findOne({
       where: { flowRunId, organizationId: agentCtx.organizationId },
       select: { flowRunId: true, organizationId: true, flowId: true, actorUserId: true, flow: { flowId: true, name: true } },

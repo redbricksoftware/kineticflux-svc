@@ -136,7 +136,7 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
   function makeSvc(reader: Repository<FlowRun> = flowRunRead): { svc: AgentDispatcherService; emit: jest.Mock; slotStore: FakeRedisZSetStore } {
     const emit = jest.fn();
     const slotStore = new FakeRedisZSetStore();
-    const svc = new AgentDispatcherService(flowRunWrite, reader, dataSource, { emit } as unknown as KFEventEmitterV2, new SseSlotAccountingService(slotStore.client()), { invalidate: jest.fn() } as unknown as AgentAuthService);
+    const svc = new AgentDispatcherService(flowRunWrite, reader, dataSource, { emit } as unknown as KFEventEmitterV2, new SseSlotAccountingService(slotStore.client()), { invalidate: jest.fn(), invalidateAll: jest.fn() } as unknown as AgentAuthService);
     return { svc, emit, slotStore };
   }
 

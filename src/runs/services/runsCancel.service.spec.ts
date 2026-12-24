@@ -4,7 +4,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM, Flow } from '@kineticflux/shared-dto';
 import type { Relation } from 'typeorm';
-import { Repository, UpdateResult } from 'typeorm';
+import { type EntityManager, Repository, UpdateResult } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { RUN_CANCEL_REQUEST_TTL_SECONDS, runCancelRequestKey } from '../../shared/runCancelRequest.js';
@@ -41,7 +41,7 @@ const USER = '99999999-9999-4999-8999-999999999999';
 
 describe('RunsCancelService', () => {
   let service: RunsCancelService;
-  let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update' | 'findOne'>>;
+  let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update' | 'findOne'>> & { manager?: EntityManager };
   let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, never>>;
   const redisClient = { publish: jest.fn() };
   const queues = {
@@ -51,6 +51,7 @@ describe('RunsCancelService', () => {
   };
   const events = { sendMessage: jest.fn(), sendAndWait: jest.fn() };
   const sharedRedis = { set: jest.fn() };
+  const notified = jest.fn();
 
   beforeEach(async () => {
     redisClient.publish.mockReset();
@@ -64,7 +65,9 @@ describe('RunsCancelService', () => {
     runsRepo = {
       update: jest.fn(() => Promise.resolve({ affected: 1 } as unknown as UpdateResult)) as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'update'>>['update'],
       findOne: jest.fn(),
+      manager: { connection: { query: notified } } as unknown as EntityManager,
     };
+    notified.mockReset();
     runsReadRepo = {};
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -261,6 +264,8 @@ describe('RunsCancelService', () => {
       await expect(service.cancel('org-1', 'fr-1', USER)).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
       expect(runsRepo.update.mock.calls[0][0]).toMatchObject({ status: RunStatusENUM.QUEUED });
       expect(events.sendMessage).toHaveBeenCalledTimes(1);
+      // It may have been sent to the agent already, by the server that has its stream.
+      expect(notified).toHaveBeenCalledWith('SELECT pg_notify($1, $2)', ['agent_changes', JSON.stringify({ kind: 'run_ended', agentId: 'agent-1', flowRunId: 'fr-1' })]);
     });
 
     it('QUEUED: records the request BEFORE the write, so an agent that wins the race still learns of it', async () => {

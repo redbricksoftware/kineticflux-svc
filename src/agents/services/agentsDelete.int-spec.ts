@@ -41,6 +41,9 @@ describe('AgentsService.delete (real Postgres)', () => {
 
     expect(await agents.countBy({ organizationId })).toBe(0);
     expect(await flows.findOneOrFail({ where: { flowId, organizationId }, withDeleted: true })).toMatchObject({ name: 'uses it', executionTargetAgentId: null });
+    // An administrator can bring it back. It must not run in the cloud then by itself.
+    await flows.restore({ flowId, organizationId });
+    expect(await flows.findOneByOrFail({ flowId, organizationId })).toMatchObject({ isActive: false });
   });
 
   it('a flow that is just being set to the agent is waited for, and keeps it', async () => {

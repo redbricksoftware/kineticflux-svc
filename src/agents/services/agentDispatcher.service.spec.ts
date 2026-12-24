@@ -184,7 +184,8 @@ describe('AgentDispatcherService', () => {
   let slotStore: FakeRedisZSetStore;
   let sseSlots: SseSlotAccountingService;
   let pgClient: ReturnType<typeof makePgClientMock>;
-  const auth = { invalidate: jest.fn() };
+  const auth = { invalidate: jest.fn(), invalidateAll: jest.fn() };
+  const dsQuery = jest.fn();
   /** Every UPDATE QueryBuilder the sweeps built, in creation order. */
   let updateQbs: UpdateQbMock[];
   /** Every SELECT QueryBuilder the candidate sweeps built. */
@@ -241,6 +242,7 @@ describe('AgentDispatcherService', () => {
           provide: getDataSourceToken(),
           useValue: {
             driver: { master: fakeDriverPool },
+            query: dsQuery,
           },
         },
         { provide: KFEventEmitterV2, useValue: events },
@@ -960,6 +962,7 @@ describe('AgentDispatcherService', () => {
       expect(upd!.setPatch?.status).toBe(RunStatusENUM.FAILED);
       expect(upd!.setPatch?.error).toMatchObject({ type: 'agent_stale_heartbeat' });
       expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId: 'run-stale', status: RunStatusENUM.FAILED }));
+      expect(dsQuery).toHaveBeenCalledWith('SELECT pg_notify($1, $2)', ['agent_changes', JSON.stringify({ kind: 'run_ended', agentId: 'agent-stale', flowRunId: 'run-stale' })]);
     });
 
     // svc-10-F1
@@ -1311,6 +1314,15 @@ describe('AgentDispatcherService', () => {
     it('registers LISTEN agent_run_pending and a notification handler', () => {
       expect(pgClient.query).toHaveBeenCalledWith('LISTEN agent_run_pending');
       expect(pgClient.handlers.get('notification')).toHaveLength(1);
+    });
+
+    it('trusts no cached token from before it listens, and misses nothing after (svc-002-08)', () => {
+      const [cleared] = auth.invalidateAll.mock.invocationCallOrder.slice(-1);
+      const listening = pgClient.query.mock.invocationCallOrder;
+      const attached = pgClient.on.mock.invocationCallOrder[pgClient.on.mock.calls.findIndex(([event]) => event === 'notification')];
+      expect(listening).toHaveLength(2);
+      expect(attached).toBeLessThan(listening[0]);
+      expect(cleared).toBeGreaterThan(listening[1]);
     });
 
     it('dispatches the run named in an <agentId>:<flowRunId> payload', async () => {

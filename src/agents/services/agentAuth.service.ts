@@ -196,6 +196,13 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** After a time in which this server may have missed a revoke. */
+  invalidateAll(): void {
+    this.invalidations += 1;
+    this.cache.clear();
+    this.agentToCacheKey.clear();
+  }
+
   private checkIp(allowlist: string[] | null, sourceIp: string): void {
     if (!allowlist || allowlist.length === 0) return;
     // SVC-BUG-007: ipaddr.parse throws on an empty/malformed sourceIp (e.g. Express

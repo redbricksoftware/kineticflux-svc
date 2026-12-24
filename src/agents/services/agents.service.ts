@@ -162,8 +162,9 @@ export class AgentsService {
       if (refs > 0) {
         throw new ConflictException(`Cannot delete agent: ${refs} flow(s) reference it. Update those flows first.`);
       }
-      // Those that are left are deleted flows. They are kept for 90 days, and nobody can edit them (svc-004-11).
-      await em.update(Flow, mine, { executionTargetAgentId: null });
+      // Those that are left are deleted flows, which are kept for 90 days (svc-004-11). One that comes back must not
+      // run in the cloud until a person has turned it on: the agent may be there to keep its data out of it.
+      await em.update(Flow, mine, { executionTargetAgentId: null, isActive: false });
       await em.delete(Agent, { agentId, organizationId: orgId });
     });
     this.auth.invalidate(agentId);

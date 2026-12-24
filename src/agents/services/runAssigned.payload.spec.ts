@@ -93,7 +93,7 @@ describe('run-assigned payload parity (SSE frame vs reconciliation list)', () =>
         { provide: getDataSourceToken(), useValue: { driver: {} } },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
         { provide: SseSlotAccountingService, useValue: sseSlots },
-        { provide: AgentAuthService, useValue: { invalidate: jest.fn() } },
+        { provide: AgentAuthService, useValue: { invalidate: jest.fn(), invalidateAll: jest.fn() } },
       ],
     }).compile();
     dispatcher = dispatcherModule.get(AgentDispatcherService);
