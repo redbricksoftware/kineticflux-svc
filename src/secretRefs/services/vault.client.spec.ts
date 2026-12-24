@@ -132,7 +132,7 @@ describe('VaultClient', () => {
     mockJson(401, {});
     mockJson(401, {});
 
-    await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toThrow(/Vault auth failed/);
+    await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toMatchObject({ message: 'Vault auth failed (403)', vaultStatus: 403 });
     const entry = recordAccess.mock.calls[0][0];
     expect(entry.action).toBe('AUTH_FAILED');
     expect(entry.succeeded).toBe(false);
