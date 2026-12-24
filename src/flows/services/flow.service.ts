@@ -21,8 +21,9 @@ import {
   type FlowIoFieldDTO,
   type ValidationError,
   uuidv7,
+  InputTypeENUM,
 } from '@kineticflux/shared-dto';
-import { secretsOf } from '../../agents/agentSecretsPolicy.js';
+import { MANIFEST_BY_ID, secretsOf } from '../../agents/agentSecretsPolicy.js';
 import { keepHiddenSecrets, marksWithoutValue } from '../../assist/tools/mutation/config-secrets.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
@@ -120,6 +121,7 @@ export type FlowForEditor = Flow & { lockedByName: string | null; draftVersion?:
 
 /** Versions of a flow that are looked through for what a person saved while the assistant worked. */
 const MAX_SAVED_MEANWHILE = 50;
+const SECRETS_NOT_FOUND = 'One or more secret references are not found in this organization';
 
 @Injectable()
 export class FlowService {
@@ -153,7 +155,7 @@ export class FlowService {
       events,
     } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
       if (dto.basedOnTemplateId) await this.assertTemplateVisible(em, organizationId, dto.basedOnTemplateId);
-      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : this.withHiddenValues(dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, null);
+      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : this.withSecretIds(this.withHiddenValues(dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, null));
 
       return this.insertFlowWithV1(
         em,
@@ -683,7 +685,7 @@ export class FlowService {
 
         // Whoever loaded the flow without the right to edit has marks in place of its secrets.
         const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
-        const graph = this.withHiddenValues(patch.data, current?.data ?? null);
+        const graph = this.withSecretIds(this.withHiddenValues(patch.data, current?.data ?? null));
         await this.validateGraphStructure(graph, organizationId, em);
         this.refuseMemoryOnAgent(flow, graph, 'saved');
 
@@ -1161,6 +1163,27 @@ export class FlowService {
     return graph;
   }
 
+  /**
+   * The graph with the ids of its secrets in small letters, as the run looks for them. Refuses a list, an object
+   * or a number in their place: it may hold a password, and `secretsOf` sees texts only (svc-1036-01).
+   */
+  private withSecretIds(graph: FlowGraph): FlowGraph {
+    if (!Array.isArray(graph.nodes)) return graph; // refused by enforceSizeLimits()
+    const nodes = graph.nodes.map((node) => {
+      const data = node?.data as Record<string, unknown> | null | undefined;
+      const manifest = typeof data?.componentId === 'string' ? MANIFEST_BY_ID.get(data.componentId) : undefined;
+      const ids: Record<string, string> = {};
+      for (const { name, type } of manifest?.inputs ?? []) {
+        if (type !== InputTypeENUM.SECRET && type !== InputTypeENUM.SECRET_FILE) continue;
+        const value = data?.[name] ?? '';
+        if (typeof value !== 'string') throw new UnprocessableEntityException({ message: SECRETS_NOT_FOUND, invalidSecretRefIds: [] });
+        if (isSecretId(value)) ids[name] = value.toLowerCase();
+      }
+      return Object.keys(ids).length > 0 ? { ...node, data: { ...node.data, ...ids } } : node;
+    });
+    return { ...graph, nodes };
+  }
+
   private async validateGraphFull(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {
     await this.validateGraphStructure(data, organizationId, em);
     const problem = await this.whyNotPublishable(data, organizationId, em);
@@ -1294,7 +1317,7 @@ export class FlowService {
         } else {
           const reserved = (await notForFlows(em, organizationId, invalidIds)).size > 0;
           throw new UnprocessableEntityException({
-            message: reserved ? 'One or more secrets belong to a connection, Assist or billing: a flow cannot use them' : 'One or more secret references are not found in this organization',
+            message: reserved ? 'One or more secrets belong to a connection, Assist or billing: a flow cannot use them' : SECRETS_NOT_FOUND,
             invalidSecretRefIds: invalidIds,
           });
         }

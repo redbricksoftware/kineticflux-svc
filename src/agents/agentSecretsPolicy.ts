@@ -4,7 +4,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import type { EntityManager } from 'typeorm';
 import { isSecretId } from '../secretRefs/secretRefNames.js';
 
-const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m]));
+export const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m]));
 
 /** Why an agent does not get the secrets of a run. The message is for the app only: it has names in it. */
 export interface AgentSecretsProblem {
