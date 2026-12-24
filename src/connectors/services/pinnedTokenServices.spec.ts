@@ -15,7 +15,7 @@ const { GenericHttpTokenService } = await import('./genericHttpToken.service.js'
 const { SugarcrmTokenService } = await import('./sugarcrmToken.service.js');
 
 const MINT: Record<string, (baseUrl: string) => Promise<string>> = {
-  generic_http: (url) => new GenericHttpTokenService().mintClientCredentials({ clientId: 'id', clientSecret: 'secret', tokenUrl: url }),
+  generic_http: async (url) => (await new GenericHttpTokenService().mintClientCredentials({ clientId: 'id', clientSecret: 'secret', tokenUrl: url })).accessToken,
   sugarcrm: (url) => new SugarcrmTokenService().mintToken(url, 'user', 'password', 'sugar', ''),
 };
 

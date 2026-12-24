@@ -322,7 +322,7 @@ function build(
   // arms. Default mocks return a fresh token; tests assert call args / no-call.
   const microsoftRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-ms-token', refreshToken: 'rotated-rt', expiresInSec: 3600 });
   const microsoftToken = { refresh: microsoftRefreshFn } as unknown as MicrosoftTokenService;
-  const genericHttpMintFn = jest.fn().mockResolvedValue('minted-cc-token');
+  const genericHttpMintFn = jest.fn().mockResolvedValue({ accessToken: 'minted-cc-token', expiresAt: new Date('2027-01-01T00:05:00Z') });
   const genericHttpToken = { mintClientCredentials: genericHttpMintFn } as unknown as GenericHttpTokenService;
   // GoogleTokenService.refresh is exercised by the BYO GOOGLE_OAUTH2 arm.
   // Default mock returns a fresh token; tests assert call args / no-call.
@@ -1184,6 +1184,8 @@ describe('ConnectorInstanceInternalService', () => {
         vendor: 'generic_http',
         authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
         creds: { accessToken: 'minted-cc-token' },
+        // The runner keeps it no longer (runner-166-01).
+        expiresAt: '2027-01-01T00:05:00.000Z',
       });
       // The long-lived secret must NOT cross the boundary.
       const creds = (result as { creds: Record<string, unknown> }).creds;
@@ -3452,7 +3454,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
       Object.assign(process.env, { RINGCENTRAL_OAUTH_CLIENT_ID: clientId, RINGCENTRAL_OAUTH_CLIENT_SECRET: 'secret' });
       const instance = buildGustoInstance({ metadata: { environment: 'production', accountId: 'a', extensionId: 'e' }, connector: connectorStub('ringcentral', ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2) });
       const { svc, runExclusiveFn } = build({ instance, vaultValue: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + minutes * 60_000 }) });
-      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ expiresAt: expect.stringMatching(/Z$/) as string });
       expect(runExclusiveFn).toHaveBeenCalledTimes(leases);
     });
   });
