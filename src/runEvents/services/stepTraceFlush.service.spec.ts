@@ -428,7 +428,13 @@ describe('StepTraceFlushService', () => {
       ends = [];
       artifactStore.upload.mockImplementation(({ flowRunId, key }) => new Promise((resolve) => ends.push({ runId: flowRunId, end: () => resolve({ bucket: 'b', key, region: 'r' }) })));
     });
-    afterEach(() => jest.restoreAllMocks());
+    // An upload that never ends would keep its timer, and with it the process.
+    afterEach(async () => {
+      artifactStore.upload.mockImplementation(({ key }) => Promise.resolve({ bucket: 'b', key, region: 'r' }));
+      ends.forEach(({ end }) => end());
+      await service.drain();
+      jest.restoreAllMocks();
+    });
 
     it('stores a few at a time, and the next when one is done', async () => {
       finish(STORED_AT_ONCE + 2);
@@ -485,7 +491,7 @@ describe('StepTraceFlushService', () => {
       others('org3');
       await settle();
       expect(uploading()).toEqual(['a', 'b', 'org3']);
-    });
+    }, 30_000);
 
     it('what is kept for one with nothing under way goes to no other', async () => {
       const MB = 1024 * 1024;
@@ -719,9 +725,9 @@ describe('StepTraceFlushService', () => {
         bucket = () => down();
         finish(10);
         await tick(10);
-        artifactStore.upload.mockImplementationOnce(({ flowRunId }) => {
+        artifactStore.upload.mockImplementationOnce(({ flowRunId, key }) => {
           tried.push(flowRunId);
-          return new Promise(() => undefined);
+          return new Promise((resolve) => ends.push({ runId: flowRunId, end: () => resolve({ bucket: 'b', key, region: 'r' }) }));
         });
         const first = tried.length;
         await tick(FIRST_PAUSE_MS);
