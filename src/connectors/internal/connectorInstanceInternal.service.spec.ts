@@ -3238,13 +3238,18 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
     };
     const redis = {
       get: (key: string): Promise<string | null> => Promise.resolve(live(key)?.value ?? null),
-      set: (key: string, value: string, _px: string, ttlMs: number, _nx: string): Promise<'OK' | null> => {
-        if (live(key)) return Promise.resolve(null);
-        keys.set(key, { value, expiresAt: Date.now() + ttlMs });
-        return Promise.resolve('OK');
-      },
-      eval: (_script: string, _n: number, key: string, token: string): Promise<number> => {
-        if (live(key)?.value === token) {
+      // The script with two keys takes the lease, unless an edit waits, whose mark is the second key; the one with one key gives it back.
+      eval: (_script: string, keyCount: number, key: string, ...args: (string | number)[]): Promise<number> => {
+        if (keyCount === 2) {
+          const [mark, token, ttlMs, markMs] = args.map(String);
+          if (markMs) keys.set(mark, { value: '1', expiresAt: Date.now() + Number(markMs) });
+          else if (live(mark)) return Promise.resolve(0);
+          if (live(key)) return Promise.resolve(0);
+          keys.set(key, { value: token, expiresAt: Date.now() + Number(ttlMs) });
+          keys.delete(mark);
+          return Promise.resolve(1);
+        }
+        if (live(key)?.value === args[0]) {
           keys.delete(key);
           return Promise.resolve(1);
         }

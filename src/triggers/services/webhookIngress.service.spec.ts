@@ -2284,6 +2284,27 @@ describe('WebhookIngressService — replay guard (MED-3)', () => {
     expect(events.sendMessage).toHaveBeenCalledWith('webhook.rejected', expect.objectContaining({ result: WebhookDeliveryResultENUM.SIGNATURE_INVALID }));
   });
 
+  it('two attempts of ADP at one event without a message id start one run (svc-1025-01)', async () => {
+    const { delivery } = makeClaimTable();
+    const enqueue = jest.fn().mockResolvedValueOnce({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' }).mockResolvedValueOnce({ flowRunId: 'run-2', enqueuedAt: new Date(), status: 'QUEUED' });
+    const config = { ...TRIGGER_ROW.config, signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET, componentId: 'adp.adp_trigger' };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue({ ...TRIGGER_ROW, config }) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('secret') },
+      signatures: { verify: jest.fn().mockReturnValue({ ok: true }) },
+      flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-1', data: { componentId: 'adp.adp_trigger', event_types: ['New Hire'] } }] } }) },
+      enqueue: { enqueue },
+      delivery,
+    });
+    const send = (attempts: number, workerId = 'w1') => svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ meta: { attempts }, events: [{ eventNameCode: { codeValue: 'worker.hire' }, data: { workerId } }] })) });
+    await send(1);
+    await send(2);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    await send(1, 'w2');
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
   it('a DIFFERENT body from the same trigger is a different identity and still runs', async () => {
     const { svc, enqueueMock, rows } = makeReplaySvc();
 

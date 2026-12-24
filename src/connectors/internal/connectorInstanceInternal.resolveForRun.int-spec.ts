@@ -35,7 +35,7 @@ import { HttpException, type Provider } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorInstance, ConnectorStatusENUM, Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard, MissingOrgFilterError } from '../../assist/guards/missing-org-filter.guard.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -146,6 +146,7 @@ describe('ConnectorInstanceInternalService.resolveCredentialsEnvelopeForRun — 
   // The globally-unique (UQ_connectors_vendor) generic_http catalog row is seeded
   // by the connector-catalog migration; reuse it rather than inserting a duplicate.
   let genericHttpConnectorId: string;
+  let madeConnector = false;
 
   beforeAll(async () => {
     const providers: Provider[] = [ConnectorInstanceInternalService, { provide: CredentialSsrfGuardService, useValue: ssrfGuardStub }, ...UNREACHED_COLLABORATOR_TOKENS.map((token) => ({ provide: token, useValue: {} }))];
@@ -177,11 +178,15 @@ describe('ConnectorInstanceInternalService.resolveCredentialsEnvelopeForRun — 
     installMissingOrgFilterGuard(moduleRef.get<DataSource>(getDataSourceToken()));
     installMissingOrgFilterGuard(moduleRef.get<DataSource>(getDataSourceToken('read')));
 
-    const genericHttp = await connectorRepo.findOneOrFail({ where: { vendor: 'generic_http' } });
+    // The catalog is written when the app starts, so a database that was only migrated has none.
+    const known = await connectorRepo.findOne({ where: { vendor: 'generic_http' } });
+    const genericHttp = known ?? (await connectorRepo.save({ vendor: 'generic_http', displayName: 'generic_http', category: ConnectorCategoryENUM.OTHER, authType: ConnectorAuthTypeENUM.NONE, allowedAuthTypes: [ConnectorAuthTypeENUM.NONE], status: ConnectorStatusENUM.GA, icon: 'x' }));
+    madeConnector = !known;
     genericHttpConnectorId = genericHttp.connectorId;
   }, 60000);
 
   afterAll(async () => {
+    if (madeConnector) await connectorRepo.delete({ connectorId: genericHttpConnectorId });
     await moduleRef?.close();
   });
 

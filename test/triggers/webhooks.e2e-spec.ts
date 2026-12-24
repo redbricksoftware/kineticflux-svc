@@ -295,25 +295,20 @@ describe('Webhook ingress (e2e)', () => {
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('payload exceeding maxBodyBytes returns a uniform 401 (oracle closed), delivery log records PAYLOAD_TOO_LARGE', async () => {
-    // SECURITY (audit I4/W10, roulette F1): an oversize body is rejected BEFORE
-    // signature verification (DoS defense) but with the SAME uniform 401 as
-    // NOT_FOUND / SIGNATURE_INVALID / TRIGGER_DISABLED — a distinguishable 413
-    // would let an unauthenticated caller enumerate live published triggers
-    // (express webhook limit 2MB > default per-trigger cap 1MB). The delivery
-    // log still records PAYLOAD_TOO_LARGE for operators.
+  it('a body over maxBodyBytes gets a 413 only from a sender with the secret, and the uniform 401 from anybody else (svc-1025-01)', async () => {
     const t = await createTrigger({ maxBodyBytes: 100 });
     const body = JSON.stringify({ huge: 'x'.repeat(500) });
-    const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
-    const res = await request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).send(body).expect(401);
-    expect(jsonBody<{ error: string }>(res).error).toBe('unauthorized');
+    const send = (secret: string) =>
+      request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signHmacSha256({ secret, body: Buffer.from(body, 'utf8') })).send(body);
+
+    const other = await send('not the secret').expect(401);
+    expect(jsonBody<{ error: string }>(other).error).toBe('unauthorized');
     // Must not leak the oversize reason in the caller-visible body.
-    expect(JSON.stringify(jsonBody<Record<string, unknown>>(res)).toLowerCase()).not.toContain('payload');
+    expect(JSON.stringify(jsonBody<Record<string, unknown>>(other)).toLowerCase()).not.toContain('payload');
+    expect(jsonBody<{ error: string }>(await send(t.signingSecret).expect(413)).error).toBe('payload_too_large');
 
     const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE } });
-    expect(deliveries.length).toBeGreaterThanOrEqual(1);
-    // Operator-facing delivery row still carries the honest 413 status.
-    expect(deliveries[0].status).toBe(413);
+    expect(deliveries.map(({ status }) => status)).toEqual([413, 413]);
   });
 
   it('replay window expired returns 401 + REPLAY_WINDOW_EXPIRED', async () => {
