@@ -285,6 +285,8 @@ interface How {
    * is hidden whole: a mark inside a text cannot be told from a text that mentions the mark, and would be written.
    */
   byPlace?: boolean;
+  /** What may stand in the place of a credential and is none: `token: expired` in a message (svc-1034-01). */
+  isNone?: (value: string) => boolean;
 }
 const WHOLE: Hidden<string> = { hidden: SECRET_REDACTION_SENTINEL, found: true };
 
@@ -327,6 +329,7 @@ function placesInJson(part: JsonPart, label: Label | undefined, how: How, parent
 
 /** A text without the secrets in it. What stands around one stays as it was, if the text says where the secret begins and ends. */
 function hideInText(text: string, label: Label | undefined, how: How, parents: readonly object[]): Hidden<string> {
+  if (how.isNone?.(text)) return { hidden: text, found: false };
   if (isNamedCredential(label, text)) return WHOLE;
   if (text.length > LONGEST_TEXT && WORD_OF_CREDENTIAL.test(text)) return WHOLE;
   if (parents.length > 64) return WHOLE;
@@ -346,7 +349,7 @@ function hideInText(text: string, label: Label | undefined, how: How, parents: r
   const places = credentialPlacesIn(
     text,
     (name) => holdsCredential({ name, declared: false }) || namesSession(name),
-    (value, name) => (name === undefined || holdsCredential({ name, declared: false }) ? isLiteral(value) : holdsSession(name, value)),
+    (value, name) => !how.isNone?.(value) && (name === undefined || holdsCredential({ name, declared: false }) ? isLiteral(value) : holdsSession(name, value)),
   );
   const hide = (found: Place[], mark = (_: number): string => SECRET_REDACTION_SENTINEL): string =>
     replaceIn(
@@ -415,8 +418,8 @@ const withoutSecrets = (value: unknown): unknown => broad(value).hidden;
  * that nothing names at all, the free inputs of a run: random text in them is not taken for a secret.
  * Of a longer text only the credentials are hidden, unless `byPlace` is false.
  */
-export function hideSecretsInValue(value: unknown, name?: string, formsOnly = false, byPlace = true): unknown {
-  return hideKnownSecrets(value, name === undefined ? undefined : { name, declared: false }, { formsOnly, byPlace }).hidden;
+export function hideSecretsInValue(value: unknown, name?: string, formsOnly = false, byPlace = true, isNone?: How['isNone']): unknown {
+  return hideKnownSecrets(value, name === undefined ? undefined : { name, declared: false }, { formsOnly, byPlace, isNone }).hidden;
 }
 
 const RUN_INPUTS_SHOWN = 2_000;

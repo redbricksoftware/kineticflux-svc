@@ -318,6 +318,39 @@ describe('buildDiagnosisContext', () => {
       expect(text).toContain('https://api.example.com/orders');
     });
 
+    // Through all of the steps: each of them hides what stands under the name of a credential (svc-1034-01).
+    const asMessage = (message: string): string => {
+      const input = makeInput({ vertexResults: [makeVertex({ error: { errorType: 'ComponentError', code: 'HTTP_401', message, retryable: false, userMessage: null } })] });
+      input.run.error = { type: 'ComponentError', message };
+      const { runSummary, failingVertices } = buildDiagnosisContext(input);
+      const ofStep = failingVertices[0].failures[0].samples[0].error?.message;
+      expect((runSummary.error as { message: string }).message).toBe(ofStep);
+      return ofStep!;
+    };
+    it.each([
+      'token: expired',
+      'HTTP 401: {"error":"unauthorized","token":"expired"}',
+      '{"password":"incorrect","token":"expired"}',
+      '<token>expired</token>',
+      '<token>refused by the server</token>',
+      'db:\n  password: incorrect',
+      'password: wrong',
+      'authorization: none,',
+      'token: expired!',
+      ...['inactive', 'blocked', 'invalid_token', 'insufficient_scope'].map((fault) => `access_token: ${fault}`),
+    ])('keeps what is wrong with a credential: %s', (message) => expect(asMessage(message)).toBe(message));
+
+    it.each([
+      ['token: golden', 'golden'],
+      ['{"password":"golden","token":"expired"}', 'golden'],
+      ['<token>golden</token>', 'golden'],
+      ['db:\n  password: sunshine', 'sunshine'],
+      ['password: wrong1', 'wrong1'],
+      ['password: expired-golden!', 'golden'],
+      ['token: expired, password: sunshine', 'sunshine'],
+      [`token: expired ${KEY}`, KEY],
+    ])('hides the credential in the place of a fault: %s', (message, credential) => expect(asMessage(message)).not.toContain(credential));
+
     it('keeps what the diagnosis needs', () => {
       const data = { url: 'https://api.example.com/orders?limit=5', headers: '{"Accept":"text/plain"}', method: 'GET', prompt: 'Summarize the order in one sentence.', timeoutMs: 5000 };
       const input = makeInput();

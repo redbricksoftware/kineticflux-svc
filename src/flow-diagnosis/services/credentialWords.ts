@@ -31,9 +31,11 @@ export function kindOf(name: string): Kind {
 const IS_REFERENCE = /^\s*(?:\{\{(?:[^{}"'`[]|\[\s*(?:"[^"{}]*"|'[^'{}]*'|\d*)\s*\])*\}\}|\$\{[^{}"'`]*\}|KF_VAR_\w+)\s*$/;
 const SCHEMES = new Set(['none', 'basic', 'bearer', 'digest', 'ntlm', 'hmac', 'oauth', 'oauth1', 'oauth2', 'apikey', 'api_key', 'api-key', 'header', 'query', 'cookie', 'true', 'false', 'null', 'undefined', SECRET_REDACTION_SENTINEL.toLowerCase()]);
 /** What is wrong with a credential, in its place: often the cause itself (svc-1034-01). Only words that nobody takes for a password. */
-const FAULTS = new Set('expired revoked refused rejected denied incorrect wrong invalid malformed mismatch missing absent empty required unauthorized unsupported unknown unavailable disabled unset'.split(' '));
-/** Without the sign that ends an entry: `authorization: none,`. */
-export const withoutEnd = (value: string): string => value.trim().replace(/[,;]$/, '');
+const FAULTS = new Set(
+  'expired revoked refused rejected denied incorrect wrong invalid malformed mismatch missing absent empty required unauthorized unsupported unknown unavailable disabled unset inactive blocked invalid_token insufficient_scope'.split(' '),
+);
+/** Without the sign that ends an entry or a sentence: `authorization: none,`. */
+const withoutEnd = (value: string): string => value.trim().replace(/[,;.!]$/, '');
 export function isHarmless(kind: Kind, value: unknown): boolean {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return kind !== 'password';
@@ -54,6 +56,11 @@ const OF_MESSAGES = new Set('is are was were has have had server client request 
 export const isAboutFault = (text: string): boolean => {
   const words = text.trim().toLowerCase().replace(/[.!]$/, '').split(/,?\s+/);
   return words.length > 1 && words.some((word) => FAULTS.has(word)) && words.every((word) => FAULTS.has(word) || ORDINARY.has(word) || OF_MESSAGES.has(word));
+};
+/** What a message says in place of a credential. For the hiding that knows nothing of such words. */
+export const isNoCredential = (value: string): boolean => {
+  const word = withoutEnd(value).toLowerCase();
+  return word === 'none' || FAULTS.has(word) || isAboutFault(value);
 };
 export const isOrdinary = (word: string): boolean => ORDINARY.has(word.toLowerCase()) || /^[a-z]+(?:ed|ing|en|ly|able|ible)$/i.test(word);
 /** Has more than small letters in it, as credentials have and words have not. */
