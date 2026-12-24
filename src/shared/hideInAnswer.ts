@@ -1,5 +1,5 @@
-import { isSession, MARKED_WITHOUT_NAME, wordsWithSecretForm } from '../assist/tools/mutation/config-secrets.js';
-import { isTooLongToRead, SECRET_REDACTION_SENTINEL } from '../assist/tools/mutation/secret-pattern-detector.js';
+import { isMadeOfWords, isSession, MARKED_WITHOUT_NAME, wordsWithSecretForm } from '../assist/tools/mutation/config-secrets.js';
+import { isTooLongToRead, secretKind, SECRET_REDACTION_SENTINEL, splitTrailing } from '../assist/tools/mutation/secret-pattern-detector.js';
 import { credentialPlacesInRows, endOfQuoted, joined, type Place, withoutInvisible } from '../assist/tools/mutation/secrets-in-text.js';
 
 /**
@@ -11,7 +11,8 @@ import { credentialPlacesInRows, endOfQuoted, joined, type Place, withoutInvisib
  * The number of a commit, a document or an order belongs to the answer.
  *
  * So this rule is not complete. It leaves:
- * - a random word that neither its form nor a name gives away;
+ * - a random word that neither its form nor a name gives away, if it has less than 32 characters or no word for a
+ *   credential stands in its line, in the one before it that ends with a colon, in a row above it, or in the one before its block of code;
  * - behind a name in a sentence ("Password: …", "the password is …") a value without a digit or a sign that
  *   reads like a word, such as "swordfish". Of generated passwords of 12 letters and digits about 1% stay
  *   visible there, of 12 letters 8%, and with all signs of the keyboard 20%, or their last part, because
@@ -21,14 +22,14 @@ import { credentialPlacesInRows, endOfQuoted, joined, type Place, withoutInvisib
  * - the usual words ("admin", "secret", "changeme") and what looks like a placeholder, a template or a call;
  * - what stands deeper in JSON or YAML than one list below the name (`"password": {"value": …}`, a list in YAML);
  * - in quotation marks, what could be the name of a file ("hunter2.json") or ends like a placeholder ("… here");
- * - columns of a table whose heading names a credential, and names in other languages than those below.
+ * - short values in a column of a table whose heading names a credential, and names in other languages than those below.
  */
 export function hideInAnswer(raw: string): string {
   if (isTooLongToRead(raw)) return SECRET_REDACTION_SENTINEL;
   const { text, placeIn } = withoutInvisible(raw);
   let shown = '';
   let from = 0;
-  for (const [start, end] of joined([...keyFiles(text), ...marked(text), ...wordsWithSecretForm(text).filter(([a, b]) => !isPlaceholder(text.slice(a, b))), ...afterNames(text), ...inRows(text)])) {
+  for (const [start, end] of joined([...keyFiles(text), ...marked(text), ...wordsWithSecretForm(text).filter(([a, b]) => !isPlaceholder(text.slice(a, b))), ...afterNames(text), ...besideWords(text), ...inRows(text)])) {
     shown += raw.slice(from, placeIn(start)) + SECRET_REDACTION_SENTINEL;
     from = placeIn(end - 1) + 1;
   }
@@ -39,8 +40,8 @@ const PASSWORDS =
   'pass(?:word|wort|wd|phrase|code)s?|pwd|kennwort|mot de passe|contrase(?:ñ|n)a|senha|wachtwoord|parola|has(?:ł|l)o|l(?:ö|o)senord|пароль|密码|密碼|비밀번호|(?:ş|s)ifre|パスワード|รหัสผ่าน|identified by|(?<![a-z])(?:pass|pin|otp|pw)|(?<![a-z])(?:db|mysql|pg|smtp|ftp|root|admin)pass';
 const OTHERS =
   '(?:api|access|private|secret|signing|encryption|master|auth|shared|account|service|license|subscription|functions?)[ _-]?keys?|(?:bot|access|api|auth|refresh|id)?[ _-]?tokens?|(?:client|api|app|webhook|shared)?[ _-]?secrets?|(?:proxy-)?authorization|credentials?|(?:set-)?cookies?|bearer|トークン|APIキー|秘密鍵|シークレット';
-/** Who has it is signed in, but a conversation has one of the same name. */
-const SESSIONS = 'session[ _-]?id|(?:php|j)sess(?:ion)?id|connect\\.sid|koa\\.sess|(?<![\\p{L}\\p{N}_-])sid';
+/** Who has it is signed in, but a conversation has one of the same name. `.AspNetCore.Session` ends with one. */
+const SESSIONS = 'session[ _-]?id|(?:php|j|asp)sess(?:ion)?id|connect\\.sid|koa\\.sess(?:\\.sig)?|laravel_session|(?<![\\p{L}\\p{N}_-])(?:sid|session)';
 /** `api_key_prod`, `password2`. Any other word behind it names something else: `token_count`, `password_policy`. */
 const NAME = new RegExp(`(?:(${PASSWORDS})|(${OTHERS})|(${SESSIONS}))(?:[ _-]?(?:\\d{1,3}|prod(?:uction)?|live|test|dev|staging|new|old|base|value|default|confirmation))?(?![\\p{L}\\p{N}])`, 'giu');
 const IS_PASSWORD = new RegExp(`^(?:${PASSWORDS})$`, 'iu');
@@ -72,6 +73,8 @@ const BARE = /(?:[^\s"'`\u0e00-\u0e7f\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]|(?
 const LONGEST = 4_000;
 const REST = /[^\s"'`<]+/y;
 const REST_OF_COOKIE = /[^\s"'`;]*(?:;[ \t]{0,3}[^\s"'`;]+)*/y;
+/** Without a sign that could stand behind another name, so that each run of characters is read for one name. */
+const SESSION = /["'`]?((?:s:)?[\w+/~.%-]{16,}={0,2})/y;
 const COOKIE = /[\w.%-]{1,200}=[^\s"'`;]{4,4000}(?:;[ \t]{0,3}[^\s"'`;]{1,4000}){0,50}/y;
 const BETWEEN_ITEMS = /\s{0,20},\s{0,20}/y;
 
@@ -273,8 +276,8 @@ function afterNames(text: string): Place[] {
     if (isAssigned && (/[?&]$/.test(before) || /^[^\s&"'`]{1,200}&/.test(text.slice(at, at + 201)))) found.isSetting ||= found.isPassword;
     if (isConstant && (sign === '=' || sign === ':')) found.isSetting = true;
     if (session) {
-      const [, value] = /^["'`]?((?:s:)?[\w+/=~.%-]{16,200})/.exec(text.slice(at, at + 201)) ?? [];
-      if (value && isSession(value) && isMixed(value.replace(/^s(?::|%3A)|%[0-9A-F]{2}/gi, ''))) places.push([text.indexOf(value, at), text.indexOf(value, at) + value.length]);
+      const value = read(SESSION)?.[1];
+      if (value && isSession(value) && isMixed(value.replace(/%[0-9A-F]{2}/gi, ''))) places.push([at - value.length, at]);
       continue;
     }
     if (other && /cookies?$/i.test(other)) {
@@ -305,6 +308,42 @@ function afterNames(text: string): Place[] {
   }
   return places;
 }
+
+/** Of a credential, also where nothing of the kind follows that `NAME` asks for: `It uses the key …`. */
+const WORD_FOR_CREDENTIAL = new RegExp(`${PASSWORDS}|${OTHERS}|(?<![a-z])keys?(?![a-z])|schlüssel|zugangsdaten|jeton|(?<!\\p{L})clés?(?!\\p{L})|(?<![a-z])(?:clave|llave|chiave|chave|sleutel|klucz|nyckel)|ключ|токен|密钥|令牌|キー`, 'iu');
+/** The number of a version, a file or a thing in a flow, which is as random. */
+const NUMBER_OF_VERSION = /(?<![a-z])(?:commits?|sha-?\d{0,3}|hash|digest|checksum|etag|rev(?:ision)?|step|run|node|flow|document|order|id)[ \t:=`"'@-]{0,4}$/i;
+const FENCE = /^[ \t>]*(?:```|~~~)/;
+
+/** A long random word beside a word for a credential: in the same line, in the next one, in the table or in the block of code that follows. */
+function besideWords(text: string): Place[] {
+  const places: Place[] = [];
+  let start = 0;
+  let isInBlock = false;
+  /** The last line that is not empty, and what it says of those behind it. */
+  let last = { names: false, opens: false, isRow: false };
+  for (const line of text.split('\n')) {
+    const names = WORD_FOR_CREDENTIAL.test(line);
+    const isRow = /^[ \t]*\|/.test(line);
+    if (FENCE.test(line)) {
+      isInBlock = !isInBlock;
+      last = { names: isInBlock && (last.names || names), opens: false, isRow: false };
+    } else if (line.trim()) {
+      const follows = isInBlock ? last.names : last.opens || (isRow && last.isRow && last.names);
+      if (names || follows) places.push(...randomWords(line).map(([from, to]): Place => [start + from, start + to]));
+      last = isInBlock ? last : { names: names || (isRow && follows), opens: names && /[:：][ \t*_]*$/.test(line), isRow };
+    } else if (!isInBlock) last.isRow = false;
+    start += line.length + 1;
+  }
+  return places;
+}
+
+const randomWords = (line: string): Place[] =>
+  [...line.matchAll(/[A-Za-z0-9][A-Za-z0-9+/_~.-]{31,}={0,2}/g)].flatMap(({ index, 0: run }): Place[] => {
+    const [word] = splitTrailing(run, '.~-');
+    const isRandom = secretKind(word) !== null && !isMadeOfWords(word) && !isPlaceholder(word);
+    return !isRandom || (/^[0-9a-f]+$/i.test(word) && NUMBER_OF_VERSION.test(line.slice(Math.max(0, index - 20), index))) ? [] : [[index, index + word.length]];
+  });
 
 const OPENS: Record<string, string> = { ')': '(', ']': '[', '}': '{', '>': '<' };
 

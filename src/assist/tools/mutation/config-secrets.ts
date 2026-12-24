@@ -91,7 +91,7 @@ function namesIdentifier({ name, declared }: Label): boolean {
 
 const WORD = /^(?:[A-Z]?[a-z]{1,20}|[A-Z]{1,20})?\d{0,4}$|^\d+(?:[a-z]{1,2})?$/;
 /** Words and numbers, as in a path or a slug, not random characters. */
-function isMadeOfWords(text: string): boolean {
+export function isMadeOfWords(text: string): boolean {
   const parts = text
     .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
     .split(/[^A-Za-z0-9]+/)
@@ -128,7 +128,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isRandomWord = (text: string): boolean => /^[A-Za-z0-9+/=_~.-]{16,}$/.test(text) && !UUID.test(text) && !isMadeOfWords(text);
 
 /** `session_id`, `JSESSIONID`: who has it is signed in (svc-1002-03). That of a conversation has the same name, but is a UUID or made of words. */
-const namesSession = (name: string): boolean => /s(?:ess|id)/i.test(name) && /^sid$|(?:^| )(?:session(?: ids?)?|(?:php|j|asp)?sess(?:ion)?id|connect sid|koa sess)$/.test(segmentsOf(name).join(' '));
+const namesSession = (name: string): boolean => /s(?:ess|id)/i.test(name) && /^sid$|(?:^| )(?:session(?: ids?)?|(?:php|j|asp)?sess(?:ion)?id|connect sid|koa sess(?: sig)?)$/.test(segmentsOf(name).join(' '));
 /** A checkout at Stripe, which is called a session too, and a thing at Twilio, whose `sid` it is (svc-1008-05). They open nothing. */
 const ID_OF_THING = /^(?:(?:cs|bps)_(?:test|live)_[A-Za-z0-9]+|[A-Z]{2}[0-9a-f]{32})$/;
 /** Express writes `s:` and a signature into its cookie, and encodes both. */
@@ -217,8 +217,8 @@ function isWhollySecret(raw: string, label: Label | undefined, formsOnly: boolea
   return isRandom && !ID_OF_THING.test(trimmed) && !(label && namesIdentifier(label)) && !isMadeOfWords(trimmed);
 }
 
-/** The rest of a value, up to the next name (`password=…,user=…`) or to a sign that closes something: `"}`, `</`. */
-const REST_OF_VALUE = /(?:[^\s"'`<>&,;]|[,;"'`<>&](?![\s"'`<>&,;:)\]}/\\]|[\w-]{1,60}[=:]|$))*/y;
+/** The rest of a value, up to a blank, to the next name (`password=…,user=…`) or to what closes it: `</`, or a quotation mark at the end of a value. */
+const REST_OF_VALUE = /(?:(?![,;&][\w.-]{1,60}["']?[=:]|<\/|["'`](?:[\s,;}\])]|$))\S)*/y;
 /** Where a value ends that a form or a name found only up to a sign, or up to a length. */
 function endOfValue(text: string, from: number): number {
   REST_OF_VALUE.lastIndex = from;
@@ -227,7 +227,7 @@ function endOfValue(text: string, from: number): number {
 /** `${DB_PASSWORD_1}` and `getPassword1()` stand for a value. */
 const STANDS_FOR_VALUE = /^(?:\$\{[^{}]*\}?|[A-Za-z_$][\w$.]*\((?:.*\))?)[;,.]*$/;
 
-/** The credentials that a mark beside them gives away, by their place. */
+/** The credentials that a mark beside them gives away, by their place. Only behind a name stands code: a password in an address may end like a call. */
 const markedPlaces = (text: string): Place[] =>
   [...MARKED_WITHOUT_NAME, ...MARKED_BY_NAME].flatMap(([form, holds], i) => {
     const goesOn = i >= MARKED_WITHOUT_NAME.length;
@@ -236,7 +236,7 @@ const markedPlaces = (text: string): Place[] =>
       const value = m[1] ?? m[0];
       const start = m.index + m[0].lastIndexOf(value);
       const written = value.replaceAll('\0', '');
-      if (start < done || written === '' || STANDS_FOR_VALUE.test(written) || (holds && !holds(written))) return [];
+      if (start < done || written === '' || (goesOn && STANDS_FOR_VALUE.test(written)) || (holds && !holds(written))) return [];
       done = goesOn ? endOfValue(text, start + value.length) : start + value.length;
       return [[start, done]];
     });

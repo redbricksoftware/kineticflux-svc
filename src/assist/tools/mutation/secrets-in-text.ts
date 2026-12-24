@@ -117,7 +117,7 @@ export function jsonPartsOf(text: string): JsonPart[] | null {
   return null;
 }
 
-const NAME = /(?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{0,99})(\\{0,16}["'`])?(?:\0\0)?\]?[ \t]{0,32}(=>|:(?!:)|=(?![=~>]))[ \t]{0,32}/g;
+const NAME = /(?<![A-Za-z0-9_-]|[^\s;"'`]\.)([A-Za-z][A-Za-z0-9_.-]{0,99})(\\{0,16}["'`])?(?:\0\0)?\]?[ \t]{0,32}(=>|:(?!:)|=(?![=~>]))[ \t]{0,32}/g;
 const OPENING = /\\{0,16}["'`]/y;
 const SCHEME = /(?:bearer|basic|token|digest|api-?key)[ \t]{1,3}/iy;
 const WORD = /(?:\[REDACTED\]|[^\s"'`<>&;,}\]])+/y;

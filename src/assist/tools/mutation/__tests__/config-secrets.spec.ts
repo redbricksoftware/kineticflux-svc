@@ -527,13 +527,39 @@ describe('a longer text in which a credential stands (svc-1023-01)', () => {
     ['next=https%3A%2F%2Fapp%3Aa%2Fpw-1%40example.com%2Fa&x=1', 'next=https%3A%2F%2Fapp%3A[REDACTED]%40example.com%2Fa&x=1'],
     ['http://app:a long pw-1 here@localhost is down', 'http://app:[REDACTED]@localhost is down'],
     ['postgres://{{u}}:pre{{p}}post1@db/shop', 'postgres://{{u}}:[REDACTED]@db/shop'],
+    // A password in an address may end like a call, or begin like a template (svc-1023-01)
+    ['git clone https://ann:kX9qLmZ2p(1)@git.example/a.git', 'git clone https://ann:[REDACTED]@git.example/a.git'],
+    ['postgres://app:kX9qLmZ2p(1)@db/x', 'postgres://app:[REDACTED]@db/x'],
+    ['app:kX9qLmZ2p(1)@tcp(db:3306)/x', 'app:[REDACTED]@tcp(db:3306)/x'],
+    ['jdbc:oracle:thin:app/kX9qLmZ2p(1)@h', 'jdbc:oracle:thin:app/[REDACTED]@h'],
+    ['postgres://app:${kX9qLmZ2p@db/x', 'postgres://app:[REDACTED]@db/x'],
+    ['postgres://ann:{{p}}/kX9qLmZ2p@db/shop', 'postgres://ann:[REDACTED]@db/shop'],
+    ['https://ann:{{p}}#kX9qLmZ2p@git.example/a.git', 'https://ann:[REDACTED]@git.example/a.git'],
+    // What a sign cut off from a value goes too, up to the next name or the end of what holds it
+    ['pwd=kX9qLmZ2p,Rt5<a&w7 next', 'pwd=[REDACTED] next'],
+    ['Passwort: kX9qLmZ2p"rest4', 'Passwort: [REDACTED]'],
+    ['password=kX9q,LmZ2p<Rt5&w7 next, sk-ant-api03-abcdefghijklmnopqrstuvwxyz', 'password=[REDACTED] next, [REDACTED]'],
+    ["password: 'kX9qLmZ2p', user: 'ann'", "password: '[REDACTED]', user: 'ann'"],
+    ['password=kX9qLmZ2p,user=ann', 'password=[REDACTED],user=ann'],
+    ['<password>kX9qLmZ2p</password><user>ann</user>', '<password>[REDACTED]</password><user>ann</user>'],
+    // An expression ends what is before it, and one that names a credential is none
+    ['{{ $steps.a.password=kX9qLmZ2p }} and kX9qLmZ2p7 stay', '{{ $steps.a.password=kX9qLmZ2p }} and kX9qLmZ2p7 stay'],
+    ...['koa.sess.sig', 'session', 'laravel_session', '.AspNetCore.Session'].map((name) => [`Set-Cookie ${name}=k3J9xQ2mLp8RtV5wZ7bN; path=/`, `Set-Cookie ${name}=[REDACTED]; path=/`]),
   ])('loses only the credential in %j', (line, shown) => {
     expect(hideSecretsInValue(around(line))).toBe(around(shown));
     expect(hideSecretsInValue({ body: around(line) }, undefined, true)).toEqual({ body: around(shown) });
     expect(hideSecretsInValue(JSON.stringify({ body: around(line) }))).toBe(JSON.stringify({ body: around(shown) }));
   });
 
-  it.each(['http://{{host}}:{{port}}/x and then a@b.com', 'postgres://${user}:${password}@${host}/shop', 'postgres://{{u}}:{{p}}@db/shop', 'the session: cs_test_a1B2c3D4e5F6g7H8i9J0'])('leaves a template or the id of a thing: %j', (line) => {
+  it.each([
+    'http://{{host}}:{{port}}/x and then a@b.com',
+    'http://api.example.com:{{port}}/users/a@b.com',
+    'http://localhost:{{port}}/@scope/x',
+    'postgres://db:{{port}}/shop and a@b.com',
+    'postgres://${user}:${password}@${host}/shop',
+    'postgres://{{u}}:{{p}}@db/shop',
+    'the session: cs_test_a1B2c3D4e5F6g7H8i9J0',
+  ])('leaves a template or the id of a thing: %j', (line) => {
     expect(hideSecretsInValue(around(line))).toBe(around(line));
   });
 
@@ -563,8 +589,8 @@ describe('a longer text in which a credential stands (svc-1023-01)', () => {
     expect(holdsSentinel(args)).toBe(true);
   });
 
-  it.each([['-----BEGIN PRIVATE KEY----- '], ['password=aB3xK9qLmZ,'], ['password=ab1cdefg,']])('2 MB of %j take little time', (part) => {
-    const text = part.repeat(2_000_000 / part.length);
+  it.each([['-----BEGIN PRIVATE KEY----- '], ['password=aB3xK9qLmZ,'], ['password=ab1cdefg,'], ['password=ab1cdefg>'], ['http://a:\0/']])('2 MB of %j take little time', (part) => {
+    const text = `${part.repeat(2_000_000 / part.length)} sk-ant-api03-abcdefghijklmnopqrstuvwxyz`;
     expect(cpuSeconds(() => hideSecretsInValue(text), 1)).toBeLessThan(1);
   });
 });
