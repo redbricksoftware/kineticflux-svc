@@ -14,6 +14,7 @@ import { ConnectorInstanceService } from '../../src/connectors/services/connecto
 import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service.js';
 import { connectorRefreshLeaseKey } from '../../src/connectors/internal/credentials/refreshLease.constants.js';
 import { ConnectorRefreshLeaseService } from '../../src/connectors/internal/credentials/refreshLease.service.js';
+import { SignInRenewalSchedule } from '../../src/connectors/internal/credentials/signInRenewal.schedule.js';
 import { RotatedSecretStore } from '../../src/connectors/internal/credentials/rotatedSecret.store.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
@@ -192,6 +193,61 @@ describe('connector instance lifecycle (e2e)', () => {
     expect(redeemed).toEqual(['refresh-0']);
   });
 
+  describe('D125: a sign-in to Outreach that no run uses', () => {
+    const { OUTREACH_OAUTH_CLIENT_ID, OUTREACH_OAUTH_CLIENT_SECRET } = process.env;
+    beforeAll(() => Object.assign(process.env, { OUTREACH_OAUTH_CLIENT_ID: 'app', OUTREACH_OAUTH_CLIENT_SECRET: 'app-secret' }));
+    afterAll(() => {
+      for (const [name, before] of Object.entries({ OUTREACH_OAUTH_CLIENT_ID, OUTREACH_OAUTH_CLIENT_SECRET })) {
+        if (before === undefined) delete process.env[name];
+        else process.env[name] = before;
+      }
+    });
+    /** Signed in ten days ago, of the fourteen that the refresh token lives. */
+    const signedIn = async (name: string) => {
+      const redeemed: (string | null)[] = [];
+      jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+        if (!urlOf(input).startsWith('https://api.outreach.io/')) throw new Error('no network in this test');
+        redeemed.push(refreshTokenOf(init));
+        const reply = new Response(JSON.stringify({ access_token: `access-${redeemed.length}`, refresh_token: `refresh-${redeemed.length}`, expires_in: 7200 }));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return reply;
+      });
+      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('outreach'), name, credsJson: { accessToken: 'access-0-0000000000' } } as never, actor);
+      const { secretRefId } = (await reload(connectorInstanceId)).instance;
+      const ref = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: secretRefId!, organizationId: orgId });
+      vault.set(ref.vaultPath, JSON.stringify({ accessToken: 'access-0', refreshToken: 'refresh-0', accessTokenExpiresAt: 1 }));
+      await ds.query(`UPDATE "secret_refs" SET "valueChangedAt" = now() - interval '10 days' WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, orgId]);
+      await app.get<Redis>(IB_REDIS_CLIENT, { strict: false }).del(`kf:connector:sign-in-renewal:${secretRefId}`);
+      return { connectorInstanceId, redeemed };
+    };
+    const renewDue = () => app.get(SignInRenewalSchedule, { strict: false }).renewDue(new Date());
+    const run = async (id: string) => ((await app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(id, orgId)).creds as { accessToken: string }).accessToken;
+
+    it('is renewed once when two servers and a run are at it together, and is not due after that', async () => {
+      const { connectorInstanceId, redeemed } = await signedIn('Outreach, two servers');
+      const [, , used] = await Promise.all([renewDue(), renewDue(), run(connectorInstanceId)]);
+      expect(used).toBe('access-1');
+      expect(redeemed).toEqual(['refresh-0']);
+      expect((await reload(connectorInstanceId)).stored).toMatchObject({ accessToken: 'access-1', refreshToken: 'refresh-1' });
+      await renewDue();
+      expect(redeemed).toEqual(['refresh-0']);
+    });
+
+    it('is not lost when Vault does not take the renewed one', async () => {
+      const { connectorInstanceId, redeemed } = await signedIn('Outreach, Vault down');
+      vaultIsDown = true;
+      try {
+        await renewDue();
+      } finally {
+        vaultIsDown = false;
+      }
+      expect((await reload(connectorInstanceId)).stored).toMatchObject({ refreshToken: 'refresh-0' });
+      expect(await run(connectorInstanceId)).toBe('access-1');
+      expect((await reload(connectorInstanceId)).stored).toMatchObject({ refreshToken: 'refresh-1' });
+      expect(redeemed).toEqual(['refresh-0']);
+    });
+  });
+
   it('svc-1015-01: an edit while the vendor renews the token keeps the new refresh token, and one typed in meanwhile too', async () => {
     let answer!: () => void;
     let asked!: () => void;
@@ -239,11 +295,11 @@ describe('connector instance lifecycle (e2e)', () => {
     const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('gitlab'), name: 'gitlab, two edits', credsJson: { baseUrl: 'https://one.invalid', accessToken: 'first-token-0000000000' } } as never, actor);
     const lease = app.get(ConnectorRefreshLeaseService, { strict: false });
     const taken: string[] = [];
-    const runExclusive = lease.runExclusive.bind(lease);
-    jest.spyOn(lease, 'runExclusive').mockImplementation(async (id, work, whileWaiting) => {
+    const runEdit = lease.runEdit.bind(lease);
+    jest.spyOn(lease, 'runEdit').mockImplementation(async (id, work) => {
       taken.push(id);
       if (taken.length === 1) await service.update(orgId, connectorInstanceId, { credsJsonPatch: { accessToken: 'second-token-000000000' } }, actor);
-      return runExclusive(id, work, whileWaiting);
+      return runEdit(id, work);
     });
     const { secretRefId: first } = (await reload(connectorInstanceId)).instance;
     await service.update(orgId, connectorInstanceId, { credsJsonPatch: { baseUrl: 'https://one.invalid', accessToken: 'third-token-0000000000' } }, actor);

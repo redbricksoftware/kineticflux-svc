@@ -36,7 +36,7 @@ type Account = 1 | 2;
 interface Vendor {
   service: Type<unknown>;
   /** Overrides of the token answer, which has access_token, refresh_token and expires_in. */
-  token?: (n: Account) => Record<string, unknown>;
+  token?: (n: Account, accessToken: string) => Record<string, unknown>;
   /** Other vendor answers, by a part of the URL. */
   api?: Record<string, (n: Account) => unknown>;
   startArgs?: (n: Account) => unknown[];
@@ -62,7 +62,7 @@ const VENDORS: Record<string, Vendor> = {
   m365: { service: MicrosoftOauthService, ...microsoft },
   monday: { service: MondayOauthService, api: { 'api.monday.com/v2': (n) => ({ data: { me: { id: '1', account: { id: `${n}`, name: 'Same name' } } } }) } },
   notion: { service: NotionOauthService, token: (n) => ({ workspace_id: uuid(n), workspace_name: 'Same name', bot_id: uuid(n) }) },
-  outreach: { service: OutreachOauthService, token: (n) => ({ access_token: `e30.${Buffer.from(JSON.stringify({ org_user_id: 1, sub: `same@org${n}.test` })).toString('base64url')}.sig` }) },
+  outreach: { service: OutreachOauthService, token: (n, accessToken) => ({ access_token: `e30.${Buffer.from(JSON.stringify({ org_user_id: 1, sub: `same@org${n}.test` })).toString('base64url')}.${accessToken}` }) },
   pinterest: { service: PinterestOauthService, api: { user_account: (n) => ({ id: `${n}`, username: 'same_name' }) } },
   'power-bi': { service: PowerBiOauthService, ...microsoft },
   quickbooks: { service: QuickbooksOauthService, callbackArgs: (n, state) => ['code', state, `100000${n}`] },
@@ -143,7 +143,7 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
   function vendorAnswers(vendor: Vendor, n: Account, accessToken: string): void {
     jest.spyOn(global, 'fetch').mockImplementation((input) => {
       const url = input instanceof Request ? input.url : String(input);
-      const answer = Object.entries(vendor.api ?? {}).find(([part]) => url.includes(part))?.[1](n) ?? { access_token: accessToken, refresh_token: `refresh-${accessToken}`, expires_in: 3600, ...vendor.token?.(n) };
+      const answer = Object.entries(vendor.api ?? {}).find(([part]) => url.includes(part))?.[1](n) ?? { access_token: accessToken, refresh_token: `refresh-${accessToken}`, expires_in: 3600, ...vendor.token?.(n, accessToken) };
       return Promise.resolve(new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } }));
     });
   }
@@ -160,7 +160,7 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
     const instance = await ds.getRepository(ConnectorInstance).findOneByOrFail({ connectorInstanceId, organizationId });
     const ref = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: instance.secretRefId!, organizationId });
     const secret = JSON.parse(vault.get(ref.vaultPath)!) as { accessToken?: string; refreshToken?: string; botToken?: string };
-    return { instance, ref, token: secret.accessToken ?? secret.botToken ?? secret.refreshToken?.replace('refresh-', '') };
+    return { instance, ref, token: (secret.accessToken ?? secret.botToken ?? secret.refreshToken?.replace('refresh-', ''))?.split('.').pop() };
   }
 
   it.each(Object.keys(VENDORS))('%s: each account keeps its own connection, also after a rename', async (key) => {
