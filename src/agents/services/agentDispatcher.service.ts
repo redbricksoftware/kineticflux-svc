@@ -15,7 +15,7 @@ import type { Pool, PoolClient, Notification } from 'pg';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentLastSeenKey, agentSseSlotsKey, SSE_SLOT_STALE_AFTER_MS } from '../../shared/sse/sseSlots.constants.js';
-import { AGENT_CHANGES_CHANNEL, type AgentChange, parseAgentChange } from '../agentChanges.js';
+import { AGENT_CHANGES_CHANNEL, type AgentChange, announceAgentChange, parseAgentChange } from '../agentChanges.js';
 import { AgentAuthService } from './agentAuth.service.js';
 import { buildRunAssignedPayload, RUN_ASSIGNED_EVENT } from './runAssigned.payload.js';
 
@@ -486,10 +486,12 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         this.scheduleListenerReconnect();
       });
 
+      client.on('notification', (msg: Notification) => this.onPgNotification(msg));
       await client.query('LISTEN agent_run_pending');
       await client.query(`LISTEN ${AGENT_CHANGES_CHANNEL}`);
+      // Nobody told it what happened before that.
+      this.auth.invalidateAll();
       this.reconnectAttempt = 0; // reset on successful connect
-      client.on('notification', (msg: Notification) => this.onPgNotification(msg));
       this.logger.log('LISTEN agent_run_pending active');
     } catch (err) {
       this.logger.error('Failed to start LISTEN agent_run_pending', err);
@@ -771,6 +773,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
           status: RunStatusENUM.FAILED,
           actorUserId: run.actorUserId ?? null,
         });
+        // This server need not be the one with the connection of the agent.
+        if (run.executionTargetAgentId) await announceAgentChange(this.ds, { kind: 'run_ended', agentId: run.executionTargetAgentId, flowRunId: run.flowRunId });
         this.logger.warn(`Run ${run.flowRunId} failed — agent heartbeat stale beyond ${getOfflineTimeoutS()}s`, { flowRunId: run.flowRunId, org_id: run.organizationId });
       }
 

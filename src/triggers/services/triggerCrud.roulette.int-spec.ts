@@ -269,6 +269,32 @@ describe('FlowService on real secrets (svc-928-02, svc-919-08, real Postgres)', 
   });
 });
 
+describe('update (real Postgres)', () => {
+  it('waits for another change of the trigger, and keeps it (svc-116-02)', async () => {
+    const { triggerId } = await crud.create(orgId, flowId, { vertexId: 'v-both', kind: TriggerKindENUM.WEBHOOK }, userId);
+    const where = { triggerId, organizationId: orgId };
+    const other = ds.createQueryRunner();
+    await other.startTransaction();
+    try {
+      const { config } = await triggerRepo.findOneByOrFail(where);
+      await other.manager.update(Trigger, where, { config: { ...config, maxBodyBytes: 4_321 } });
+      const patched = crud.update(orgId, flowId, triggerId, { config: { captureBody: false } }, userId).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      const isWaiting = async () => (await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND "wait_event_type" = 'Lock' AND "query" LIKE '%"triggers"%'`)).length > 0;
+      for (let i = 0; i < 250 && !(await isWaiting()); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await isWaiting()).toBe(true);
+      await other.commitTransaction();
+      expect(await patched).toBeNull();
+      expect((await triggerRepo.findOneByOrFail(where)).config).toMatchObject({ maxBodyBytes: 4_321, captureBody: false });
+    } finally {
+      if (other.isTransactionActive) await other.rollbackTransaction();
+      await other.release();
+    }
+  });
+});
+
 // ─── 2-4: DELETE → POST on the same vertex ───────────────────────────────────
 
 describe('softDelete — the vertex is released for a fresh trigger (roulette 2-4, real Postgres)', () => {

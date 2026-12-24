@@ -23,6 +23,9 @@ describe('validateScheduleFloor', () => {
   it('accepts a daily cron under a 900s floor', () => {
     expect(validateScheduleFloor('0 9 * * *', 'UTC', 900).ok).toBe(true);
   });
+  it.each(['America/Nuuk', 'America/Scoresbysund'])('accepts one day of a March in %s, where the clocks change at midnight (svc-115-05)', (tz) => {
+    for (const now of ['2026-02-01', '2026-06-09', '2026-11-20', '2027-03-28']) expect(validateScheduleFloor('0 9 1 3 *', tz, 900, new Date(now)).ok).toBe(true);
+  });
   it('rejects an invalid cron', () => {
     expect(() => cronNext('not a cron', 'UTC', new Date('2026-06-09T00:00:00Z'))).toThrow();
   });
@@ -80,6 +83,8 @@ describe('validateScheduleFloor', () => {
     ['0 9 * * 1', 'UTC', 604_800],
     ['0 9 1 * 1', 'UTC', 86_400], // one or the other day
     ['*/40 */6 * * *', 'Asia/Kolkata', 2_400],
+    ['30 0,23 * * *', 'America/Nuuk', 3_600], // the clocks change in the evening
+    ['*/30 * * * *', 'Australia/Lord_Howe', 1_800], // by half an hour
   ])('%s in %s: the smallest gap is %i s, the same as with each fire of the year (svc-115-05)', (cron, tz, gap) => {
     expect(walked(cron, tz, now)).toBe(gap);
     expect(validateScheduleFloor(cron, tz, gap, now)).toEqual({ ok: true, minGapSeconds: gap });

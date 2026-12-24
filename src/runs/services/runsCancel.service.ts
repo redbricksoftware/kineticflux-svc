@@ -8,6 +8,7 @@ import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { requestRunCancel } from '../../shared/runCancelRequest.js';
 import { withDeadline } from '../../shared/withDeadline.js';
+import { announceAgentChange } from '../../agents/agentChanges.js';
 import { announced, claimAnnouncements, unclaim, type CancelledRun } from './runsOfDeletedFlows.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -134,6 +135,7 @@ export class RunsCancelService {
     // terminal-event bridge emits the terminal event when the worker finishes —
     // emitting here too would double-emit (M12).
     if (transitioned) {
+      if (run.executionTargetAgentId) await this.tellServers(run.executionTargetAgentId, flowRunId);
       await this.events.sendMessage('run.cancelled', cancelledEvent({ organizationId, flowId: run.flowId, flowName: run.flow?.name ?? null, flowRunId }, actorUserId));
     }
 
@@ -160,7 +162,7 @@ export class RunsCancelService {
     while (!this.stopping) {
       const batch = await claimAnnouncements(em, ANNOUNCE_BATCH);
       if (batch.length === 0) return;
-      await Promise.all(batch.map((run) => this.removeJob(run.flowRunId)));
+      await Promise.all(batch.map((run) => (run.agentId ? this.tellServers(run.agentId, run.flowRunId) : this.removeJob(run.flowRunId))));
       while (batch.length > 0 && !this.stopping) {
         const group = batch.splice(0, EVENTS_AT_ONCE);
         await Promise.all(
@@ -170,6 +172,11 @@ export class RunsCancelService {
       }
       if (batch.length > 0) await unclaim(em, batch);
     }
+  }
+
+  /** The run may have been sent to the agent already: the server with its connection has the slot free then. */
+  private tellServers(agentId: string, flowRunId: string): Promise<void> {
+    return announceAgentChange(this.runsRepo.manager.connection, { kind: 'run_ended', agentId, flowRunId });
   }
 
   private async removeJob(flowRunId: string): Promise<void> {

@@ -336,6 +336,14 @@ describe('AgentRuntimeService', () => {
       );
     });
 
+    it('finds a flow that the replica does not have yet (svc-003-06)', async () => {
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(null);
+      dsManager.findOne.mockImplementation((entity: unknown) => Promise.resolve(entity === Flow ? makeFlow() : makeFlowVersion()));
+      expect((await svc.getSnapshot('run-1', agentCtx)).flow.flowId).toBe('flow-1');
+      expect(dsManager.findOne).toHaveBeenCalledWith(Flow, { where: { flowId: 'flow-1', organizationId: 'org-1' } });
+    });
+
     it('throws NotFoundException when run not found', async () => {
       flowRunsWrite.findOne.mockResolvedValue(null);
 
@@ -571,6 +579,8 @@ describe('AgentRuntimeService', () => {
       await end();
       expect(events.emit).toHaveBeenCalledTimes(1);
       expect(events.emit).toHaveBeenCalledWith(event, expect.objectContaining({ flowRunId: 'run-1', flowName: 'My Flow', errorType: told?.type ?? null, errorMessage: told?.message ?? null }));
+      // Another server may have the stream of the agent, and its slot.
+      expect(dsQuery).toHaveBeenLastCalledWith('SELECT pg_notify($1, $2)', ['agent_changes', JSON.stringify({ kind: 'run_ended', agentId: 'agent-1', flowRunId: 'run-1' })]);
     });
   });
 
@@ -1061,6 +1071,13 @@ describe('AgentRuntimeService', () => {
       const v = await svc.budgetCheck('run-1', agentCtx);
       expect(v.canProceed).toBe(true);
       expect(v.remainingCredits).toBe('750');
+    });
+
+    it('finds the owner of a run that the replica does not have yet (svc-003-06)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
+      gate.creditVerdict.mockResolvedValueOnce(creditVerdict());
+      expect((await svc.budgetCheck('run-1', agentCtx)).canProceed).toBe(true);
     });
 
     it('refuses an org whose credits are exhausted', async () => {

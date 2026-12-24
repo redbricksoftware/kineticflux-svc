@@ -130,6 +130,19 @@ describe('AgentAuthService', () => {
     expect(mockManager.findOne).toHaveBeenCalledTimes(2);
   });
 
+  it('invalidateAll: every token is looked up again, also one that is being looked up (svc-002-08)', async () => {
+    const token = 'e'.repeat(64);
+    const hash = await argon2.hash(token, { type: argon2.argon2id });
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: hash }));
+    const first = svc.verifyBearer(token, '1.2.3.4');
+    svc.invalidateAll();
+    await first;
+    await svc.verifyBearer(token, '1.2.3.4');
+    svc.invalidateAll();
+    await svc.verifyBearer(token, '1.2.3.4');
+    expect(mockManager.findOne).toHaveBeenCalledTimes(3);
+  });
+
   it('sweepExpired evicts an expired entry from BOTH maps (ASMISC-5)', async () => {
     const token = 'h'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });

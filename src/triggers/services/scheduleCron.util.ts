@@ -21,14 +21,31 @@ const HOUR_MS = 60 * 60 * 1000;
 /** Has each day of a year, and each change of the clocks in it. */
 const FLOOR_CHECK_DAYS = 400;
 
-/** As `GMT-05:00`. */
-function offsetOf(format: Intl.DateTimeFormat, at: number): string {
-  return format.formatToParts(at).find(({ type }) => type === 'timeZoneName')?.value ?? '';
+/** With the offset of the zone as `GMT-05:00`. */
+const offsetFormat = (timezone: string): Intl.DateTimeFormat => new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'longOffset' });
+
+/** In milliseconds. */
+function offsetOf(format: Intl.DateTimeFormat, at: number): number {
+  const [, sign, hours, minutes, seconds = '0'] = /GMT([+-])(\d+):(\d+)(?::(\d+))?/.exec(format.formatToParts(at).find(({ type }) => type === 'timeZoneName')?.value ?? '') ?? [];
+  return hours === undefined ? 0 : (sign === '-' ? -1 : 1) * ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
+}
+
+/**
+ * The last fire at or before `at`, by the clocks as they are then. Not `prev()` in the zone itself: it does not
+ * find 1 March from April when the clocks of the zone change at midnight, as in Nuuk (svc-115-05).
+ */
+function lastFireBefore(cron: string, timezone: string, at: number): number {
+  const offset = offsetOf(offsetFormat(timezone), at);
+  return (
+    CronExpressionParser.parse(cron, { currentDate: new Date(at + offset + 1), tz: 'UTC' })
+      .prev()
+      .getTime() - offset
+  );
 }
 
 /** The instants between `from` and `to` at which the clocks of the zone change, to the minute. */
 function clockChanges(timezone: string, from: number, to: number): number[] {
-  const format = new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'longOffset' });
+  const format = offsetFormat(timezone);
   const changes: number[] = [];
   // Every five days: no zone changes there and back in less.
   const step = 5 * 24 * HOUR_MS;
@@ -93,9 +110,10 @@ export function validateScheduleFloor(cron: string, timezone: string, floorSecon
   // A schedule has no smaller gap.
   if (minGap === 1) return found();
   for (const change of clockChanges(tz, now.getTime(), until)) {
-    const fires = CronExpressionParser.parse(cron, { currentDate: new Date(change - 1.5 * HOUR_MS), tz });
+    const from = Math.floor((change - 1.5 * HOUR_MS) / 1000) * 1000;
+    const fires = CronExpressionParser.parse(cron, { currentDate: new Date(from), tz });
     // From the last fire before to the first behind.
-    for (let before = fires.prev().getTime(); before <= change + 1.5 * HOUR_MS;) {
+    for (let before = lastFireBefore(cron, tz, from); before <= change + 1.5 * HOUR_MS;) {
       const next = fires.next().getTime();
       if (isBelow((next - before) / 1000)) return found();
       before = next;
