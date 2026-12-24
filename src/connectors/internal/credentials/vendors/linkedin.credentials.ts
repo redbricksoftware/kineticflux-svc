@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiserEntry } from '../context.js';
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * LinkedIn OAuth2 credentials (authType=LINKEDIN_OAUTH2). Two-field envelope:
@@ -10,11 +10,9 @@ import type { MaterialiserEntry } from '../context.js';
  * accessToken lives in Vault via SecretRef. Access tokens are ~60 days for
  * standard sign-in.
  *
- * `refreshToken` (issued only to MDP partners; standard sign-in issues none) STAYS
- * IN SVC (Vault) — it is never forwarded to the runner or to on-prem agents. Nothing
- * consumes it today (neither svc nor the runner), so forwarding it when present was
- * pure exposure (SVC-SEC-190 / RUN-SEC-071). It remains Vault-side for the v2 refresh
- * path. Same withhold bar as AdRoll (the matched deferred-refresh control).
+ * `refreshToken` (issued only to partners that LinkedIn has approved) STAYS IN SVC (Vault): it is never
+ * forwarded to the runner or to on-prem agents (SVC-SEC-190). svc renews the access token with it, see
+ * refreshedAccessToken. Without one the sign-in ends with the access token: `signInEndsAt` on the metadata.
  * Mirrors LinkedinOAuth2CredentialsDTO in shared-dto.
  */
 export interface ResolvedLinkedinOAuth2Credentials {
@@ -22,7 +20,8 @@ export interface ResolvedLinkedinOAuth2Credentials {
   readonly accessToken: string;
 }
 
-function materialiseLinkedinOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedLinkedinOAuth2Credentials {
+async function materialiseLinkedinOAuth2(ctx: RenewingMaterialiseContext): Promise<ResolvedLinkedinOAuth2Credentials> {
+  const { connectorInstanceId, instance, parsed } = ctx;
   // personId is non-secret → lives on instance.metadata (written by the OAuth callback
   // from the /v2/userinfo endpoint, urn:li:person: prefix stripped).
   // accessToken (and optional refreshToken for MDP partners) live in Vault.
@@ -35,19 +34,17 @@ function materialiseLinkedinOAuth2(connectorInstanceId: string, instance: Connec
   if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
     throw new BadRequestException(`LinkedIn OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
-  // refreshToken is deliberately NOT read here: standard sign-in OAuth2 issues none,
-  // and the MDP-partner token that may sit in Vault is never forwarded to the runner
-  // — see the withhold note on ResolvedLinkedinOAuth2Credentials. No presence check
-  // either, since its absence is the normal case.
-  return {
-    personId: merged.personId,
-    accessToken: merged.accessToken,
-  };
+  return { personId: merged.personId, accessToken: hasRefreshToken(parsed) ? await refreshedAccessToken('linkedin', ctx) : merged.accessToken };
 }
+
+const hasRefreshToken = ({ refreshToken }: Record<string, unknown>): boolean => typeof refreshToken === 'string' && refreshToken !== '';
 
 export const linkedinEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2,
-    materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2, creds: materialiseLinkedinOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
+    // No `refreshTokenDays`: it ends a year after the sign-in, and a renewal does not change that.
+    renewsStoredToken: hasRefreshToken,
+    hasApp: hasAppOf('linkedin'),
+    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2, creds: await materialiseLinkedinOAuth2(ctx) }),
   },
 ];

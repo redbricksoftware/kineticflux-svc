@@ -127,6 +127,7 @@ describe('SignInRenewalSchedule (D125)', () => {
       LINEAR_OAUTH2: 30,
       MICROSOFT_OAUTH2: 90,
       outreach: 14,
+      PINTEREST_OAUTH2: 60,
       QUICKBOOKS_OAUTH2: 100,
       RINGCENTRAL_OAUTH2: 7,
       XERO_OAUTH2: 60,
@@ -134,7 +135,7 @@ describe('SignInRenewalSchedule (D125)', () => {
     });
     // These do not end for want of use, or no renewal prolongs them. The last three sign in with a client secret.
     const others = ALL_MATERIALISER_ENTRIES.filter((entry) => entry.renewsStoredToken && !entry.refreshTokenDays).map(({ authType, vendor }) => vendor ?? authType);
-    expect(others.sort()).toEqual(['GUSTO_OAUTH2', 'SQUARE_OAUTH2', 'greenhouse', 'helpscout', 'zuora']);
+    expect(others.sort()).toEqual(['GUSTO_OAUTH2', 'LINKEDIN_OAUTH2', 'SQUARE_OAUTH2', 'greenhouse', 'helpscout', 'zuora']);
   });
 
   describe('the server stops', () => {

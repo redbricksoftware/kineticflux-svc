@@ -230,7 +230,6 @@ const CASES: readonly ShapeCase[] = [
     refreshEnv: { DOCUSIGN_OAUTH_CLIENT_ID: 'test-oauth-client-id', DOCUSIGN_OAUTH_CLIENT_SECRET: 'test-oauth-client-secret' },
   },
 
-  // ── v1 deferred-refresh: NOTHING consumes the refresh token (svc or runner) ──
   {
     name: 'pinterest (PINTEREST_OAUTH2)',
     authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
@@ -238,6 +237,7 @@ const CASES: readonly ShapeCase[] = [
     metadata: { username: 'pinner' },
     vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
     expectedCredsKeys: ['username', 'accessToken'],
+    refreshEnv: { PINTEREST_OAUTH_CLIENT_ID: 'id', PINTEREST_OAUTH_CLIENT_SECRET: 'secret' },
   },
   {
     name: 'ringcentral (RINGCENTRAL_OAUTH2)',
@@ -283,6 +283,7 @@ const CASES: readonly ShapeCase[] = [
     metadata: { personId: 'li-person-id' },
     vault: { accessToken: 'stored-access', refreshToken: 'stored-mdp-refresh' },
     expectedCredsKeys: ['personId', 'accessToken'],
+    refreshEnv: { LINKEDIN_OAUTH_CLIENT_ID: 'id', LINKEDIN_OAUTH_CLIENT_SECRET: 'secret' },
   },
 
   // ── matched controls: these already withheld, and must keep withholding ──

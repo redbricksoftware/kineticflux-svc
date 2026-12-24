@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -16,6 +17,7 @@ interface LinkedinOAuthTokenResponse {
   token_type?: string;
   scope?: string;
   expires_in?: number;
+  refresh_token_expires_in?: number;
   error?: string;
   error_description?: string;
 }
@@ -26,6 +28,9 @@ interface LinkedinUserInfoResponse {
   email?: string;
   [key: string]: unknown;
 }
+
+/** 365 days, https://learn.microsoft.com/en-us/linkedin/shared/authentication/programmatic-refresh-tokens */
+const REFRESH_TOKEN_SEC = 365 * 24 * 60 * 60;
 
 /**
  * LinkedIn OAuth2 service (confidential server-side flow, no PKCE).
@@ -58,11 +63,8 @@ interface LinkedinUserInfoResponse {
  *
  * State redis key: `kf:oauth:linkedin:state:<nonce>` (single-use enforcement).
  *
- * NOTE (v1): The runner re-resolves credentials from svc on each run — it does NOT
- * automatically refresh the access token between runs. Re-connection through the
- * OAuth modal is the recovery path if the access token expires or is revoked.
- * Token refresh support is a v2 concern (and is only relevant for MDP partners who
- * receive refresh tokens).
+ * svc renews the access token with the refresh token, if LinkedIn gave one (refreshedAccessToken). Otherwise
+ * only signing in again helps when it has expired; `signInEndsAt` on the metadata says when.
  */
 @Injectable()
 export class LinkedinOauthService extends AuthCodeOauthBaseService {
@@ -146,7 +148,8 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
 
     // 1) SecretRef carrying accessToken (+ optional refreshToken).
     // Standard sign-in does not issue refresh tokens; MDP partners may receive one.
-    const secretValue: Record<string, string> = { accessToken: tokens.access_token };
+    const accessTokenExpiresAt = Date.now() + oauthExpiresInSec('linkedin', tokens.expires_in) * 1000;
+    const secretValue: Record<string, unknown> = { accessToken: tokens.access_token, accessTokenExpiresAt };
     if (tokens.refresh_token) {
       secretValue.refreshToken = tokens.refresh_token;
     }
@@ -169,6 +172,8 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
           personId,
           grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
           hasRefreshToken: Boolean(tokens.refresh_token),
+          // Nothing can renew it after that, so the person who signed in should do so again before.
+          signInEndsAt: new Date(tokens.refresh_token ? Date.now() + (tokens.refresh_token_expires_in ?? REFRESH_TOKEN_SEC) * 1000 : accessTokenExpiresAt).toISOString(),
         },
         eventSource: 'linkedin-oauth',
       },

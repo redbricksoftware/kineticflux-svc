@@ -260,6 +260,12 @@ describe('LinkedinOauthService', () => {
         expect.anything(), // SVC-BUG-244 WS-E follow-up: the em threaded through the single txn
       );
 
+      const { value } = secretRefService.reissueActive.mock.calls[0][1];
+      const { accessTokenExpiresAt } = JSON.parse(value) as { accessTokenExpiresAt: number };
+      expect(Math.abs(accessTokenExpiresAt - Date.now() - 60 * 86_400_000)).toBeLessThan(60_000);
+      // Without a refresh token the sign-in ends with the access token (svc-1030-01).
+      expect((instanceWrite.create.mock.calls as Array<[{ metadata: { signInEndsAt: string } }]>)[0][0].metadata.signInEndsAt).toBe(new Date(accessTokenExpiresAt).toISOString());
+
       // Verify instance metadata has personId
       const metadataMatcher: unknown = expect.objectContaining({ personId: PERSON_ID });
       expect(instanceWrite.create).toHaveBeenCalledWith(
