@@ -31,6 +31,13 @@ describe('the secret of a webhook stays as long as its flow has it (real DB)', (
     const [row] = await ds.query<Array<{ url: string | null; secret: string | null }>>(`SELECT "webhookUrl" AS url, "webhookSecretRefId" AS secret FROM flows WHERE "flowId" = $1`, [flowId]);
     return row && [row.url, row.secret];
   };
+  /** A version of the flow has the secret in a step, so the row of the secret stays, inactive. */
+  const useInStep = async (secret: string, flowId: string) => {
+    const user = await one<string>(`INSERT INTO users ("emailOrUserName", name) VALUES ($1, 'hooks') RETURNING "userId" AS x`, [`${randomUUID()}@example.invalid`]);
+    const version = await one<string>(`INSERT INTO flow_versions ("organizationId", "flowId", "versionNumber", data, "createdByUserId") VALUES ($1, $2, 1, '{}', $3) RETURNING "flowVersionId" AS x`, [organizationId, flowId, user]);
+    await ds.query(`INSERT INTO flow_secret_bindings ("organizationId", "flowId", "flowVersionId", "secretRefId", "nodeId", "fieldPath") VALUES ($1, $2, $3, $4, $5, 'token')`, [organizationId, flowId, version, secret, randomUUID()]);
+  };
+  const isActive = (secret: string) => one<boolean>(`SELECT "isActive" AS x FROM secret_refs WHERE "secretRefId" = $1`, [secret]);
   const exists = async (secret: string) => (await one<number>(`SELECT count(*)::int AS x FROM secret_refs WHERE "secretRefId" = $1`, [secret])) === 1;
   const remove = (secret: string) => ds.query(`DELETE FROM secret_refs WHERE "secretRefId" = $1`, [secret]);
 
@@ -136,9 +143,25 @@ describe('the secret of a webhook stays as long as its flow has it (real DB)', (
       ]);
     });
 
-    it.each(['UPDATE "triggers"', 'UPDATE "flows"'])('a flow that is restored just before %s keeps both, and the deletion is refused', async (statement) => {
+    it('a deleted flow loses the address too when a step of a version has the secret', async () => {
       const secret = await newSecret();
       const flowId = await newFlow(secret, '2026-01-01');
+      await useInStep(secret, flowId);
+      expect(await service().softDelete(organizationId, secret, randomUUID())).toEqual({ hardDeleted: false });
+      expect(await isActive(secret)).toBe(false);
+      await ds.getRepository(Flow).restore({ flowId, organizationId });
+      expect(await webhookOf(flowId)).toEqual([null, null]);
+    });
+
+    it.each([
+      ['UPDATE "triggers"', false],
+      ['UPDATE "flows"', false],
+      ['UPDATE "triggers"', true],
+      ['UPDATE "flows"', true],
+    ])('a flow that is restored just before %s keeps both, and the deletion is refused (a step has the secret: %s)', async (statement, inStep) => {
+      const secret = await newSecret();
+      const flowId = await newFlow(secret, '2026-01-01');
+      if (inStep) await useInStep(secret, flowId);
       const restoring = {
         transaction: (work: (m: unknown) => Promise<unknown>) =>
           ds.transaction((m) => {
@@ -152,7 +175,7 @@ describe('the secret of a webhook stays as long as its flow has it (real DB)', (
       } as unknown as DataSource;
       await expect(service(restoring).softDelete(organizationId, secret, randomUUID())).rejects.toMatchObject({ response: { code: 'SECRET_IN_USE' } });
       expect(await webhookOf(flowId)).toEqual([URL, secret]);
-      expect(await exists(secret)).toBe(true);
+      expect(await isActive(secret)).toBe(true);
     });
   });
 });

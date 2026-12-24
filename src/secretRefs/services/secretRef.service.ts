@@ -1,7 +1,7 @@
 import { personOrNull } from '../../shared/events/personOrNull.js';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretMadeForENUM, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, Flow, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretMadeForENUM, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
@@ -1086,13 +1086,15 @@ export class SecretRefService {
         action: SecretAccessActionENUM.DELETE,
         succeeded: true,
       });
+      // The address goes too: without the secret, a deleted flow that is brought back would send its messages unsigned
+      // (svc-122-05). One that was brought back meanwhile keeps both, and so the secret stays. Asked here, because no
+      // foreign key does when the row only becomes inactive.
+      await m.query(`UPDATE "flows" SET "webhookUrl" = NULL, "webhookSecretRefId" = NULL WHERE "organizationId" = $1 AND "webhookSecretRefId" = $2 AND "deletedDate" IS NOT NULL`, [organizationId, secretRefId]);
+      if ((await m.count(Flow, { where: { organizationId, webhookSecretRefId: secretRefId } })) > 0) throw inUse();
       if ((await m.count(FlowSecretBinding, { where: { secretRefId, organizationId } })) > 0) {
         await m.update(SecretRef, { secretRefId, organizationId }, { isActive: false });
         return false;
       }
-      // The address goes too: without the secret, a deleted flow that is brought back would send its messages unsigned
-      // (svc-122-05). One that was brought back meanwhile keeps both, for its foreign key ends the deletion.
-      await m.query(`UPDATE "flows" SET "webhookUrl" = NULL, "webhookSecretRefId" = NULL WHERE "organizationId" = $1 AND "webhookSecretRefId" = $2 AND "deletedDate" IS NOT NULL`, [organizationId, secretRefId]);
       await this.values.discard(m, organizationId, row.vaultPath, !isPhase2Ref(row));
       await m.remove(SecretRef, row);
       return true;
