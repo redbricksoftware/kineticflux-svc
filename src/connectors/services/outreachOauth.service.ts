@@ -60,21 +60,21 @@ export class OutreachOauthService extends AuthCodeOauthBaseService {
     return Boolean(this.envOr('OUTREACH_OAUTH_CLIENT_ID') && this.envOr('OUTREACH_OAUTH_CLIENT_SECRET') && this.envOr('OUTREACH_OAUTH_STATE_SECRET') && this.envOr('OUTREACH_OAUTH_REDIRECT_URI'));
   }
 
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
     const params = new URLSearchParams({
       client_id: this.envOr('OUTREACH_OAUTH_CLIENT_ID')!,
       redirect_uri: this.envOr('OUTREACH_OAUTH_REDIRECT_URI')!,
       response_type: 'code',
       scope: OUTREACH_SCOPES.join(' '),
-      state: this.mintState({ organizationId, userId }),
+      state: this.mintState({ organizationId, userId, connectorInstanceId }),
     });
     return `https://api.outreach.io/oauth/authorize?${params.toString()}`;
   }
 
   async completeCallback(code: string, state: string): Promise<{ connectorInstanceId: string }> {
     this.requireConfigured();
-    const { organizationId, userId } = await this.verifyState(state);
+    const { organizationId, userId, connectorInstanceId } = await this.verifyState(state);
     const tokens = await this.exchangeCode(code);
     const account = this.accountOf(tokens.accessToken);
 
@@ -86,6 +86,7 @@ export class OutreachOauthService extends AuthCodeOauthBaseService {
       {
         organizationId,
         userId,
+        renews: connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: account.id },
         secretName: `Outreach OAuth — ${account.id}`,

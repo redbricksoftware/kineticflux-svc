@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { buildOauthCloseHtml } from './oauthTargetOrigin.js';
 import { getCspNonce } from '../../httpHardening.js';
 import type { Response } from 'express';
@@ -11,6 +11,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { QuickbooksOauthService } from '../services/quickbooksOauth.service.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthStartDTO } from './oauthStart.dto.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
@@ -63,8 +64,8 @@ export class QuickbooksOauthController extends BaseOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured QUICKBOOKS_OAUTH_CLIENT_ID/SECRET.' })
-  start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
-    return { authorizeUrl: this.quickbooksOauth.buildAuthorizeUrl(orgId, user.sub) };
+  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body?: OauthStartDTO): Promise<{ authorizeUrl: string }> {
+    return { authorizeUrl: this.quickbooksOauth.buildAuthorizeUrl(orgId, user.sub, await this.connectionToRenew(orgId, 'quickbooks', body)) };
   }
 
   /**

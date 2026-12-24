@@ -1,5 +1,6 @@
 import { isRow } from '../../shared/hideInError.js';
 import { decoded, HIDDEN, hideInText, isHarmless, type Kind, kindOf, lastWord, NAME_FIELDS, nameShown, SETTINGS, VALUE_FIELDS } from './credentialWords.js';
+import { hideInMarkup } from './hideInMarkup.js';
 import { hideInStructure, withPlainBrackets } from './hideInStructure.js';
 
 /**
@@ -85,7 +86,8 @@ class Pass {
     const text = withPlainBrackets(written);
     const end = cutAt(text, Math.min(MAX_TEXT, Math.max(0, this.left)));
     this.left -= end;
-    const shown = hideInText(hideInEncoded(hideInStructure(text, end, this.ahead)));
+    const structure = hideInStructure(text, end, this.ahead);
+    const shown = hideInText(hideInEncoded(hideInMarkup(structure + text.slice(end, end + MAX_TEXT), structure.length)));
     return end < text.length ? shown + leftOut(text.length - end) : shown;
   }
 

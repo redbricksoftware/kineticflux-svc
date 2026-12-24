@@ -7,9 +7,11 @@ import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
-import { chooseAccount, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
+import { chooseAccount, type ChooseAccountFor, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
+
+const secretNameOf = (accountId: string): string => `AdRoll OAuth — ${accountId}`;
 
 interface AdrollOAuthTokenResponse {
   access_token?: string;
@@ -92,10 +94,10 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
   /**
    * Mints a fresh HMAC-signed state token and returns the AdRoll authorize URL.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       response_type: 'code',
       client_id: this.envOr('ADROLL_CLIENT_ID')!,
@@ -143,7 +145,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
     }
 
     // Discover the primary advertisable EID via the NextRoll API.
-    const { advertisableEid, advertisableName } = await this.fetchPrimaryAdvertisable(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId });
+    const { advertisableEid, advertisableName } = await this.fetchPrimaryAdvertisable(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId, renews: payload.connectorInstanceId });
 
     const clientId = this.envOr('ADROLL_CLIENT_ID')!;
 
@@ -156,9 +158,10 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: advertisableEid, storedAs: { advertisableEid } },
-        secretName: `AdRoll OAuth — ${advertisableEid}`,
+        secretName: secretNameOf(advertisableEid),
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Date.now() + oauthExpiresInSec('adroll', tokens.expires_in) * 1000 }),
         instanceName: `AdRoll — ${advertisableName ?? advertisableEid}`,
         authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2,
@@ -224,7 +227,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
    *
    * Fails with ADROLL_OAUTH_NO_ADVERTISABLES if the account has no advertisables.
    */
-  private async fetchPrimaryAdvertisable(accessToken: string, where: { organizationId: string; connectorId: string }): Promise<{ advertisableEid: string; advertisableName: string | null }> {
+  private async fetchPrimaryAdvertisable(accessToken: string, where: ChooseAccountFor): Promise<{ advertisableEid: string; advertisableName: string | null }> {
     const clientId = this.envOr('ADROLL_CLIENT_ID')!;
     const url = `https://api.nextroll.com/api/v1/organization/get_advertisables?apikey=${encodeURIComponent(clientId)}`;
 
@@ -263,7 +266,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const primary = await chooseAccount(this.instanceWrite, where, [first, ...others], (r) => r.eid, 'advertisableEid');
+    const primary = await chooseAccount(this.instanceWrite, where, [first, ...others], (r) => r.eid, 'advertisableEid', secretNameOf);
     return {
       advertisableEid: primary.eid,
       advertisableName: typeof primary.name === 'string' ? primary.name : null,

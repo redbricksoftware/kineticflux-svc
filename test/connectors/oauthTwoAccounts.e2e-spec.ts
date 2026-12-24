@@ -1,9 +1,13 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { INestApplication, Type } from '@nestjs/common';
+import { INestApplication, Type, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import cookieParser from 'cookie-parser';
+import request from 'supertest';
+import { JwtService } from '@nestjs/jwt';
 import { DataSource } from 'typeorm';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretAccessLog, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, PermissionENUM, SecretAccessLog, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
+import { oauthCallbackCspMiddleware } from '../../src/httpHardening.js';
 import { AdrollOauthService } from '../../src/connectors/services/adrollOauth.service.js';
 import { AirtableOauthService } from '../../src/connectors/services/airtableOauth.service.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
@@ -30,6 +34,7 @@ import { XeroOauthService } from '../../src/connectors/services/xeroOauth.servic
 import { ZendeskOauthService } from '../../src/connectors/services/zendeskOauth.service.js';
 import { ZoomOauthService } from '../../src/connectors/services/zoomOauth.service.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
 type Account = 1 | 2;
@@ -118,6 +123,9 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
       })
       .compile();
     app = module.createNestApplication();
+    app.use(oauthCallbackCspMiddleware());
+    app.use(cookieParser());
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
     ds = module.get(DataSource);
     fixture = await seedOrgAndFlow(ds);
@@ -148,11 +156,12 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
     });
   }
 
-  async function connect(vendor: Vendor, n: Account, accessToken: string, organizationId = orgId): Promise<string> {
+  async function connect(vendor: Vendor, n: Account, accessToken: string, organizationId = orgId, renews?: string, meanwhile?: () => Promise<unknown>): Promise<string> {
     vendorAnswers(vendor, n, accessToken);
     const service = app.get<{ buildAuthorizeUrl(...args: unknown[]): string | Promise<string>; completeCallback(...args: unknown[]): Promise<{ connectorInstanceId: string }> }>(vendor.service);
-    const url = await service.buildAuthorizeUrl(organizationId, actor, ...(vendor.startArgs?.(n) ?? []));
+    const url = await service.buildAuthorizeUrl(organizationId, actor, ...(vendor.startArgs?.(n) ?? []), renews);
     const state = new URL(url).searchParams.get('state')!;
+    await meanwhile?.();
     return (await service.completeCallback(...(vendor.callbackArgs?.(n, state) ?? ['code', state]))).connectorInstanceId;
   }
 
@@ -234,6 +243,137 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
         expect((await stored(second, organization)).instance.metadata).toMatchObject({ tenantId: uuid(2) });
         expect(await connect(bothWithEvent, 2, signIn('event-2'), organization)).toBe(second);
       } finally {
+        await remove();
+      }
+    });
+  });
+
+  describe('svc-1037-01: signing in again for one connection', () => {
+    /** All that a refused sign-in must leave as it was. Its value in Vault belongs to nothing, and is destroyed later like any other. */
+    async function everything(organizationId: string) {
+      const [instances, refs, log] = await Promise.all([
+        ds.getRepository(ConnectorInstance).find({ where: { organizationId }, order: { connectorInstanceId: 'ASC' } }),
+        ds.getRepository(SecretRef).find({ where: { organizationId }, order: { secretRefId: 'ASC' } }),
+        ds.getRepository(SecretAccessLog).countBy({ organizationId }),
+      ]);
+      return JSON.stringify({ instances, refs, log });
+    }
+
+    it.each(Object.keys(VENDORS))('%s: renews that connection, and nothing when the sign-in is of another account', async (key) => {
+      const { organization, remove } = await otherOrg();
+      try {
+        const first = await connect(VENDORS[key], 1, 'a-1', organization);
+        await ds.getRepository(ConnectorInstance).update({ connectorInstanceId: first, organizationId: organization }, { name: 'Mine' });
+        const before = await everything(organization);
+
+        const refusal = await connect(VENDORS[key], 2, 'b-1', organization, first).catch((e: unknown) => e);
+        expect(refusal).toMatchObject({ response: { statusCode: 409, code: 'SIGN_IN_OTHER_ACCOUNT', connection: 'Mine', account: expect.stringMatching(/./) as string } });
+        expect(await everything(organization)).toBe(before);
+
+        expect(await connect(VENDORS[key], 1, 'a-2', organization, first)).toBe(first);
+        expect(await stored(first, organization)).toMatchObject({ token: 'a-2', ref: { isActive: true }, instance: { name: 'Mine' } });
+        expect(await ds.getRepository(ConnectorInstance).countBy({ organizationId: organization })).toBe(1);
+      } finally {
+        await remove();
+      }
+    });
+
+    it.each([
+      ['shopify', (n: Account) => [`shop-${n}.myshopify.com`], 'shop-1.myshopify.com'],
+      ['dynamics365', (n: Account) => [`https://org${n}.crm.dynamics.com`], 'https://org1.crm.dynamics.com ms-sub-1'],
+      ['ringcentral', (n: Account) => [n === 1 ? 'production' : 'sandbox'], 'production/7/1'],
+    ])('%s: another address typed before the sign-in is refused with the one of the connection', async (key, startArgs, account) => {
+      const { organization, remove } = await otherOrg();
+      // The same person everywhere, so that only the address differs.
+      const vendor: Vendor = { ...VENDORS[key], startArgs, token: () => ({ id_token: idToken(1) }), api: { '/extension/~': () => ({ id: 1, account: { id: '7' } }) } };
+      try {
+        const first = await connect(vendor, 1, 'a-1', organization);
+        const before = await everything(organization);
+        await expect(connect(vendor, 2, 'b-1', organization, first)).rejects.toMatchObject({ response: { code: 'SIGN_IN_OTHER_ACCOUNT', account } });
+        expect(await everything(organization)).toBe(before);
+      } finally {
+        await remove();
+      }
+    });
+
+    const both = (n: number) => ({ tenantId: uuid(n as Account), tenantType: 'ORGANISATION', tenantName: `Org ${n}`, authEventId: `event-${n}` });
+    const chose = (n: number) => `e30.${Buffer.from(JSON.stringify({ authentication_event_id: `event-${n}` })).toString('base64url')}`;
+    const SEES_BOTH: Record<string, Vendor> = {
+      adroll: { service: AdrollOauthService, api: { get_advertisables: () => ({ results: [], data: { results: [{ eid: 'EID1' }, { eid: 'EID2' }] } }) } },
+      jira: { service: JiraOauthService, api: { 'accessible-resources': () => [{ id: uuid(1) }, { id: uuid(2) }] } },
+      // Xero says which one was chosen this time, but the token is good for all that were ever connected.
+      xero: { service: XeroOauthService, api: { '/connections': () => [1, 2].map(both) }, token: (_n, accessToken) => ({ access_token: `${chose(2)}.${accessToken}` }) },
+    };
+
+    it.each(Object.keys(SEES_BOTH))('%s: a token that sees another account too, which has no connection', async (key) => {
+      const { organization, remove } = await otherOrg();
+      try {
+        const first = await connect(VENDORS[key], 1, 'a-1', organization);
+        await ds.query(`UPDATE "connector_instances" SET "metadata" = "metadata" || '{"signInRefusedAt":"2026-12-01T00:00:00.000Z"}' WHERE "connectorInstanceId" = $1`, [first]);
+        expect(await connect(SEES_BOTH[key], 1, 'a-2', organization, first)).toBe(first);
+        const { token, instance } = await stored(first, organization);
+        expect({ token, refusedAt: instance.metadata?.signInRefusedAt }).toEqual({ token: 'a-2', refusedAt: undefined });
+        expect(await ds.getRepository(ConnectorInstance).countBy({ organizationId: organization })).toBe(1);
+
+        // Also when a field was changed by hand, so that only the secret still says whose it is.
+        await ds.query(`UPDATE "connector_instances" SET "metadata" = "metadata" || '{"oauthAccountId":null}' WHERE "connectorInstanceId" = $1`, [first]);
+        expect(await connect(SEES_BOTH[key], 1, 'a-3', organization, first)).toBe(first);
+      } finally {
+        await remove();
+      }
+    });
+
+    it('is refused when the connection was deleted, or got other credentials, while the user was at the vendor', async () => {
+      const { organization, remove } = await otherOrg();
+      const instances = app.get(ConnectorInstanceService);
+      try {
+        const first = await connect(VENDORS.m365, 1, 'a-1', organization);
+        const byHand = () => instances.update(organization, first, { credsJson: { tenantId: randomUUID(), clientId: randomUUID(), accessToken: 'by hand', refreshToken: 'refresh' } }, actor);
+        await expect(connect(VENDORS.m365, 1, 'a-2', organization, first, byHand)).rejects.toMatchObject({ response: { code: 'SIGN_IN_ACCOUNT_UNKNOWN' } });
+        expect(await stored(first, organization)).toMatchObject({ token: 'by hand', ref: { isActive: true } });
+
+        await expect(connect(VENDORS.m365, 1, 'a-3', organization, first, () => instances.delete(organization, first, actor, true))).rejects.toMatchObject({ response: { code: 'SIGN_IN_CONNECTION_GONE' } });
+        expect(await ds.getRepository(ConnectorInstance).countBy({ organizationId: organization })).toBe(0);
+      } finally {
+        await remove();
+      }
+    });
+
+    it('over HTTP: start checks the connection, the state carries it, and the popup says whose it is', async () => {
+      const { organization, remove } = await otherOrg();
+      const server = app.getHttpServer() as Parameters<typeof request>[0];
+      const jwt = app.get(JwtService, { strict: false });
+      const manager = await bootstrapTestUser(ds, organization, jwt, [PermissionENUM.CONNECTOR_MANAGE]);
+      const reader = await bootstrapTestUser(ds, organization, jwt, [PermissionENUM.FLOW_READ]);
+      const start = (body: object | undefined, vendor = 'jira', as = manager) => request(server).post(`/organizations/${organization}/connectors/${vendor}/oauth/start`).set('Authorization', `Bearer ${as.accessToken}`).send(body);
+      try {
+        const first = await connect({ ...VENDORS.jira, api: { 'accessible-resources': () => [{ id: uuid(1), name: 'Site A' }] } }, 1, 'a-1', organization);
+        const token = await ds.getRepository(SecretRef).findOneByOrFail({ organizationId: organization });
+        const { connectorId } = await ds.getRepository(Connector).findOneByOrFail({ vendor: 'jira' });
+        const linked = await ds.getRepository(SecretRef).save({ organizationId: organization, name: 'of a person', kind: token.kind, vaultPath: `x/${randomUUID()}`, isActive: true });
+        const byHand = await ds.getRepository(ConnectorInstance).save({ organizationId: organization, connectorId, name: 'By hand', secretRefId: linked.secretRefId, authType: ConnectorAuthTypeENUM.JIRA_API_TOKEN, enabled: true, metadata: {} });
+
+        const ofAnotherOrg = await connect(VENDORS.jira, 1, 'elsewhere');
+        expect((await start({ connectorInstanceId: ofAnotherOrg })).status).toBe(404);
+        expect((await start({ connectorInstanceId: first }, 'xero')).status).toBe(404);
+        expect((await start({ connectorInstanceId: first }, 'jira', reader)).status).toBe(403);
+        expect((await start({ connectorInstanceId: byHand.connectorInstanceId })).body).toMatchObject({ statusCode: 409, code: 'SIGN_IN_ACCOUNT_UNKNOWN' });
+
+        const started = await start({ connectorInstanceId: first });
+        expect(started.status).toBe(200);
+        const state = new URL((started.body as { authorizeUrl: string }).authorizeUrl).searchParams.get('state')!;
+        vendorAnswers(VENDORS.jira, 2, 'b-1');
+        const popup = await request(server)
+          .get('/connectors/jira/oauth/callback')
+          .query({ code: 'c', state, connectorInstanceId: byHand.connectorInstanceId })
+          .set('Cookie', (started.headers['set-cookie'] as unknown as string[]).map((c) => c.split(';')[0]).join('; '));
+        const payload = JSON.parse(/postMessage\((\{.*?\}), "/.exec(popup.text)![1]) as Record<string, unknown>;
+        expect(payload).toMatchObject({ type: 'jira-oauth', ok: false, code: 'SIGN_IN_OTHER_ACCOUNT', account: 'Site A', message: expect.stringContaining('Site A') as string });
+        expect(popup.text).not.toContain('Jira connected');
+        expect(await stored(first, organization)).toMatchObject({ token: 'a-1' });
+      } finally {
+        await deleteBootstrappedUser(ds, manager);
+        await deleteBootstrappedUser(ds, reader);
         await remove();
       }
     });

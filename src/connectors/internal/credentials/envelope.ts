@@ -252,7 +252,7 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.BEARER; creds: ResolvedGenericHttpBearerCredentials }
   | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.BASIC; creds: ResolvedGenericHttpBasicCredentials }
   | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedGenericHttpApiKeyCredentials }
-  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS; creds: ResolvedGenericHttpOAuth2ClientCredentialsCredentials }
+  | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS; creds: ResolvedGenericHttpOAuth2ClientCredentialsCredentials; expiresAt?: string }
   // MCP server: Bearer or unauthenticated. serverUrl lives on metadata;
   // optional token lives in Vault.
   | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.BEARER; creds: ResolvedMcpBearerCredentials }
@@ -319,7 +319,7 @@ export type ResolvedConnectorCredentialsEnvelope =
   // accountId, and extensionId live on instance.metadata (discovered from
   // GET /restapi/v1.0/account/~/extension/~ post-token-exchange); accessToken and refreshToken
   // live in Vault (OAuth2 handshake-minted). Access tokens expire in ~1 hour; refresh tokens ~7 days (rolling).
-  | { authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2; creds: ResolvedRingcentralOAuth2Credentials }
+  | { authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2; creds: ResolvedRingcentralOAuth2Credentials; expiresAt?: string }
   // Pinterest OAuth2 (authorization-code): three-field envelope — username lives on
   // instance.metadata (discovered from GET /v5/user_account post-token-exchange); accessToken
   // and refreshToken live in Vault (OAuth2 handshake-minted with continuous_refresh=true).

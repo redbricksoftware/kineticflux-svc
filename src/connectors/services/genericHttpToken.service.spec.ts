@@ -58,8 +58,26 @@ describe('GenericHttpTokenService (svc-1005-01, svc-1005-02)', () => {
   };
 
   it('gets a token for the credentials', async () => {
-    await expect(mint()).resolves.toBe('token-1');
+    await expect(mint()).resolves.toEqual({ accessToken: 'token-1' });
     expect(asked).toEqual([{ grant_type: 'client_credentials', client_id: 'client-1', client_secret: SECRET, scope: 'read' }]);
+  });
+
+  it.each([[300], ['300']])('says when the token ends (%j), for one that ends early (runner-166-01)', async (seconds) => {
+    const before = Date.now();
+    answer = { status: 200, body: JSON.stringify({ access_token: 'token-1', expires_in: seconds }) };
+    const { expiresAt } = await mint();
+    expect(expiresAt?.getTime()).toBeGreaterThanOrEqual(before + 300_000);
+    expect(expiresAt?.getTime()).toBeLessThanOrEqual(Date.now() + 300_000);
+  });
+
+  it.each([0, -1, null, 'soon', {}])('an end that means nothing (%j) is not passed on', async (seconds) => {
+    answer = { status: 200, body: JSON.stringify({ access_token: 'token-1', expires_in: seconds }) };
+    expect(await mint()).toEqual({ accessToken: 'token-1' });
+  });
+
+  it('an end beyond every date is no failure', async () => {
+    answer = { status: 200, body: JSON.stringify({ access_token: 'token-1', expires_in: 1e300 }) };
+    expect(Number.isNaN((await mint()).expiresAt?.getTime())).toBe(false);
   });
 
   it.each([408, 429, 500, 502, 503])('%i is temporary', async (status) => {

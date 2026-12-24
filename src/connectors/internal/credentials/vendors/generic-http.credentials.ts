@@ -65,7 +65,12 @@ export function materialiseGenericHttpApiKey(connectorInstanceId: string, instan
   return { headerName: meta.headerName, value };
 }
 
-export async function materialiseGenericHttpOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, deps: MaterialiserDeps): Promise<ResolvedGenericHttpOAuth2ClientCredentialsCredentials> {
+export async function materialiseGenericHttpOAuth2(
+  connectorInstanceId: string,
+  instance: ConnectorInstance,
+  parsed: Record<string, unknown>,
+  deps: MaterialiserDeps,
+): Promise<{ creds: ResolvedGenericHttpOAuth2ClientCredentialsCredentials; expiresAt?: string }> {
   const clientId = parsed.clientId;
   const clientSecret = parsed.clientSecret;
   if (typeof clientId !== 'string' || !clientId) {
@@ -83,10 +88,10 @@ export async function materialiseGenericHttpOAuth2(connectorInstanceId: string, 
   // svc mints the token JIT so the clientSecret never reaches the runner.
   // The user-supplied tokenUrl is SSRF-guarded inside the service before any
   // network egress. The resolved envelope carries only the short-lived token.
-  const accessToken = await deps.genericHttpToken.mintClientCredentials({ clientId, clientSecret, tokenUrl: meta.tokenUrl, scopes }).catch((err: unknown) => {
+  const { accessToken, expiresAt } = await deps.genericHttpToken.mintClientCredentials({ clientId, clientSecret, tokenUrl: meta.tokenUrl, scopes }).catch((err: unknown) => {
     // An address that is down for now is no fault of the connection.
     if (err instanceof TransientMintError) throwClassifiedMintError('generic_http', connectorInstanceId, err);
     throw err;
   });
-  return { accessToken };
+  return { creds: { accessToken }, ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}) };
 }

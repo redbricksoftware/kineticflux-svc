@@ -102,12 +102,13 @@ export class FlowController {
   @ApiOperation({
     summary: 'Update a flow',
     description:
-      'Patches the flow header (name/description/icon/gradient/isActive) and/or the working graph. Emits flow.updated. When a graph patch introduces new webhook trigger vertices, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. Requires FLOW_EDIT.',
+      'Patches the flow header (name/description/icon/gradient/isActive, the webhook that is told of the end of its runs) and/or the working graph. Emits flow.updated. When a graph patch introduces new webhook trigger vertices, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. Requires FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
   @ApiOkResponse({ type: FlowWithTriggerSecretsDTO, description: 'The updated flow. `triggerSecrets` is omitted when no new webhook trigger vertices were introduced by this save.' })
-  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body. `CONNECTOR_HOST_NOT_ALLOWED`: `webhookUrl` is not public. `WEBHOOK_HOST_NOT_FOUND`: its host does not exist.' })
+  @ApiUnprocessableEntityResponse({ description: 'The graph is not valid, or `WEBHOOK_SECRET_NOT_USABLE`: `webhookSecretRefId` is not a secret of this organization that a flow can use.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @ApiConflictResponse({
     description:

@@ -36,6 +36,12 @@ describe('FlowSecretsForReadersInterceptor', () => {
     expect(stored.items[0].draftVersion.data).toEqual(graph());
   });
 
+  it('hides the address of the webhook of a flow, and no other field of that name', async () => {
+    const answer = { flowId: 'f', webhookUrl: 'https://hooks.example.com/T0/token', settings: { webhookUrl: 'https://quotes.example.com' }, none: { flowId: 'g', webhookUrl: null } };
+    expect(await one({ user: READER }, FLOW, answer)).toEqual({ ...answer, webhookUrl: '[REDACTED]' });
+    expect(await one({ user: EDITOR }, FLOW, answer)).toEqual(answer);
+  });
+
   it('goes by the person who acts: an editor, somebody impersonated, an editor of another organization', async () => {
     expect(await one({ user: EDITOR }, FLOW, graph())).toEqual(graph());
     const impersonating = { user: EDITOR, impersonation: { effectiveUserId: 'u', effectiveUserPermissions: READER.userPermissions } };

@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsEnum } from 'class-validator';
+import { OauthStartDTO } from './oauthStart.dto.js';
 import type { RingcentralEnvironment } from '../services/ringcentralOauth.service.js';
 
 /**
@@ -8,12 +9,8 @@ import type { RingcentralEnvironment } from '../services/ringcentralOauth.servic
  * `environment` selects sandbox (platform.devtest.ringcentral.com) vs.
  * production (platform.ringcentral.com). It is embedded in the HMAC-signed
  * state token so the callback uses the matching token endpoint.
- *
- * (The previously-accepted `connectorInstanceId` field was removed — it was
- * written into the state payload but never read back at callback time, so it
- * was dead. There is no reconnect path that consumes it.)
  */
-export class RingcentralStartDto {
+export class RingcentralStartDto extends OauthStartDTO {
   @ApiProperty({ enum: ['sandbox', 'production'], description: 'RingCentral environment to authorize against.' })
   @IsEnum(['sandbox', 'production'])
   environment!: RingcentralEnvironment;

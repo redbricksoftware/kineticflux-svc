@@ -288,8 +288,7 @@ describe('WebhookIngressService — an event that the trigger does not accept st
   it.each<[string, Record<string, unknown>, unknown, Record<string, string>]>([
     ['stripe', stripe(['invoice.paid']), { type: 'charge.succeeded' }, {}],
     ['shopify, which names it in a header', { componentId: 'shopify.shopify_events_trigger', eventTypes: ['orders/create'] }, { id: 1 }, { 'x-shopify-topic': 'orders/paid' }],
-    ['adp without the setting, whose default is no type', { componentId: 'adp.adp_trigger' }, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] }, {}],
-    ['adp without a selected type', { componentId: 'adp.adp_trigger', event_types: [] }, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] }, {}],
+    ['adp with another type selected', { componentId: 'adp.adp_trigger', event_types: ['Rehire'] }, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] }, {}],
   ])('%s', async (_name, step, body, headers) => {
     const { result, enqueue, made } = await deliver(step, body, headers);
     expect(result).toEqual(String(step.componentId).startsWith('adp.') ? { vendorAnswer: { status: 200, body: { status: 'success', timestamp: expect.any(String) as unknown } } } : { ignored: true });
@@ -322,6 +321,16 @@ describe('WebhookIngressService — an event that the trigger does not accept st
     await send([event, event, event]);
     expect(said()).toEqual([expect.stringContaining('holds 3 events')]);
     warn.mockRestore();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['without the setting', { componentId: 'adp.adp_trigger' }],
+    ['without a selected type', { componentId: 'adp.adp_trigger', event_types: [] }],
+    ['with this type selected', { componentId: 'adp.adp_trigger', event_types: ['New Hire'] }],
+  ])('starts a run for an ADP event %s', async (_name, step) => {
+    const { enqueue, made } = await deliver(step, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(made.delivery.record).not.toHaveBeenCalledWith(expect.objectContaining({ result: 'EVENT_NOT_SELECTED' }));
   });
 
   it.each<[string, Record<string, unknown>, unknown, Record<string, string>]>([

@@ -76,10 +76,10 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
    * URL. Unlike Zendesk, Intercom uses a single global auth endpoint — no
    * subdomain.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('INTERCOM_OAUTH_CLIENT_ID')!,
       redirect_uri: this.envOr('INTERCOM_OAUTH_REDIRECT_URI')!,
@@ -126,6 +126,7 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: workspaceId },
         secretName: `Intercom OAuth — ${workspaceId}`,

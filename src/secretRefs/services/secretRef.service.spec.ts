@@ -15,7 +15,7 @@ import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import type { Relation } from 'typeorm';
 import type { DeepPartial } from 'typeorm';
 import { DataSource, EntityManager, ObjectLiteral, QueryFailedError, Repository } from 'typeorm';
-import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, PermissionENUM, SecretAccessLog, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Flow, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, PermissionENUM, SecretAccessLog, SecretMadeForENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { Organization } from '@kineticflux/shared-dto/auth/organization.entity';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/secrets/secretRef.dto';
@@ -163,7 +163,8 @@ async function createHarness(): Promise<Harness> {
   // Rows that a transaction locks or writes come from and go to the writer repos.
   const em = {
     query: jest.fn().mockImplementation((sql: string, params: unknown[]) => (sql.includes('"assist_org_configs"') ? (query(sql, params) as Promise<unknown[]>) : Promise.resolve(sql.includes('"organizations"') ? [{}] : []))),
-    count: bindingRepo.count,
+    // No live flow has it, unless a test says so.
+    count: jest.fn().mockImplementation((entity: unknown, options: never) => (entity === Flow ? Promise.resolve(0) : bindingRepo.count(options))),
     findOne: jest.fn().mockImplementation((entity: unknown, options: { lock?: unknown }) => {
       if (entity === OrganizationVault) return orgVaultWrite.findOne(options as never);
       return options.lock ? secretRefWrite.findOne(options as never) : Promise.resolve(null);
@@ -2122,6 +2123,26 @@ describe('SecretRefService', () => {
       expect(h.em.update).not.toHaveBeenCalled();
       expect(h.em.remove).not.toHaveBeenCalled();
       expect(h.events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it.each(['23503', '23001'])('in use by something that is not asked for here: the foreign key refuses it (%s, svc-099-05)', async (code) => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+      const failure = (sqlState: string) => Object.assign(new QueryFailedError('DELETE', [], new Error('violates a foreign key')), { code: sqlState });
+      h.em.remove.mockRejectedValueOnce(failure(code));
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toMatchObject({ status: 409, response: { code: 'SECRET_IN_USE' } });
+      // Any other failure stays what it is.
+      h.em.remove.mockRejectedValueOnce(failure('57014'));
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toBeInstanceOf(QueryFailedError);
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('asks for both secrets of a trigger, also the one for polling (svc-101-09)', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+      await h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID);
+      const asked = h.dataSource.query.mock.calls.map(([sql]) => String(sql)).find((sql) => sql.includes('AS "trigger"'));
+      expect(asked).toMatch(/"signingSecretRefId" = \$1 OR "pollingSecretRefId" = \$1/);
     });
 
     it('the Assist key of a person who has left: whoever manages the Assist of the organization can delete it (svc-944-01)', async () => {

@@ -187,23 +187,13 @@ export class WebhookOutboundDispatcherService {
 
     // Emit webhook.outbound.dispatched so downstream consumers (metrics, audit)
     // can observe every outbound delivery attempt.
-    // SECURITY (audit W10): strip userinfo + query from the URL before emitting
-    // to the event bus — webhook URLs can contain credentials
-    // (e.g. https://user:pass@host/path or ?token=…). Emit only origin+pathname.
-    let sanitizedWebhookUrl: string;
-    try {
-      const parsed = new URL(flow.webhookUrl);
-      sanitizedWebhookUrl = parsed.origin + parsed.pathname;
-    } catch {
-      // Malformed URL — omit webhookUrl from the event rather than leaking anything.
-      sanitizedWebhookUrl = '[invalid-url]';
-    }
+    // Staff read it without being able to edit the flow, and the path of an address often is its token (svc-122-05).
     this.events.emit('webhook.outbound.dispatched', {
       deliveryId,
       flowId: payload.flowId,
       flowRunId: payload.flowRunId,
       organizationId: payload.organizationId,
-      webhookUrl: sanitizedWebhookUrl,
+      webhookHost: URL.parse(flow.webhookUrl)?.host ?? null,
     });
   }
 }

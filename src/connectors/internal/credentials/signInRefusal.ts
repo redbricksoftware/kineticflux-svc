@@ -6,6 +6,8 @@ import type { Repository } from 'typeorm';
  * is FAILED since that very moment. It tells this mark from the result of a test that a person made. (svc-1030-02)
  */
 export const SIGN_IN_REFUSED_AT = 'signInRefusedAt';
+/** On the metadata of a connection: when its sign-in ends for good, whatever is renewed until then. */
+export const SIGN_IN_ENDS_AT = 'signInEndsAt';
 
 /** `lastTestedAt` in the form that the metadata has. */
 const TESTED_AT = `to_char("lastTestedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;

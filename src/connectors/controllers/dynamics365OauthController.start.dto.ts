@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsString, IsUrl, MaxLength } from 'class-validator';
+import { OauthStartDTO } from './oauthStart.dto.js';
 
 /**
  * Body for POST /organizations/:orgId/connectors/dynamics365/oauth/start.
@@ -14,7 +15,7 @@ import { IsString, IsUrl, MaxLength } from 'class-validator';
  * value that is named like a Dataverse host but resolves to an internal
  * IP cannot reach a private host.
  */
-export class Dynamics365StartDTO {
+export class Dynamics365StartDTO extends OauthStartDTO {
   @ApiProperty({
     description: 'Dataverse environment base URL — such as https://yourorg.crm.dynamics.com or https://yourorg.crm4.dynamics.com.',
     example: 'https://yourorg.crm.dynamics.com',

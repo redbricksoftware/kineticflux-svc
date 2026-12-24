@@ -867,6 +867,14 @@ describe('ConnectorInstanceService', () => {
       expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ organizationId: ORG_A, actorUserId: ACTOR }));
     });
 
+    it('stores nothing that only svc may say of a sign-in (svc-1030-02)', async () => {
+      const { svc, instanceWrite } = build([], [buildConnector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+      const metadata = { workspace: 'x', oauthAccountId: 'a', signInEndsAt: '2026-06-01T00:00:00.000Z', signInRefusedAt: '2026-01-01T00:00:00.000Z', hasRefreshToken: true };
+      await svc.create(ORG_A, { connectorId: CONNECTOR_ID, name: 'New Instance', environment: ConnectorEnvironmentENUM.PRODUCTION, metadata }, ACTOR);
+      expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toEqual({ workspace: 'x' });
+    });
+
     it('throws ConflictException when name already exists in org', async () => {
       const { svc } = build([buildInstance()], [buildConnector()]);
       const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'Production ADP', environment: ConnectorEnvironmentENUM.PRODUCTION };
@@ -1515,6 +1523,22 @@ describe('ConnectorInstanceService', () => {
       await built.svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
       const saved = callArg<ConnectorInstance>(built.instanceWrite.save);
       expect([saved.metadata?.signInRefusedAt, saved.lastTestStatus]).toEqual([refusedAt, status]);
+    });
+
+    it.each<[string, object, boolean]>([
+      ['another name', { name: 'new' }, true],
+      ['other metadata', { metadata: { workspace: 'x', signInEndsAt: 'of the client', hasRefreshToken: false } }, true],
+      ['metadata without it', { metadata: { workspace: 'x' } }, true],
+      ['a test by a person', { lastTestStatus: CredentialTestStatusENUM.FAILED }, true],
+      ['new credentials', { credsJson: { apiKey: 'lin_api_0123456789abcdef' } }, false],
+      ['new credentials with the old metadata', { credsJson: { apiKey: 'lin_api_0123456789abcdef' }, metadata: { signInEndsAt: '2026-06-01T00:00:00.000Z', hasRefreshToken: true } }, false],
+    ])('the end of a sign-in, after %s (svc-1030-02)', async (_name, dto, kept) => {
+      const connector = buildSftpConnector({ vendor: 'linear', authType: AT.LINEAR_API_KEY, allowedAuthTypes: [AT.LINEAR_API_KEY] });
+      const signInEndsAt = '2026-06-01T00:00:00.000Z';
+      const built = build([{ ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }), connector, authType: AT.LINEAR_API_KEY, metadata: { oauthAccountId: 'a', signInEndsAt, hasRefreshToken: true } }], [connector]);
+      await built.svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+      const saved = callArg<ConnectorInstance>(built.instanceWrite.save).metadata;
+      expect([saved?.signInEndsAt, saved?.hasRefreshToken]).toEqual(kept ? [signInEndsAt, true] : [undefined, undefined]);
     });
   });
 

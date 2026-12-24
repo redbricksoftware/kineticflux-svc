@@ -66,10 +66,10 @@ describe('SlackOauthController', () => {
   });
 
   describe('start', () => {
-    it('delegates to slackOauth.buildAuthorizeUrl with orgId + actor id', () => {
+    it('delegates to slackOauth.buildAuthorizeUrl with orgId + actor id', async () => {
       const { ctrl, svc } = build();
-      const result = ctrl.start(ORG, { sub: USER } as unknown as RequestUser);
-      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER);
+      const result = await ctrl.start(ORG, { sub: USER } as unknown as RequestUser);
+      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, undefined);
       expect(result.authorizeUrl).toContain('slack.com/oauth/v2/authorize');
     });
 

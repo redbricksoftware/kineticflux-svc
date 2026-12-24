@@ -10,6 +10,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
+import { SIGN_IN_ENDS_AT } from '../internal/credentials/signInRefusal.js';
 
 interface LinkedinOAuthTokenResponse {
   access_token?: string;
@@ -97,10 +98,10 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
    * Mints a fresh HMAC-signed state token and returns the LinkedIn authorize URL.
    * Default scopes: openid profile email w_member_social.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       response_type: 'code',
       client_id: this.envOr('LINKEDIN_OAUTH_CLIENT_ID')!,
@@ -162,6 +163,7 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: personId, storedAs: { personId } },
         secretName: `LinkedIn OAuth — ${personId}`,
@@ -173,7 +175,7 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
           grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
           hasRefreshToken: Boolean(tokens.refresh_token),
           // Nothing can renew it after that, so the person who signed in should do so again before.
-          signInEndsAt: new Date(tokens.refresh_token ? Date.now() + (tokens.refresh_token_expires_in ?? REFRESH_TOKEN_SEC) * 1000 : accessTokenExpiresAt).toISOString(),
+          [SIGN_IN_ENDS_AT]: new Date(tokens.refresh_token ? Date.now() + (tokens.refresh_token_expires_in ?? REFRESH_TOKEN_SEC) * 1000 : accessTokenExpiresAt).toISOString(),
         },
         eventSource: 'linkedin-oauth',
       },

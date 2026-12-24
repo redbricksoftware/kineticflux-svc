@@ -13,12 +13,13 @@ const START_WITHOUT_SPACES = new RegExp(`^(?:${WITHOUT_SPACES.source})+`, 'u');
 
 /**
  * The message of an error, of a vendor or of a log stays readable, without the credentials in it. The
- * words that no name gives away are looked at one by one, so that the others stay.
+ * words that no name gives away are looked at one by one, so that the others stay. `isNone` says what stands
+ * under the name of a credential without being one.
  */
-export function hideInMessage(text: string): string {
+export function hideInMessage(text: string, isNone?: (value: string) => boolean): string {
   const known = redactSecretsFromText(text);
   // Whole, so that no part of the address or the name around a credential is left for the cut (`cleanAndCut`).
-  const hide = (part: string): string => hideSecretsInValue(part, undefined, true, false) as string;
+  const hide = (part: string): string => hideSecretsInValue(part, undefined, true, false, isNone) as string;
   const isSecret = (part: string): boolean => hide(part) === SECRET_REDACTION_SENTINEL;
   const hidden = hide(known);
   if (hidden !== SECRET_REDACTION_SENTINEL) return hidden;
@@ -36,12 +37,12 @@ export function hideInMessage(text: string): string {
     seen.set(word, shown);
     return shown;
   };
-  return hideSecretsInValue(known.replace(/\S{8,}/g, once), undefined, true) as string;
+  return hideSecretsInValue(known.replace(/\S{8,}/g, once), undefined, true, true, isNone) as string;
 }
 
 /** The same for an error with fields. */
-export const hideInError = (value: unknown): unknown => {
-  if (typeof value === 'string') return hideInMessage(value);
-  if (Array.isArray(value)) return value.map(hideInError);
-  return isRow(value) ? hideSecretsInValue(Object.fromEntries(Object.entries(value).map(([k, v]) => [k, hideInError(v)])), undefined, true) : value;
+export const hideInError = (value: unknown, isNone?: (value: string) => boolean): unknown => {
+  if (typeof value === 'string') return hideInMessage(value, isNone);
+  if (Array.isArray(value)) return value.map((item) => hideInError(item, isNone));
+  return isRow(value) ? hideSecretsInValue(Object.fromEntries(Object.entries(value).map(([k, v]) => [k, hideInError(v, isNone)])), undefined, true, true, isNone) : value;
 };

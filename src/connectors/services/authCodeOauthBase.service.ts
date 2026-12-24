@@ -26,6 +26,8 @@ export interface AuthCodeOauthStatePayload {
   userId: string;
   nonce: string;
   expiresAt: number;
+  /** The connection to renew. Without it, also in a state of an older svc: the one of whichever account it is. */
+  connectorInstanceId?: string;
 }
 
 /**
@@ -121,8 +123,8 @@ export abstract class AuthCodeOauthBaseService<S extends AuthCodeOauthStatePaylo
    * token. The base 4-field convenience overload mints a fresh nonce; vendors
    * with extra signed fields construct S themselves and call {@link signState}.
    */
-  protected mintState(input: { organizationId: string; userId: string }): string {
-    return this.signState(this.makeBaseStatePayload(input.organizationId, input.userId) as S);
+  protected mintState(input: { organizationId: string; userId: string; connectorInstanceId?: string }): string {
+    return this.signState({ ...this.makeBaseStatePayload(input.organizationId, input.userId), connectorInstanceId: input.connectorInstanceId } as S);
   }
 
   /** HMAC-sign a fully-constructed state payload into the `body.sig` token. */

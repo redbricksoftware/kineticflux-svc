@@ -2,9 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, LastRunVertexOutputDTO, RunStatusENUM } from '@kineticflux/shared-dto';
-
-/** What the runner stores in place of an output that is too large (its payloadPoster.ts). The data mapper took it for the output. */
-const isNotKept = (payload: Record<string, unknown> | null): boolean => payload !== null && Object.keys(payload).length === 2 && payload.truncated === true && typeof payload.note === 'string' && payload.note.startsWith('Too large to keep');
+import { withoutNotes } from '../../runs/notKept.js';
 
 @Injectable()
 export class LastRunOutputService {
@@ -47,10 +45,7 @@ export class LastRunOutputService {
       return { outputJson: null, runId: run.flowRunId, runEndedAt: run.finishedAt?.toISOString() ?? null };
     }
 
-    return {
-      outputJson: isNotKept(result.outputPayload) ? null : (result.outputPayload ?? null),
-      runId: run.flowRunId,
-      runEndedAt: run.finishedAt?.toISOString() ?? null,
-    };
+    const { output, notKept } = withoutNotes(result.outputPayload);
+    return { outputJson: output, runId: run.flowRunId, runEndedAt: run.finishedAt?.toISOString() ?? null, ...(notKept ? { notKept } : {}) };
   }
 }

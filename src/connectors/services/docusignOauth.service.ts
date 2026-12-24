@@ -71,14 +71,14 @@ export class DocusignOauthService extends AuthCodeOauthBaseService {
     return Boolean(this.envOr('DOCUSIGN_OAUTH_CLIENT_ID') && this.envOr('DOCUSIGN_OAUTH_CLIENT_SECRET') && this.envOr('DOCUSIGN_OAUTH_STATE_SECRET') && this.envOr('DOCUSIGN_OAUTH_REDIRECT_URI'));
   }
 
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
     const params = new URLSearchParams({
       response_type: 'code',
       scope: SCOPES,
       client_id: this.envOr('DOCUSIGN_OAUTH_CLIENT_ID')!,
       redirect_uri: this.envOr('DOCUSIGN_OAUTH_REDIRECT_URI')!,
-      state: this.mintState({ organizationId, userId }),
+      state: this.mintState({ organizationId, userId, connectorInstanceId }),
     });
     return `${AUTH_HOST[this.environment()]}/oauth/auth?${params.toString().replaceAll('+', '%20')}`;
   }
@@ -116,6 +116,7 @@ export class DocusignOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: `${environment}/${accountId}/${userId}`, storedAs: { environment, accountId, userId } },
         secretName: `DocuSign OAuth — ${environment}/${accountId}/${userId}`,

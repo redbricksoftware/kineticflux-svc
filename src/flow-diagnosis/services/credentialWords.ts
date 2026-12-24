@@ -30,19 +30,39 @@ export function kindOf(name: string): Kind {
 /** A value that names no credential: an expression, a variable, or the way to sign in. An expression can hold one as a text, but not as an index. */
 const IS_REFERENCE = /^\s*(?:\{\{(?:[^{}"'`[]|\[\s*(?:"[^"{}]*"|'[^'{}]*'|\d*)\s*\])*\}\}|\$\{[^{}"'`]*\}|KF_VAR_\w+)\s*$/;
 const SCHEMES = new Set(['none', 'basic', 'bearer', 'digest', 'ntlm', 'hmac', 'oauth', 'oauth1', 'oauth2', 'apikey', 'api_key', 'api-key', 'header', 'query', 'cookie', 'true', 'false', 'null', 'undefined', SECRET_REDACTION_SENTINEL.toLowerCase()]);
+/** What is wrong with a credential, in its place: often the cause itself (svc-1034-01). Only words that nobody takes for a password. */
+const FAULTS = new Set(
+  'expired revoked refused rejected denied incorrect wrong invalid malformed mismatch missing absent empty required unauthorized unsupported unknown unavailable disabled unset inactive blocked invalid_token insufficient_scope'.split(' '),
+);
+/** Without the sign that ends an entry or a sentence: `authorization: none,`. */
+const withoutEnd = (value: string): string => value.trim().replace(/[,;.!]$/, '');
 export function isHarmless(kind: Kind, value: unknown): boolean {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return kind !== 'password';
-  return typeof value === 'string' && (IS_REFERENCE.test(value) || SCHEMES.has(value.trim().toLowerCase()) || (kind !== 'password' && /^\d{1,7}$/.test(value)));
+  if (typeof value !== 'string') return false;
+  const word = withoutEnd(value).toLowerCase();
+  return IS_REFERENCE.test(value) || SCHEMES.has(word) || FAULTS.has(word) || (kind !== 'password' && /^\d{1,7}$/.test(word));
 }
 
 /** What a message says about a credential, in place of the credential. */
 const ORDINARY = new Set(
   `a an the not no nor too very also only still now currently always never being been to of in on at by for from with without and or but if as so than that this it its your you we our
   wrong incorrect invalid valid missing absent empty blank null undefined unknown required optional mandatory weak strong short long old new same different correct ok okay right bad good
-  unauthorized unsupported unavailable available stale inactive active disabled enabled unset set sent kept lost gone read used here there case-sensitive plain encoded base64 hidden ${SECRET_REDACTION_SENTINEL.toLowerCase()}`.split(/\s+/),
+  unauthorized unsupported unavailable available stale inactive active disabled enabled unset set sent kept lost gone read used here there case-sensitive plain encoded base64 hidden
+  get post put patch delete ${SECRET_REDACTION_SENTINEL.toLowerCase()}`.split(/\s+/),
 );
-const isOrdinary = (word: string): boolean => ORDINARY.has(word.toLowerCase()) || /^[a-z]+(?:ed|ing|en|ly|able|ible)$/i.test(word);
+const OF_MESSAGES = new Set('is are was were has have had server client request token credentials authentication authorization login signature key access user account service api be could must please try again sign'.split(' '));
+/** `refused by the server`: only such words, and one of a fault. */
+export const isAboutFault = (text: string): boolean => {
+  const words = text.trim().toLowerCase().replace(/[.!]$/, '').split(/,?\s+/);
+  return words.length > 1 && words.some((word) => FAULTS.has(word)) && words.every((word) => FAULTS.has(word) || ORDINARY.has(word) || OF_MESSAGES.has(word));
+};
+/** What a message says in place of a credential. For the hiding that knows nothing of such words. */
+export const isNoCredential = (value: string): boolean => {
+  const word = withoutEnd(value).toLowerCase();
+  return word === 'none' || FAULTS.has(word) || isAboutFault(value);
+};
+export const isOrdinary = (word: string): boolean => ORDINARY.has(word.toLowerCase()) || /^[a-z]+(?:ed|ing|en|ly|able|ible)$/i.test(word);
 /** Has more than small letters in it, as credentials have and words have not. */
 const isMixed = (word: string): boolean => /[^a-z]/.test(word.slice(1));
 

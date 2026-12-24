@@ -1,7 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsString, Length, Matches } from 'class-validator';
+import { OauthStartDTO } from './oauthStart.dto.js';
 
-export class ZendeskOauthStartDTO {
+export class ZendeskOauthStartDTO extends OauthStartDTO {
   @ApiProperty({
     description: 'Zendesk subdomain — the "acme" in acme.zendesk.com.',
     example: 'acmedev',

@@ -59,10 +59,10 @@ export class Dynamics365OauthService extends MicrosoftOauthBaseService<Dynamics3
    * format upfront so a malformed input surfaces a clean 400 before the
    * Microsoft redirect.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string, dataverseUrl: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, dataverseUrl: string, connectorInstanceId?: string): string {
     const normalised = validDataverseUrl(dataverseUrl);
 
-    const base = this.makeBaseStatePayload(organizationId, userId);
+    const base = this.makeBaseStatePayload(organizationId, userId, connectorInstanceId);
     const state: Dynamics365StatePayload = { ...base, dataverseUrl: normalised };
     return this.buildAuthorizeUrlForState(state);
   }

@@ -42,6 +42,7 @@ import { TEMPLATE_INSTALLED } from '../../templates/events/template.events.js';
 import { FlowGraphValidator } from './flowGraph.validator.js';
 import { FlowVersionService } from './flowVersion.service.js';
 import { computeDuplicateName } from './flowNaming.js';
+import { assertWebhookAddress, assertWebhookSecret } from './flowWebhook.js';
 import { type FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
@@ -150,6 +151,8 @@ export class FlowService {
    * and its schedules. Otherwise it is a draft: this route asks for FLOW_EDIT alone (svc-057-02, svc-058-04, D116).
    */
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string, mayPublish = false): Promise<FlowWithTriggerSecretsDTO> {
+    // Asks DNS, so before the transaction.
+    if (dto.webhookUrl) await assertWebhookAddress(dto.webhookUrl);
     // The secrets of its triggers are named after it, before the transaction that creates it.
     const flowId = uuidv7();
     const {
@@ -173,6 +176,8 @@ export class FlowService {
           isActive: true,
           basedOnTemplateId: dto.basedOnTemplateId ?? null,
           flowFailureContact: dto.flowFailureContact ?? null,
+          webhookUrl: dto.webhookUrl ?? null,
+          webhookSecretRefId: dto.webhookSecretRefId ?? null,
           publish: mayPublish,
           // User-supplied graph — must be structurally validated.
           validate: true,
@@ -362,6 +367,8 @@ export class FlowService {
       isActive: boolean;
       basedOnTemplateId: string | null;
       flowFailureContact: string | null;
+      webhookUrl?: string | null;
+      webhookSecretRefId?: string | null;
       executionTargetAgentId?: string | null;
       publish: boolean;
       validate: boolean;
@@ -376,6 +383,7 @@ export class FlowService {
     }
     // Decided before anything is saved, so that a flow which goes live never lacks one of its triggers.
     const publish = fields.publish && openUpgrades(liveSteps).length === 0 && (await this.whyNotPublishable(live, fields.organizationId, em)) === null && (await this.triggerSync.findInvalidSchedules(em, fields.organizationId, live)).length === 0;
+    if (fields.webhookSecretRefId) await assertWebhookSecret(em, fields.organizationId, fields.webhookSecretRefId);
     // Like publish(): a flow that goes live needs its connections (D19, svc-929-01).
     if (publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, live);
 
@@ -394,6 +402,8 @@ export class FlowService {
       publishedVersionId: null,
       draftVersionId: null,
       flowFailureContact: fields.flowFailureContact,
+      webhookUrl: fields.webhookUrl ?? null,
+      webhookSecretRefId: fields.webhookSecretRefId ?? null,
       ...(fields.executionTargetAgentId !== undefined ? { executionTargetAgentId: fields.executionTargetAgentId } : {}),
     });
 
@@ -611,6 +621,7 @@ export class FlowService {
    * patches). Callers MUST treat the plaintext as reveal-once.
    */
   async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>): Promise<UpdateFlowResult> {
+    if (patch.webhookUrl) await assertWebhookAddress(patch.webhookUrl);
     const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId ?? 'system', async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
@@ -648,6 +659,15 @@ export class FlowService {
       }
       if (patch.flowFailureContact !== undefined) {
         flow.flowFailureContact = patch.flowFailureContact;
+        scalarChanged = true;
+      }
+      if (patch.webhookUrl !== undefined) {
+        flow.webhookUrl = patch.webhookUrl;
+        scalarChanged = true;
+      }
+      if (patch.webhookSecretRefId !== undefined) {
+        if (patch.webhookSecretRefId) await assertWebhookSecret(em, organizationId, patch.webhookSecretRefId);
+        flow.webhookSecretRefId = patch.webhookSecretRefId;
         scalarChanged = true;
       }
       if (patch.autoDiagnoseEnabled !== undefined) {

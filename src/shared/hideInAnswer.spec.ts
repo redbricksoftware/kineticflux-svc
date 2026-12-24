@@ -195,10 +195,35 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     [`It uses the key ${LONG}.`, 'It uses the key [REDACTED].'],
     [`Use \`${LONG}\` as the token.`, 'Use `[REDACTED]` as the token.'],
     [`Der Schlüssel steht hier: ${LONG}`, 'Der Schlüssel steht hier: [REDACTED]'],
-    [`This is your new token:\n\n\`\`\`text\n${LONG}\n\`\`\`\nCommit ${LONG} is older.`, `This is your new token:\n\n\`\`\`text\n[REDACTED]\n\`\`\`\nCommit ${LONG} is older.`],
-    [`| Name | Token |\n|---|---|\n| ann | ${LONG} |\n\n| Id |\n| ${LONG} |`, `| Name | Token |\n|---|---|\n| ann | [REDACTED] |\n\n| Id |\n| ${LONG} |`],
+    [`This is your new token:\n\n\`\`\`text\n${LONG}\n\`\`\`\nCommit ${LONG} is older.`, `This is your new token:\n\n\`\`\`text\n[REDACTED]\n\`\`\`\nCommit [REDACTED] is older.`],
+    [`| Name | Token |\n|---|---|\n| ann | ${LONG} |\n\n| Id |\n| ${LONG} |`, `| Name | Token |\n|---|---|\n| ann | [REDACTED] |\n\n| Id |\n| [REDACTED] |`],
     [`Here is the key:\n- ${LONG}`, 'Here is the key:\n- [REDACTED]'],
-    [`Your token:\n${LONG}\n${LONG}`, `Your token:\n[REDACTED]\n${LONG}`],
+    [`Your token:\n${LONG}\n${LONG}`, 'Your token:\n[REDACTED]\n[REDACTED]'],
+    // So is one near it: the line before, the next three, and all of a list, a table or a block of code
+    ...[
+      `The access token is\n${LONG}`,
+      `I found the access token.\n\nIt is ${LONG}.`,
+      `${LONG}\n\nis the token.`,
+      `## Access token\n\n${LONG}`,
+      `The token is new.\nOne.\n\nTwo.\n${LONG}`,
+      `Here are the tokens:\n\n${'- one\n'.repeat(9)}- ${LONG}`,
+      `| Token |\n|---|\n${'| a |\n'.repeat(9)}| ${LONG} |`,
+      `- ${LONG}\n${'- one\n'.repeat(9)}\nThese are the tokens.`,
+      `\`\`\`\n${LONG}\n1\n2\n3\n\`\`\`\nThat is the token.`,
+      `The step gives a token:\n\n\`\`\`json\n{\n"a": 1,\n"b": 2,\n"c": 3,\n"d": "${LONG}"\n}\n\`\`\``,
+      ...['jwt', 'auth', 'signature', 'login', 'Signatur', 'Anmeldung', 'Geheimnis', 'segreto', 'segredo', 'hemlighet', 'PAT', 'HMAC'].map((word) => `The ${word} is ${LONG}`),
+      // Behind a block of code, which counts as one line, there are two more
+      `The token is new.\n\`\`\`\n1\n2\n3\n4\n\`\`\`\nOne.\n${LONG}`,
+    ].map((text) => [text, text.replace(LONG, '[REDACTED]')]),
+    // Only capitals and digits: a secret for codes of a second factor, and upper-case hex (svc-1017-02)
+    ...['K5QW4ZLTNFXGO2LOM4QHI2DFEBZWK3DM', 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', '9F86D081884C7D659A2FEAA0C55AD015', 'A3F5B1C97D2E4860BD13FA7729C04E58', '9F9F81D081884C889A2FEAA8C55AD888', '9f9f81d081884c889a2feaa8c55ad888'].flatMap((token) =>
+      [`La clave de la API es: ${token}`, `| Name | Key |\n|---|---|\n| ann | ${token} |`, `The secret that was returned: ${token}`].map((text) => [text, text.replace(token, '[REDACTED]')]),
+    ),
+    ...['The key is in ORDER-CONFIRMATION-TEMPLATE-2026-FINAL-V2.', 'The token is read by KINETICFLUX-PRODUCTION-EU-WEST-1-RUNNER.'].map((text) => [text, text]),
+    [`The token is new.\n\`\`\`\n1\n\`\`\`\nOne.\nTwo.\n${LONG}`, `The token is new.\n\`\`\`\n1\n\`\`\`\nOne.\nTwo.\n${LONG}`],
+    [`${LONG}\n\nOne.\n\nThe token is new.\n1\n2\n3\n${LONG}`, `${LONG}\n\nOne.\n\nThe token is new.\n1\n2\n3\n${LONG}`],
+    // A password in an address may look like a call
+    ['postgres://app:pw(kX9qLmZ2p)@db/x', 'postgres://app:[REDACTED]@db/x'],
     ['password: z.string().min(8),\npassword: hunter2', 'password: z.string().min(8),\npassword: [REDACTED]'],
   ])('hides only the credential in %j', (text, shown) => {
     expect(hideInAnswer(text)).toBe(shown);
@@ -258,6 +283,8 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
       `key ${LONG}\n`,
       'key:\n',
       'key ```\n',
+      '- key\n',
+      '```\n',
     ]) {
       const text = part.repeat(256_000 / part.length);
       const started = performance.now();

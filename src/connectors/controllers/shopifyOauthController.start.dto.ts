@@ -1,7 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsString, Length, Matches } from 'class-validator';
+import { OauthStartDTO } from './oauthStart.dto.js';
 
-export class ShopifyOauthStartDTO {
+export class ShopifyOauthStartDTO extends OauthStartDTO {
   @ApiProperty({
     description: 'Shopify shop domain — the full *.myshopify.com domain (e.g. my-store.myshopify.com).',
     example: 'my-store.myshopify.com',

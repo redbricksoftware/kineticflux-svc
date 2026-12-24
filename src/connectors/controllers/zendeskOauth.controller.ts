@@ -63,8 +63,8 @@ export class ZendeskOauthController extends BaseOauthController {
   @ApiBody({ type: ZendeskOauthStartDTO })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured ZENDESK_OAUTH_CLIENT_ID/SECRET.' })
-  start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: ZendeskOauthStartDTO, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
-    return { authorizeUrl: this.zendeskOauth.buildAuthorizeUrl(orgId, user.sub, body.subdomain) };
+  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: ZendeskOauthStartDTO, @CurrentUser() user: RequestUser): Promise<{ authorizeUrl: string }> {
+    return { authorizeUrl: this.zendeskOauth.buildAuthorizeUrl(orgId, user.sub, body.subdomain, await this.connectionToRenew(orgId, 'zendesk', body)) };
   }
 
   /**
