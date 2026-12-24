@@ -1,6 +1,6 @@
 import * as grpc from '@grpc/grpc-js';
 
-/** A collector of traces and metrics, as Jaeger is one. `sent()` is all that came, as text. */
+/** A collector of traces, metrics and logs, as Jaeger is one. `sent()` is all that came, as text. */
 export async function startOtelCollector() {
   let sent = '';
   const raw = (b: Buffer) => b;
@@ -8,6 +8,7 @@ export async function startOtelCollector() {
   for (const [signal, service] of [
     ['trace', 'TraceService'],
     ['metrics', 'MetricsService'],
+    ['logs', 'LogsService'],
   ]) {
     const path = `/opentelemetry.proto.collector.${signal}.v1.${service}/Export`;
     server.addService(

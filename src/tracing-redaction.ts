@@ -24,17 +24,44 @@ export function withoutSecrets(exporter: SpanExporter): SpanExporter {
   };
 }
 
+/**
+ * Instrumentations take the first word of the SQL for the name of a span (`pg.query:SELECT db`)
+ * and for this attribute. A comment, or a text right behind the word, is in it then.
+ */
+const OPERATION = 'db.operation.name';
+const NAME_OF_QUERY = /^(pg\.query:)?([\s\S]*)$/;
+const ONE_WORD = /^\w[\w.-]*;?(?= |$)/;
+const COMMENTS = /^(?:\s|\/\*[\s\S]*?\*\/|--[^\n]*(?:\n|$))+/;
+
+const KNOWN: ReadonlySet<string> = new Set('SELECT INSERT UPDATE DELETE MERGE REPLACE WITH VALUES CALL EXEC EXECUTE DO BEGIN START COMMIT ROLLBACK SET SHOW CREATE ALTER DROP TRUNCATE EXPLAIN COPY'.split(' '));
+
+/** The text as it is if it starts with a plain word, otherwise only the first word of the query. */
+function operation(text: string, query: unknown): string {
+  if (ONE_WORD.test(text)) return text;
+  const word = /^[a-z]+/i.exec((typeof query === 'string' ? query : text).replace(COMMENTS, ''))?.[0].toUpperCase();
+  return word !== undefined && KNOWN.has(word) ? word : 'query';
+}
+
+function cleanedName({ name, attributes }: ReadableSpan): string {
+  if (attributes['db.system.name'] === undefined && attributes['db.system'] === undefined) return name;
+  const [, prefix = '', text = ''] = NAME_OF_QUERY.exec(name) ?? [];
+  return prefix + operation(text, attributes['db.query.text'] ?? attributes['db.statement']);
+}
+
 function cleaned(span: ReadableSpan): ReadableSpan {
   // A span is an instance with getters, so it is shadowed rather than copied.
   return Object.create(span, {
+    name: { value: cleanedName(span), enumerable: true },
     attributes: { value: cleanedAttributes(span.attributes), enumerable: true },
     events: { value: span.events.map((e) => ({ ...e, attributes: cleanedAttributes(e.attributes ?? {}) })), enumerable: true },
+    links: { value: span.links.map((l) => ({ ...l, attributes: cleanedAttributes(l.attributes ?? {}) })), enumerable: true },
     status: { value: { code: span.status.code }, enumerable: true },
   }) as ReadableSpan;
 }
 
 function cleanedAttributes(attributes: ReadableSpan['attributes']): ReadableSpan['attributes'] {
   const out = { ...attributes };
+  if (typeof out[OPERATION] === 'string') out[OPERATION] = operation(out[OPERATION], out['db.query.text'] ?? out['db.statement']);
   for (const key of [...PART_OF_URL, ...ERROR_TEXT, ...QUERY_TEXT]) delete out[key];
   for (const key of WHOLE_URL) {
     const url = out[key];

@@ -14,6 +14,8 @@ export function initTracing(serviceName: string): void {
 
   const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? 'http://localhost:4317';
 
+  // Without `baggage`, which would hand the header of whoever called us on to every vendor.
+  process.env.OTEL_PROPAGATORS ??= 'tracecontext';
   const sdk = new NodeSDK({
     resource: resourceFromAttributes({
       [SEMRESATTRS_SERVICE_NAME]: serviceName,
@@ -25,6 +27,9 @@ export function initTracing(serviceName: string): void {
         exportIntervalMillis: 60_000,
       }),
     ],
+    // Unset, the SDK would start an exporter for logs. Our logs do not go this way, and nothing
+    // would take the secrets out of them. (runner-224-02)
+    logRecordProcessors: [],
     instrumentations: [getNodeAutoInstrumentations()],
   });
 
