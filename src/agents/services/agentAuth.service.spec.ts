@@ -120,6 +120,21 @@ describe('AgentAuthService', () => {
     expect(mockManager.findOne).toHaveBeenCalledTimes(1);
   });
 
+  it('bypassCache skips warm cache and evicts the cached entry when revoked', async () => {
+    const token = 'm'.repeat(64);
+    const hash = await argon2.hash(token, { type: argon2.argon2id });
+    mockManager.findOne.mockResolvedValueOnce(makeAgent({ sessionTokenHash: hash })).mockResolvedValueOnce(null);
+
+    await svc.verifyBearer(token, '1.2.3.4');
+    await expect(svc.verifyBearer(token, '1.2.3.4', { bypassCache: true })).rejects.toThrow('invalid token');
+    expect(mockManager.findOne).toHaveBeenCalledTimes(2);
+
+    // Subsequent non-bypass call must also miss cache and fail
+    mockManager.findOne.mockResolvedValueOnce(null);
+    await expect(svc.verifyBearer(token, '1.2.3.4')).rejects.toThrow('invalid token');
+    expect(mockManager.findOne).toHaveBeenCalledTimes(3);
+  });
+
   it('invalidates cache entry by agentId', async () => {
     const token = 'e'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });

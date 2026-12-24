@@ -6,15 +6,16 @@ import { parseCanonicalServerUrl } from '../oauth.config.js';
 
 /**
  * Resolves a virtual MCP server (spec D §4) by org+slug or by its canonical
- * OAuth 2.1 resource URL. Read-only — every query goes through the read
- * replica; nothing here mutates state. The servers of a deleted organization are
- * not found, so its clients get no token and the tokens they have open nothing. (svc-962-04)
+ * OAuth 2.1 resource URL. Read-only — reads from the primary (writer) connection
+ * so disabling a server or deleting an org takes effect immediately; nothing here
+ * mutates state. The servers of a deleted organization are not found, so its
+ * clients get no token and the tokens they have open nothing. (svc-962-04)
  */
 @Injectable()
 export class McpServerLookupService {
   constructor(
-    @InjectRepository(McpServer, 'read')
-    private readonly mcpServerRead: Repository<McpServer>,
+    @InjectRepository(McpServer)
+    private readonly mcpServerRepo: Repository<McpServer>,
   ) {}
 
   /** Looks up an enabled MCP server by its org-scoped slug. Disabled servers resolve to null. */
@@ -48,6 +49,6 @@ export class McpServerLookupService {
   }
 
   private find(where: FindOptionsWhere<McpServer>): Promise<McpServer | null> {
-    return this.mcpServerRead.createQueryBuilder('s').innerJoin('s.organization', 'o').where(where).getOne(); // joins no deleted one
+    return this.mcpServerRepo.createQueryBuilder('s').innerJoin('s.organization', 'o').where(where).getOne(); // joins no deleted one
   }
 }

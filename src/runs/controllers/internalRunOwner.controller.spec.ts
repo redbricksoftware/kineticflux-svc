@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { InternalRunOwnerController } from './internalRunOwner.controller.js';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { SseGatewayInternalGuard } from '../../artifacts/guards/sse-gateway-internal.guard.js';
 
 describe('InternalRunOwnerController', () => {
   let controller: InternalRunOwnerController;
@@ -46,16 +46,16 @@ describe('InternalRunOwnerController', () => {
         { provide: getRepositoryToken(FlowRun), useValue: runsPrimary },
       ],
     })
-      .overrideGuard(InternalRunnerGuard)
+      .overrideGuard(SseGatewayInternalGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
     controller = moduleRef.get(InternalRunOwnerController);
   });
 
-  it('InternalRunnerGuard is applied via @UseGuards', () => {
+  it('SseGatewayInternalGuard is applied via @UseGuards', () => {
     const guards: unknown = Reflect.getMetadata('__guards__', InternalRunOwnerController) ?? [];
-    expect(guards).toContain(InternalRunnerGuard);
+    expect(guards).toContain(SseGatewayInternalGuard);
   });
 
   it('returns the organizationId of an existing run', async () => {

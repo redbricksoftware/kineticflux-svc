@@ -1,8 +1,9 @@
 // svc/src/agents/services/agentDispatcher.service.ts
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import type { Redis } from 'ioredis';
 import { DataSource, In, Repository } from 'typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -15,9 +16,11 @@ import type { Pool, PoolClient, Notification } from 'pg';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentLastSeenKey, agentSseSlotsKey, SSE_SLOT_STALE_AFTER_MS } from '../../shared/sse/sseSlots.constants.js';
-import { AGENT_CHANGES_CHANNEL, type AgentChange, announceAgentChange, parseAgentChange } from '../agentChanges.js';
+import { AGENT_CHANGES_CHANNEL, REDIS_AGENT_CHANGES_CHANNEL, type AgentChange, announceAgentChange, parseAgentChange } from '../agentChanges.js';
 import { AgentAuthService } from './agentAuth.service.js';
 import { buildRunAssignedPayload, RUN_ASSIGNED_EVENT } from './runAssigned.payload.js';
+
+export const AGENT_CHANGES_REDIS_SUB_FACTORY = 'AGENT_CHANGES_REDIS_SUB_FACTORY';
 
 // Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
 // typo yields NaN, silently disabling the LISTEN-reconnect sweep cadence.
@@ -119,6 +122,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
 
   private sweepTimer?: ReturnType<typeof setInterval>;
   private pgClient?: PoolClient; // raw pg client from the DataSource driver pool
+  private redisSub?: Redis; // dedicated Redis Pub/Sub subscriber for agent changes
 
   // svc-01-F4: track reconnect state so we can back off and stop retrying after module destroy.
   private listenerDestroyed = false;
@@ -145,6 +149,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     // agent, not SSE connections per org).
     private readonly sseSlots: SseSlotAccountingService,
     private readonly auth: AgentAuthService,
+    @Optional() @Inject(AGENT_CHANGES_REDIS_SUB_FACTORY) private readonly redisSubFactory?: () => Redis,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -157,6 +162,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     // find out.
     getSsePerOrgLimit();
     await this.startListener();
+    this.startRedisAgentChangesListener();
     this.sweepTimer = setInterval(() => void this.sweep(), SWEEP_INTERVAL_S * 1000);
   }
 
@@ -168,6 +174,35 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     if (this.pgClient) {
       this.disposeListenerClient(this.pgClient);
       this.pgClient = undefined;
+    }
+    if (this.redisSub) {
+      this.redisSub.removeAllListeners();
+      this.redisSub.disconnect();
+      this.redisSub = undefined;
+    }
+  }
+
+  private startRedisAgentChangesListener(): void {
+    if (!this.redisSubFactory) return;
+    try {
+      const sub = this.redisSubFactory();
+      this.redisSub = sub;
+      sub.on('error', (err: Error) => {
+        this.logger.warn(`agent_changes redis subscriber error: ${err.message}`);
+      });
+      sub.on('ready', () => {
+        this.auth.invalidateAll();
+      });
+      sub.on('message', (channel: string, payload: string) => {
+        if (channel === REDIS_AGENT_CHANGES_CHANNEL) {
+          this.onAgentChange(parseAgentChange(payload));
+        }
+      });
+      void sub.subscribe(REDIS_AGENT_CHANGES_CHANNEL).catch((err: unknown) => {
+        this.logger.warn(`Failed to subscribe to ${REDIS_AGENT_CHANGES_CHANNEL}: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    } catch (err) {
+      this.logger.warn(`Failed to initialize agent_changes redis subscriber: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

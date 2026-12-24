@@ -195,7 +195,7 @@ describe('AgentStreamController', () => {
 
     auth.verifyBearer.mockRejectedValue(new UnauthorizedException('organization deleted'));
     await jest.advanceTimersByTimeAsync(30_000);
-    expect(auth.verifyBearer).toHaveBeenLastCalledWith('test-token', '203.0.113.5');
+    expect(auth.verifyBearer).toHaveBeenLastCalledWith('test-token', '203.0.113.5', { bypassCache: true });
     expect(res.write).toHaveBeenLastCalledWith('event: revoked\ndata: {"reason":"organization deleted"}\n\n');
     expect(res.end).toHaveBeenCalledTimes(1);
     // Not by its id alone: the agent may have a newer stream.

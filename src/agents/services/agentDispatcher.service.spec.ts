@@ -4,7 +4,8 @@ import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { AgentAuthService } from './agentAuth.service.js';
-import { AgentDispatcherService } from './agentDispatcher.service.js';
+import { AGENT_CHANGES_REDIS_SUB_FACTORY, AgentDispatcherService } from './agentDispatcher.service.js';
+import { REDIS_AGENT_CHANGES_CHANNEL } from '../agentChanges.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
@@ -1584,6 +1585,64 @@ describe('AgentDispatcherService', () => {
 
       // find was called exactly once — the second sweep was skipped.
       expect(flowRunsRead.query).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // High #6 — Redis Pub/Sub agent revocation fanout
+  // ---------------------------------------------------------------------------
+
+  describe('Redis Pub/Sub agent_changes fanout', () => {
+    it('invalidates auth cache and revokes active SSE connection on kf:agent_changes message', async () => {
+      const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+      const sub: {
+        on: jest.Mock;
+        subscribe: jest.Mock;
+        removeAllListeners: jest.Mock;
+        disconnect: jest.Mock;
+      } = {
+        on: jest.fn((event: string, fn: (...args: unknown[]) => void) => {
+          const list = listeners.get(event) ?? [];
+          list.push(fn);
+          listeners.set(event, list);
+          return sub;
+        }),
+        subscribe: jest.fn().mockResolvedValue(1),
+        removeAllListeners: jest.fn(),
+        disconnect: jest.fn(),
+      };
+      const { Test: TestModule } = await import('@nestjs/testing');
+      const { getDataSourceToken: gdt, getRepositoryToken: grt } = await import('@nestjs/typeorm');
+      const mod = await TestModule.createTestingModule({
+        providers: [
+          AgentDispatcherService,
+          { provide: grt(FlowRun), useValue: flowRunsWrite },
+          { provide: grt(FlowRun, 'read'), useValue: flowRunsRead },
+          { provide: gdt(), useValue: { driver: {} } },
+          { provide: KFEventEmitterV2, useValue: events },
+          { provide: SseSlotAccountingService, useValue: sseSlots },
+          { provide: AgentAuthService, useValue: auth },
+          { provide: AGENT_CHANGES_REDIS_SUB_FACTORY, useValue: () => sub },
+        ],
+      }).compile();
+      const dispatcher = mod.get(AgentDispatcherService);
+      await dispatcher.onModuleInit();
+
+      const res = makeRes();
+      await dispatcher.registerConnection('agent-redis-1', 'org-1', 5, res as unknown as Response);
+      expect(dispatcher.hasConnection('agent-redis-1')).toBe(true);
+      expect(sub.subscribe).toHaveBeenCalledWith(REDIS_AGENT_CHANGES_CHANNEL);
+
+      for (const fn of listeners.get('message') ?? []) {
+        fn(REDIS_AGENT_CHANGES_CHANNEL, JSON.stringify({ kind: 'revoked', agentId: 'agent-redis-1' }));
+      }
+      expect(auth.invalidate).toHaveBeenCalledWith('agent-redis-1');
+      expect(dispatcher.hasConnection('agent-redis-1')).toBe(false);
+      expect(res.end).toHaveBeenCalled();
+
+      dispatcher.onModuleDestroy();
+      expect(sub.removeAllListeners).toHaveBeenCalled();
+      expect(sub.disconnect).toHaveBeenCalled();
     });
   });
 });

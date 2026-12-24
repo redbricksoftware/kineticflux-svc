@@ -202,10 +202,39 @@ describe('SignedUrlService', () => {
 
     it('still works for a hand-made secret that holds both keys, with nothing in metadata', async () => {
       connectorInstanceRead.findOne.mockResolvedValue({ connectorInstanceId: CONNECTOR_INSTANCE_ID, organizationId: ORG_ID, secretRefId: SECRET_REF_ID, metadata: null });
-      secretRefService.resolve.mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIAHAND', secretAccessKey: 'hand' }));
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIAHAND', secretAccessKey: 'hand', bucket: 'test-bucket' }));
 
       await expect(service.deleteObject(ORG_ID, makeS3Artifact())).resolves.toBe('deleted');
       expect(credentialsUsed()).toEqual({ accessKeyId: 'AKIAHAND', secretAccessKey: 'hand' });
+    });
+
+    it('rejects mint and deleteObject when destinationRef.bucket does not match connector metadata.bucket (High #9)', async () => {
+      const mismatched = makeS3Artifact({
+        destinationRef: {
+          bucketKey: 'exports/run-1/output.csv',
+          bucket: 'other-bucket',
+          region: 'us-east-1',
+          connectorInstanceId: CONNECTOR_INSTANCE_ID,
+        },
+      });
+      await expect(service.mint(ORG_ID, mismatched)).resolves.toBeNull();
+      expect(getSignedUrl).not.toHaveBeenCalled();
+      await expect(service.deleteObject(ORG_ID, mismatched)).resolves.toBe('incomplete_ref');
+      expect(S3ClientMock).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when connector has no configured bucket in metadata or secret (High #9)', async () => {
+      connectorInstanceRead.findOne.mockResolvedValue({
+        connectorInstanceId: CONNECTOR_INSTANCE_ID,
+        organizationId: ORG_ID,
+        secretRefId: SECRET_REF_ID,
+        metadata: { accessKeyId: 'AKIA123', region: 'us-east-1' },
+      });
+      const artifact = makeS3Artifact();
+      await expect(service.mint(ORG_ID, artifact)).resolves.toBeNull();
+      expect(getSignedUrl).not.toHaveBeenCalled();
+      await expect(service.deleteObject(ORG_ID, artifact)).resolves.toBe('incomplete_ref');
+      expect(S3ClientMock).not.toHaveBeenCalled();
     });
   });
 
@@ -225,7 +254,7 @@ describe('SignedUrlService', () => {
         connectorInstanceId: CONNECTOR_INSTANCE_ID,
         organizationId: ORG_ID,
         secretRefId: SECRET_REF_ID,
-        metadata: { accessKeyId: 'AKIA123' },
+        metadata: { accessKeyId: 'AKIA123', bucket: 'test-bucket' },
       });
       connectorInstanceRead.findOne.mockResolvedValue(null);
       await expect(service.deleteObject(ORG_ID, makeS3Artifact())).resolves.toBe('deleted');
@@ -309,7 +338,7 @@ describe('SignedUrlService', () => {
       );
 
       await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-1' }), credsCache);
-      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-2', destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1', connectorInstanceId: otherConnectorId } }), credsCache);
+      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-2', destinationRef: { bucketKey: 'k', bucket: 'test-bucket', region: 'us-east-1', connectorInstanceId: otherConnectorId } }), credsCache);
 
       expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(2);
     });

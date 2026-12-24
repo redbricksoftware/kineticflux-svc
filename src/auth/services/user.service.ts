@@ -7,22 +7,22 @@ import { type EntityManager, Repository } from 'typeorm';
 @Injectable()
 export class UserService {
   constructor(
-    @InjectRepository(User, 'read')
-    private readonly userReadRepo: Repository<User>,
-    @InjectRepository(RoleMembership, 'read')
-    private readonly membershipReadRepo: Repository<RoleMembership>,
+    @InjectRepository(User)
+    private readonly userRepo: Repository<User>,
+    @InjectRepository(RoleMembership)
+    private readonly membershipRepo: Repository<RoleMembership>,
   ) {}
 
   async findActiveByEmail(emailOrUserName: string): Promise<User | null> {
     // Case-insensitive login (H3): match on LOWER(emailOrUserName) so
     // Jane@acme.com and jane@acme.com resolve to the same account. This hits the
     // functional unique index UQ_users_emailOrUserName (LOWER(emailOrUserName)).
-    const row = await this.userReadRepo.createQueryBuilder('u').where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: emailOrUserName }).getOne();
+    const row = await this.userRepo.createQueryBuilder('u').where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: emailOrUserName }).getOne();
     return row && row.isAccountActive ? row : null;
   }
 
   async findActiveById(userId: string): Promise<User | null> {
-    const row = await this.userReadRepo.findOne({ where: { userId } });
+    const row = await this.userRepo.findOne({ where: { userId } });
     return row && row.isAccountActive ? row : null;
   }
 
@@ -32,7 +32,8 @@ export class UserService {
     // every org (plus platform-level memberships with NULL organizationId) so
     // the JWT can carry one userPermissions entry per org. The `@cross-org:`
     // marker opts this query out of the MissingOrgFilter guard.
-    const memberships = await (em?.getRepository(RoleMembership) ?? this.membershipReadRepo)
+    // Reads from the primary (writer) connection so revocations take effect immediately.
+    const memberships = await (em?.getRepository(RoleMembership) ?? this.membershipRepo)
       .createQueryBuilder('m')
       .comment('@cross-org: identity-layer permission roll-up across all orgs')
       .leftJoinAndSelect('m.role', 'role')

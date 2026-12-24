@@ -5,21 +5,23 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
-import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { SseGatewayInternalGuard } from '../../artifacts/guards/sse-gateway-internal.guard.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 /**
  * Internal run-ownership lookup, consumed by the sse-gateway to gate run-event
  * subscriptions by run↔org ownership (security audit CRIT-G1). The gateway has
  * no DB access of its own (deliberately Redis-only); rather than duplicate the
- * TypeORM entity layer there, it calls this endpoint with its SVC_INTERNAL_TOKEN
- * and compares the returned organizationId against the orgId in the SSE URL,
- * rejecting on mismatch.
+ * TypeORM entity layer there, it calls this endpoint with its dedicated
+ * SSE_GATEWAY_INTERNAL_TOKEN (falling back to legacy SVC_INTERNAL_TOKEN while
+ * unset) and compares the returned organizationId against the orgId in the
+ * SSE URL, rejecting on mismatch.
  *
  * This mirrors RunEventsService.assertOwnership's authoritative DB check, but
  * returns the org (rather than throwing) so the caller can do the comparison.
  *
- * Auth: InternalRunnerGuard (SVC_INTERNAL_TOKEN bearer + HMAC).
+ * Auth: SseGatewayInternalGuard (SSE_GATEWAY_INTERNAL_TOKEN bearer + HMAC,
+ * with backwards-compatible fallback to SVC_INTERNAL_TOKEN when unset).
  * Read replica: a pure read with no write-then-read consistency concern.
  */
 @ApiTags('internal')
@@ -31,7 +33,7 @@ import { Public } from '../../auth/decorators/public.decorator.js';
 // them) could be 429'd by a budget that was never meant to apply to them.
 @SkipThrottle()
 @Controller('internal/runs')
-@UseGuards(InternalRunnerGuard)
+@UseGuards(SseGatewayInternalGuard)
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
 @Public()
 export class InternalRunOwnerController {

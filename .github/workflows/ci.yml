@@ -15,6 +15,9 @@ on:
           - e2e
           - int
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -55,21 +58,24 @@ jobs:
     name: typecheck · build · test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           # Don't persist the repo-scoped GITHUB_TOKEN as a global http extraheader —
           # it would override the PAT on the private @kineticflux/* dep clones.
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '25' # standardize dev/CI on node 25 (runner engines now >=24; matches local runtime)
           cache: npm
-      - name: Authenticate git for private @kineticflux deps
-        run: |
-          for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
-            git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
-          done
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
+        env:
+          GIT_CONFIG_COUNT: '3'
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
+          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
+          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0
@@ -122,19 +128,22 @@ jobs:
       DB_NAME: kineticflux_svc_test
       DB_READ_NAME: kineticflux_svc_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '25'
           cache: npm
-      - name: Authenticate git for private @kineticflux deps
-        run: |
-          for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
-            git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
-          done
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
+        env:
+          GIT_CONFIG_COUNT: '3'
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
+          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
+          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0
@@ -200,19 +209,22 @@ jobs:
       DB_READ_NAME: kineticflux_svc_test
       REDIS_URL: redis://localhost:6379
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '25'
           cache: npm
-      - name: Authenticate git for private @kineticflux deps
-        run: |
-          for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
-            git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
-          done
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
+        env:
+          GIT_CONFIG_COUNT: '3'
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
+          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
+          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0
@@ -286,19 +298,22 @@ jobs:
       DB_READ_NAME: kineticflux_svc_test
       REDIS_URL: redis://localhost:6379
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '25'
           cache: npm
-      - name: Authenticate git for private @kineticflux deps
-        run: |
-          for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
-            git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
-          done
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
+        env:
+          GIT_CONFIG_COUNT: '3'
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
+          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
+          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
+          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0

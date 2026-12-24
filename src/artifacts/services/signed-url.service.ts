@@ -46,7 +46,7 @@ export interface S3ClientContext {
   trustedEndpoint: boolean;
 }
 
-type S3Creds = { accessKeyId: string; secretAccessKey: string; endpoint?: unknown };
+type S3Creds = { accessKeyId: string; secretAccessKey: string; endpoint?: unknown; bucket?: unknown };
 
 /**
  * Why there is no usable S3 context.
@@ -271,6 +271,14 @@ export class SignedUrlService implements OnModuleDestroy {
       return creds;
     }
 
+    // Bind the artifact row's bucket to the connector's configured bucket so a
+    // runner/agent row cannot sign or delete objects in another bucket accessible
+    // to the same IAM credentials (High #9).
+    if (typeof creds.bucket !== 'string' || creds.bucket.length === 0 || bucket !== creds.bucket) {
+      this.logger.warn(`run_artifact ${artifact.runArtifactId} bucket does not match its connector; refusing`);
+      return 'incomplete_ref';
+    }
+
     // Use the cached client for this config combination so that a single
     // listForRun (up to 200 artifacts) reuses one client rather than creating
     // 200 ephemeral clients that are never destroyed. Cache key captures all
@@ -378,7 +386,7 @@ export class SignedUrlService implements OnModuleDestroy {
       // The secret normally holds only secretAccessKey, with accessKeyId in the
       // connector's metadata; a hand-made secret may hold both.
       const { accessKeyId, secretAccessKey, merged } = readS3KeyPair(connectorInstanceId, instance, JSON.parse(rawValue) as Record<string, unknown>);
-      return { accessKeyId, secretAccessKey, endpoint: merged.endpoint };
+      return { accessKeyId, secretAccessKey, endpoint: merged.endpoint, bucket: merged.bucket };
     } catch {
       // SVC-XUX-004: do NOT interpolate the caught error's message. This catch
       // wraps JSON.parse(rawValue) where rawValue is the DECRYPTED S3 credential

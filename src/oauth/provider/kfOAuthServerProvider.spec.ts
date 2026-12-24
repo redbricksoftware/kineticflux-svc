@@ -6,7 +6,7 @@ import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
 import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAuthorizationCode.entity';
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
-import { User } from '@kineticflux/shared-dto';
+import { PermissionENUM, User } from '@kineticflux/shared-dto';
 import { canonicalServerUrl } from '../oauth.config.js';
 import type { OAuthClientService } from '../services/oauthClient.service.js';
 import type { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
@@ -180,7 +180,10 @@ describe('KfOAuthServerProvider', () => {
       discardRefreshToken: jest.fn().mockResolvedValue(undefined),
       revokeRefreshToken: jest.fn().mockResolvedValue(undefined),
     };
-    const users = { findActiveById: jest.fn().mockResolvedValue(makeUser()) };
+    const users = {
+      findActiveById: jest.fn().mockResolvedValue(makeUser()),
+      computeUserPermissions: jest.fn().mockResolvedValue([{ organizationId: ORG, permissions: [PermissionENUM.FLOW_EXECUTE] }]),
+    };
     const audit = { record: jest.fn() };
     const store = new KfOAuthClientsStore(clients as unknown as OAuthClientService);
     const provider = new KfOAuthServerProvider(
@@ -310,6 +313,16 @@ describe('KfOAuthServerProvider', () => {
       });
     });
 
+    it('throws InvalidGrantError when the code-row user lacks FLOW_EXECUTE (C-7)', async () => {
+      const { provider, authorization, users, tokens } = build();
+      authorization.consumeCode.mockResolvedValue(makeCodeRow());
+      users.computeUserPermissions.mockResolvedValue([{ organizationId: ORG, permissions: [PermissionENUM.FLOW_READ] }]);
+
+      await expect(provider.exchangeAuthorizationCode(makeSdkClient(), 'the-code', undefined, REDIRECT, new URL(RESOURCE))).rejects.toBeInstanceOf(InvalidGrantError);
+      expect(tokens.mintAccessToken).not.toHaveBeenCalled();
+      expect(tokens.mintRefreshToken).not.toHaveBeenCalled();
+    });
+
     it('throws InvalidGrantError when the code-row user no longer exists, and records TOKEN_REFUSED', async () => {
       const { provider, authorization, users, tokens, audit } = build();
       authorization.consumeCode.mockResolvedValue(makeCodeRow());
@@ -364,6 +377,16 @@ describe('KfOAuthServerProvider', () => {
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
       expect(audit.record).toHaveBeenCalledWith('oauth.token.refused', { clientId: CLIENT_ID, grantType: 'refresh_token', reason: 'invalid_grant' });
       expect(audit.record).not.toHaveBeenCalledWith('oauth.token.issued', expect.anything());
+    });
+
+    it('throws InvalidGrantError when the user lacks FLOW_EXECUTE — WITHOUT rotating the refresh token (C-7)', async () => {
+      const { provider, tokens, users } = build();
+      tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
+      users.computeUserPermissions.mockResolvedValue([{ organizationId: ORG, permissions: [] }]);
+
+      await expect(provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh')).rejects.toBeInstanceOf(InvalidGrantError);
+      expect(tokens.rotateRefreshToken).not.toHaveBeenCalled();
+      expect(tokens.mintAccessToken).not.toHaveBeenCalled();
     });
 
     it('throws InvalidGrantError when the user no longer exists (treated as revoked) — no rotate', async () => {

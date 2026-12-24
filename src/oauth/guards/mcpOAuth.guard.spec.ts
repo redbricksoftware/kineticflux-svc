@@ -1,4 +1,5 @@
 import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 import { McpOAuthGuard } from './mcpOAuth.guard.js';
 import { canonicalServerUrl } from '../oauth.config.js';
 import type { McpActor, McpOAuthClaims } from '../oauth.types.js';
@@ -52,7 +53,7 @@ interface Fakes {
   tokenService: { verifyAccessToken: jest.Mock };
   serverLookup: { findEnabled: jest.Mock };
   clientService: { getClientRow: jest.Mock };
-  userService: { findActiveById: jest.Mock };
+  userService: { findActiveById: jest.Mock; computeUserPermissions: jest.Mock };
   authorization: { isConsentStanding: jest.Mock };
 }
 
@@ -60,7 +61,7 @@ function makeGuard(): { guard: McpOAuthGuard } & Fakes {
   const tokenService = { verifyAccessToken: jest.fn() };
   const serverLookup = { findEnabled: jest.fn() };
   const clientService = { getClientRow: jest.fn() };
-  const userService = { findActiveById: jest.fn() };
+  const userService = { findActiveById: jest.fn(), computeUserPermissions: jest.fn() };
   const authorization = { isConsentStanding: jest.fn().mockResolvedValue(true) };
   const guard = new McpOAuthGuard(
     tokenService as unknown as OAuthTokenService,
@@ -95,6 +96,7 @@ function primeHappyPath(f: Fakes, claims: McpOAuthClaims): void {
   f.serverLookup.findEnabled.mockResolvedValue({ mcpServerId: SERVER_ID, organizationId: ORG_ID, slug: SLUG, isEnabled: true });
   f.clientService.getClientRow.mockResolvedValue({ clientId: CLIENT_ID, disabledAt: null });
   f.userService.findActiveById.mockResolvedValue({ userId: USER_ID, tokenVersion: TOKEN_VERSION, isAccountActive: true });
+  f.userService.computeUserPermissions.mockResolvedValue([{ organizationId: ORG_ID, permissions: [PermissionENUM.FLOW_EXECUTE] }]);
 }
 
 async function statusOf(fn: () => Promise<unknown>): Promise<number> {
@@ -357,6 +359,31 @@ describe('McpOAuthGuard', () => {
         scopes: ['mcp', 'read'],
       });
       expect(f.userService.findActiveById).not.toHaveBeenCalled();
+      expect(f.userService.computeUserPermissions).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── Step 9: FLOW_EXECUTE RBAC enforcement (C-7) ───────────────────────────
+  describe('step 9 — live FLOW_EXECUTE permission check (C-7)', () => {
+    it('rejects a user token with 403 insufficient_scope when user lacks FLOW_EXECUTE in target org', async () => {
+      const { guard, ...f } = makeGuard();
+      primeHappyPath(f, userClaims());
+      f.userService.computeUserPermissions.mockResolvedValue([{ organizationId: ORG_ID, permissions: [PermissionENUM.FLOW_READ] }]);
+      const { context, req, setHeader } = makeCtx({ authorization: 'Bearer t' });
+
+      expect(await statusOf(() => guard.canActivate(context))).toBe(403);
+      expect(req.mcpActor).toBeUndefined();
+      expect(setHeader).toHaveBeenCalledWith('WWW-Authenticate', expect.stringMatching(/error="insufficient_scope"/));
+    });
+
+    it('rejects a user token with 403 when user holds FLOW_EXECUTE only in another org', async () => {
+      const { guard, ...f } = makeGuard();
+      primeHappyPath(f, userClaims());
+      f.userService.computeUserPermissions.mockResolvedValue([{ organizationId: 'other-org-uuid', permissions: [PermissionENUM.FLOW_EXECUTE] }]);
+      const { context, req } = makeCtx({ authorization: 'Bearer t' });
+
+      expect(await statusOf(() => guard.canActivate(context))).toBe(403);
+      expect(req.mcpActor).toBeUndefined();
     });
   });
 });

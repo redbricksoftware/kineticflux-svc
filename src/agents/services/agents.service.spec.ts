@@ -7,6 +7,7 @@ import { Agent, AgentStatusENUM, SecretAccessLog } from '@kineticflux/shared-dto
 import { jest as jestEsm } from '@jest/globals';
 import { keyFingerprint } from '../agentKeys.js';
 import { AgentReplySealer, HpkeAgentReplySealer } from './agentReplySealer.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { AgentAuthService as AgentAuthServiceType } from './agentAuth.service.js';
@@ -84,6 +85,7 @@ describe('AgentsService', () => {
   let events: EventsStub;
   let auth: AuthStub;
   let liveMembers: jest.Mock;
+  let redisPublish: jest.Mock;
 
   beforeEach(async () => {
     // Provide a test HMAC key so deriveLookupKey (called by rotateSessionToken)
@@ -97,6 +99,7 @@ describe('AgentsService', () => {
     events = { emit: jest.fn() } as unknown as EventsStub;
     auth = { invalidate: jest.fn() } as unknown as AuthStub;
     liveMembers = jest.fn().mockResolvedValue(new Set());
+    redisPublish = jest.fn().mockResolvedValue(1);
 
     const module = await Test.createTestingModule({
       providers: [
@@ -109,6 +112,7 @@ describe('AgentsService', () => {
         { provide: SseSlotAccountingService, useValue: { liveMembers } },
         { provide: getRepositoryToken(SecretAccessLog, 'read'), useValue: {} },
         { provide: AgentReplySealer, useClass: HpkeAgentReplySealer },
+        { provide: SHARED_REDIS_CLIENT, useValue: { publish: redisPublish } },
       ],
     }).compile();
 
@@ -661,6 +665,7 @@ describe('AgentsService', () => {
       expect(em.delete).toHaveBeenCalledWith(Agent, { agentId: 'agent-1', organizationId: 'org-1' });
       expect(auth.invalidate).toHaveBeenCalledWith('agent-1');
       expect(dsQuery).toHaveBeenCalledWith('SELECT pg_notify($1, $2)', ['agent_changes', '{"kind":"deleted","agentId":"agent-1"}']);
+      expect(redisPublish).toHaveBeenCalledWith('kf:agent_changes', '{"kind":"deleted","agentId":"agent-1"}');
       expect(events.emit).toHaveBeenCalledWith('agent.deleted', { agentId: 'agent-1', organizationId: 'org-1', actor: { userId: 'u-1' } });
     });
 
@@ -688,6 +693,7 @@ describe('AgentsService', () => {
     dsQuery.mockRejectedValue(new Error('connection lost')); // the change holds all the same
     await svc[action]('org-1', 'agent-1', 'u-1');
     expect(dsQuery.mock.calls).toEqual([['SELECT pg_notify($1, $2)', ['agent_changes', JSON.stringify({ kind, agentId: 'agent-1' })]]]);
+    expect(redisPublish).toHaveBeenCalledWith('kf:agent_changes', JSON.stringify({ kind, agentId: 'agent-1' }));
     const [stored] = agentsWrite.update.mock.invocationCallOrder;
     const [ended] = (auth.invalidate as jest.Mock).mock.invocationCallOrder;
     expect(stored).toBeLessThan(ended);

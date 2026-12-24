@@ -109,15 +109,27 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async verifyBearer(token: string, sourceIp: string): Promise<AgentContext> {
+  async verifyBearer(token: string, sourceIp: string, options?: { bypassCache?: boolean }): Promise<AgentContext> {
     if (!token || token.length < 32) throw new UnauthorizedException('invalid token');
 
     const cacheKey = createHash('sha256').update(token).digest('hex');
-    const cached = this.cache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      this.checkIp(cached.allowlist, sourceIp);
-      return cached.ctx;
+    if (!options?.bypassCache) {
+      const cached = this.cache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        this.checkIp(cached.allowlist, sourceIp);
+        return cached.ctx;
+      }
     }
+
+    const evictCacheKey = (): void => {
+      const existing = this.cache.get(cacheKey);
+      if (existing) {
+        this.cache.delete(cacheKey);
+        if (this.agentToCacheKey.get(existing.agentId) === cacheKey) {
+          this.agentToCacheKey.delete(existing.agentId);
+        }
+      }
+    };
 
     // Cross-org lookup — uses DataSource.manager directly to bypass org-filter guard.
     // This is the auth lookup: we don't know the org until we resolve the token.
@@ -144,6 +156,7 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (!a || !a.sessionTokenHash) {
+      evictCacheKey();
       throw new UnauthorizedException('invalid token');
     }
 
@@ -151,18 +164,22 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
     try {
       ok = await argon2.verify(a.sessionTokenHash, token);
     } catch {
+      evictCacheKey();
       throw new UnauthorizedException('invalid token');
     }
     if (!ok) {
+      evictCacheKey();
       throw new UnauthorizedException('invalid token');
     }
 
     // Finds no deleted one. (svc-962-04)
     if (!(await this.ds.manager.existsBy(Organization, { organizationId: a.organizationId }))) {
+      evictCacheKey();
       throw new UnauthorizedException('organization deleted');
     }
 
     if (a.status !== AgentStatusENUM.ACTIVE) {
+      evictCacheKey();
       throw new UnauthorizedException('agent revoked');
     }
 

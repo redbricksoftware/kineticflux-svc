@@ -35,7 +35,7 @@ describe('SignedUrlService — endpoint SSRF', () => {
     port = (server.address() as AddressInfo).port;
 
     const manager = { connection: {} };
-    instance = { connectorInstanceId: 'ci-1', organizationId: 'org-1', secretRefId: 'sr-1', metadata: { accessKeyId: 'AKIA', region: 'us-east-1', bucket: 'b' } } as { metadata: Record<string, string> };
+    instance = { connectorInstanceId: 'ci-1', organizationId: 'org-1', secretRefId: 'sr-1', metadata: { accessKeyId: 'AKIA', region: 'us-east-1', bucket: 'my-index' } } as { metadata: Record<string, string> };
     const connectors = { findOne: jest.fn().mockResolvedValue(instance), manager } as unknown as Repository<ConnectorInstance>;
     const secretRefs = { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-1' }) } as unknown as Repository<SecretRef>;
     const secrets = { resolve: jest.fn().mockResolvedValue(JSON.stringify({ secretAccessKey: 's' })) } as unknown as SecretRefService;

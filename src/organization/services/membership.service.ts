@@ -508,7 +508,8 @@ export class MembershipService {
    * Used by McpToolDispatcher to confirm org membership before serving MCP tool results.
    */
   async isMember(userId: string, organizationId: string): Promise<boolean> {
-    const m = await this.membershipReadRepo.findOne({
+    // Read from the primary (writer) connection so membership revocations apply immediately.
+    const m = await this.membershipRepo.findOne({
       where: { userId, organizationId, isActive: true },
     });
     return m !== null;

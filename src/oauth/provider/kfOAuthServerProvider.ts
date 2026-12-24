@@ -5,7 +5,9 @@ import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprot
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { InvalidGrantError, InvalidScopeError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull, OAuthTokens, OAuthTokenRevocationRequest } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
+import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { MCP_SCOPE, getWebBaseUrl, parseCanonicalServerUrl } from '../oauth.config.js';
 import { OAuthClientService } from '../services/oauthClient.service.js';
 import { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
@@ -130,6 +132,8 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
         throw new InvalidGrantError('user is no longer active');
       }
 
+      await this.requireFlowExecute(row.userId, row.organizationId);
+
       const consentGrantId = await this.requireConsent(row);
 
       const { accessToken, expiresIn } = await this.tokens.mintAccessToken({
@@ -229,6 +233,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
         if (!user) {
           throw new InvalidGrantError('user is no longer active');
         }
+        await this.requireFlowExecute(peeked.userId, peeked.organizationId);
         consentGrantId = await this.requireConsent(peeked);
         if (resource && resource.href !== peeked.resource) {
           throw new InvalidGrantError('resource does not match the refresh token');
@@ -238,6 +243,9 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
       // Consume: single-use atomic CAS. Reached either after the checks passed, or
       // on a peek-miss (which this call turns into a plain miss / reuse detection).
       const { row, newRaw } = await this.tokens.rotateRefreshToken(refreshToken, client.client_id);
+      if (!peeked) {
+        await this.requireFlowExecute(row.userId, row.organizationId);
+      }
       consentGrantId = consentGrantId ?? (await this.requireConsent(row));
       await this.confirmConsent(row, consentGrantId, newRaw);
 
@@ -284,6 +292,14 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
     } catch (err) {
       this.audit.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: client.client_id, grantType: 'refresh_token', reason: refusalReason(err) });
       throw err;
+    }
+  }
+
+  /** Enforces that the user currently holds FLOW_EXECUTE in the target org (C-7). */
+  private async requireFlowExecute(userId: string, organizationId: string): Promise<void> {
+    const userPermissions = await this.users.computeUserPermissions(userId);
+    if (!evaluateUserPermissions({ sub: userId, userPermissions }, organizationId, { requireAll: [PermissionENUM.FLOW_EXECUTE] })) {
+      throw new InvalidGrantError('user lacks FLOW_EXECUTE permission in this organization');
     }
   }
 

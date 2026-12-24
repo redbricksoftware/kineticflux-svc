@@ -15,7 +15,7 @@ describe('McpServerLookupService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [McpServerLookupService, { provide: getRepositoryToken(McpServer, 'read'), useValue: mcpServerRead }],
+      providers: [McpServerLookupService, { provide: getRepositoryToken(McpServer), useValue: mcpServerRead }],
     }).compile();
     service = module.get(McpServerLookupService);
   });

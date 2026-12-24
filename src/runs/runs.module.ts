@@ -11,6 +11,7 @@ import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { BudgetModule } from '../budget/budget.module.js';
 import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { InternalRunnerGuard } from '../artifacts/guards/internal-runner.guard.js';
+import { SseGatewayInternalGuard } from '../artifacts/guards/sse-gateway-internal.guard.js';
 import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service.js';
 import { OrgRunRateLimitGuard } from './guards/org-run-rate-limit.guard.js';
 import { FlowExecutionController } from './controllers/flowExecution.controller.js';
@@ -61,6 +62,7 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
   providers: [
     KFEventEmitterV2,
     InternalRunnerGuard,
+    SseGatewayInternalGuard,
     OrgRunRateLimitGuard,
     RunsEnqueueService,
     RunsRerunService,

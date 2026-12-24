@@ -11,7 +11,7 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { AgentsAdminController } from './controllers/agentsAdmin.controller.js';
 import { AgentRegisterController } from './controllers/agentRegister.controller.js';
 import { AgentRuntimeController } from './controllers/agentRuntime.controller.js';
-import { AgentDispatcherService } from './services/agentDispatcher.service.js';
+import { AGENT_CHANGES_REDIS_SUB_FACTORY, AgentDispatcherService } from './services/agentDispatcher.service.js';
 import { AgentStreamController } from './controllers/agentStream.controller.js';
 import { BudgetModule } from '../budget/budget.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
@@ -40,6 +40,15 @@ import { PlatformSettingsModule } from '../platform-settings/platform-settings.m
     AgentBearerGuard,
     KFEventEmitterV2,
     AgentDispatcherService,
+    {
+      provide: AGENT_CHANGES_REDIS_SUB_FACTORY,
+      useFactory: () => () =>
+        makeRedisClient('AGENT_CHANGES_REDIS_SUB', streamRedisUrl(), {
+          ...WITHOUT_COMMAND_TIMEOUT,
+          maxRetriesPerRequest: null,
+          lazyConnect: true,
+        }),
+    },
     {
       // Dedicated Redis client for XADD writes to the run-events stream.
       // Mirrors the STREAM_REDIS_URL fallback chain in RunEventsModule so

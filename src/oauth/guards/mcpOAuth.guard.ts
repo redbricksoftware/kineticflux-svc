@@ -1,6 +1,8 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { PermissionENUM } from '@kineticflux/shared-dto';
 import { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
+import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { MCP_SCOPE, canonicalServerUrl, getPublicBaseUrl } from '../oauth.config.js';
 import { McpServerLookupService } from '../services/mcpServerLookup.service.js';
@@ -158,6 +160,14 @@ export class McpOAuthGuard implements CanActivate {
       if (!stands) {
         res.setHeader('WWW-Authenticate', bearerChallenge(prmUrl, 'invalid_token'));
         throw new UnauthorizedException('access to this app was revoked');
+      }
+
+      // ── Step 9: live RBAC check (C-7) ─────────────────────────────────────
+      // Ensure the user still holds FLOW_EXECUTE in the target organization
+      // at the guard boundary as well as at tool dispatch time.
+      const userPermissions = await this.userService.computeUserPermissions(userId);
+      if (!evaluateUserPermissions({ sub: userId, userPermissions }, claims.organizationId, { requireAll: [PermissionENUM.FLOW_EXECUTE] })) {
+        deny();
       }
     }
 

@@ -4,6 +4,9 @@ import type { DataSource } from 'typeorm';
 /** The Postgres channel on which one server tells all of them, itself too, what happened to an agent. */
 export const AGENT_CHANGES_CHANNEL = 'agent_changes';
 
+/** Redis Pub/Sub channel mirroring {@link AGENT_CHANGES_CHANNEL} for redundant cross-pod revocation fanout. */
+export const REDIS_AGENT_CHANGES_CHANNEL = 'kf:agent_changes';
+
 /**
  * The stream of an agent, its cached token and its count of runs are in the memory of one server, and any
  * other may handle the request that ends them (svc-002-08, svc-004-09, svc-002-05).
@@ -21,6 +24,20 @@ export async function announceAgentChange(ds: DataSource, change: AgentChange): 
     await ds.query('SELECT pg_notify($1, $2)', [AGENT_CHANGES_CHANNEL, JSON.stringify(change)]);
   } catch (err) {
     logger.warn(`could not tell the other servers that an agent changed (${change.kind}): ${(err as Error).message}`, { agentId: change.agentId });
+  }
+}
+
+/**
+ * Redundant Redis Pub/Sub broadcast alongside Postgres `LISTEN/NOTIFY` so agent
+ * revocations/rotations/deletes propagate across pods even if a pg listener is
+ * reconnecting. Never throws.
+ */
+export async function publishAgentChangeRedis(redis: { publish(channel: string, message: string): Promise<unknown> } | undefined, change: AgentChange): Promise<void> {
+  if (!redis) return;
+  try {
+    await redis.publish(REDIS_AGENT_CHANGES_CHANNEL, JSON.stringify(change));
+  } catch (err) {
+    logger.warn(`could not publish agent change to Redis (${change.kind}): ${(err as Error).message}`, { agentId: change.agentId });
   }
 }
 

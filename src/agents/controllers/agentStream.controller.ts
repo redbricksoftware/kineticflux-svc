@@ -122,7 +122,7 @@ export class AgentStreamController {
         clearInterval(pingTimer);
         return;
       }
-      void this.auth.verifyBearer(token, sourceIp).catch((err: unknown) => {
+      void this.auth.verifyBearer(token, sourceIp, { bypassCache: true }).catch((err: unknown) => {
         if (!(err instanceof UnauthorizedException)) return; // such as a database fault: asked again at the next tick
         clearInterval(pingTimer);
         this.logger.log(`Agent ${agentCtx.agentId} is no longer let in, so its stream ends: ${err.message}`);

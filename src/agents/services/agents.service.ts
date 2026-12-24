@@ -1,6 +1,7 @@
 // svc/src/agents/services/agents.service.ts
-import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException, Optional, UnauthorizedException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import type { Redis } from 'ioredis';
 import { DataSource, IsNull, QueryFailedError, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import * as argon2 from 'argon2';
@@ -21,10 +22,11 @@ import {
   SecretRef,
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import { AgentDetailDTO } from '../dto/agentDetail.dto.js';
-import { announceAgentChange } from '../agentChanges.js';
+import { announceAgentChange, publishAgentChangeRedis } from '../agentChanges.js';
 import { agentEnrolmentText } from '@kineticflux/shared-dto/agents/agentSecrets';
 import { SecretAccessActorTypeENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { isSignedWith, keyFingerprint } from '../agentKeys.js';
@@ -66,6 +68,7 @@ export class AgentsService {
     private readonly sseSlots: SseSlotAccountingService,
     @InjectRepository(SecretAccessLog, 'read') private readonly accessLogsRead: Repository<SecretAccessLog>,
     private readonly sealer: AgentReplySealer,
+    @Optional() @Inject(SHARED_REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
 
   // -----------------------------------------------------------------------
@@ -169,6 +172,7 @@ export class AgentsService {
     });
     this.auth.invalidate(agentId);
     await announceAgentChange(this.ds, { kind: 'deleted', agentId });
+    await publishAgentChangeRedis(this.redis, { kind: 'deleted', agentId });
 
     this.events.emit('agent.deleted', {
       agentId,
@@ -235,6 +239,7 @@ export class AgentsService {
     );
     this.auth.invalidate(agentId);
     await announceAgentChange(this.ds, { kind: 'revoked', agentId });
+    await publishAgentChangeRedis(this.redis, { kind: 'revoked', agentId });
 
     this.events.emit('agent.revoked', {
       agentId,
@@ -263,6 +268,7 @@ export class AgentsService {
     this.auth.invalidate(agentId);
     // The stream of the token before ends at its next ping, which checks the token.
     await announceAgentChange(this.ds, { kind: 'token_rotated', agentId });
+    await publishAgentChangeRedis(this.redis, { kind: 'token_rotated', agentId });
 
     this.events.emit('agent.sessionrotated', {
       agentId,
