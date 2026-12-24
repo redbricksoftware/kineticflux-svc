@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException, UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, ServiceUnavailableException, UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
@@ -408,23 +408,14 @@ export class WebhookIngressService {
     const sigHeaderRaw: string | undefined = args.headers[cfg.signatureHeader.toLowerCase()];
 
     if (args.rawBody.length > cfg.maxBodyBytes) {
-      // SECURITY (audit I4/W10): the per-trigger body-size cap is enforced BEFORE
-      // signature verification — a deliberate DoS defense that rejects an
-      // oversize payload before any crypto / Vault / enqueue work. But the caller
-      // is UNAUTHENTICATED at this point (signature unverified), and a
-      // distinguishable 413 here — versus the uniform 401 that NOT_FOUND /
-      // FLOW_DELETED / TRIGGER_UNPUBLISHED return above — leaks that the
-      // (flowId, triggerId) pair is a live PUBLISHED trigger: the express webhook
-      // body limit (2MB) exceeds the default per-trigger cap (1MB), so a body in
-      // that gap 413s for a real published trigger but 401s for a non-existent /
-      // deleted / unpublished one. That is exactly the liveness oracle I4/W10
-      // close everywhere else on this route. Answer the same uniform 401 so an
-      // unauthenticated oversize request is indistinguishable from any other
-      // unauthenticated failure — the early rejection (DoS defense) is preserved,
-      // and the delivery log below still records PAYLOAD_TOO_LARGE / status 413
-      // for operator grep-ability (the same split NOT_FOUND uses to keep 404 in
-      // the log while returning 401 to the caller).
+      // SECURITY (audit I4/W10): the cap comes before the parse and the enqueue. Only who proves to have the
+      // secret of the trigger is told that the body is too large, and can then send less. To anybody else a 413
+      // would say that this trigger exists and is published, so the answer is the uniform 401 of every other
+      // reject here. The delivery log has PAYLOAD_TOO_LARGE / 413 in both cases. The body is at most 2 MB (the
+      // limit of the webhook parser), so that the check of the signature costs little.
+      const isProven = trigger.enabled && !awaitsVendorSecret(trigger.config) && (await this.isSignedDelivery(trigger, cfg, args));
       await this.recordReject({
+        verified: isProven,
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
@@ -437,7 +428,7 @@ export class WebhookIngressService {
         userAgent: args.userAgent,
         errorMessage: `Body ${args.rawBody.length}B exceeds cap ${cfg.maxBodyBytes}B.`,
       });
-      // Uniform 401 — same as every other pre-auth reject on this route.
+      if (isProven) throw new PayloadTooLargeException({ error: 'payload_too_large', message: `The body is larger than ${cfg.maxBodyBytes} bytes.` });
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -540,34 +531,24 @@ export class WebhookIngressService {
         org_id: trigger.organizationId,
       });
     } else {
-      if (trigger.signingSecretRefId) {
-        const ref = await this.secretRefsRead.findOne({
-          where: { secretRefId: trigger.signingSecretRefId, organizationId: trigger.organizationId },
+      try {
+        secret = await this.signingSecretOf(trigger);
+      } catch (err) {
+        this.logger.error(`Failed to resolve trigger secret: ${(err as Error).message}`);
+        await this.recordReject({
+          organizationId: trigger.organizationId,
+          triggerId: trigger.triggerId,
+          flowId: trigger.flowId,
+          result: WebhookDeliveryResultENUM.ERROR,
+          status: 500,
+          startedAt,
+          sigHeaderRaw,
+          bodyHash,
+          sourceIp: args.sourceIp,
+          userAgent: args.userAgent,
+          errorMessage: 'Failed to resolve trigger signing secret.',
         });
-        if (ref) {
-          try {
-            // Phase-aware resolve: handles Phase 1 (plaintext) and Phase 2
-            // (Transit-wrapped DEK + AES-GCM) so Phase-2 orgs' signing secrets
-            // are not returned as raw ciphertext (XC-secrets-F1).
-            secret = await this.secretRefService.resolve(trigger.organizationId, ref.secretRefId, 'webhook-ingress');
-          } catch (err) {
-            this.logger.error(`Failed to resolve trigger secret: ${(err as Error).message}`);
-            await this.recordReject({
-              organizationId: trigger.organizationId,
-              triggerId: trigger.triggerId,
-              flowId: trigger.flowId,
-              result: WebhookDeliveryResultENUM.ERROR,
-              status: 500,
-              startedAt,
-              sigHeaderRaw,
-              bodyHash,
-              sourceIp: args.sourceIp,
-              userAgent: args.userAgent,
-              errorMessage: 'Failed to resolve trigger signing secret.',
-            });
-            throw new InternalServerErrorException({ error: 'internal_error' });
-          }
-        }
+        throw new InternalServerErrorException({ error: 'internal_error' });
       }
 
       // A non-NONE strategy with no usable secret (no signingSecretRefId, a
@@ -593,23 +574,7 @@ export class WebhookIngressService {
         throw new UnauthorizedException({ error: 'unauthorized' });
       }
 
-      // SEC-MONDAY-AUD: `expectedAudience` is DERIVED from this request's own
-      // route rather than read from stored config, so it is by construction the
-      // endpoint being called and can never drift from it. Rationale for
-      // deriving over persisting is on `webhookIngressUrl`.
-      //
-      // Passed unconditionally: only token-bearing strategies read it
-      // (today just MONDAY_JWT), and it is inert for the body-HMAC ones — so
-      // any future audience-bound strategy is covered without another edit here.
-      const verifyResult = this.signatures.verify(cfg.signatureStrategy, {
-        secret,
-        rawBody: args.rawBody,
-        headers: args.headers,
-        timestampHeader: cfg.timestampHeader,
-        replayWindowSeconds: cfg.replayWindowSeconds,
-        signatureHeader: cfg.signatureHeader,
-        expectedAudience: webhookIngressUrl(trigger.flowId, trigger.triggerId),
-      });
+      const verifyResult = this.verifyDelivery(trigger, cfg, args, secret);
       if (!verifyResult.ok) {
         const result = verifyResult.reason === 'REPLAY_WINDOW_EXPIRED' ? WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED : WebhookDeliveryResultENUM.SIGNATURE_INVALID;
         await this.recordReject({
@@ -1085,6 +1050,37 @@ export class WebhookIngressService {
       // The next request does it.
       this.logger.warn(`Could not note that the secret of trigger ${triggerId} is right: ${(err as Error).message}`);
     }
+  }
+
+  /** Empty when the trigger has none. Phase-aware: also reads the secrets of an organization with a vault of its own (XC-secrets-F1). */
+  private async signingSecretOf(trigger: Trigger): Promise<string> {
+    if (!trigger.signingSecretRefId) return '';
+    const ref = await this.secretRefsRead.findOne({ where: { secretRefId: trigger.signingSecretRefId, organizationId: trigger.organizationId } });
+    return ref ? this.secretRefService.resolve(trigger.organizationId, ref.secretRefId, 'webhook-ingress') : '';
+  }
+
+  /**
+   * SEC-MONDAY-AUD: `expectedAudience` is DERIVED from this request's own route rather than read from stored
+   * config, so it is by construction the endpoint being called and can never drift from it (see
+   * `webhookIngressUrl`). Passed unconditionally: only token-bearing strategies read it (today just MONDAY_JWT).
+   */
+  private verifyDelivery(trigger: Trigger, cfg: WebhookTriggerConfig, args: WebhookIngressArgs, secret: string) {
+    return this.signatures.verify(cfg.signatureStrategy, {
+      secret,
+      rawBody: args.rawBody,
+      headers: args.headers,
+      timestampHeader: cfg.timestampHeader,
+      replayWindowSeconds: cfg.replayWindowSeconds,
+      signatureHeader: cfg.signatureHeader,
+      expectedAudience: webhookIngressUrl(trigger.flowId, trigger.triggerId),
+    });
+  }
+
+  /** Whether the sender has the secret of the trigger. False when that cannot be found out. */
+  private async isSignedDelivery(trigger: Trigger, cfg: WebhookTriggerConfig, args: WebhookIngressArgs): Promise<boolean> {
+    if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) return false;
+    const secret = await this.signingSecretOf(trigger).catch(() => '');
+    return secret !== '' && this.verifyDelivery(trigger, cfg, args, secret).ok;
   }
 
   /**

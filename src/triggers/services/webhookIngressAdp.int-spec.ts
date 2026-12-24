@@ -83,11 +83,10 @@ describe('ADP deliveries — integration', () => {
   });
 
   /** As ADP sends it: `attempt` changes what ADP writes anew each time. */
-  const deliver = (attempt: number, { messageId = '0x:41', code = 'worker.hire', key = SECRET } = {}) => {
+  const deliver = (attempt: number, { messageId = '0x:41', code = 'worker.hire', key = SECRET, inMessageOnly = false } = {}) => {
     const meta = { messageId, orgID: 'ORG', attempts: attempt, webhookAuditTrailID: `audit_${attempt}`, messageSentTime: `2026-12-23T10:0${attempt % 10}:00.000Z` };
     const events = [{ eventID: 'e1', eventNameCode: { codeValue: code } }];
-    // ADP has them in `message` only, where the runner reads them since runner-212-03.
-    const rawBody = Buffer.from(JSON.stringify({ meta, message: { events }, events }));
+    const rawBody = Buffer.from(JSON.stringify({ meta, message: { events }, ...(inMessageOnly ? {} : { events }) }));
     return ingress.ingress({ flowId: ids.flowId, triggerId, rawBody, headers: { authorization: `Bearer ${key}` }, query: {}, sourceIp: null, userAgent: null });
   };
   const daysPass = (days: number) => ds.query(`UPDATE "webhook_deliveries" SET "receivedAt" = "receivedAt" - make_interval(days => $2) WHERE "triggerId" = $1`, [triggerId, days]);
@@ -96,6 +95,11 @@ describe('ADP deliveries — integration', () => {
     for (let attempt = 1; attempt <= 10; attempt++) expect(await deliver(attempt)).toEqual(TAKEN);
     await daysPass(80);
     expect(await deliver(11)).toEqual(TAKEN);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('events that are in `message` only, as ADP sends them, start a run (runner-212-03)', async () => {
+    expect(await deliver(1, { inMessageOnly: true })).toEqual(TAKEN);
     expect(enqueue).toHaveBeenCalledTimes(1);
   });
 
