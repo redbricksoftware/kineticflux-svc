@@ -22,6 +22,7 @@ import { WebhookHandshakeService } from './webhookHandshake.service.js';
 import { WebhookReplayGuardService, type WebhookReplayHandle } from './webhookReplayGuard.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { WEBHOOK_DEDUP_WINDOW_MS } from './webhookReplay.constants.js';
+import { liveGraph } from '../../flows/liveGraph.js';
 
 /** Small awaitable delay for the in-flight-duplicate poll (SVC-BUG-251). */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1225,8 +1226,8 @@ export class WebhookIngressService {
         where: { flowVersionId: publishedVersionId, organizationId: trigger.organizationId },
         select: { flowVersionId: true, data: true },
       });
-      const nodes = publishedVersion?.data?.nodes ?? [];
-      publishedVertex = nodes.find((n) => n.id === trigger.vertexId);
+      // As the run will have it: a filter of an older version counts under its new name.
+      publishedVertex = publishedVersion?.data && liveGraph(publishedVersion.data, { only: new Set([trigger.vertexId]) }).graph.nodes?.find((n) => n.id === trigger.vertexId);
     }
     if (!publishedVertex) {
       await this.recordReject({

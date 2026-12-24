@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { isCursorTime } from '../../shared/cursorTime.js';
+import type { GraphUpgrade } from '@kineticflux/runner/upgrade';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   COMPONENT_NODE_TYPE,
@@ -23,7 +24,9 @@ import {
   uuidv7,
   InputTypeENUM,
 } from '@kineticflux/shared-dto';
-import { MANIFEST_BY_ID, secretsOf } from '../../agents/agentSecretsPolicy.js';
+import { secretsOf } from '../../agents/agentSecretsPolicy.js';
+import type { ComponentUpgradeDTO } from '../dto/componentUpgrade.dto.js';
+import { type ComponentUpgradeError, liveGraph, MANIFEST_BY_ID, openUpgrades } from '../liveGraph.js';
 import { keepHiddenSecrets, marksWithoutValue } from '../../assist/tools/mutation/config-secrets.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
@@ -366,13 +369,15 @@ export class FlowService {
     graphData: FlowGraph,
     actorUserId: string,
   ): Promise<{ created: Flow; triggerSecrets: TriggerSecretReveal[]; events: PendingEmit[] }> {
+    const { graph: live, steps: liveSteps } = liveGraph(graphData);
     if (fields.validate) {
-      await this.validateGraphStructure(graphData, fields.organizationId, em);
+      this.refuseNewerSteps(liveSteps, 'saved');
+      await this.validateGraphStructure(live, fields.organizationId, em);
     }
     // Decided before anything is saved, so that a flow which goes live never lacks one of its triggers.
-    const publish = fields.publish && (await this.whyNotPublishable(graphData, fields.organizationId, em)) === null && (await this.triggerSync.findInvalidSchedules(em, fields.organizationId, graphData)).length === 0;
+    const publish = fields.publish && openUpgrades(liveSteps).length === 0 && (await this.whyNotPublishable(live, fields.organizationId, em)) === null && (await this.triggerSync.findInvalidSchedules(em, fields.organizationId, live)).length === 0;
     // Like publish(): a flow that goes live needs its connections (D19, svc-929-01).
-    if (publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
+    if (publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, live);
 
     const created: Flow = await em.save(Flow, {
       flowId: fields.flowId,
@@ -418,7 +423,7 @@ export class FlowService {
     // copy — the strict active-membership throw is for newly-authored graphs
     // (create/update), where a dangling ref is a real user error to reject.
     const bindingEvents = by(actorUserId, await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate));
-    const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, graphData, actorUserId);
+    const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, live, actorUserId);
 
     return { created, triggerSecrets: triggers.secrets, events: [...bindingEvents, ...triggers.events] };
   }
@@ -686,8 +691,10 @@ export class FlowService {
         // Whoever loaded the flow without the right to edit has marks in place of its secrets.
         const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
         const graph = this.withSecretIds(this.withHiddenValues(patch.data, current?.data ?? null));
-        await this.validateGraphStructure(graph, organizationId, em);
-        this.refuseMemoryOnAgent(flow, graph, 'saved');
+        const { graph: live, steps } = liveGraph(graph);
+        this.refuseNewerSteps(steps, 'saved');
+        await this.validateGraphStructure(live, organizationId, em);
+        this.refuseMemoryOnAgent(flow, live, 'saved');
 
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
@@ -719,7 +726,7 @@ export class FlowService {
         // events join `pending` and flush with ours after this transaction
         // commits.
         const published = flow.publishedVersionId ? await em.findOne(FlowVersion, { where: { flowVersionId: flow.publishedVersionId, organizationId } }) : null;
-        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flow.flowId, graphForTriggers(published?.data, graph), resolvedCreatedBy);
+        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flow.flowId, graphForTriggers(published && liveGraph(published.data).graph, live), resolvedCreatedBy);
         triggerSecrets = triggerReconcile.secrets;
 
         pending.push(...bindingEvents, ...triggerReconcile.events);
@@ -819,9 +826,10 @@ export class FlowService {
         const version = await em.findOne(FlowVersion, {
           where: { flowVersionId: flow.publishedVersionId, organizationId },
         });
-        if (version) this.refuseMemoryOnAgent(flow, version.data, 'published');
+        const live = version && this.liveGraphFor(version.data, 'published');
+        if (live) this.refuseMemoryOnAgent(flow, live, 'published');
         // A flow published before triggers followed the published version may lack their rows (svc-924-06).
-        const triggers = version ? await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId) : undefined;
+        const triggers = live ? await this.publishTriggers(em, secrets, organizationId, flowId, live, actorUserId) : undefined;
         return {
           result: {
             flowId: flow.flowId,
@@ -844,10 +852,11 @@ export class FlowService {
       if (!draftVersion) {
         throw new NotFoundException(`Draft FlowVersion ${flow.draftVersionId} not found`);
       }
-      await this.validateGraphFull(draftVersion.data, organizationId, em);
-      this.refuseMemoryOnAgent(flow, draftVersion.data, 'published');
+      const live = this.liveGraphFor(draftVersion.data, 'published');
+      await this.validateGraphFull(live, organizationId, em);
+      this.refuseMemoryOnAgent(flow, live, 'published');
       // A forced delete may take a connection away from a draft, but not from a live flow (D19).
-      await this.flowVersionService.lockConnectorInstances(em, organizationId, draftVersion.data);
+      await this.flowVersionService.lockConnectorInstances(em, organizationId, live);
 
       await em.update(Flow, { flowId, organizationId }, { publishedVersionId: flow.draftVersionId });
       const now = new Date();
@@ -861,7 +870,7 @@ export class FlowService {
       const pruneEvents = by(actorUserId, await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]));
 
       // Only now do the triggers of the version before give way: saving the draft left them alone.
-      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, draftVersion.data, actorUserId, { isFirstPublish: flow.publishedVersionId === null });
+      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, live, actorUserId, { isFirstPublish: flow.publishedVersionId === null });
 
       // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
       const version = await em.findOne(FlowVersion, {
@@ -949,14 +958,15 @@ export class FlowService {
       });
       if (!version) throw new NotFoundException(`FlowVersion ${flowVersionId} not found`);
       // The list has every save. One that was never live was never checked for that (svc-056-02).
-      if (!version.publishedAt && flow.publishedVersionId !== flowVersionId) await this.validateGraphFull(version.data, organizationId, em);
+      const live = this.liveGraphFor(version.data, 'reverted');
+      if (!version.publishedAt && flow.publishedVersionId !== flowVersionId) await this.validateGraphFull(live, organizationId, em);
 
-      this.refuseMemoryOnAgent(flow, version.data, 'reverted');
+      this.refuseMemoryOnAgent(flow, live, 'reverted');
 
       const fromVersionId = flow.publishedVersionId;
 
       // Like publish(): a revert goes live at once, so it needs its connections (D19).
-      await this.flowVersionService.lockConnectorInstances(em, organizationId, version.data);
+      await this.flowVersionService.lockConnectorInstances(em, organizationId, live);
 
       // Repoint BOTH pointers at the reverted version IN THE SAME TRANSACTION.
       // Repointing draftVersionId is the actual bug fix: without it (a) the
@@ -986,7 +996,7 @@ export class FlowService {
       // NOT version-scoped, so they reflect the version that was live until now.
       // Mirror publish()'s call so a trigger vertex the revert REMOVES gets disabled
       // and any vertex the revert reintroduces is switched on again or gets its row.
-      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId, { isFirstPublish: fromVersionId === null });
+      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, live, actorUserId, { isFirstPublish: fromVersionId === null });
 
       // F2 (roulette): binding diffs + trigger reconcile events + the domain
       // event, all emitted after commit.
@@ -1122,8 +1132,37 @@ export class FlowService {
    * intentionally NOT reported here — the validator treats them as run-time-only; the
    * Assist tool layers those in via buildSetupChecklist. Uses the read replica.
    */
-  async collectReadiness(organizationId: string, graph: FlowGraph): Promise<ValidationError[]> {
-    return this.validator.validate(graph, organizationId, this.flowReadRepo.manager);
+  async collectReadiness(organizationId: string, graph: FlowGraph): Promise<(ValidationError | ComponentUpgradeError)[]> {
+    const { graph: live, steps } = liveGraph(graph);
+    return [...openUpgrades(steps), ...(await this.validator.validate(live, organizationId, this.flowReadRepo.manager))];
+  }
+
+  /** What the update of the steps of this graph would do. The graph is the one on the canvas, and nothing is saved (D122). */
+  async upgradeComponents(organizationId: string, flowId: string, { graph, nodeIds, decisions, unstamped }: ComponentUpgradeDTO): Promise<GraphUpgrade<FlowGraph>> {
+    if (!(await this.flowReadRepo.existsBy({ flowId, organizationId }))) throw new NotFoundException(`Flow ${flowId} not found`);
+    this.enforceSizeLimits(graph);
+    const isObject = (item: unknown): boolean => item !== null && typeof item === 'object';
+    if (![...graph.nodes, ...graph.edges].every(isObject)) throw new UnprocessableEntityException({ code: 'FLOW_GRAPH_MALFORMED', message: 'Every node and edge must be an object' });
+    const result = liveGraph(graph, { ...(nodeIds ? { only: new Set(nodeIds) } : {}), decisions, unstamped });
+    for (const { status, componentId, from, failedAt } of result.steps) {
+      if (status === 'failed') this.logger.error(`A step of ${componentId} version ${from} could not be updated: the migrator of version ${failedAt} failed`);
+    }
+    return result;
+  }
+
+  /** The graph that goes live. Refuses one whose runs would stop before their first step. */
+  private liveGraphFor(stored: FlowGraph, was: 'published' | 'reverted'): FlowGraph {
+    const { graph, steps } = liveGraph(stored);
+    this.refuseNewerSteps(steps, was);
+    const errors = openUpgrades(steps);
+    if (errors.length > 0) throw new UnprocessableEntityException({ message: 'Flow graph invalid', errors });
+    return graph;
+  }
+
+  /** While a release rolls out, a server can be older than the page that made the step. */
+  private refuseNewerSteps(steps: GraphUpgrade<FlowGraph>['steps'], was: 'saved' | 'published' | 'reverted'): void {
+    const errors = openUpgrades(steps).filter(({ status }) => status === 'newer');
+    if (errors.length > 0) throw new ConflictException({ code: 'COMPONENT_VERSION_NEWER', message: `The flow was not ${was}. ${errors[0].message}`, errors });
   }
 
   private async validateGraphStructure(data: FlowGraph, _organizationId: string, _em: EntityManager): Promise<void> {

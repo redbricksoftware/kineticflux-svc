@@ -50,7 +50,7 @@ import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback
 import { announceAgentChange } from '../agentChanges.js';
 import { withValidMasks } from '../../runs/maskedOutputs.util.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
-import { agentSecretsProblem, notEnrolled, secretsOf } from '../agentSecretsPolicy.js';
+import { agentSecretsProblem, notEnrolled, secretsOfRun } from '../agentSecretsPolicy.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
 
@@ -501,7 +501,7 @@ export class AgentRuntimeService {
    */
   private async refuseWithoutSecrets(flowRunId: string, agentCtx: AgentContext, canFetchSecrets: boolean): Promise<void> {
     const graph = await this.executedGraph(flowRunId, agentCtx);
-    if (!graph || secretsOf(graph).length === 0) return;
+    if (!graph || secretsOfRun(graph).length === 0) return;
     const { agentId, organizationId } = agentCtx;
     let problem = await agentSecretsProblem(this.ds.manager, organizationId, agentId, graph);
     if (!problem && !canFetchSecrets) problem = notEnrolled((await this.ds.manager.findOne(Agent, { where: { agentId, organizationId }, select: { agentId: true, name: true } }))?.name);

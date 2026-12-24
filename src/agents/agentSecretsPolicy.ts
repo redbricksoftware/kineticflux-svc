@@ -1,10 +1,8 @@
-import { AgentSecretsRefusalENUM, AgentStatusENUM, OrgVaultStatusENUM, type ComponentManifestDTO, type FlowGraph } from '@kineticflux/shared-dto';
+import { AgentSecretsRefusalENUM, AgentStatusENUM, OrgVaultStatusENUM, type FlowGraph } from '@kineticflux/shared-dto';
 import { secretInputsOf, type SecretInput } from '@kineticflux/shared-dto/flow-graph/secretInputs';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import type { EntityManager } from 'typeorm';
+import { liveGraph, MANIFEST_BY_ID } from '../flows/liveGraph.js';
 import { isSecretId } from '../secretRefs/secretRefNames.js';
-
-export const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m]));
 
 /** Why an agent does not get the secrets of a run. The message is for the app only: it has names in it. */
 export interface AgentSecretsProblem {
@@ -15,6 +13,9 @@ export interface AgentSecretsProblem {
 
 /** The secrets that this graph uses, by the declaration of its components. */
 export const secretsOf = (graph: FlowGraph): SecretInput[] => secretInputsOf(graph, MANIFEST_BY_ID);
+
+/** Those that a run of this graph uses: the agent moves the steps to the live versions before it looks for them (D122). */
+export const secretsOfRun = (graph: FlowGraph): SecretInput[] => secretsOf(liveGraph(graph).graph);
 
 const stepName = (graph: FlowGraph, nodeId: string): string => {
   const label: unknown = graph.nodes.find((n) => n.id === nodeId)?.data?.label;
@@ -30,7 +31,7 @@ const stepName = (graph: FlowGraph, nodeId: string): string => {
  * used must count on every server at once.
  */
 export async function agentSecretsProblem(em: Pick<EntityManager, 'query'>, organizationId: string, agentId: string, graph: FlowGraph): Promise<AgentSecretsProblem | null> {
-  const inputs = secretsOf(graph);
+  const inputs = secretsOfRun(graph);
   if (inputs.length === 0) return null;
 
   const [state]: Array<{ enabled: boolean; vault: OrgVaultStatusENUM | null; name: string | null; status: AgentStatusENUM | null; hasKey: boolean }> = await em.query(

@@ -15,12 +15,14 @@ import {
   ApiUnauthorizedResponse,
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
-import { CreateFlowDTO, Flow, FlowRowDTO, FlowVersionConflictDTO, PermissionENUM, UpdateFlowDTO, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowRowDTO, FlowVersionConflictDTO, PermissionENUM, UpdateFlowDTO, type FlowGraph, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { type ActingRequest, actingUserOf, evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
+import type { GraphUpgrade } from '@kineticflux/runner/upgrade';
+import { ComponentUpgradeDTO } from '../dto/componentUpgrade.dto.js';
 import { FlowService } from '../services/flow.service.js';
 import { FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 
@@ -117,6 +119,25 @@ export class FlowController {
   async patch(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: UpdateFlowDTO, @CurrentUser() user: RequestUser): Promise<FlowWithTriggerSecretsDTO> {
     const { flow, triggerSecrets } = await this.flowService.update(organizationId, flowId, body, user.sub);
     return withTriggerSecrets(flow, triggerSecrets);
+  }
+
+  @Post(':flowId/component-upgrade')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Preview the update of steps to the live version of their component',
+    description:
+      'Takes the graph on the canvas, saved or not, and returns it with the steps moved to the live versions, by the function that a run uses, plus what changed or needs an answer for each step. ' +
+      'Saves nothing. Send the same graph again with `decisions` to answer the questions. Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
+  @ApiOkResponse({ description: '`{ graph, steps }`. A step with the status `decide`, `review`, `unstamped`, `newer` or `failed` is in the graph as it was sent.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
+  @ApiUnprocessableEntityResponse({ description: 'The graph is malformed.' })
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  async upgradeComponents(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: ComponentUpgradeDTO): Promise<GraphUpgrade<FlowGraph>> {
+    return this.flowService.upgradeComponents(organizationId, flowId, body);
   }
 
   @Delete(':flowId')

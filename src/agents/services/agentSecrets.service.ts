@@ -12,7 +12,7 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { isSignedWith } from '../agentKeys.js';
-import { agentSecretsProblem, type AgentSecretsProblem, notEnrolled, secretsOf, VAULT_LOCKED_PROBLEM } from '../agentSecretsPolicy.js';
+import { agentSecretsProblem, type AgentSecretsProblem, notEnrolled, secretsOfRun, VAULT_LOCKED_PROBLEM } from '../agentSecretsPolicy.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { AgentReplySealer } from './agentReplySealer.service.js';
 import { AgentRuntimeService } from './agentRuntime.service.js';
@@ -96,7 +96,7 @@ export class AgentSecretsService {
 
       const graph = await this.graphOf(flowRunId, agent);
       await this.assertAllowed(agent, graph);
-      const inputs = secretsOf(graph);
+      const inputs = secretsOfRun(graph);
       const { secrets } = await this.vault.resolveSecretsForRun(flowRunId, [...new Set(inputs.map((i) => i.secretRefId.toLowerCase()))], {
         boundOrganizationId: agent.organizationId,
         agent: { agentId: agent.agentId, ipAddress },

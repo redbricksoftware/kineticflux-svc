@@ -7,6 +7,7 @@ import { eventFilterSettings } from './connectorWebhookTriggers.js';
 import { WebhookDeliveryService, type WonClaim } from './webhookDelivery.service.js';
 import { WEBHOOK_DEDUP_WINDOW_MS } from './webhookReplay.constants.js';
 import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
+import { liveGraph } from '../../flows/liveGraph.js';
 
 type Unverified = WebhookDeliveryResultENUM.SIGNATURE_INVALID | WebhookDeliveryResultENUM.ERROR;
 
@@ -44,7 +45,7 @@ export class VendorWebhookDeliveries {
     const { organizationId, flowId } = trigger;
     const flow = await this.flowsRead.findOne({ where: { flowId, organizationId }, select: { flowId: true, publishedVersionId: true } });
     const version = flow?.publishedVersionId ? await this.flowVersionsRead.findOne({ where: { flowVersionId: flow.publishedVersionId, organizationId }, select: { flowVersionId: true, data: true } }) : null;
-    const step = version?.data?.nodes?.find((node) => node.id === trigger.vertexId);
+    const step = version?.data && liveGraph(version.data, { only: new Set([trigger.vertexId]) }).graph.nodes?.find((node) => node.id === trigger.vertexId);
     if (!step) {
       await this.refused(trigger, request, WebhookDeliveryResultENUM.TRIGGER_UNPUBLISHED, HttpStatus.NOT_FOUND, eventType, version ? 'Trigger vertex is not in the published flow version.' : 'Flow has no published version.');
       throw new UnauthorizedException({ error: 'unauthorized' });
