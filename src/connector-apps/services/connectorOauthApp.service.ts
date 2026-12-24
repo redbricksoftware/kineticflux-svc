@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7, type ConnectorOauthAppViewDTO, type UpsertConnectorOauthAppDTO } from '@kineticflux/shared-dto';
-import { Repository, type DeepPartial, type EntityManager } from 'typeorm';
+import { IsNull, Not, Repository, type DeepPartial, type EntityManager } from 'typeorm';
 import type { AccessContext } from '../../secretRefs/services/vault.client.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -37,6 +38,8 @@ const TURN_RETRY_MS = 50;
 interface UnsavedSecrets {
   blob: CredentialBlob;
   version: number;
+  /** Whether Vault has said so. It can also have made the change and not have answered in time. */
+  confirmed: boolean;
   /** What was there before, or null for a registration that is new. */
   previous: CredentialBlob | null;
   changedFields: string[];
@@ -199,14 +202,17 @@ export class ConnectorOauthAppService {
       // The diff below decides what to REPORT; it must not decide what to
       // store, or a blob that drifted out of band (edited straight in Vault)
       // could never be repaired by re-submitting the correct values.
-      const written = await this.vault.writeAtVersion(path, JSON.stringify(blob), stored.version, this.userCtx(actorUserId));
-      if (written === null) return null;
-      onSecretsWritten({
+      const unsaved: UnsavedSecrets = {
         blob,
-        version: written,
+        version: stored.version + 1,
+        confirmed: false,
         previous: prior?.credentialsVaultPath ? priorBlob : null,
         changedFields: this.diffChangedFields(body, prior, priorBlob).filter((field) => submitted.some((secret) => secret === field)),
-      });
+      };
+      onSecretsWritten(unsaved);
+      const written = await this.vault.writeAtVersion(path, JSON.stringify(blob), stored.version, this.userCtx(actorUserId));
+      if (written === null) return null;
+      onSecretsWritten({ ...unsaved, version: written, confirmed: true });
     }
 
     const changedFields = this.diffChangedFields(body, prior, priorBlob);
@@ -259,24 +265,34 @@ export class ConnectorOauthAppService {
    * restarts would use them while the others use the old ones, and a retry would
    * report that nothing changed. When Vault refuses, the change is there, so it is
    * reported. When somebody else has stored secrets since, theirs stay (svc-1008-06),
-   * and what they took over from this change is reported.
+   * and what they took over from this change is reported. A write that Vault did not confirm can have been made
+   * all the same: the next save would find the new secret there and not list it as changed.
    */
   private async undoVaultWrite(vendor: string, own: UnsavedSecrets, actorUserId: string): Promise<void> {
     const path = connectorAppVaultPath(vendor);
     const ctx = this.userCtx(actorUserId);
     const { previous, changedFields } = own;
     try {
-      if (previous && (await this.vault.writeAtVersion(path, JSON.stringify(previous), own.version, ctx)) !== null) return;
+      // Not made: writing the old ones again uses up the version, so that it cannot be made later either.
+      if (previous && !own.confirmed && (await this.vault.writeAtVersion(path, JSON.stringify(previous), own.version - 1, ctx)) !== null) return;
+      // Without Vault's word the version can be that of somebody else.
+      const isOwn = async () => {
+        if (own.confirmed) return true;
+        const { value, version } = await this.vault.readWithVersion(path, ctx);
+        return version === own.version && value === JSON.stringify(own.blob);
+      };
+      if (previous && (await isOwn()) && (await this.vault.writeAtVersion(path, JSON.stringify(previous), own.version, ctx)) !== null) return;
       // A path cannot be removed at a version, so nobody may register the vendor meanwhile.
-      const removed = !previous && (await this.inTurn(vendor, async () => (await this.vault.readWithVersion(path, ctx)).version === own.version && (await this.vault.kvDeleteMetadata(path, ctx), true)));
+      const removed = !previous && (await this.inTurn(vendor, async () => (await this.vault.readWithVersion(path, ctx)).version === own.version && (await isOwn()) && (await this.vault.kvDeleteMetadata(path, ctx), true)));
       if (removed) return;
-      const { value } = await this.vault.readWithVersion(path, ctx);
+      const { value, version } = await this.vault.readWithVersion(path, ctx);
+      if (version < own.version) return;
       const current = value === null ? {} : this.parseBlob(value);
       const kept = SECRET_FIELDS.filter((field) => changedFields.includes(field) && current[field] === own.blob[field]);
       this.logger.warn(`The registration of ${vendor} was not saved, and somebody else has stored its secrets since: theirs stay`);
       if (kept.length > 0) this.events.emit('connector_app.updated', { vendor, changedFields: kept, actorUserId });
     } catch (err) {
-      this.logger.error(`The registration of ${vendor} was not saved, but its secrets in Vault are the new ones: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.error(`The registration of ${vendor} was not saved, but its secrets in Vault ${own.confirmed ? 'are' : 'may be'} the new ones: ${err instanceof Error ? err.message : String(err)}`);
       this.events.emit('connector_app.updated', { vendor, changedFields, actorUserId });
     }
   }
@@ -337,17 +353,34 @@ export class ConnectorOauthAppService {
     // Vault material rather than a live row pointing at destroyed credentials.
     // `kvDeleteMetadata` is idempotent (404 → ok) and destroys every version. Who has
     // registered the vendor again since keeps the new secrets (svc-1008-06).
-    await this.inTurn(slug, async (em) => {
-      if (await em.getRepository(ConnectorOauthApp).existsBy({ vendor: slug })) return;
-      await this.vault.kvDeleteMetadata(connectorAppVaultPath(slug), this.systemCtx(actorUserId));
-    }).catch((err: unknown) => {
-      this.logger.error(`remove: best-effort purge of the ${slug} connector-app credentials failed — Vault material may be orphaned: ${err instanceof Error ? err.message : String(err)}`);
-    });
+    await this.purgeIfDeleted(slug, actorUserId);
 
     // Emitted unconditionally, including when no row matched: the Vault purge
     // above is destructive on its own (it can remove an orphaned blob), so the
     // attempt is audit-worthy whether or not a row was there to soft-delete.
     this.events.emit('connector_app.deleted', { vendor: slug, actorUserId });
+  }
+
+  /** Of those whose purge failed, or whose server stopped before it, the row still names the path. */
+  @Cron(CronExpression.EVERY_DAY_AT_4AM, { name: 'connector-app-purge' })
+  async purgeDeleted(): Promise<void> {
+    try {
+      const deleted = await this.repo.find({ where: { credentialsVaultPath: Not(IsNull()), standardFields: { deletedDate: Not(IsNull()) } }, withDeleted: true });
+      for (const { vendor } of deleted) await this.purgeIfDeleted(vendor, 'connector-app-purge');
+    } catch (err) {
+      this.logger.error(`Deleted connector apps could not be looked for: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async purgeIfDeleted(vendor: string, actorId: string): Promise<void> {
+    await this.inTurn(vendor, async (em) => {
+      const apps = em.getRepository(ConnectorOauthApp);
+      if (await apps.existsBy({ vendor })) return;
+      await this.vault.kvDeleteMetadata(connectorAppVaultPath(vendor), this.systemCtx(actorId));
+      await apps.update({ vendor }, { credentialsVaultPath: null });
+    }).catch((err: unknown) => {
+      this.logger.error(`The secrets of the deleted connector app ${vendor} could not be removed from Vault; it is tried again every day: ${err instanceof Error ? err.message : String(err)}`);
+    });
   }
 
   private normalizeVendor(vendor: string): string {
