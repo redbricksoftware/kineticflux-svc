@@ -315,9 +315,11 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
         expect({ token, refusedAt: instance.metadata?.signInRefusedAt }).toEqual({ token: 'a-2', refusedAt: undefined });
         expect(await ds.getRepository(ConnectorInstance).countBy({ organizationId: organization })).toBe(1);
 
-        // Also when a field was changed by hand, so that only the secret still says whose it is.
-        await ds.query(`UPDATE "connector_instances" SET "metadata" = "metadata" || '{"oauthAccountId":null}' WHERE "connectorInstanceId" = $1`, [first]);
-        expect(await connect(SEES_BOTH[key], 1, 'a-3', organization, first)).toBe(first);
+        // Also when its fields were cleared by hand, so that only the secret still says whose it is. The second one, as the first of the list is what is taken when nothing is known.
+        const second = await connect(VENDORS[key], 2, 'b-1', organization);
+        await ds.query(`UPDATE "connector_instances" SET "metadata" = '{"oauthAccountId":null}' WHERE "connectorInstanceId" = $1`, [second]);
+        expect(await connect({ ...SEES_BOTH[key], token: undefined }, 2, 'b-2', organization, second)).toBe(second);
+        expect(await stored(second, organization)).toMatchObject({ token: 'b-2', ref: { isActive: true } });
       } finally {
         await remove();
       }
@@ -369,6 +371,40 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
       } finally {
         if (deletion.isTransactionActive) await deletion.rollbackTransaction();
         await deletion.release();
+        await remove();
+      }
+    });
+
+    it("a person's own secret with the name of svc's is linked to a connection at the very moment of the callback: neither waits for the other", async () => {
+      const { organization, remove } = await otherOrg();
+      const link = ds.createQueryRunner();
+      try {
+        const first = await connect(VENDORS.jira, 1, 'a-1', organization);
+        const zoom = await connect(VENDORS.zoom, 1, 'z-1', organization);
+        const refs = ds.getRepository(SecretRef);
+        const { ref } = await stored(first, organization);
+        await refs.update({ secretRefId: ref.secretRefId, organizationId: organization }, { name: 'renamed' });
+        const own = await refs.save({ organizationId: organization, name: ref.name, kind: ref.kind, vaultPath: `x/${randomUUID()}`, isActive: true });
+
+        await link.startTransaction();
+        const [{ pid }] = await link.manager.query<Array<{ pid: number }>>(`SELECT pg_backend_pid() AS pid`);
+        await link.query(`SELECT 1 FROM "connector_instances" WHERE "connectorInstanceId" = $1 FOR UPDATE`, [zoom]);
+        const again = connect(VENDORS.jira, 1, 'a-2', organization, first);
+        const settled = again.catch(() => undefined);
+        const waits = async () => (await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, [pid])).length > 0;
+        for (let i = 0; i < 200 && !(await waits()); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(await waits()).toBe(true);
+        // TRG_connector_instances_made_for updates the secret too.
+        await link.query(`UPDATE "connector_instances" SET "secretRefId" = $1 WHERE "connectorInstanceId" = $2`, [own.secretRefId, zoom]);
+        await link.commitTransaction();
+        await settled;
+
+        expect(await again).toBe(first);
+        expect(await stored(first, organization)).toMatchObject({ token: 'a-2', ref: { isActive: true } });
+        expect(await refs.findOneByOrFail({ secretRefId: own.secretRefId, organizationId: organization })).toMatchObject({ name: ref.name, isActive: true, madeFor: SecretMadeForENUM.OAUTH });
+      } finally {
+        if (link.isTransactionActive) await link.rollbackTransaction();
+        await link.release();
         await remove();
       }
     });

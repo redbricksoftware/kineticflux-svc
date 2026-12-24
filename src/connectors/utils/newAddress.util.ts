@@ -21,7 +21,7 @@ export const NOT_AN_ADDRESS: ReadonlySet<string> = new Set([
   ...['accountId', 'boxSubjectId', 'boxSubjectType', 'bucket', 'companyUuid', 'database', 'db', 'extensionId', 'httpPath', 'locationId', 'merchantId', 'orgId', 'organization', 'organizationId', 'personId', 'phoneNumberId'],
   ...['projectId', 'realmId', 'schema', 'siteContentUrl', 'spaceId', 'storeHash', 'vhost', 'wabaId', 'warehouse'],
   // Written by svc, about the sign-in
-  ...['hasRefreshToken', 'oauthAccountId', 'signInEndsAt', 'signInRefusedAt'],
+  ...['hasRefreshToken', 'oauthAccountId', 'signInEndsAt', 'signInRefusedAt', 'siteName', 'tenantName'],
 ]);
 
 export function isAddressField(field: Pick<CredentialFieldDTO, 'key' | 'type'>): boolean {
