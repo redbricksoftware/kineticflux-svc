@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import { RunErrorDTO } from '../dto/runError.dto.js';
 import { RunVertexInputDTO } from '../dto/runVertexInput.dto.js';
 import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto.js';
+import { withoutNotes } from '../notKept.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 interface RunResult {
@@ -179,12 +180,13 @@ export class RunInspectorService {
       .limit(1)
       .getOne();
     if (!row) return { flowRunId: null, output: null, capturedAt: null };
-    const output = (await this.outputsOf(organizationId, row, [vertexId])).get(vertexId);
+    const { output, notKept } = withoutNotes((await this.outputsOf(organizationId, row, [vertexId])).get(vertexId));
     const captured = row.finishedAt ?? row.enqueuedAt;
     return {
       flowRunId: row.flowRunId,
-      output: (output as Record<string, unknown>) ?? null,
+      output,
       capturedAt: captured ? captured.toISOString() : null,
+      ...(notKept ? { notKept } : {}),
     };
   }
 }
