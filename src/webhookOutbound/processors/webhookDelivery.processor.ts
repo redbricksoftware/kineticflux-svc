@@ -19,10 +19,26 @@ import { BULL_WORKER_OPTIONS } from '../../shared/bullWorkerOptions.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
-import { hideWebhookAddress } from '../services/hideWebhookAddress.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
+
+/** Its text is ours, so it may be read by everybody who can read the queue, the log, the events and the deliveries. */
+class WebhookDeliveryError extends Error {}
+
+/**
+ * What an error is, without its text: that can quote the address of the webhook, whose path often is its token, or
+ * the answer of the receiver, which repeats it in forms that no list of ours has all of. (svc-122-05, D134)
+ */
+function kindOf(err: unknown): string {
+  const [codes, names]: [unknown[], string[]] = [[], []];
+  for (let at = err; typeof at === 'object' && at !== null && names.length < 5; at = (at as Error).cause) {
+    const { code, name } = at as Error & { code?: unknown };
+    codes.push(code);
+    names.push(name === 'Error' ? '' : name);
+  }
+  return [...codes, ...names].find((kind): kind is string => typeof kind === 'string' && /^[A-Za-z0-9][A-Za-z0-9_]{1,59}$/.test(kind)) ?? 'unknown error';
+}
 
 /**
  * RES-SVC-11: how many delivery jobs this worker runs at once.
@@ -131,6 +147,16 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
    * to prove it still holds the lock before releasing the job.
    */
   async process(job: Job<WebhookDeliveryJobData>, token?: string): Promise<void> {
+    try {
+      await this.deliver(job, token);
+    } catch (err) {
+      if (err instanceof WebhookDeliveryError || err instanceof UnrecoverableError || err instanceof DelayedError) throw err;
+      // BullMQ keeps text and stack of what is thrown here in Redis, as `failedReason` and `stacktrace`.
+      throw new WebhookDeliveryError(`Webhook not sent (${kindOf(err)})`);
+    }
+  }
+
+  private async deliver(job: Job<WebhookDeliveryJobData>, token?: string): Promise<void> {
     const { deliveryId, webhookUrl, webhookSecretRefId, body, flowId, organizationId, flowRunId } = job.data;
     const rawBody = JSON.stringify(body);
 
@@ -169,11 +195,11 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
       } catch (err) {
         // Never unsigned. Vault, the database or a locked vault can be back at the next
         // attempt (svc-121-02).
-        if (!(err instanceof NotFoundException || err instanceof SecretReservedException || isVaultValueMissing(err))) throw err;
+        if (!(err instanceof NotFoundException || err instanceof SecretReservedException || isVaultValueMissing(err))) throw new WebhookDeliveryError(`Webhook not sent: its signing secret cannot be read now (${kindOf(err)})`);
         // A secret that is not there is a permanent config error: not retryable, so we
         // don't burn 5 attempts on a misconfiguration.
-        await this.recordError(organizationId, flowId, flowRunId, `signing secret unresolvable: ${(err as Error).message}`);
-        throw new UnrecoverableError(`Webhook signing secret ${webhookSecretRefId} unresolvable: ${(err as Error).message}`);
+        await this.recordError(organizationId, flowId, flowRunId, `signing secret unresolvable (${kindOf(err)})`);
+        throw new UnrecoverableError(`Webhook signing secret ${webhookSecretRefId} unresolvable (${kindOf(err)})`);
       }
       if (!secret) {
         await this.recordError(organizationId, flowId, flowRunId, 'signing secret resolved empty');
@@ -217,44 +243,34 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
     // (the URL won't change between retries) so we throw UnrecoverableError to move
     // the job straight to failed instead of burning 5 backoff attempts. Transient
     // network / non-2xx failures still throw a plain Error and keep retrying.
-    let outcome: { ok: boolean; status: number; responseBody: string };
+    let outcome: { ok: boolean; status: number };
     try {
       outcome = await fetchPinned(
         webhookUrl,
         { method: 'POST', headers, body: rawBody, signal, redirect: 'error' },
         async (resp) => {
-          // RES-SVC-11: `resp.text()` buffered the WHOLE body and only then
-          // sliced to 1KB — a hostile or misconfigured receiver could make svc
-          // materialize an unbounded response for a log field nobody reads past
-          // a kilobyte. maxResponseBytes below caps the stream itself, so the
-          // bytes past the cap are never read; a body that trips the cap yields
-          // no excerpt rather than an unbounded read.
-          const responseBody = await resp
-            .text()
-            .then((t) => this.shown(t, webhookUrl))
-            .catch(() => '');
-          return { ok: resp.ok, status: resp.status, responseBody };
+          // Read to its end, up to the cap (RES-SVC-11), so that the receiver is not cut off, and
+          // dropped: who reads the deliveries cannot edit the flow, and an answer often repeats
+          // the address. (svc-122-05, D134)
+          await resp.text().catch(() => '');
+          return { ok: resp.ok, status: resp.status };
         },
-        // A little headroom over RESPONSE_BODY_CAP so a body just over 1KB still
-        // yields its excerpt rather than erroring the read.
         { field: 'webhookUrl', maxResponseBytes: RESPONSE_BODY_CAP * 8 },
       );
     } catch (err) {
       if (err instanceof SsrfPolicyError && !(err instanceof DnsUnavailableError)) {
-        const reason = this.shown(err.message, webhookUrl);
-        this.log.warn(`webhook SSRF blocked: ${reason}`);
-        await this.recordError(organizationId, flowId, flowRunId, `SSRF blocked: ${reason}`);
-        throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${reason}`);
+        this.log.warn(`webhook SSRF blocked flow=${flowId}`);
+        await this.recordError(organizationId, flowId, flowRunId, 'SSRF blocked: the address is not allowed');
+        throw new UnrecoverableError('Webhook URL blocked by SSRF policy');
       }
       if (err instanceof RedirectPolicyError) {
         // A webhook receiver that responds with a redirect is a permanent config
         // error (we deliver a signed POST to a fixed URL; a redirect means it is
         // not accepting the delivery directly). Fail closed + non-retryable rather
         // than following it (SSRF) or spamming 5 ERROR rows.
-        const reason = this.shown(err.message, webhookUrl);
-        this.log.warn(`webhook redirect blocked: ${reason}`);
-        await this.recordError(organizationId, flowId, flowRunId, `redirect blocked: ${reason}`);
-        throw new UnrecoverableError(`Webhook URL returned a redirect (not followed): ${reason}`);
+        this.log.warn(`webhook redirect blocked flow=${flowId}`);
+        await this.recordError(organizationId, flowId, flowRunId, 'redirect blocked: the receiver answered with a redirect, which is not followed');
+        throw new UnrecoverableError('Webhook URL returned a redirect (not followed)');
       }
       // Transient network failure (DNS unreachable, connection reset, timeout):
       // retryable — keep BullMQ's backoff alive. This is the strongest possible
@@ -262,8 +278,9 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
       // the breaker; the two permanent classes above deliberately do not, being
       // per-flow config errors rather than anything about the host.
       if (host !== null) await this.breaker.recordFailure(host);
-      this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${this.shown((err as Error).message, webhookUrl)}`);
-      throw err;
+      const failure = new WebhookDeliveryError(err instanceof DnsUnavailableError ? 'The name of the receiver of the webhook could not be looked up' : `The receiver of the webhook did not answer (${kindOf(err)})`);
+      this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${failure.message}`);
+      throw failure;
     }
 
     const latencyMs = Date.now() - startMs;
@@ -293,7 +310,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
           userAgent: null,
           bodyHash: null,
           sigHeader: sigHeaderStored,
-          errorMessage: outcome.ok ? null : outcome.responseBody,
+          errorMessage: outcome.ok ? null : `The receiver answered with status ${outcome.status}`,
           direction: WebhookDirectionENUM.OUTBOUND,
         }),
         // The receiver has the webhook: only its answer decides whether it is sent again (svc-121-04).
@@ -301,7 +318,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
       .catch((err: unknown) => this.log.error(`failed to record webhook delivery deliveryId=${deliveryId}: ${err instanceof Error ? err.message : String(err)}`));
 
     if (!outcome.ok) {
-      const err = new Error(`Webhook returned ${outcome.status}`);
+      const err = new WebhookDeliveryError(`Webhook returned ${outcome.status}`);
       this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${err.message}`);
       throw err; // BullMQ will retry
     }
@@ -382,8 +399,9 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
     const exhausted = err instanceof UnrecoverableError || job.attemptsMade >= maxAttempts;
     if (!exhausted) return;
 
-    const { organizationId, flowId, flowRunId, webhookUrl } = job.data;
-    const reason = this.shown(err.message, webhookUrl);
+    const { organizationId, flowId, flowRunId } = job.data;
+    // From `process`, or from BullMQ itself (a job that stalled).
+    const reason = cleanAndCut(err.message, RESPONSE_BODY_CAP);
     this.log.error(`webhook delivery permanently failed flow=${flowId} run=${flowRunId} attempts=${job.attemptsMade}: ${reason}`);
     // Fire-and-forget: this is an event-handler callback, so neither the row
     // write nor the emit may throw out of it.
@@ -401,11 +419,6 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
     })().catch((e: unknown) => {
       this.log.error(`failed to finalize permanently-failed webhook delivery: ${e instanceof Error ? e.message : String(e)}`);
     });
-  }
-
-  /** What others may read of an answer or an error: staff see it without being able to edit the flow. */
-  private shown(text: string, webhookUrl: string): string {
-    return cleanAndCut(hideWebhookAddress(text, webhookUrl), RESPONSE_BODY_CAP);
   }
 
   /**

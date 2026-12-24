@@ -233,7 +233,8 @@ describe('WebhookDeliveryProcessor', () => {
   it('tries again when DNS does not answer, and counts it for the breaker (svc-121-01)', async () => {
     pinned.fetchPinned.mockRejectedValueOnce(new DnsUnavailableError('webhookUrl: host not allowed'));
     const failure: unknown = await processor.process(makeJob()).catch((e: unknown) => e);
-    expect(failure).toBeInstanceOf(DnsUnavailableError);
+    expect(failure).not.toBeInstanceOf(UnrecoverableError);
+    expect((failure as Error).message).toBe('The name of the receiver of the webhook could not be looked up');
     expect(mockDeliveryRepo.save).not.toHaveBeenCalled();
     expect(mockBreaker.recordFailure).toHaveBeenCalledTimes(1);
   });
@@ -334,42 +335,67 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
     expect(mockEvents.emit).not.toHaveBeenCalled();
   });
 
-  it('puts no part of a credential in the row, the event or the stored answer (svc-954-01)', async () => {
+  it('puts no part of a credential in the row or the event (svc-954-01)', async () => {
     const text = `${'word '.repeat(195)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} was refused`;
     processor.onFailed(failedJob(5), new Error(text));
     await new Promise((r) => setImmediate(r));
-    respondWith({ ok: false, status: 500, body: `${'word '.repeat(202)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)}` });
-    await expect(processor.process(makeJob())).rejects.toThrow();
     const written = JSON.stringify([repo.create.mock.calls, jest.mocked(mockEvents.emit).mock.calls]);
-    expect(repo.create).toHaveBeenCalledTimes(2);
+    expect(repo.create).toHaveBeenCalledTimes(1);
     expect(written).toContain('word');
     expect(written).not.toContain('ghp_');
   });
 
-  it('shows the address nowhere, whoever repeats it (svc-122-05)', async () => {
-    const webhookUrl = 'https://example.com/hooks/T0k3nABC?key=q-secret';
-    const job = (): Job<WebhookDeliveryJobData> => ({ ...failedJob(5), data: makeJob({ webhookUrl }).data }) as Job<WebhookDeliveryJobData>;
-    const logs = [jest.spyOn(Logger.prototype, 'warn').mockImplementation(), jest.spyOn(Logger.prototype, 'error').mockImplementation()];
-    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
-    const errors: unknown[] = [];
-    const attempt = async (): Promise<void> => {
+  describe('keeps nothing of what a receiver or an error says, for it can repeat the address in any form (svc-122-05, D134)', () => {
+    /** All that others can read: rows, events, logs, and what BullMQ stores of the error. */
+    async function written(prepare: () => void): Promise<string> {
+      const job = (): Job<WebhookDeliveryJobData> => ({ ...failedJob(5), data: makeJob({ webhookUrl: 'https://example.com/hooks/T0k3nABCDEFG?key=q-secret' }).data }) as Job<WebhookDeliveryJobData>;
+      const logs = (['log', 'warn', 'error', 'debug'] as const).map((level) => jest.spyOn(Logger.prototype, level).mockImplementation());
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+      const kept: unknown[] = [];
+      prepare();
       await processor.process(job()).catch((err: unknown) => {
-        if (err instanceof UnrecoverableErrorCls) errors.push(err.message);
+        const { message, stack, cause } = err as Error;
+        kept.push(message, stack, String(cause));
         processor.onFailed(job(), err as Error);
       });
       await new Promise((r) => setImmediate(r));
-    };
-    respondWith({ ok: false, status: 404, body: '<pre>Cannot POST /hooks/T0k3nABC</pre> key=q-secret' });
-    await attempt();
-    for (const Failure of [SsrfPolicyError, RedirectPolicyError, Error]) {
-      pinned.fetchPinned.mockRejectedValueOnce(new Failure(`no answer from ${webhookUrl}`));
-      await attempt();
+      const all = JSON.stringify([repo.create.mock.calls, jest.mocked(mockEvents.emit).mock.calls, logs.map((log) => log.mock.calls), kept]);
+      for (const spy of [...logs, random]) spy.mockRestore();
+      expect(kept).toHaveLength(3);
+      return all;
     }
-    const written = JSON.stringify([repo.create.mock.calls, jest.mocked(mockEvents.emit).mock.calls, logs.map((log) => log.mock.calls), errors]);
-    for (const spy of [...logs, random]) spy.mockRestore();
-    expect(written).toContain('Cannot POST [REDACTED]');
-    expect(written).toContain('no answer from [REDACTED]');
-    expect(written).not.toMatch(/T0k3nABC|q-secret/);
+
+    it.each([
+      ['as it is', 'Cannot POST /hooks/T0k3nABCDEFG'],
+      ['cut by the receiver', 'Cannot POST /hooks/T0k3nABCDE'],
+      ['in another case', 'NO ROUTE /HOOKS/T0K3NABCDEFG'],
+      ['with a line break in it', 'Cannot POST /hooks/T0k3n\nABCDEFG'],
+      ['escaped', '%2fhooks%2fT0k3nABCDEFG \\u002fT0k3nABCDEFG'],
+    ])('an answer, %s', async (_name, body) => {
+      const all = await written(() => respondWith({ ok: false, status: 404, body: `receiver-says ${body}` }));
+      expect(all).toContain('The receiver answered with status 404');
+      expect(all).toContain('Webhook returned 404');
+      expect(all).not.toMatch(/T0k3n|q-secret|receiver-says|ABCDEFG/i);
+    });
+
+    it.each([
+      ['a blocked address', () => new SsrfPolicyError('no T0k3nABCDEFG'), 'Webhook URL blocked by SSRF policy'],
+      ['a redirect', () => new RedirectPolicyError('to T0k3nABCDEFG'), 'Webhook URL returned a redirect (not followed)'],
+      ['a name that is not found', () => new DnsUnavailableError('no T0k3nABCDEFG'), 'could not be looked up'],
+      ['a network error', () => new TypeError('fetch of T0k3nABCDEFG failed', { cause: Object.assign(new Error('T0k3nABCDEFG'), { code: 'ECONNRESET' }) }), 'did not answer (ECONNRESET)'],
+      ['a timeout', () => new DOMException('T0k3nABCDEFG timed out', 'TimeoutError'), 'did not answer (TimeoutError)'],
+      ['an error with a strange code', () => Object.assign(new Error('T0k3nABCDEFG'), { code: '/hooks/T0k3nABCDEFG' }), 'did not answer (unknown error)'],
+    ])('%s', async (_name, error, said) => {
+      const all = await written(() => pinned.fetchPinned.mockRejectedValueOnce(error()));
+      expect(all).toContain(said);
+      expect(all).not.toMatch(/T0k3n|q-secret/);
+    });
+
+    it('an error of svc itself', async () => {
+      const all = await written(() => mockBreaker.isOpen.mockRejectedValueOnce(Object.assign(new Error('T0k3nABCDEFG'), { code: 'ETIMEDOUT' })));
+      expect(all).toContain('Webhook not sent (ETIMEDOUT)');
+      expect(all).not.toMatch(/T0k3n|q-secret/);
+    });
   });
 
   it('writes the ERROR row and emits a terminal event once attempts are exhausted', async () => {
