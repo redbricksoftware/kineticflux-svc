@@ -1,5 +1,5 @@
 import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
-import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
@@ -133,7 +133,7 @@ export class WebhooksController {
       '',
       'The handler reads the raw body bytes (populated by the `express.json verify` callback in `main.ts`), computes the digest, and compares in constant time. Header keys are normalized to lowercase before lookup.',
       '',
-      'Returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 409 (a concurrent delivery of the same body is mid-enqueue — retry), 410 (trigger disabled). A body exceeding the per-trigger size cap is rejected with a uniform 401 (NOT a distinguishable 413) so an unauthenticated oversize probe cannot enumerate live triggers; the delivery log records PAYLOAD_TOO_LARGE for operators.',
+      'Returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 409 (a concurrent delivery of the same body is mid-enqueue — retry), 410 (trigger disabled). A body exceeding the per-trigger size cap gets a 413 when it is signed with the secret of the trigger. Anybody else gets the uniform 401, so that an oversize probe cannot enumerate live triggers. The delivery log records PAYLOAD_TOO_LARGE in both cases.',
       '',
       'A vendor endpoint-ownership challenge answers 200 with the vendor-specific body instead of the 202 envelope, and enqueues no run — see the 200 response below.',
       '',
@@ -196,9 +196,10 @@ export class WebhooksController {
   @ApiBadRequestResponse({ description: 'Body missing/malformed, or required signature/timestamp headers absent.' })
   @ApiUnauthorizedResponse({
     description:
-      'Signature did not verify, timestamp outside the configured replay window, no matching Trigger for the URL params, or a body exceeding the per-trigger `maxBodyBytes` cap (uniform response by design — the delivery log distinguishes the cases, e.g. PAYLOAD_TOO_LARGE, for operators).',
+      'Signature did not verify, timestamp outside the configured replay window, no matching Trigger for the URL params, or a body exceeding the per-trigger `maxBodyBytes` cap that is not signed with its secret (uniform response by design — the delivery log distinguishes the cases, e.g. PAYLOAD_TOO_LARGE, for operators).',
   })
   @ApiForbiddenResponse({ description: 'Reserved for vendor-specific authorization failures.' })
+  @ApiPayloadTooLargeResponse({ description: 'The body is signed with the secret of the trigger and exceeds its `maxBodyBytes` cap.' })
   @ApiGoneResponse({ description: 'Trigger row exists but is disabled (`enabled = false`).' })
   @ApiConflictResponse({
     description:
