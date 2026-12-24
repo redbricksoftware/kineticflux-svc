@@ -132,7 +132,7 @@ const namesSession = (name: string): boolean => /s(?:ess|id)/i.test(name) && /^s
 /** A checkout at Stripe, which is called a session too, and a thing at Twilio, whose `sid` it is (svc-1008-05). They open nothing. */
 const ID_OF_THING = /^(?:(?:cs|bps)_(?:test|live)_[A-Za-z0-9]+|[A-Z]{2}[0-9a-f]{32})$/;
 /** Express writes `s:` and a signature into its cookie, and encodes both. */
-const isSession = (text: string): boolean => !ID_OF_THING.test(text) && isRandomWord(text.replace(/^s(?::|%3A)/i, '').replace(/%(?:2B|2F|3D)/gi, '+'));
+export const isSession = (text: string): boolean => !ID_OF_THING.test(text) && isRandomWord(text.replace(/^s(?::|%3A)/i, '').replace(/%(?:2B|2F|3D)/gi, '+'));
 const holdsSession = (name: string, text: string): boolean => namesSession(name) && isLiteral(text) && isSession(text.trim());
 
 /** Credentials that a mark beside or around them gives away. Each has to be linear in the length of the text: it is applied to what a vendor or a webhook sends. */

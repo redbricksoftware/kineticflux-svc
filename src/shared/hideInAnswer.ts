@@ -1,4 +1,4 @@
-import { MARKED_WITHOUT_NAME, wordsWithSecretForm } from '../assist/tools/mutation/config-secrets.js';
+import { isSession, MARKED_WITHOUT_NAME, wordsWithSecretForm } from '../assist/tools/mutation/config-secrets.js';
 import { isTooLongToRead, SECRET_REDACTION_SENTINEL } from '../assist/tools/mutation/secret-pattern-detector.js';
 import { credentialPlacesInRows, endOfQuoted, joined, type Place, withoutInvisible } from '../assist/tools/mutation/secrets-in-text.js';
 
@@ -40,7 +40,7 @@ const PASSWORDS =
 const OTHERS =
   '(?:api|access|private|secret|signing|encryption|master|auth|shared|account|service|license|subscription|functions?)[ _-]?keys?|(?:bot|access|api|auth|refresh|id)?[ _-]?tokens?|(?:client|api|app|webhook|shared)?[ _-]?secrets?|(?:proxy-)?authorization|credentials?|(?:set-)?cookies?|bearer|トークン|APIキー|秘密鍵|シークレット';
 /** Who has it is signed in, but a conversation has one of the same name. */
-const SESSIONS = 'session[ _-]?id|(?:php|j)sess(?:ion)?id|connect\\.sid';
+const SESSIONS = 'session[ _-]?id|(?:php|j)sess(?:ion)?id|connect\\.sid|koa\\.sess|(?<![\\p{L}\\p{N}_-])sid';
 /** `api_key_prod`, `password2`. Any other word behind it names something else: `token_count`, `password_policy`. */
 const NAME = new RegExp(`(?:(${PASSWORDS})|(${OTHERS})|(${SESSIONS}))(?:[ _-]?(?:\\d{1,3}|prod(?:uction)?|live|test|dev|staging|new|old|base|value|default|confirmation))?(?![\\p{L}\\p{N}])`, 'giu');
 const IS_PASSWORD = new RegExp(`^(?:${PASSWORDS})$`, 'iu');
@@ -273,8 +273,8 @@ function afterNames(text: string): Place[] {
     if (isAssigned && (/[?&]$/.test(before) || /^[^\s&"'`]{1,200}&/.test(text.slice(at, at + 201)))) found.isSetting ||= found.isPassword;
     if (isConstant && (sign === '=' || sign === ':')) found.isSetting = true;
     if (session) {
-      const [, value] = /^["'`]?([\w+/=~.-]{16,200})/.exec(text.slice(at, at + 201)) ?? [];
-      if (value && !UUID.test(value) && isMixed(value)) places.push([text.indexOf(value, at), text.indexOf(value, at) + value.length]);
+      const [, value] = /^["'`]?((?:s:)?[\w+/=~.%-]{16,200})/.exec(text.slice(at, at + 201)) ?? [];
+      if (value && isSession(value) && isMixed(value.replace(/^s(?::|%3A)|%[0-9A-F]{2}/gi, ''))) places.push([text.indexOf(value, at), text.indexOf(value, at) + value.length]);
       continue;
     }
     if (other && /cookies?$/i.test(other)) {

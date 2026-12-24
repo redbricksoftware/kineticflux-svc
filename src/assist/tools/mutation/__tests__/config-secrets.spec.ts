@@ -521,10 +521,20 @@ describe('a longer text in which a credential stands (svc-1023-01)', () => {
     [`пароль：${'aB3xK9qLmZ'.repeat(30)}`, 'пароль：[REDACTED]'],
     [`-----BEGIN PRIVATE KEY-----\n${KEY_LINES.join('\n')}\n-----END PRIVATE KEY-----`, '[REDACTED]'],
     ['AKIA\u200BIOSFODNN7EXAMPLE is old', '[REDACTED] is old'],
+    // The forms of svc-1016-06, by their place
+    ['koa.sess=k3J9xQ2mLp8RtV5wZ7bN; path=/', 'koa.sess=[REDACTED]; path=/'],
+    ['open https://shop.example/accept-invite/k3J9xQ2mLp8RtV5wZ7bN?lang=en today', 'open https://shop.example/accept-invite/[REDACTED]?lang=en today'],
+    ['next=https%3A%2F%2Fapp%3Aa%2Fpw-1%40example.com%2Fa&x=1', 'next=https%3A%2F%2Fapp%3A[REDACTED]%40example.com%2Fa&x=1'],
+    ['http://app:a long pw-1 here@localhost is down', 'http://app:[REDACTED]@localhost is down'],
+    ['postgres://{{u}}:pre{{p}}post1@db/shop', 'postgres://{{u}}:[REDACTED]@db/shop'],
   ])('loses only the credential in %j', (line, shown) => {
     expect(hideSecretsInValue(around(line))).toBe(around(shown));
     expect(hideSecretsInValue({ body: around(line) }, undefined, true)).toEqual({ body: around(shown) });
     expect(hideSecretsInValue(JSON.stringify({ body: around(line) }))).toBe(JSON.stringify({ body: around(shown) }));
+  });
+
+  it.each(['http://{{host}}:{{port}}/x and then a@b.com', 'postgres://${user}:${password}@${host}/shop', 'postgres://{{u}}:{{p}}@db/shop', 'the session: cs_test_a1B2c3D4e5F6g7H8i9J0'])('leaves a template or the id of a thing: %j', (line) => {
+    expect(hideSecretsInValue(around(line))).toBe(around(line));
   });
 
   it.each(['password = input("Password: ")\nprint("done")', 'password: ${DB_PASSWORD_1}', 'password = getPassword1()', 'password: {{ $steps.a1.password }}', 'A key file begins with -----BEGIN PRIVATE KEY----- and ends with a like line.'])(
