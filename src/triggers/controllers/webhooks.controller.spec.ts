@@ -1,5 +1,5 @@
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, UnauthorizedException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import express from 'express';
 import request from 'supertest';
@@ -39,10 +39,10 @@ const ACCEPTED_ENVELOPE = {
  */
 describe('WebhooksController (HTTP response shaping)', () => {
   let app: INestApplication;
-  let ingress: { ingress: jest.Mock };
+  let ingress: { ingress: jest.Mock; verify: jest.Mock };
 
   beforeEach(async () => {
-    ingress = { ingress: jest.fn() };
+    ingress = { ingress: jest.fn(), verify: jest.fn().mockRejectedValue(new UnauthorizedException()) };
     const module = await Test.createTestingModule({
       controllers: [WebhooksController],
       providers: [{ provide: WebhookIngressService, useValue: ingress }],
@@ -82,6 +82,16 @@ describe('WebhooksController (HTTP response shaping)', () => {
     const res = await post({ meta: {} });
     expect([res.status, res.body]).toEqual([status, body]);
     expect(res.headers['content-type']).toMatch(/^application\/json/);
+  });
+
+  it('a HEAD request gets an empty 200, whatever trigger it names, and a GET still needs its token (runner-083-05)', async () => {
+    const path = `/webhooks/${FLOW_ID}/${TRIGGER_ID}`;
+    const res = await request(server()).head(path);
+    expect([res.status, res.text ?? '']).toEqual([200, '']);
+    expect(ingress.verify).not.toHaveBeenCalled();
+    expect(ingress.ingress).not.toHaveBeenCalled();
+    await request(server()).head(`/webhooks/${FLOW_ID}/x`).expect(400);
+    await request(server()).get(path).expect(401);
   });
 
   // ── Negative control: the 202 envelope must be byte-identical ─────────────

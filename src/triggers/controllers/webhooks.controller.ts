@@ -1,5 +1,20 @@
-import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
-import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { Controller, Get, Head, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import {
+  ApiAcceptedResponse,
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiConflictResponse,
+  ApiForbiddenResponse,
+  ApiGoneResponse,
+  ApiHeader,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiPayloadTooLargeResponse,
+  ApiQuery,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
@@ -38,6 +53,19 @@ interface RawBodyRequest extends Request {
 @Public()
 export class WebhooksController {
   constructor(private readonly ingress: WebhookIngressService) {}
+
+  /**
+   * Intercom asks so whether an address exists before it takes it (runner-083-05). Every pair of ids gets the
+   * same answer, without a look at the trigger, so it says nothing about which ones exist. Before the GET
+   * route: Express gives a HEAD request to the first of the two.
+   */
+  @Head(':flowId/:triggerId')
+  @UseGuards(WebhookRateLimitGuard)
+  @ApiOperation({ summary: 'Webhook reachability check (public)', description: 'An empty 200 for every pair of ids. It says that webhooks are received here, not that the trigger exists. No run is started and nothing is recorded.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiOkResponse({ description: 'Webhooks are received here. The body is empty.' })
+  reachable(@Param('flowId', ParseUUIDPipe) _flowId: string, @Param('triggerId', ParseUUIDPipe) _triggerId: string): void {}
 
   /**
    * Vendor endpoint-VERIFICATION handshake (Meta's `hub.mode=subscribe`).
