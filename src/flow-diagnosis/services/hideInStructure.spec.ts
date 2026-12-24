@@ -82,6 +82,26 @@ describe('credentials that only the structure of a text gives away', () => {
       'a row with a text of lines': `- name: API_KEY\n  value: |\n    ${SECRET}\n- name: REGION\n  value: eu`,
       'a text of lines': `password: |\n  ${SECRET}\n  a: ${SECRET}\nregion: eu`,
       'a part of a form': `--b\nContent-Disposition: form-data; name="password"\nContent-Type: text/plain\n\n${SECRET}\n--b\nContent-Disposition: form-data; name="region"\n\nregion: eu\n--b--`,
+      'an element in one that is named': `<Password><Value>${SECRET}</Value></Password>`,
+      'an element in several that are named': `<w:Secrets><Password><a/><Value>\n ${SECRET} </Value></Password><Other>${SECRET}</Other></w:Secrets><r>region: eu</r>`,
+      'a word on the first line below a name': `db:\n  password: ${SECRET}\n  port: 5\nregion: eu`,
+      'a word below a name and other text': `Hello\ndb:\n  password: ${SECRET}\n  port: 5`,
+      'a word with a type': `db:\n  password: !!str ${SECRET}\n  port: 5`,
+      'a word with an anchor': `password: &pw ${SECRET}\nregion: eu`,
+      'a word with an anchor and a type below a name': `secrets:\n  crm: &pw !!str ${SECRET}\nregion: eu`,
+      'a row with a value from elsewhere': `- name: API_KEY\n  valueFrom:\n    literal: ${SECRET}\n- name: REGION\n  value: eu`,
+      'a row with a literal': `- name: API_KEY\n  literal: ${SECRET}\n- name: REGION\n  value: eu`,
+      'a list in a form': `passwords[0]=${SECRET}`,
+      'a group in a form': `secrets[crm]=${SECRET}&x=1`,
+      'a list in a group in a form': `auth[password][]=${SECRET}`,
+      'a value in a form': `password[value]=${SECRET}`,
+      'a deeper field of a form': `user[auth][password]=${SECRET}`,
+      'a row in a form': `headers[0][name]=Authorization&headers[0][value]=${SECRET}&headers[1][name]=x&headers[1][value]=y`,
+      'a row in a form, encoded, its value first': `headers%5B0%5D%5Bvalue%5D=${SECRET}&headers%5B0%5D%5Bname%5D=X-Api%2DKey`,
+      'a field with blanks around its sign': `auth[password] = ${SECRET}`,
+      'an array of PHP': `Array\n(\n    [password] => ${SECRET}\n    [note] => region: eu\n)`,
+      'a file of a form that has its name last': `--b\nContent-Disposition: form-data; filename="a.txt"; name="password"\n\n${SECRET}\n--b--`,
+      'a part of a form with blanks around its sign': `--b\nContent-Disposition: form-data; name = "password"\n\n${SECRET}\n--b--`,
       'a field of a form': `auth[password]=${SECRET}`,
       'a field of a form, encoded': `auth%5Bpassword%5D=${SECRET}&items%5B0%5D=1`,
       'a field of a form behind others': `a=1&auth[password]=${SECRET}`,
@@ -113,6 +133,34 @@ describe('credentials that only the structure of a text gives away', () => {
       }
     });
 
+    it('are hidden when only their name is behind the cut', () => {
+      const text = `${'some words '.repeat(1050)}\n- value: ${SECRET}\n  note: ${'more words '.repeat(100)}\n  name: `;
+      expect(hidden(`${text}API_KEY`)).toMatch(/- value: \[REDACTED\]\n {2}note: more words [^]*characters left out/);
+      // What is hidden behind the cut is not shown there.
+      expect(hidden(`${text}REGION\n  password: abc\n`).split('…')[0]).not.toContain('[REDACTED]');
+      expect(hidden(`${text}REGION`)).toContain(`- value: ${SECRET}\n`);
+    });
+
+    it.each([
+      // What is in quotation marks, brackets or blocks is hidden as a whole, and nothing beside it.
+      ['secrets:\n  # the first one\n  crm: abcdef # of the shop\n  # done\nx: 1', 'secrets:\n  # the first one\n  crm: [REDACTED] # of the shop\n  # done\nx: 1'],
+      ['secrets:\n  - abcdef # of the shop', 'secrets:\n  - [REDACTED] # of the shop'],
+      ['secrets: |\n  # abc\n  type: basic\nx: 1', 'secrets: |\n  [REDACTED]\n  [REDACTED]\nx: 1'],
+      ['<passwords><list name="Region">x-1</list></passwords>', '<passwords><list name="Region">[REDACTED]</list></passwords>'],
+      ['[secrets] => Array\n(\n  [note] => abc\n)', '[secrets] => Array\n(\n  [note] => abc\n)'],
+      ['db:\n  password: was changed last week by Ann', 'db:\n  password: was changed last week by Ann'],
+      ['auth[type]=basic&auth[password]={{form.password}}&token[id]=17', 'auth[type]=basic&auth[password]={{form.password}}&token[id]=17'],
+      ['--b\nContent-Disposition: form-data; name="tokens"\n\nbasic\n--b--', '--b\nContent-Disposition: form-data; name="tokens"\n\nbasic\n--b--'],
+      ['<entry><key>Region</key><value>eu-west</value></entry>', '<entry><key>Region</key><value>eu-west</value></entry>'],
+      ['apikey:\n  key: Region-1 of 2', 'apikey:\n  key: [REDACTED]'],
+    ])('hide no more and no less: %j', (text, shown) => expect(hidden(text)).toBe(shown));
+
+    it('are not looked for at the end of a line that is no entry', () => {
+      const line = 'x'.repeat(5000);
+      expect(hidden(`${line} secrets:\n  abcdefg`)).toBe(`${line} secrets:\n  abcdefg`);
+      expect(hidden('x secrets:\n  abcdefg')).toBe('x secrets:\n  [REDACTED]');
+    });
+
     it.each([
       '<title>Not found</title><p class="x">No such page</p>',
       '<property name="region">eu-west</property>',
@@ -121,6 +169,13 @@ describe('credentials that only the structure of a text gives away', () => {
       'items[0]=1&filter[status]=open',
       'Error: Invalid token:\n    at parse (/app/dist/x.js:10:5)\n    at async run (/app/dist/y.js:1:2)',
       'auth:\n  type: basic',
+      'Error: Invalid token:\n    at new Promise (<anonymous>)\n    at Array.map (<anonymous>)\n    at async Promise.all (index 0)\n    at <anonymous>',
+      'Invalid token:\n  File "app.py", line 3, in run\n  File "/a/b.py", line 14, in <module>',
+      'Missing access token:\n  POST https://a.example.com/x\n  status 401',
+      'Missing access token:\n  GET /v1/items\n  HTTP/1.1 401 Unauthorized',
+      'password:\n    - is too short',
+      'password:\n    - must be at least 8 characters\n    - must contain a number and one symbol.',
+      'Use a Bearer <token> and not <b>this</b> one',
       '{"path":"C:\\\\new\\\\table","note":"a \\"b\\"\\nregion: eu"}',
     ])('leave the others as they are: %s', (text) => expect(hidden(text)).toBe(text));
   });
