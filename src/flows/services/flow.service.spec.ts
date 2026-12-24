@@ -740,6 +740,24 @@ describe('FlowService.update, a Memory step (runner-003-08, D77)', () => {
     expect(flowVersionService.createNewVersion).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a draft from before', 'published', { draftVersionId: DRAFT_VERSION_ID, publishedVersionId: PUB_VERSION_ID }],
+    ['a flow that is live already', 'published', { draftVersionId: PUB_VERSION_ID, publishedVersionId: PUB_VERSION_ID }],
+    ['an older version', 'reverted', { draftVersionId: DRAFT_VERSION_ID, publishedVersionId: PUB_VERSION_ID }],
+  ])('%s is not %s when the flow runs on an agent', async (_name, was, versions) => {
+    const call = async (agentId: string | null) => {
+      const flow = buildFlow({ executionTargetAgentId: agentId, ...versions });
+      const { sut, em } = build(flow);
+      withVersionLookup(em, flow, buildVersion({ data }));
+      const done = await (was === 'published' ? sut.publish(ORG, FLOW_ID, ACTOR) : sut.revert(ORG, FLOW_ID, PUB_VERSION_ID, ACTOR)).catch((error: unknown) => error);
+      return { done, em };
+    };
+    const { done, em } = await call('agent-1');
+    expect(done).toMatchObject({ status: 422, response: { message: expect.stringMatching(new RegExp(`^The flow was not ${was}\\. .*"n-memory".* Remove the step\\.$`)) as string, errors: [{ code: 'MEMORY_ON_PREM_AGENT', nodeId: 'n-memory' }] } });
+    expect(em.update).not.toHaveBeenCalled();
+    expect((await call(null)).done).toHaveProperty('publishedVersionId');
+  });
+
   it('is saved when the flow runs in the cloud', async () => {
     const { sut, flowVersionService } = build(buildFlow());
     await sut.update(ORG, FLOW_ID, { data }, ACTOR);

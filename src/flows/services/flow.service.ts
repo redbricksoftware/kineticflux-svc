@@ -684,8 +684,7 @@ export class FlowService {
         const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
         const graph = this.withHiddenValues(patch.data, current?.data ?? null);
         await this.validateGraphStructure(graph, organizationId, em);
-        const memory = memoryOnAgent(flow.executionTargetAgentId, graph);
-        if (memory) throw new UnprocessableEntityException({ message: `The flow was not saved. ${memory.message}`, errors: [memory] });
+        this.refuseMemoryOnAgent(flow, graph, 'saved');
 
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
@@ -817,6 +816,7 @@ export class FlowService {
         const version = await em.findOne(FlowVersion, {
           where: { flowVersionId: flow.publishedVersionId, organizationId },
         });
+        if (version) this.refuseMemoryOnAgent(flow, version.data, 'published');
         // A flow published before triggers followed the published version may lack their rows (svc-924-06).
         const triggers = version ? await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId) : undefined;
         return {
@@ -842,6 +842,7 @@ export class FlowService {
         throw new NotFoundException(`Draft FlowVersion ${flow.draftVersionId} not found`);
       }
       await this.validateGraphFull(draftVersion.data, organizationId, em);
+      this.refuseMemoryOnAgent(flow, draftVersion.data, 'published');
       // A forced delete may take a connection away from a draft, but not from a live flow (D19).
       await this.flowVersionService.lockConnectorInstances(em, organizationId, draftVersion.data);
 
@@ -909,6 +910,12 @@ export class FlowService {
     return { secrets: triggerSecrets, events, warnings: [...this.validator.findWarnings(graph), ...switchedOff.map((nodeId) => ({ code: 'TRIGGER_SWITCHED_OFF' as const, nodeId }))] };
   }
 
+  /** Such a flow would go live and never run. A draft from before this rule was not refused when it was saved (runner-003-08). */
+  private refuseMemoryOnAgent(flow: Flow, graph: FlowGraph, was: 'saved' | 'published' | 'reverted'): void {
+    const memory = memoryOnAgent(flow.executionTargetAgentId, graph);
+    if (memory) throw new UnprocessableEntityException({ message: `The flow was not ${was}. ${memory.message}`, errors: [memory] });
+  }
+
   private refuseInvalidSchedules(invalidSchedules: TriggerReconcile['invalidSchedules']): void {
     if (invalidSchedules.length === 0) return;
     throw new UnprocessableEntityException({
@@ -932,6 +939,8 @@ export class FlowService {
       if (!version) throw new NotFoundException(`FlowVersion ${flowVersionId} not found`);
       // The list has every save. One that was never live was never checked for that (svc-056-02).
       if (!version.publishedAt && flow.publishedVersionId !== flowVersionId) await this.validateGraphFull(version.data, organizationId, em);
+
+      this.refuseMemoryOnAgent(flow, version.data, 'reverted');
 
       const fromVersionId = flow.publishedVersionId;
 

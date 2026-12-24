@@ -9,5 +9,5 @@ const MEMORY_COMPONENT_ID = 'kineticflux.memory';
 export function memoryOnAgent(executionTargetAgentId: string | null | undefined, data: FlowGraph): { code: 'MEMORY_ON_PREM_AGENT'; nodeId: string; message: string } | null {
   const step = executionTargetAgentId ? data.nodes?.find((n) => n.type === COMPONENT_NODE_TYPE && n.data?.['componentId'] === MEMORY_COMPONENT_ID) : undefined;
   if (!step) return null;
-  return { code: 'MEMORY_ON_PREM_AGENT', nodeId: step.id, message: `The Memory step "${step.id}" works in the cloud only, and this flow runs on an on-prem agent. Remove the step, or run the flow in the cloud.` };
+  return { code: 'MEMORY_ON_PREM_AGENT', nodeId: step.id, message: `The Memory step "${step.id}" works in the cloud only, and this flow runs on an on-prem agent. Remove the step.` };
 }
