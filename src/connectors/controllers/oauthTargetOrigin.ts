@@ -1,4 +1,5 @@
 import { HttpException } from '@nestjs/common';
+import type { SignInAgainOf } from '../services/signInAgainRefused.exception.js';
 
 /**
  * Resolves the `targetOrigin` used by OAuth callback HTML pages when they
@@ -26,13 +27,14 @@ export function resolveOauthTargetOrigin(): string {
  * The shape of an OAuth-callback close-page result.
  *  - success: `{ ok: true }` plus the new instance id and any vendor-specific
  *    extras (e.g. Slack `workspaceName`, Shopify `shop`).
- *  - failure: `{ ok: false }` plus a sanitized human-readable message.
+ *  - failure: `{ ok: false }` plus a sanitized human-readable message. A sign-in that was to renew
+ *    one connection says with a `code` and names why it could not (svc-1037-01).
  *
  * Extra fields are merged verbatim into the postMessage payload — see
  * {@link buildOauthCloseHtml} for the escaping guarantees that make
  * untrusted/derived string values safe to embed.
  */
-export type OauthCloseResult = { ok: true; instanceId: string } | { ok: false; message: string };
+export type OauthCloseResult = { ok: true; instanceId: string } | ({ ok: false; message: string; code?: string } & SignInAgainOf);
 
 /**
  * Escape a JSON string so it is safe to embed inside an inline HTML `<script>`
@@ -111,12 +113,14 @@ export function buildOauthCloseHtml(messageType: string, result: OauthCloseResul
   const payload = escapeJsonForScript(JSON.stringify(payloadObject));
   const originLiteral = escapeJsonForScript(JSON.stringify(targetOrigin));
   const safeTitle = escapeHtmlText(title);
+  // The window closes at once, unless its opener is gone: then this is all the user sees.
+  const outcome = result.ok ? `${safeTitle} connected.` : `${safeTitle} was not connected. ${escapeHtmlText(result.message)}`;
   const safeNonce = escapeHtmlText(nonce);
   return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>${safeTitle} connected</title></head>
+<head><meta charset="utf-8"><title>${safeTitle}${result.ok ? ' connected' : ''}</title></head>
 <body>
-  <p>${safeTitle} connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
+  <p>${outcome} This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
   <script nonce="${safeNonce}">
     (function () {
       try {
@@ -136,7 +140,13 @@ export function buildOauthCloseHtml(messageType: string, result: OauthCloseResul
 
 /** HTML-escape a plain-text value for safe interpolation into element content. */
 function escapeHtmlText(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/\u2028/g, '&#8232;')
+    .replace(/\u2029/g, '&#8233;');
 }
 
 /**

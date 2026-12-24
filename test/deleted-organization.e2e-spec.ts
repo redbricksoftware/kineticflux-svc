@@ -158,6 +158,7 @@ describe('a deleted organization (e2e)', () => {
         {
           organizationId: orgId,
           userId: seeded.seedUserId,
+          renews: undefined,
           connectorId,
           account: { id },
           secretName: `Vendor OAuth — ${id}`,

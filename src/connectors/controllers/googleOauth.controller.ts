@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
@@ -11,6 +11,7 @@ import { GoogleOauthService } from '../services/googleOauth.service.js';
 import { buildOauthCloseHtml } from './oauthTargetOrigin.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthStartDTO } from './oauthStart.dto.js';
 import { getCspNonce } from '../../httpHardening.js';
 
 // Same throttle posture as Slack: 5 starts / minute / IP. /callback is
@@ -71,8 +72,8 @@ export class GoogleOauthController extends BaseOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured GOOGLE_CLIENT_ID/SECRET.' })
-  start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
-    return { authorizeUrl: this.googleOauth.buildAuthorizeUrl(orgId, user.sub) };
+  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body?: OauthStartDTO): Promise<{ authorizeUrl: string }> {
+    return { authorizeUrl: this.googleOauth.buildAuthorizeUrl(orgId, user.sub, await this.connectionToRenew(orgId, 'google', body)) };
   }
 
   /**

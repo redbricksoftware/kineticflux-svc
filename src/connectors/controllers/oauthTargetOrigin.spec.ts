@@ -88,6 +88,13 @@ describe('buildOauthCloseHtml — XSS / postMessage-injection safety', () => {
     expect(html).toContain('\\u2029');
   });
 
+  it('svc-1037-01: says why it failed, and with names from the vendor as text only', () => {
+    const html = buildOauthCloseHtml('x-oauth', { ok: false, message: 'It belongs to "<b>A</b>".', code: 'SIGN_IN_OTHER_ACCOUNT', account: '<b>A</b>' }, undefined, 'Jira', TEST_NONCE);
+    expect(html).toContain('<p>Jira was not connected. It belongs to &quot;&lt;b&gt;A&lt;/b&gt;&quot;.');
+    expect(html).not.toContain('<b>');
+    expect(html).not.toContain('Jira connected');
+  });
+
   it('round-trips the escaped payload back to the exact original object at JS runtime', () => {
     const html = buildOauthCloseHtml('slack-oauth', { ok: true, instanceId: 'ci' }, { workspaceName: '</script><img>' }, 'Slack', TEST_NONCE);
     const match = html.match(/postMessage\((\{[\s\S]*?\}), "http/);

@@ -83,7 +83,7 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
    * Security review §4: shop is embedded in state, NOT passed through unverified
    * query params at callback time.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string, shop: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, shop: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
     if (!shop || !SHOPIFY_SHOP_RE.test(shop)) {
@@ -93,7 +93,7 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
       });
     }
 
-    const state = this.mintShopState({ organizationId, userId, shop });
+    const state = this.mintShopState({ organizationId, userId, shop, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('SHOPIFY_OAUTH_CLIENT_ID')!,
       scope: 'read_products,write_products,read_orders',
@@ -160,6 +160,7 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: shop.toLowerCase(), storedAs: { shop } },
         secretName: `Shopify OAuth — ${shop.toLowerCase()}`,
@@ -219,8 +220,8 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
 
   // ─── State token helpers ──────────────────────────────────────────────────
 
-  private mintShopState(input: { organizationId: string; userId: string; shop: string }): string {
-    return this.signState({ ...this.makeBaseStatePayload(input.organizationId, input.userId), shop: input.shop });
+  private mintShopState(input: { organizationId: string; userId: string; shop: string; connectorInstanceId?: string }): string {
+    return this.signState({ ...this.makeBaseStatePayload(input.organizationId, input.userId), connectorInstanceId: input.connectorInstanceId, shop: input.shop });
   }
 
   /**

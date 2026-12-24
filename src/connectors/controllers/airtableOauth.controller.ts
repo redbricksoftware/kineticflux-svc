@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
@@ -9,6 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AirtableOauthService } from '../services/airtableOauth.service.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthStartDTO } from './oauthStart.dto.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP — same rate as Zendesk/Slack OAuth start endpoints.
@@ -61,9 +62,9 @@ export class AirtableOauthController extends BaseOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured AIRTABLE_OAUTH_CLIENT_ID/SECRET.' })
-  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): Promise<{ authorizeUrl: string }> {
+  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body?: OauthStartDTO): Promise<{ authorizeUrl: string }> {
     // buildAuthorizeUrl is async (it awaits the PKCE verifier Redis write — sec C2).
-    return { authorizeUrl: await this.airtableOauth.buildAuthorizeUrl(orgId, user.sub) };
+    return { authorizeUrl: await this.airtableOauth.buildAuthorizeUrl(orgId, user.sub, await this.connectionToRenew(orgId, 'airtable', body)) };
   }
 
   /**

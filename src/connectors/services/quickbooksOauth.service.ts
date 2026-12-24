@@ -87,10 +87,10 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
    * QuickBooks uses a single global auth endpoint (appcenter.intuit.com) — no
    * subdomain is needed in the start body.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('QUICKBOOKS_OAUTH_CLIENT_ID')!,
       scope: 'com.intuit.quickbooks.accounting',
@@ -162,6 +162,7 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: realmId, storedAs: { realmId } },
         secretName: `QuickBooks Online — ${realmId}`,

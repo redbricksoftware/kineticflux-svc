@@ -39,8 +39,8 @@ export class PowerBiOauthService extends MicrosoftOauthBaseService {
     super(connectorRead, secretRefService, events, redis);
   }
 
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
-    return this.buildAuthorizeUrlForState(this.makeBaseStatePayload(organizationId, userId));
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
+    return this.buildAuthorizeUrlForState(this.makeBaseStatePayload(organizationId, userId, connectorInstanceId));
   }
 
   protected redirectUri(): string | undefined {

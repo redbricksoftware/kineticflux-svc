@@ -84,10 +84,10 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
    * Mints a fresh HMAC-signed state token and returns the Notion authorize URL.
    * Unlike Zendesk, Notion uses a single global auth endpoint — no subdomain.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('NOTION_OAUTH_CLIENT_ID')!,
       redirect_uri: this.envOr('NOTION_OAUTH_REDIRECT_URI')!,
@@ -142,6 +142,7 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: workspaceId, storedAs: { workspaceId } },
         secretName: `Notion OAuth — ${workspaceName} (${workspaceId})`,

@@ -7,9 +7,11 @@ import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { chooseAccount, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
+import { chooseAccount, type ChooseAccountFor, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
+
+const secretNameOf = (accountId: string): string => `Jira OAuth — ${accountId}`;
 
 interface JiraOAuthTokenResponse {
   access_token?: string;
@@ -95,10 +97,10 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
    * Unlike Zendesk, Jira uses a single global auth endpoint (auth.atlassian.com) —
    * no subdomain is needed in the start body.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       audience: 'api.atlassian.com',
       client_id: this.envOr('JIRA_OAUTH_CLIENT_ID')!,
@@ -150,7 +152,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
     // Fetch the cloud ID from the accessible-resources endpoint.
     // Validated as UUID
     // before storing per the security review requirement.
-    const cloudId = await this.fetchCloudId(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId });
+    const { cloudId, siteName } = await this.fetchSite(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId, renews: payload.connectorInstanceId });
 
     // Reissue the OAuth SecretRef and repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -163,13 +165,14 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: cloudId, storedAs: { cloudId } },
-        secretName: `Jira OAuth — ${cloudId}`,
+        secretName: secretNameOf(cloudId),
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
         instanceName: `Jira — ${cloudId}`,
         authType: ConnectorAuthTypeENUM.JIRA_OAUTH2,
-        metadata: { cloudId, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) },
+        metadata: { cloudId, siteName, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) },
         eventSource: 'jira-oauth',
       },
     );
@@ -217,7 +220,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
    * Security: the cloudId is UUID-validated (/^[0-9a-f-]{36}$/i) before it can
    * be embedded in any URL. This prevents SSRF via a crafted cloud ID.
    */
-  private async fetchCloudId(accessToken: string, where: { organizationId: string; connectorId: string }): Promise<string> {
+  private async fetchSite(accessToken: string, where: ChooseAccountFor): Promise<{ cloudId: string; siteName: string | null }> {
     const resp = await fetchNoRedirect('https://api.atlassian.com/oauth/token/accessible-resources', {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(30_000),
@@ -239,7 +242,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const { id: cloudId } = await chooseAccount(this.instanceWrite, where, resources as [JiraAccessibleResource, ...JiraAccessibleResource[]], (site) => site.id, 'cloudId');
+    const { id: cloudId, name } = await chooseAccount(this.instanceWrite, where, resources as [JiraAccessibleResource, ...JiraAccessibleResource[]], (site) => site.id, 'cloudId', secretNameOf);
     // UUID validation: /^[0-9a-f-]{36}$/i — per security review requirement.
     if (!/^[0-9a-f-]{36}$/i.test(cloudId)) {
       this.logger.error(`Atlassian accessible-resources returned invalid cloudId: "${cloudId}"`);
@@ -249,7 +252,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    return cloudId;
+    return { cloudId, siteName: name ?? null };
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

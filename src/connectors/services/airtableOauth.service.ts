@@ -104,11 +104,11 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
    * state passes HMAC verification can resolve to a verifier — a forged or
    * tampered state cannot be paired with any stored verifier.
    */
-  async buildAuthorizeUrl(organizationId: string, userId: string): Promise<string> {
+  async buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): Promise<string> {
     this.requireConfigured();
 
     const nonce = randomBytes(16).toString('hex');
-    const state = this.mintPkceState({ organizationId, userId, nonce });
+    const state = this.mintPkceState({ organizationId, userId, nonce, connectorInstanceId });
 
     // PKCE verifier and challenge — generated server-side so the secret never
     // leaves the backend. `code_verifier` has 32 random bytes (256 bits).
@@ -185,6 +185,7 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: airtableUserId },
         secretName: `Airtable OAuth — ${airtableUserId}`,
@@ -208,8 +209,8 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
    * threaded in here (rather than minted inside), via the base
    * `makeBaseStatePayload` external-nonce path + `signState`.
    */
-  private mintPkceState(input: { organizationId: string; userId: string; nonce: string }): string {
-    return this.signState(this.makeBaseStatePayload(input.organizationId, input.userId, input.nonce));
+  private mintPkceState(input: { organizationId: string; userId: string; nonce: string; connectorInstanceId?: string }): string {
+    return this.signState({ ...this.makeBaseStatePayload(input.organizationId, input.userId, input.nonce), connectorInstanceId: input.connectorInstanceId });
   }
 
   // ─── Airtable API helpers ──────────────────────────────────────────────────

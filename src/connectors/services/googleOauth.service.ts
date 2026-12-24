@@ -98,10 +98,10 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
    * full Google surface area. `access_type=offline + prompt=consent` forces
    * a refresh_token to be issued on every connect.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const scopes = this.computeScopeSuperset();
     const params = new URLSearchParams({
       client_id: this.envOr('GOOGLE_CLIENT_ID')!,
@@ -180,6 +180,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: sub },
         secretName: `Google OAuth — ${accountEmail} (${sub})`,

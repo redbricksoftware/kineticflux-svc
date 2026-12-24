@@ -118,10 +118,10 @@ export class MondayOauthService extends AuthCodeOauthBaseService {
   }
 
   /** Mints a fresh HMAC-signed state token and returns the monday authorize URL. */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       client_id: this.envOr('MONDAY_OAUTH_CLIENT_ID')!,
       redirect_uri: this.envOr('MONDAY_OAUTH_REDIRECT_URI')!,
@@ -171,6 +171,7 @@ export class MondayOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: accountId, storedAs: { accountId } },
         secretName: `Monday.com OAuth — ${accountId}`,

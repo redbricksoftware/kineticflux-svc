@@ -1894,6 +1894,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
             const { connectorInstanceId, secretRefId } = await reissueOAuthSecretAndUpsertInstance(deps, {
               organizationId: o.orgId,
               userId: o.userId,
+              renews: undefined,
               connectorId,
               account: { id: `account-${i}` },
               secretName: `${vendor} — account-${i}`,

@@ -68,21 +68,21 @@ describe('ZendeskOauthController', () => {
   });
 
   describe('start', () => {
-    it('delegates to zendeskOauth.buildAuthorizeUrl with orgId, user.sub, and subdomain', () => {
+    it('delegates to zendeskOauth.buildAuthorizeUrl with orgId, user.sub, and subdomain', async () => {
       const { ctrl, svc } = build();
       const dto = Object.assign(new ZendeskOauthStartDTO(), { subdomain: 'acmedev' });
-      const result = ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser);
-      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, 'acmedev');
+      const result = await ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser);
+      expect(svc.buildAuthorizeUrl).toHaveBeenCalledWith(ORG, USER, 'acmedev', undefined);
       expect(result.authorizeUrl).toContain('zendesk.com/oauth/authorizations/new');
     });
 
-    it('propagates ServiceUnavailableException from requireConfigured when not configured', () => {
+    it('propagates ServiceUnavailableException from requireConfigured when not configured', async () => {
       const { ctrl, svc } = build();
       svc.buildAuthorizeUrl.mockImplementation(() => {
         throw new ServiceUnavailableException('not configured');
       });
       const dto = Object.assign(new ZendeskOauthStartDTO(), { subdomain: 'acmedev' });
-      expect(() => ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser)).toThrow(ServiceUnavailableException);
+      await expect(ctrl.start(ORG, dto, { sub: USER } as unknown as RequestUser)).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('declares a 5/min/IP throttle so OAuth-start cannot be flooded', () => {

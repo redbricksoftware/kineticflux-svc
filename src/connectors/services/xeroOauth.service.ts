@@ -7,9 +7,11 @@ import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflu
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { chooseAccount, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
+import { chooseAccount, type ChooseAccountFor, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
+
+const secretNameOf = (accountId: string): string => `Xero OAuth — ${accountId}`;
 
 interface XeroOAuthTokenResponse {
   access_token?: string;
@@ -104,10 +106,10 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
    * Mints a fresh HMAC-signed state token and returns the Xero authorize URL.
    * Xero uses a single global auth endpoint (login.xero.com) — no subdomain needed.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId });
+    const state = this.mintState({ organizationId, userId, connectorInstanceId });
     const params = new URLSearchParams({
       response_type: 'code',
       client_id: this.envOr('XERO_OAUTH_CLIENT_ID')!,
@@ -156,7 +158,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
     }
 
     // Fetch the tenant ID from the Xero connections endpoint.
-    const tenantId = await this.fetchTenantId(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId });
+    const { tenantId, tenantName } = await this.fetchTenant(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId, renews: payload.connectorInstanceId });
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -167,13 +169,14 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
+        renews: payload.connectorInstanceId,
         connectorId: connector.connectorId,
         account: { id: tenantId, storedAs: { tenantId } },
-        secretName: `Xero OAuth — ${tenantId}`,
+        secretName: secretNameOf(tenantId),
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
         instanceName: `Xero — ${tenantId}`,
         authType: ConnectorAuthTypeENUM.XERO_OAUTH2,
-        metadata: { tenantId, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) },
+        metadata: { tenantId, tenantName, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) },
         eventSource: 'xero-oauth',
       },
     );
@@ -231,7 +234,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
    * Security: the tenantId is UUID-validated before it can be embedded in any URL
    * or header. This prevents SSRF/injection via a crafted tenant ID.
    */
-  private async fetchTenantId(accessToken: string, where: { organizationId: string; connectorId: string }): Promise<string> {
+  private async fetchTenant(accessToken: string, where: ChooseAccountFor): Promise<{ tenantId: string; tenantName: string | null }> {
     const resp = await fetchNoRedirect('https://api.xero.com/connections', {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(30_000),
@@ -265,7 +268,8 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
     // event id of the access token (Xero-OpenAPI xero-identity.yaml, xero-php-oauth2 JWTClaims).
     const authEventId = authEventIdOf(accessToken);
     const [chosen, ...alsoChosen] = [first, ...others].filter((c) => authEventId && c.authEventId === authEventId);
-    const { tenantId } = await chooseAccount(this.instanceWrite, where, chosen ? [chosen, ...alsoChosen] : [first, ...others], (c) => c.tenantId, 'tenantId');
+    // The token is good for all of them, so to renew a connection it need not be the one chosen this time.
+    const { tenantId, tenantName } = await chooseAccount(this.instanceWrite, where, chosen && !where.renews ? [chosen, ...alsoChosen] : [first, ...others], (c) => c.tenantId, 'tenantId', secretNameOf);
     // UUID validation: /^[0-9a-f-]{36}$/i — per security review requirement.
     if (!/^[0-9a-f-]{36}$/i.test(tenantId)) {
       this.logger.error(`Xero /connections returned invalid tenantId: "${tenantId}"`);
@@ -275,7 +279,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    return tenantId;
+    return { tenantId, tenantName: tenantName ?? null };
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

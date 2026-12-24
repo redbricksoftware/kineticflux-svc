@@ -19,6 +19,7 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
     organizationId: 'org-1',
     userId: 'user-1',
     connectorId: 'conn-1',
+    renews: undefined,
     account: { id: 'acct', storedAs: { subdomain: 'acct' } },
     secretName: 'Vendor OAuth — acct',
     secretValue: JSON.stringify({ accessToken: 'tok' }),
@@ -131,5 +132,37 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
     expect(em.save.mock.calls.map(([i]) => i)).toEqual([own, copy].map((i) => expect.objectContaining({ connectorInstanceId: i.connectorInstanceId, secretRefId: 'new-ref', metadata: { subdomain: 'acct', oauthAccountId: 'acct' } }) as unknown));
     expect(trap.secretRefId).toBe('old-ref');
     expect(secretRefService.markInactive).toHaveBeenCalledTimes(1);
+  });
+
+  describe('svc-1037-01: for one connection', () => {
+    const RENEW = { ...PARAMS, renews: 'inst-1' };
+
+    it('returns that one of several of the account, and renews all of them as always', async () => {
+      const { deps, em } = makeDeps();
+      em.find.mockResolvedValue([{ ...EXISTING(), connectorInstanceId: 'inst-0' }, EXISTING()]);
+      expect((await reissueOAuthSecretAndUpsertInstance(deps, RENEW)).connectorInstanceId).toBe('inst-1');
+      expect(em.save).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['another account, by the name that people know', { metadata: { oauthAccountId: 'x', accountName: 'Acme' } }, { code: 'SIGN_IN_OTHER_ACCOUNT', connection: 'Renamed', account: 'Acme' }],
+      ['another account without a name', { metadata: { oauthAccountId: 'x', accountName: null } }, { code: 'SIGN_IN_OTHER_ACCOUNT', account: 'x' }],
+      ['another account from before the id was stored', { metadata: { subdomain: 'other' }, secretRef: { ...EXISTING().secretRef, name: 'n' } }, { code: 'SIGN_IN_OTHER_ACCOUNT', account: 'other' }],
+      ['an older one that says nothing', { metadata: {}, secretRef: { ...EXISTING().secretRef, name: 'n' } }, { code: 'SIGN_IN_ACCOUNT_UNKNOWN' }],
+      ['one that was changed by hand', { metadata: { oauthAccountId: null, accountName: 'Acme' }, secretRef: { ...EXISTING().secretRef, name: 'n' } }, { code: 'SIGN_IN_ACCOUNT_UNKNOWN' }],
+      ['one with a secret of a person', { secretRef: { ...EXISTING().secretRef, madeFor: null } }, { code: 'SIGN_IN_ACCOUNT_UNKNOWN' }],
+      ['one of another connector', { connectorId: 'conn-2' }, { code: 'SIGN_IN_CONNECTION_GONE' }],
+      ['one that is gone', { connectorInstanceId: 'inst-9', metadata: { oauthAccountId: 'x' } }, { code: 'SIGN_IN_CONNECTION_GONE' }],
+    ])('refuses %s, and saves nothing', async (_name, of, response) => {
+      const { deps, em, secretRefService, events } = makeDeps();
+      em.find.mockResolvedValue([
+        { ...EXISTING(), ...of },
+        { ...EXISTING(), connectorInstanceId: 'inst-2' },
+      ]);
+      await expect(reissueOAuthSecretAndUpsertInstance(deps, RENEW)).rejects.toMatchObject({ status: 409, response });
+      expect(em.save).not.toHaveBeenCalled();
+      expect(secretRefService.markInactive).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
   });
 });
