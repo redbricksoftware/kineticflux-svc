@@ -126,9 +126,12 @@ const REVOCABLE_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(REVOCAT
  * send any metadata, so these are never taken from there:
  *  - the account id decides which connection a reconnect replaces, and whether the secret goes when the connection is deleted;
  *  - the mark of a refused renewal belongs to `lastTestStatus`, which only svc compares it with;
- *  - the end of a sign-in belongs to the secret of that sign-in.
+ *  - the end of a sign-in, and whether it can be renewed, belong to the secret of that sign-in.
  */
-function withOwn(metadata: Record<string, unknown> | null, key: typeof OAUTH_ACCOUNT_ID_KEY | typeof SIGN_IN_REFUSED_AT | typeof SIGN_IN_ENDS_AT, value: unknown): Record<string, unknown> | null {
+const HAS_REFRESH_TOKEN_KEY = 'hasRefreshToken';
+const OWN_KEYS = [OAUTH_ACCOUNT_ID_KEY, SIGN_IN_REFUSED_AT, SIGN_IN_ENDS_AT, HAS_REFRESH_TOKEN_KEY] as const;
+type OwnKey = (typeof OWN_KEYS)[number];
+function withOwn(metadata: Record<string, unknown> | null, key: OwnKey, value: unknown): Record<string, unknown> | null {
   if (metadata?.[key] === value) return metadata;
   const rest = { ...metadata };
   delete rest[key];
@@ -434,7 +437,7 @@ export class ConnectorInstanceService {
         name: dto.name,
         secretRefId,
         authType: persistedAuthType,
-        metadata: withOwn(resolvedMetadata, OAUTH_ACCOUNT_ID_KEY, undefined),
+        metadata: OWN_KEYS.reduce((metadata, key) => withOwn(metadata, key, undefined), resolvedMetadata),
         enabled: true,
         lastUsedAt: null,
         // environment defaults to PRODUCTION when omitted. lastTestStatus and
@@ -979,7 +982,7 @@ export class ConnectorInstanceService {
     // The last test, or the refused renewal, was of other credentials.
     const hasNewSecret = pendingRotation !== null || instance.secretRefId !== oldSecretRefId;
     if (hasNewSecret && dto.lastTestStatus === undefined) Object.assign(instance, { lastTestStatus: null, lastTestedAt: null });
-    instance.metadata = withOwn(instance.metadata, SIGN_IN_ENDS_AT, hasNewSecret ? undefined : previousMetadata[SIGN_IN_ENDS_AT]);
+    for (const key of [SIGN_IN_ENDS_AT, HAS_REFRESH_TOKEN_KEY] as const) instance.metadata = withOwn(instance.metadata, key, hasNewSecret ? undefined : previousMetadata[key]);
     instance.metadata = withOwn(instance.metadata, SIGN_IN_REFUSED_AT, hasNewSecret || dto.lastTestStatus !== undefined ? undefined : previousMetadata[SIGN_IN_REFUSED_AT]);
 
     // No-op short-circuit: a metadata-only fast-path PATCH whose merged metadata

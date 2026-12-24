@@ -174,6 +174,7 @@ describe('credentials that only the structure of a text gives away', () => {
       '<auth><message>refused by the server</message></auth>',
       '<auth><message>Token expired.</message><code>17</code></auth>',
       '<token>expired</token>',
+      '<token>refused by the server</token>',
       'region: eu\nservice:\n  name: crm\n  replicas: 3\nitems:\n- first\n- second',
       '- name: REGION\n  value: eu-west',
       'items[0]=1&filter[status]=open',
@@ -201,6 +202,9 @@ describe('credentials that only the structure of a text gives away', () => {
       ['<auth><message>refused golden99</message></auth>', 'golden99'],
       ['<password><message>golden horse refused</message></password>', 'golden'],
       ['token: expired-golden,', 'golden'],
+      // Such words only, but none of a fault
+      ['<auth><message>login with the new key</message></auth>', 'login'],
+      ['<token>login with the new key</token>', 'login'],
     ])('are hidden in %s', (text, credential) => expect(hidden(text)).not.toContain(credential));
   });
 

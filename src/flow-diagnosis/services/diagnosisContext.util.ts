@@ -4,6 +4,7 @@ import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRu
 import type { VertexErrorPayload, VertexIOSummary } from '@kineticflux/shared-dto/runs/flowRunVertexResult.entity';
 import { isSensitiveKey, redactSecretsDeep } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { hideInError } from '../../shared/hideInError.js';
+import { isNoCredential } from './credentialWords.js';
 import { hiderForModel, withoutNote } from './strictHide.js';
 
 /**
@@ -173,7 +174,7 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
     failingVertices.push({
       ...step,
       // Hidden first: in a row such as { key: 'X-Api-Key', value } the key says what the value is, and goes too.
-      config: stripSecretKeysDeep(hideInError(hide(nodeById.get(step.vertexId)?.data ?? {}, MAX_READ.config))) as Record<string, unknown>,
+      config: stripSecretKeysDeep(hideInError(hide(nodeById.get(step.vertexId)?.data ?? {}, MAX_READ.config), isNoCredential)) as Record<string, unknown>,
       failures: step.failures.map((failure) => ({ ...failure, samples: failure.samples.map((sample) => ({ ...sample, error: hide(sample.error, MAX_READ.stepError) })) })),
     });
   }
@@ -203,7 +204,7 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
   // The notes are our own text about a component, with examples of headers in it.
   // Defense-in-depth: sentinel any value-shaped secret under an innocuous key.
   // The configurations went through it above, and it takes the most time of all.
-  const hidden = hideInError({ ...context, failingVertices: failingVertices.map((v) => ({ ...v, config: null })) }) as typeof context;
+  const hidden = hideInError({ ...context, failingVertices: failingVertices.map((v) => ({ ...v, config: null })) }, isNoCredential) as typeof context;
   hidden.failingVertices = hidden.failingVertices.map((v, i) => ({ ...v, config: failingVertices[i].config }));
   return withinLimits(redactSecretsDeep({ ...hidden, componentNotes: input.componentNotes }) as DiagnosisContext, steps.length);
 }

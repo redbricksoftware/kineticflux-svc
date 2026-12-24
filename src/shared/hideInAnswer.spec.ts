@@ -211,8 +211,16 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
       `- ${LONG}\n${'- one\n'.repeat(9)}\nThese are the tokens.`,
       `\`\`\`\n${LONG}\n1\n2\n3\n\`\`\`\nThat is the token.`,
       `The step gives a token:\n\n\`\`\`json\n{\n"a": 1,\n"b": 2,\n"c": 3,\n"d": "${LONG}"\n}\n\`\`\``,
-      ...['jwt', 'auth', 'signature', 'login'].map((word) => `The ${word} is ${LONG}`),
+      ...['jwt', 'auth', 'signature', 'login', 'Signatur', 'Anmeldung', 'Geheimnis', 'segreto', 'segredo', 'hemlighet', 'PAT', 'HMAC'].map((word) => `The ${word} is ${LONG}`),
+      // Behind a block of code, which counts as one line, there are two more
+      `The token is new.\n\`\`\`\n1\n2\n3\n4\n\`\`\`\nOne.\n${LONG}`,
     ].map((text) => [text, text.replace(LONG, '[REDACTED]')]),
+    // Only capitals and digits: a secret for codes of a second factor, and upper-case hex (svc-1017-02)
+    ...['K5QW4ZLTNFXGO2LOM4QHI2DFEBZWK3DM', 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', '9F86D081884C7D659A2FEAA0C55AD015', 'A3F5B1C97D2E4860BD13FA7729C04E58', '9F9F81D081884C889A2FEAA8C55AD888', '9f9f81d081884c889a2feaa8c55ad888'].flatMap((token) =>
+      [`La clave de la API es: ${token}`, `| Name | Key |\n|---|---|\n| ann | ${token} |`, `The secret that was returned: ${token}`].map((text) => [text, text.replace(token, '[REDACTED]')]),
+    ),
+    ...['The key is in ORDER-CONFIRMATION-TEMPLATE-2026-FINAL-V2.', 'The token is read by KINETICFLUX-PRODUCTION-EU-WEST-1-RUNNER.'].map((text) => [text, text]),
+    [`The token is new.\n\`\`\`\n1\n\`\`\`\nOne.\nTwo.\n${LONG}`, `The token is new.\n\`\`\`\n1\n\`\`\`\nOne.\nTwo.\n${LONG}`],
     [`${LONG}\n\nOne.\n\nThe token is new.\n1\n2\n3\n${LONG}`, `${LONG}\n\nOne.\n\nThe token is new.\n1\n2\n3\n${LONG}`],
     // A password in an address may look like a call
     ['postgres://app:pw(kX9qLmZ2p)@db/x', 'postgres://app:[REDACTED]@db/x'],
