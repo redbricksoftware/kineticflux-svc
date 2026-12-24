@@ -502,12 +502,13 @@ export class SecretRefService {
       // It may have been deleted while the user was at the vendor. (svc-973-05)
       const live: unknown[] = await em.query(`SELECT 1 FROM "organizations" WHERE "organizationId" = $1 AND "deletedDate" IS NULL FOR SHARE`, [organizationId]);
       if (live.length === 0) throw new NotFoundException('Organization not found');
-      // The prior ACTIVE ref for this exact (org, name) slot — the columns of the partial unique index.
+      // The prior ACTIVE ref for this exact (org, name) slot — the columns of the partial unique index — that svc made for the same purpose.
       // Locked, so that one that is being deleted counts as gone, and none can be deleted before it is marked below.
       // No stronger than the update that marks it: linking a connection to it need not wait.
-      const prior = await em.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true }, lock: { mode: 'for_no_key_update' } });
-      const taken = prior !== null && prior.madeFor !== dto.madeFor;
-      if (prior && !taken) await this.markInactive(em, organizationId, prior.secretRefId, actorUserId);
+      const prior = await em.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true, madeFor: dto.madeFor }, lock: { mode: 'for_no_key_update' } });
+      if (prior) await this.markInactive(em, organizationId, prior.secretRefId, actorUserId);
+      // Another one only has the name. Not locked: whoever links it to a connection updates it (TRG_connector_instances_made_for).
+      const taken = !prior && (await em.existsBy(SecretRef, { organizationId, name: dto.name, isActive: true }));
       return inTransaction(em, (await secrets.create('it', taken)).ref);
     });
   }

@@ -128,7 +128,7 @@ interface Harness {
   vault: VaultClientMock;
   values: { reserve: jest.Mock; claim: jest.Mock; discard: jest.Mock; purge: jest.Mock; abandon: jest.Mock; allowMove: jest.Mock };
   dataSource: { query: jest.MockedFunction<DataSource['query']>; createQueryRunner: jest.Mock; transaction: jest.Mock };
-  em: { findOne: jest.Mock; update: jest.Mock; save: jest.Mock; remove: jest.Mock };
+  em: { findOne: jest.Mock; existsBy: jest.Mock; update: jest.Mock; save: jest.Mock; remove: jest.Mock };
   events: { sendMessage: jest.MockedFunction<KFEventEmitterV2['sendMessage']> };
 }
 
@@ -169,6 +169,7 @@ async function createHarness(): Promise<Harness> {
       if (entity === OrganizationVault) return orgVaultWrite.findOne(options as never);
       return options.lock ? secretRefWrite.findOne(options as never) : Promise.resolve(null);
     }),
+    existsBy: jest.fn().mockResolvedValue(false),
     update: jest.fn().mockResolvedValue({ affected: 1 }),
     save: jest.fn().mockImplementation((entity: unknown, payload: never) => (entity === SecretRef ? secretRefWrite.save(payload) : secretAccessLogWrite.save(payload))),
     remove: jest.fn().mockResolvedValue(undefined),
@@ -1919,15 +1920,16 @@ describe('SecretRefService', () => {
       expect(ref.secretRefId).toBeDefined();
     });
 
-    it('the (org, name) lookup keys on the EXACT partial-unique-index columns', async () => {
+    it('the (org, name) lookup keys on the EXACT partial-unique-index columns, and locks only what svc made for the same purpose', async () => {
       h.em.findOne.mockResolvedValue(null);
 
       await h.service.reissueActive(ORG_ID, REISSUED, USER_ID, (_em, secret) => Promise.resolve(secret));
 
       expect(h.em.findOne).toHaveBeenCalledWith(SecretRef, {
-        where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
+        where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true, madeFor: SecretMadeForENUM.OAUTH },
         lock: { mode: 'for_no_key_update' },
       });
+      expect(h.em.existsBy).toHaveBeenCalledWith(SecretRef, { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true });
     });
 
     it('prior active ref present → markInactive(old) + create(new) atomically, markInactive BEFORE the new insert', async () => {
@@ -1946,8 +1948,9 @@ describe('SecretRefService', () => {
       expect(ref.secretRefId).toBeDefined();
     });
 
-    it.each([null, SecretMadeForENUM.CONNECTION])('svc-994-01: a secret that is not of an OAuth sign-in (%s) keeps its name and stays active; the new one gets another name', async (madeFor) => {
-      h.em.findOne.mockResolvedValue({ secretRefId: 'of-a-person', organizationId: ORG_ID, name: BASE_DTO.name, madeFor, isActive: true });
+    it('svc-994-01: a secret that is not of an OAuth sign-in keeps its name and stays active; the new one gets another name', async () => {
+      h.em.findOne.mockResolvedValue(null);
+      h.em.existsBy.mockResolvedValue(true);
 
       const ref = await h.service.reissueActive(ORG_ID, REISSUED, USER_ID, (_em, secret) => Promise.resolve(secret));
 
