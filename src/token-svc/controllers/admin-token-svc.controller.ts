@@ -6,7 +6,7 @@ import type { Response } from 'express';
 import { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
 import { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
 import { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';
-import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '@kineticflux/shared-dto/token-svc/creditPolicy.dto';
+import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '../dto/creditPolicy.dto.js';
 import { PlanKeyENUM } from '@kineticflux/shared-dto/enums/planKey.enum';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
-import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import type { CreditVerdictDTO } from '@redbricksoftware/token-svc-sdk/types';
+import { CreditCapWindowENUM } from '@redbricksoftware/token-svc-sdk/types';
+import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { TokenSvcClientService, type CreditHoldStatus, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import { MICRO_CREDITS_PER_CREDIT, platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';

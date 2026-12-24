@@ -6,9 +6,9 @@ import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageR
 import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/cost/usageBreakdown.dto';
 import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
-import { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
-import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '@kineticflux/shared-dto/token-svc/creditPolicy.dto';
-import { CreditEstimateDTO, CreditEstimateRequestDTO } from '@kineticflux/shared-dto/token-svc/creditEstimate.dto';
+import { CreditVerdictDTO } from '../dto/creditCheck.dto.js';
+import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '../dto/creditPolicy.dto.js';
+import { CreditEstimateDTO, CreditEstimateRequestDTO } from '../dto/creditEstimate.dto.js';
 import { CreditRateCardDTO } from '@kineticflux/shared-dto/credit/creditRateCard.dto';
 import type { SubscriptionDTO } from '@kineticflux/shared-dto/billing/subscription.dto';
 import type { InvoiceListDTO } from '@kineticflux/shared-dto/billing/invoiceSummary.dto';

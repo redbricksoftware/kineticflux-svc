@@ -675,7 +675,7 @@ describe('ComponentAssistService', () => {
 
   it.each(['user', 'org', 'platform'] as const)('source:%s blocked when the cents cap is exhausted — reserve rejects, no provider call', async (source) => {
     const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
-    const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
+    const { TokenBudgetBlockerENUM } = await import('@redbricksoftware/token-svc-sdk/types');
     const reserveCreditsForPlatformCost = jest.fn().mockRejectedValue(
       new BudgetExceededException({
         code: 'BUDGET_EXCEEDED',
@@ -700,7 +700,7 @@ describe('ComponentAssistService', () => {
   // source in the `it.each` above genuinely drives through the reserve call.
   it.each(['user', 'org', 'platform'] as const)('source:%s — the block above is not vacuous: the reserve call is what was rejected', async (source) => {
     const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
-    const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
+    const { TokenBudgetBlockerENUM } = await import('@redbricksoftware/token-svc-sdk/types');
     const reserveCreditsForPlatformCost = jest.fn().mockRejectedValue(
       new BudgetExceededException({
         code: 'BUDGET_EXCEEDED',
@@ -986,7 +986,7 @@ describe('ComponentAssistService', () => {
 
   it('does not meter a request blocked at the budget gate — it never reached a provider', async () => {
     const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
-    const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
+    const { TokenBudgetBlockerENUM } = await import('@redbricksoftware/token-svc-sdk/types');
     const blocked = {
       reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(
         new BudgetExceededException({

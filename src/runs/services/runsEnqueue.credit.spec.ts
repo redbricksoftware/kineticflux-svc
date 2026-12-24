@@ -24,7 +24,7 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 
 const ORG_ID = 'org-credit-1';
 const FLOW_ID = 'flow-credit-1';

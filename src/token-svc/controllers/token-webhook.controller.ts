@@ -2,7 +2,7 @@ import { Body, Controller, HttpCode, HttpStatus, Inject, Logger, Param, ParseUUI
 import { ApiExcludeController } from '@nestjs/swagger';
 import type { Redis } from 'ioredis';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import type { BillingExportLateUsageDTO, BillingExportNotBilledDTO } from '@kineticflux/shared-dto/token-svc/billingExport.dto';
+import type { BillingExportLateUsageDTO, BillingExportNotBilledDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { AlertService } from '../../alerts/services/alerts.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';

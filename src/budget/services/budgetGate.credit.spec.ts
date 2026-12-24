@@ -1,6 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { BudgetGate } from './budgetGate.service.js';
 import { BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';

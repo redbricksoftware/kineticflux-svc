@@ -10,7 +10,7 @@ import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
 import { VertexRunService } from '../services/vertexRun.service.js';
 import { FlowExecutionController } from './flowExecution.controller.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 
 describe('FlowExecutionController', () => {
   let controller: FlowExecutionController;

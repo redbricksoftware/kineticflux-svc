@@ -16,7 +16,7 @@ import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
 
 const DRAFT_VERSION_ID = 'draft-version-id';

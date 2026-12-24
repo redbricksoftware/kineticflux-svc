@@ -1,6 +1,6 @@
 import nock from 'nock';
 import { randomUUID } from 'node:crypto';
-import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
+import type { CreditVerdictDTO } from '@redbricksoftware/token-svc-sdk/types';
 
 /**
  * Stand-in for the credit endpoints of token-svc, for every e2e file.

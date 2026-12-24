@@ -5,7 +5,7 @@ import { DataSource } from 'typeorm';
 import { Readable } from 'node:stream';
 import nock from 'nock';
 import request from 'supertest';
-import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
+import type { CreditVerdictDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';

@@ -1,7 +1,7 @@
-import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
-import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
+import { BillingModeENUM } from '@redbricksoftware/token-svc-sdk/types';
+import { CreditCapWindowENUM } from '@redbricksoftware/token-svc-sdk/types';
+import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
+import type { CreditVerdictDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { InternalBudgetController } from './internalBudget.controller.js';
 
 /** A healthy, configured, in-budget credit verdict — the base every case varies. */

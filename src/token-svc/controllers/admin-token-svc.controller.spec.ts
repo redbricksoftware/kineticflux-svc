@@ -44,8 +44,8 @@ import type {
   BillingExportRunRowDTO,
 } from '../dto/index.js';
 import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
-import { TokenApiKeyScopeENUM } from '@kineticflux/shared-dto/enums/tokenApiKeyScope.enum';
-import { TokenBillingExportStatusENUM } from '@kineticflux/shared-dto/enums/tokenBillingExportStatus.enum';
+import { TokenApiKeyScopeENUM } from '@redbricksoftware/token-svc-sdk/types';
+import { TokenBillingExportStatusENUM } from '@redbricksoftware/token-svc-sdk/types';
 import type { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
 import type { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
 import type { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';

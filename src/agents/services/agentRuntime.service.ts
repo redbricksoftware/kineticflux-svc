@@ -4,8 +4,8 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, IsNull, LessThanOrEqual } from 'typeorm';
 import type { Redis } from 'ioredis';
 import type { FlowGraph, RunEvent, RunTerminalDto } from '@kineticflux/shared-dto';
-import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
-import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
+import type { CreditVerdictDTO } from '@redbricksoftware/token-svc-sdk/types';
+import { BillingModeENUM } from '@redbricksoftware/token-svc-sdk/types';
 import {
   Agent,
   FlowRun,

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type Anthropic from '@anthropic-ai/sdk';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistOrgConfig, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import type { EntityManager, Repository } from 'typeorm';
 import { FindOperator } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';

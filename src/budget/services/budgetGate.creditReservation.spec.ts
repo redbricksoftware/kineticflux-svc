@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { BudgetGate } from './budgetGate.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';

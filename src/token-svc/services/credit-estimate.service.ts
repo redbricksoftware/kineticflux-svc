@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { CreditEstimateDTO, CreditEstimateRequestDTO } from '@kineticflux/shared-dto/token-svc/creditEstimate.dto';
+import type { CreditEstimateDTO, CreditEstimateRequestDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { TokenSvcClientService } from './token-svc-client.service.js';
 import type { PublicModelDTO } from '../dto/index.js';
 import { MICRO_CREDITS_PER_CREDIT, roundDivHalfUp } from '../creditEstimate.js';
