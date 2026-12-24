@@ -1926,7 +1926,7 @@ describe('SecretRefService', () => {
 
       expect(h.em.findOne).toHaveBeenCalledWith(SecretRef, {
         where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
-        lock: { mode: 'pessimistic_write' },
+        lock: { mode: 'for_no_key_update' },
       });
     });
 
