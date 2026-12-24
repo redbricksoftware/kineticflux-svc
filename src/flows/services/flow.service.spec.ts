@@ -731,6 +731,22 @@ async function conflictFrom(call: Promise<unknown>): Promise<ConflictException> 
   throw new Error('expected the update to reject with ConflictException, but it resolved');
 }
 
+describe('FlowService.update, a Memory step (runner-003-08, D77)', () => {
+  const data = { nodes: [{ id: 'n-memory', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.memory' } }], edges: [] } as never;
+
+  it('is refused when the flow runs on an agent, and the answer names the step', async () => {
+    const { sut, flowVersionService } = build(buildFlow({ executionTargetAgentId: 'agent-1' }));
+    await expect(sut.update(ORG, FLOW_ID, { data }, ACTOR)).rejects.toMatchObject({ status: 422, response: { errors: [{ code: 'MEMORY_ON_PREM_AGENT', nodeId: 'n-memory' }] } });
+    expect(flowVersionService.createNewVersion).not.toHaveBeenCalled();
+  });
+
+  it('is saved when the flow runs in the cloud', async () => {
+    const { sut, flowVersionService } = build(buildFlow());
+    await sut.update(ORG, FLOW_ID, { data }, ACTOR);
+    expect(flowVersionService.createNewVersion).toHaveBeenCalled();
+  });
+});
+
 describe('FlowService.update — expectedVersionId optimistic lock', () => {
   it('throws 409 FLOW_VERSION_STALE when the token does not match the current draft', async () => {
     const flow = buildFlow();

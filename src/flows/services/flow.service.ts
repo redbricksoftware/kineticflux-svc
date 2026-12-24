@@ -40,6 +40,7 @@ import { computeDuplicateName } from './flowNaming.js';
 import { type FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
+import { memoryOnAgent } from '../../runs/services/memoryOnAgent.js';
 import { cancelWaitingRunsOfDeletedFlows } from '../../runs/services/runsOfDeletedFlows.js';
 import { personOrNull } from '../../shared/events/personOrNull.js';
 
@@ -683,6 +684,8 @@ export class FlowService {
         const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
         const graph = this.withHiddenValues(patch.data, current?.data ?? null);
         await this.validateGraphStructure(graph, organizationId, em);
+        const memory = memoryOnAgent(flow.executionTargetAgentId, graph);
+        if (memory) throw new UnprocessableEntityException({ message: `The flow was not saved. ${memory.message}`, errors: [memory] });
 
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)

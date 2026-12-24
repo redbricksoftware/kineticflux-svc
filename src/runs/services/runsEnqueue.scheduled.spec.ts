@@ -456,6 +456,15 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['agent-1', { fire: false, reason: 'MEMORY_ON_PREM_AGENT' }],
+    [null, { fire: true }],
+  ])('a Memory step, on agent %s: %o (runner-003-08, D77)', async (executionTargetAgentId, expected) => {
+    const data = { ...KF_TIER_LLM_FLOW_DATA, nodes: KF_TIER_LLM_FLOW_DATA.nodes.map((n) => ({ ...n, data: { componentId: 'kineticflux.memory' } })) };
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow({ executionTargetAgentId }), version: buildVersion({ data }) });
+    expect(await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID)).toMatchObject(expected);
+  });
+
   it('fires for a KF-tier LLM vertex when the flow has no on-prem target (cloud run)', async () => {
     const em = buildEmMock({ org: buildOrg(), flow: buildFlow({ executionTargetAgentId: null }), version: buildVersion({ data: KF_TIER_LLM_FLOW_DATA }) });
 
