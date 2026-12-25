@@ -228,25 +228,16 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
     });
 
     const baseUrl = this.platformBaseUrl(environment);
-    const resp = await fetchNoRedirect(`${baseUrl}/restapi/oauth/token`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: `Basic ${basicAuth}`,
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<RingcentralOAuthTokenResponse>({
+      url: `${baseUrl}/restapi/oauth/token`,
+      body,
+      includeAccept: false,
+      headers: { Authorization: `Basic ${basicAuth}` },
+      warnMessage: (status) => `RingCentral /restapi/oauth/token returned HTTP ${status} (env=${environment})`,
+      errorMessage: (status) => `RingCentral token endpoint returned HTTP ${status}`,
+      vendorLabel: 'ringcentral',
+      errorCode: 'RINGCENTRAL_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`RingCentral /restapi/oauth/token returned HTTP ${resp.status} (env=${environment})`);
-      throw new BadRequestException({
-        code: 'RINGCENTRAL_OAUTH_EXCHANGE_FAILED',
-        message: `RingCentral token endpoint returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as RingcentralOAuthTokenResponse;
   }
 
   /**

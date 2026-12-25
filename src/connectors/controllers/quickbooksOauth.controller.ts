@@ -1,18 +1,13 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpStatus, Param, ParseUUIDPipe, Query, Res } from '@nestjs/common';
 import { buildOauthCloseHtml } from './oauthTargetOrigin.js';
 import { getCspNonce } from '../../httpHardening.js';
 import type { Response } from 'express';
-import { Throttle } from '@nestjs/throttler';
-import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
-import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { QuickbooksOauthService } from '../services/quickbooksOauth.service.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthCallbackEndpoint, OauthStartEndpoint, OauthStatusEndpoint } from './oauthDecorators.js';
 import { OauthStartDTO } from './oauthStart.dto.js';
-import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — Intuit chooses when to redirect
@@ -32,16 +27,10 @@ export class QuickbooksOauthController extends BaseOauthController {
    * Org-scoped only so the existing auth guard set applies — the response is
    * deployment-wide identical for every org.
    */
-  @Get('organizations/:orgId/connectors/quickbooks/oauth/status')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @ApiOperation({
+  @OauthStatusEndpoint('quickbooks', {
     summary: 'QuickBooks OAuth deployment-config probe',
     description: 'Returns { configured } so the web UI can hide the Connect-with-QuickBooks button on deployments without QUICKBOOKS_OAUTH_CLIENT_ID/SECRET.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
     return this.statusResponse(this.quickbooksOauth.isConfigured());
   }
@@ -51,19 +40,12 @@ export class QuickbooksOauthController extends BaseOauthController {
    * opens that URL in a popup. Throttled per-IP because each call mints fresh
    * cryptographic state.
    */
-  @Post('organizations/:orgId/connectors/quickbooks/oauth/start')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @Throttle(QB_OAUTH_START_THROTTLE)
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
+  @OauthStartEndpoint('quickbooks', {
     summary: 'Start the QuickBooks OAuth handshake',
     description: 'Returns { authorizeUrl } pointing at appcenter.intuit.com/connect/oauth2, carrying an HMAC-signed state token bound to (orgId, userId, 10-min window).',
+    unavailableDescription: 'Deployment has not configured QUICKBOOKS_OAUTH_CLIENT_ID/SECRET.',
+    throttle: QB_OAUTH_START_THROTTLE,
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
-  @ApiServiceUnavailableResponse({ description: 'Deployment has not configured QUICKBOOKS_OAUTH_CLIENT_ID/SECRET.' })
   async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body?: OauthStartDTO): Promise<{ authorizeUrl: string }> {
     return { authorizeUrl: this.quickbooksOauth.buildAuthorizeUrl(orgId, user.sub, await this.connectionToRenew(orgId, 'quickbooks', body)) };
   }
@@ -80,14 +62,10 @@ export class QuickbooksOauthController extends BaseOauthController {
    * On success: postMessages { type: 'quickbooks-oauth', ok: true, instanceId }.
    * On failure: postMessages { type: 'quickbooks-oauth', ok: false, message }.
    */
-  @Get('connectors/quickbooks/oauth/callback')
-  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
-  @ApiOperation({
+  @OauthCallbackEndpoint('quickbooks', {
     summary: 'QuickBooks OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Intuit redirects the user here after they approve. Verifies the state HMAC, exchanges the code (HTTP Basic auth), validates realmId, creates the SecretRef + ConnectorInstance.',
   })
-  @ApiQuery({ name: 'code', type: String, required: true })
-  @ApiQuery({ name: 'state', type: String, required: true })
   @ApiQuery({ name: 'realmId', type: String, required: true, description: 'Intuit company ID returned by Intuit alongside code+state' })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Query('realmId') realmId: string | undefined, @Res() res: Response): Promise<void> {
     // Intuit-specific pre-flight: realmId is required (and is NOT covered by the

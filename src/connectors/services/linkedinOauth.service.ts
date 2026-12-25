@@ -203,25 +203,16 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('LINKEDIN_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetchNoRedirect('https://www.linkedin.com/oauth/v2/accessToken', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: `Basic ${basicAuth}`,
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<LinkedinOAuthTokenResponse>({
+      url: 'https://www.linkedin.com/oauth/v2/accessToken',
+      body,
+      includeAccept: false,
+      headers: { Authorization: `Basic ${basicAuth}` },
+      warnMessage: (status) => `LinkedIn /oauth/v2/accessToken returned HTTP ${status}`,
+      errorMessage: (status) => `LinkedIn token endpoint returned HTTP ${status}`,
+      vendorLabel: 'linkedin',
+      errorCode: 'LINKEDIN_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`LinkedIn /oauth/v2/accessToken returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'LINKEDIN_OAUTH_EXCHANGE_FAILED',
-        message: `LinkedIn token endpoint returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as LinkedinOAuthTokenResponse;
   }
 
   /**

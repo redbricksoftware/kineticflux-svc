@@ -201,25 +201,16 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('XERO_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetchNoRedirect('https://identity.xero.com/connect/token', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: `Basic ${basicAuth}`,
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<XeroOAuthTokenResponse>({
+      url: 'https://identity.xero.com/connect/token',
+      body,
+      includeAccept: false,
+      headers: { Authorization: `Basic ${basicAuth}` },
+      warnMessage: (status) => `Xero /connect/token returned HTTP ${status}`,
+      errorMessage: (status) => `Xero token endpoint returned HTTP ${status}`,
+      vendorLabel: 'xero',
+      errorCode: 'XERO_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Xero /connect/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'XERO_OAUTH_EXCHANGE_FAILED',
-        message: `Xero token endpoint returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as XeroOAuthTokenResponse;
   }
 
   /**

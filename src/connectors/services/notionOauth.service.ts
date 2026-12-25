@@ -1,5 +1,4 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
-import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, SecretRef } from '@kineticflux/shared-dto';
@@ -178,25 +177,16 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
       redirect_uri: redirectUri,
     });
 
-    const resp = await fetchNoRedirect('https://api.notion.com/v1/oauth/token', {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${credentials}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<NotionOAuthTokenResponse>({
+      url: 'https://api.notion.com/v1/oauth/token',
+      body,
+      includeAccept: false,
+      headers: { Authorization: `Basic ${credentials}` },
+      warnMessage: (status) => `Notion /v1/oauth/token returned HTTP ${status}`,
+      errorMessage: (status) => `Notion returned HTTP ${status}`,
+      vendorLabel: 'notion',
+      errorCode: 'NOTION_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Notion /v1/oauth/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'NOTION_OAUTH_EXCHANGE_FAILED',
-        message: `Notion returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as NotionOAuthTokenResponse;
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

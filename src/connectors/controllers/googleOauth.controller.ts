@@ -11,6 +11,7 @@ import { GoogleOauthService } from '../services/googleOauth.service.js';
 import { buildOauthCloseHtml } from './oauthTargetOrigin.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthStatusEndpoint } from './oauthDecorators.js';
 import { OauthStartDTO } from './oauthStart.dto.js';
 import { getCspNonce } from '../../httpHardening.js';
 
@@ -40,16 +41,10 @@ export class GoogleOauthController extends BaseOauthController {
    * Org-scoped only so the existing auth guard set applies; the response is
    * deployment-wide identical for every org.
    */
-  @Get('organizations/:orgId/connectors/google/oauth/status')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @ApiOperation({
+  @OauthStatusEndpoint('google', {
     summary: 'Google OAuth deployment-config probe',
     description: 'Returns { configured } so the web UI can hide the Sign-in-with-Google button on deployments without GOOGLE_CLIENT_ID/SECRET. Same value for every org in the deployment.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
     return { configured: this.googleOauth.isConfigured() };
   }

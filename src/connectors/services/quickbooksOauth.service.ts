@@ -1,5 +1,4 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -197,26 +196,15 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('QUICKBOOKS_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetchNoRedirect('https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer', {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${basicCredential}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<QuickbooksOAuthTokenResponse>({
+      url: 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer',
+      body,
+      headers: { Authorization: `Basic ${basicCredential}` },
+      warnMessage: (status) => `Intuit /oauth2/v1/tokens/bearer returned HTTP ${status}`,
+      errorMessage: (status) => `Intuit returned HTTP ${status}`,
+      vendorLabel: 'quickbooks',
+      errorCode: 'QUICKBOOKS_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Intuit /oauth2/v1/tokens/bearer returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'QUICKBOOKS_OAUTH_EXCHANGE_FAILED',
-        message: `Intuit returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as QuickbooksOAuthTokenResponse;
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

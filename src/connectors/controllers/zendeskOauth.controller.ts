@@ -1,7 +1,7 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -10,7 +10,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ZendeskOauthService } from '../services/zendeskOauth.service.js';
 import { ZendeskOauthStartDTO } from './zendeskOauthController.start.dto.js';
 import { BaseOauthController } from './baseOauth.controller.js';
-import { Public } from '../../auth/decorators/public.decorator.js';
+import { OauthCallbackEndpoint, OauthStatusEndpoint } from './oauthDecorators.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
 // OAuth flows. /callback is NOT throttled — Zendesk chooses when to redirect
@@ -30,16 +30,10 @@ export class ZendeskOauthController extends BaseOauthController {
    * Org-scoped only so the existing auth guard set applies — the response is
    * deployment-wide identical for every org.
    */
-  @Get('organizations/:orgId/connectors/zendesk/oauth/status')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @ApiOperation({
+  @OauthStatusEndpoint('zendesk', {
     summary: 'Zendesk OAuth deployment-config probe',
     description: 'Returns { configured } so the web UI can hide the Connect-with-Zendesk button on deployments without ZENDESK_OAUTH_CLIENT_ID/SECRET. Same value for every org in the deployment.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
     return this.statusResponse(this.zendeskOauth.isConfigured());
   }
@@ -76,14 +70,10 @@ export class ZendeskOauthController extends BaseOauthController {
    * On success: postMessages { type: 'zendesk-oauth', ok: true, instanceId, subdomain }.
    * On failure: postMessages { type: 'zendesk-oauth', ok: false, message }.
    */
-  @Get('connectors/zendesk/oauth/callback')
-  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
-  @ApiOperation({
+  @OauthCallbackEndpoint('zendesk', {
     summary: 'Zendesk OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Zendesk redirects the user here after they approve. Verifies the state HMAC, exchanges the code, creates the SecretRef + ConnectorInstance.',
   })
-  @ApiQuery({ name: 'code', type: String, required: true })
-  @ApiQuery({ name: 'state', type: String, required: true })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     await this.renderOauthCallback(res, 'zendesk-oauth', 'Zendesk', code, state, (code, state) => this.zendeskOauth.completeCallback(code, state));
   }

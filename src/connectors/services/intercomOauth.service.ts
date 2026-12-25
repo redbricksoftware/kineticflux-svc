@@ -164,27 +164,15 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
       redirect_uri: redirectUri,
     });
 
-    const resp = await fetchNoRedirect('https://api.intercom.io/auth/eagle/token', {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${credentials}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-        'Intercom-Version': '2.11',
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<IntercomOAuthTokenResponse>({
+      url: 'https://api.intercom.io/auth/eagle/token',
+      body,
+      headers: { Authorization: `Basic ${credentials}` },
+      warnMessage: (status) => `Intercom /auth/eagle/token returned HTTP ${status}`,
+      errorMessage: (status) => `Intercom returned HTTP ${status}`,
+      vendorLabel: 'intercom',
+      errorCode: 'INTERCOM_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Intercom /auth/eagle/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'INTERCOM_OAUTH_EXCHANGE_FAILED',
-        message: `Intercom returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as IntercomOAuthTokenResponse;
   }
 
   /** The workspace the token belongs to: https://developers.intercom.com/docs/build-an-integration/learn-more/authentication/setting-up-oauth */

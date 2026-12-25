@@ -1,14 +1,10 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { Throttle } from '@nestjs/throttler';
-import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
-import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { PinterestOauthService } from '../services/pinterestOauth.service.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthStartEndpoint, OauthStatusEndpoint } from './oauthDecorators.js';
 import { OauthStartDTO } from './oauthStart.dto.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
@@ -28,16 +24,10 @@ export class PinterestOauthController extends BaseOauthController {
    * Returns whether the deployment has Pinterest OAuth env configured. Polled by
    * the web modal to decide whether to show the "Connect with Pinterest" button.
    */
-  @Get('organizations/:orgId/connectors/pinterest/oauth/status')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @ApiOperation({
+  @OauthStatusEndpoint('pinterest', {
     summary: 'Pinterest OAuth deployment-config probe',
     description: 'Returns { configured } so the web UI can hide the Connect-with-Pinterest button on deployments without PINTEREST_OAUTH_CLIENT_ID/SECRET.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
     return this.statusResponse(this.pinterestOauth.isConfigured());
   }
@@ -47,19 +37,12 @@ export class PinterestOauthController extends BaseOauthController {
    * URL in a popup. Throttled per-IP because each call mints fresh cryptographic
    * state.
    */
-  @Post('organizations/:orgId/connectors/pinterest/oauth/start')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @Throttle(PINTEREST_OAUTH_START_THROTTLE)
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
+  @OauthStartEndpoint('pinterest', {
     summary: 'Start the Pinterest OAuth handshake',
     description: 'Returns { authorizeUrl } pointing at pinterest.com/oauth/, carrying an HMAC-signed state token. Default scopes: user_accounts:read,boards:read,boards:write,pins:read,pins:write (comma-delimited per Pinterest spec).',
+    unavailableDescription: 'Deployment has not configured PINTEREST_OAUTH_CLIENT_ID/SECRET.',
+    throttle: PINTEREST_OAUTH_START_THROTTLE,
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
-  @ApiServiceUnavailableResponse({ description: 'Deployment has not configured PINTEREST_OAUTH_CLIENT_ID/SECRET.' })
   async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body?: OauthStartDTO): Promise<{ authorizeUrl: string }> {
     return { authorizeUrl: this.pinterestOauth.buildAuthorizeUrl(orgId, user.sub, await this.connectionToRenew(orgId, 'pinterest', body)) };
   }

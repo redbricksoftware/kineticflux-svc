@@ -1,5 +1,4 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
-import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -183,18 +182,15 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
       scope: 'read write',
     });
 
-    const resp = await fetchNoRedirect(`https://${subdomain}.zendesk.com/oauth/tokens`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<ZendeskOAuthTokenResponse>({
+      url: `https://${subdomain}.zendesk.com/oauth/tokens`,
+      body,
+      includeAccept: false,
+      warnMessage: (status) => `Zendesk /oauth/tokens returned HTTP ${status} for subdomain "${subdomain}"`,
+      errorMessage: (status) => `Zendesk returned HTTP ${status}`,
+      vendorLabel: 'zendesk',
+      errorCode: 'ZENDESK_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Zendesk /oauth/tokens returned HTTP ${resp.status} for subdomain "${subdomain}"`);
-      throw new BadRequestException({ code: 'ZENDESK_OAUTH_EXCHANGE_FAILED', message: `Zendesk returned HTTP ${resp.status}` });
-    }
-    return (await resp.json()) as ZendeskOAuthTokenResponse;
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

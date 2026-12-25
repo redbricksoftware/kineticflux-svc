@@ -192,22 +192,15 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('JIRA_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetchNoRedirect('https://auth.atlassian.com/oauth/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<JiraOAuthTokenResponse>({
+      url: 'https://auth.atlassian.com/oauth/token',
+      body,
+      includeAccept: false,
+      warnMessage: (status) => `Atlassian /oauth/token returned HTTP ${status}`,
+      errorMessage: (status) => `Atlassian returned HTTP ${status}`,
+      vendorLabel: 'jira',
+      errorCode: 'JIRA_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Atlassian /oauth/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'JIRA_OAUTH_EXCHANGE_FAILED',
-        message: `Atlassian returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as JiraOAuthTokenResponse;
   }
 
   /**

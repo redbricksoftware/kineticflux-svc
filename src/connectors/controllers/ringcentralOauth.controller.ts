@@ -10,6 +10,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { RingcentralOauthService } from '../services/ringcentralOauth.service.js';
 import { RingcentralStartDto } from './ringcentralOauthController.start.dto.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthStatusEndpoint } from './oauthDecorators.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP
@@ -28,16 +29,10 @@ export class RingcentralOauthController extends BaseOauthController {
    * button. Org-scoped only so the existing auth guard set applies — the
    * response is deployment-wide identical for every org.
    */
-  @Get('organizations/:orgId/connectors/ringcentral/oauth/status')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @ApiOperation({
+  @OauthStatusEndpoint('ringcentral', {
     summary: 'RingCentral OAuth deployment-config probe',
     description: 'Returns { configured } so the web UI can hide the Connect-with-RingCentral button on deployments without RINGCENTRAL_OAUTH_* configured.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
     return this.statusResponse(this.ringcentralOauth.isConfigured());
   }

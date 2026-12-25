@@ -1,5 +1,4 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
-import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, SecretRef } from '@kineticflux/shared-dto';
@@ -172,24 +171,15 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
       client_secret: clientSecret,
     });
 
-    const resp = await fetchNoRedirect('https://api.linear.app/oauth/token', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<LinearOAuthTokenResponse>({
+      url: 'https://api.linear.app/oauth/token',
+      body,
+      includeAccept: false,
+      warnMessage: (status) => `Linear /oauth/token returned HTTP ${status}`,
+      errorMessage: (status) => `Linear returned HTTP ${status}`,
+      vendorLabel: 'linear',
+      errorCode: 'LINEAR_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Linear /oauth/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'LINEAR_OAUTH_EXCHANGE_FAILED',
-        message: `Linear returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as LinearOAuthTokenResponse;
   }
 
   /** The workspace the token belongs to. Its name can change and can be shared; its id cannot. */

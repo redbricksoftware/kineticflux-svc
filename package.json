@@ -57,7 +57,7 @@
     "@aws-sdk/client-ses": "^3.1057.0",
     "@aws-sdk/s3-request-presigner": "^3.1057.0",
     "@kineticflux/logger": "github:redbricksoftware/kineticflux-logger",
-    "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#e8f91695db2f4025ec36baf85cfe35242bdc2e80",
+    "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#1e40b540b39ac7ffd8a8e70f1c481fc95ff15638",
     "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#c179edfc4ebb20723cc1eb06704918f41975dcd6",
     "@redbricksoftware/token-svc-sdk": "github:redbricksoftware/token-svc-shared-dto",
     "@linear/sdk": "^88.2.0",

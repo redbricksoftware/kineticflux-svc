@@ -189,25 +189,16 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('ZOOM_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetchNoRedirect('https://zoom.us/oauth/token', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: `Basic ${basicAuth}`,
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<ZoomOAuthTokenResponse>({
+      url: 'https://zoom.us/oauth/token',
+      body,
+      includeAccept: false,
+      headers: { Authorization: `Basic ${basicAuth}` },
+      warnMessage: (status) => `Zoom /oauth/token returned HTTP ${status}`,
+      errorMessage: (status) => `Zoom token endpoint returned HTTP ${status}`,
+      vendorLabel: 'zoom',
+      errorCode: 'ZOOM_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Zoom /oauth/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'ZOOM_OAUTH_EXCHANGE_FAILED',
-        message: `Zoom token endpoint returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as ZoomOAuthTokenResponse;
   }
 
   /**

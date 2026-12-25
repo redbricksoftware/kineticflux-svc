@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
@@ -10,7 +10,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { ShopifyOauthService } from '../services/shopifyOauth.service.js';
 import { ShopifyOauthStartDTO } from './shopifyOauthController.start.dto.js';
 import { BaseOauthController } from './baseOauth.controller.js';
-import { Public } from '../../auth/decorators/public.decorator.js';
+import { OauthCallbackEndpoint, OauthStatusEndpoint } from './oauthDecorators.js';
 
 // 5 starts / minute / IP. Prevents abuse where a script repeatedly initiates
 // OAuth flows and mints fresh cryptographic state. /callback is NOT throttled —
@@ -28,16 +28,10 @@ export class ShopifyOauthController extends BaseOauthController {
    * Returns whether the deployment has Shopify OAuth env configured. Polled by
    * the web modal to decide whether to show the "Connect with Shopify" button.
    */
-  @Get('organizations/:orgId/connectors/shopify/oauth/status')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @ApiOperation({
+  @OauthStatusEndpoint('shopify', {
     summary: 'Shopify OAuth deployment-config probe',
     description: 'Returns { configured } so the web UI can hide the Connect-with-Shopify button on deployments without SHOPIFY_OAUTH_CLIENT_ID/SECRET configured.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
     return this.statusResponse(this.shopifyOauth.isConfigured());
   }
@@ -79,14 +73,10 @@ export class ShopifyOauthController extends BaseOauthController {
    * On success: postMessages { type: 'shopify-oauth', ok: true, instanceId, shop }.
    * On failure: postMessages { type: 'shopify-oauth', ok: false, message }.
    */
-  @Get('connectors/shopify/oauth/callback')
-  @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
-  @ApiOperation({
+  @OauthCallbackEndpoint('shopify', {
     summary: 'Shopify OAuth redirect target — completes the handshake',
     description: 'NOT directly called by clients. Shopify redirects the user here after they approve. Verifies state HMAC + Shopify proprietary HMAC, exchanges the code, creates SecretRef + ConnectorInstance.',
   })
-  @ApiQuery({ name: 'code', type: String, required: true })
-  @ApiQuery({ name: 'state', type: String, required: true })
   @ApiQuery({ name: 'hmac', type: String, required: true })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Req() req: Request, @Res() res: Response): Promise<void> {
     // Pass the full query object so the service can perform Shopify's dual HMAC check.

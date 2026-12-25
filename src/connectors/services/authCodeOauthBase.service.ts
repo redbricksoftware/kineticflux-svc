@@ -310,6 +310,7 @@ export abstract class AuthCodeOauthBaseService<S extends AuthCodeOauthStatePaylo
     url: string;
     body: URLSearchParams;
     headers?: Record<string, string>;
+    includeAccept?: boolean;
     vendorLabel: string;
     errorCode: string;
     errorMessage?: (status: number) => string;
@@ -320,7 +321,7 @@ export abstract class AuthCodeOauthBaseService<S extends AuthCodeOauthStatePaylo
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
+        ...(opts.includeAccept === false ? {} : { Accept: 'application/json' }),
         ...opts.headers,
       },
       body: opts.body.toString(),
@@ -332,6 +333,36 @@ export abstract class AuthCodeOauthBaseService<S extends AuthCodeOauthStatePaylo
       throw new BadRequestException({
         code: opts.errorCode,
         message: opts.errorMessage ? opts.errorMessage(resp.status) : `${opts.vendorLabel} token endpoint returned HTTP ${resp.status}`,
+      });
+    }
+
+    return (await resp.json()) as T;
+  }
+
+  protected async fetchOauthJson<T>(opts: {
+    url: string;
+    accessToken: string;
+    vendorLabel: string;
+    errorCode: string;
+    errorMessage?: (status: number) => string;
+    warnMessage?: (status: number) => string;
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+  }): Promise<T> {
+    const resp = await fetchNoRedirect(opts.url, {
+      headers: {
+        Authorization: `Bearer ${opts.accessToken}`,
+        Accept: 'application/json',
+        ...opts.headers,
+      },
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+    });
+
+    if (!resp.ok) {
+      this.logger.warn(opts.warnMessage ? opts.warnMessage(resp.status) : `${opts.vendorLabel} API returned HTTP ${resp.status}`);
+      throw new BadRequestException({
+        code: opts.errorCode,
+        message: opts.errorMessage ? opts.errorMessage(resp.status) : `Unable to fetch ${opts.vendorLabel}: HTTP ${resp.status}`,
       });
     }
 

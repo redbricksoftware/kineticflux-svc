@@ -222,18 +222,16 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
     });
 
     const credentials = Buffer.from(`${this.envOr('AIRTABLE_OAUTH_CLIENT_ID')!}:${this.envOr('AIRTABLE_OAUTH_CLIENT_SECRET')!}`).toString('base64');
-    const resp = await fetchNoRedirect('https://airtable.com/oauth2/v1/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${credentials}` },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<AirtableOAuthTokenResponse>({
+      url: 'https://airtable.com/oauth2/v1/token',
+      body,
+      includeAccept: false,
+      headers: { Authorization: `Basic ${credentials}` },
+      warnMessage: (status) => `Airtable /oauth2/v1/token returned HTTP ${status}`,
+      errorMessage: (status) => `Airtable returned HTTP ${status}`,
+      vendorLabel: 'airtable',
+      errorCode: 'AIRTABLE_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Airtable /oauth2/v1/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({ code: 'AIRTABLE_OAUTH_EXCHANGE_FAILED', message: `Airtable returned HTTP ${resp.status}` });
-    }
-    return (await resp.json()) as AirtableOAuthTokenResponse;
   }
 
   /** The Airtable user who signed in. The endpoint needs no scope: https://airtable.com/developers/web/api/get-user-id-scopes */

@@ -206,25 +206,16 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
       continuous_refresh: 'true',
     });
 
-    const resp = await fetchNoRedirect('https://api.pinterest.com/v5/oauth/token', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: `Basic ${basicAuth}`,
-      },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
+    return this.exchangeTokenForm<PinterestOAuthTokenResponse>({
+      url: 'https://api.pinterest.com/v5/oauth/token',
+      body,
+      includeAccept: false,
+      headers: { Authorization: `Basic ${basicAuth}` },
+      warnMessage: (status) => `Pinterest /v5/oauth/token returned HTTP ${status}`,
+      errorMessage: (status) => `Pinterest token endpoint returned HTTP ${status}`,
+      vendorLabel: 'pinterest',
+      errorCode: 'PINTEREST_OAUTH_EXCHANGE_FAILED',
     });
-
-    if (!resp.ok) {
-      this.logger.warn(`Pinterest /v5/oauth/token returned HTTP ${resp.status}`);
-      throw new BadRequestException({
-        code: 'PINTEREST_OAUTH_EXCHANGE_FAILED',
-        message: `Pinterest token endpoint returned HTTP ${resp.status}`,
-      });
-    }
-
-    return (await resp.json()) as PinterestOAuthTokenResponse;
   }
 
   /**

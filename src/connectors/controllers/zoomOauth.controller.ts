@@ -1,14 +1,10 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { Throttle } from '@nestjs/throttler';
-import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
-import { PermissionENUM } from '@kineticflux/shared-dto';
-import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
-import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { ZoomOauthService } from '../services/zoomOauth.service.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { OauthStartEndpoint, OauthStatusEndpoint } from './oauthDecorators.js';
 import { OauthStartDTO } from './oauthStart.dto.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
@@ -30,16 +26,10 @@ export class ZoomOauthController extends BaseOauthController {
    * Org-scoped only so the existing auth guard set applies — the response is
    * deployment-wide identical for every org.
    */
-  @Get('organizations/:orgId/connectors/zoom/oauth/status')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @ApiOperation({
+  @OauthStatusEndpoint('zoom', {
     summary: 'Zoom OAuth deployment-config probe',
     description: 'Returns { configured } so the web UI can hide the Connect-with-Zoom button on deployments without ZOOM_OAUTH_CLIENT_ID/SECRET. Same value for every org in the deployment.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
     return this.statusResponse(this.zoomOauth.isConfigured());
   }
@@ -51,19 +41,12 @@ export class ZoomOauthController extends BaseOauthController {
    *
    * Zoom uses a single global auth endpoint (zoom.us/oauth/authorize) — no subdomain needed.
    */
-  @Post('organizations/:orgId/connectors/zoom/oauth/start')
-  @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
-  @ApiBearerAuth()
-  @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
-  @Throttle(ZOOM_OAUTH_START_THROTTLE)
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
+  @OauthStartEndpoint('zoom', {
     summary: 'Start the Zoom OAuth handshake',
     description: 'Returns { authorizeUrl } pointing at zoom.us/oauth/authorize, carrying an HMAC-signed state token bound to (orgId, userId, 10-min window).',
+    unavailableDescription: 'Deployment has not configured ZOOM_OAUTH_CLIENT_ID/SECRET.',
+    throttle: ZOOM_OAUTH_START_THROTTLE,
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
-  @ApiServiceUnavailableResponse({ description: 'Deployment has not configured ZOOM_OAUTH_CLIENT_ID/SECRET.' })
   async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body?: OauthStartDTO): Promise<{ authorizeUrl: string }> {
     return { authorizeUrl: this.zoomOauth.buildAuthorizeUrl(orgId, user.sub, await this.connectionToRenew(orgId, 'zoom', body)) };
   }
