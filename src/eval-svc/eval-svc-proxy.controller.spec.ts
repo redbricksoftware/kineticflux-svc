@@ -165,15 +165,18 @@ describe('EvalSvcProxyController', () => {
 
   // ─── G4: /internal/* must never be proxied ────────────────────────────
 
-  it.each(['/admin/eval-svc/internal', '/admin/eval-svc/internal/anything', '/admin/eval-svc/internal/runs/abc/resolve-secrets'])('refuses to proxy %s to eval-svc (403, no downstream call)', async (path) => {
-    const req = makeReq({ method: 'GET', path });
-    const res = makeRes();
+  it.each(['/admin/eval-svc/internal', '/admin/eval-svc/internal/anything', '/admin/eval-svc/internal/runs/abc/resolve-secrets', '/admin/eval-svc/INTERNAL/mcp/1', '/admin/eval-svc/%49nternal/mcp/1', '/admin/eval-svc/Internal'])(
+    'refuses to proxy %s to eval-svc (403, no downstream call)',
+    async (path) => {
+      const req = makeReq({ method: 'GET', path });
+      const res = makeRes();
 
-    await expect(controller.proxyAll(req, res)).rejects.toMatchObject({ status: 403 });
+      await expect(controller.proxyAll(req, res)).rejects.toMatchObject({ status: 403 });
 
-    expect(proxyService.forward).not.toHaveBeenCalled();
-    expect(proxyService.forwardStream).not.toHaveBeenCalled();
-  });
+      expect(proxyService.forward).not.toHaveBeenCalled();
+      expect(proxyService.forwardStream).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['/admin/eval-svc/%69nternal/secrets', 'encoded first char (%69 = i)'],

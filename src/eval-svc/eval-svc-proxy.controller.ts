@@ -106,7 +106,8 @@ export class EvalSvcProxyController {
       throw new BadRequestException('malformed path encoding');
     }
 
-    if (normalizedPath === '/internal' || normalizedPath.startsWith('/internal/')) {
+    const lowerPath = normalizedPath.toLowerCase();
+    if (lowerPath === '/internal' || lowerPath.startsWith('/internal/')) {
       throw new ForbiddenException('internal paths are not proxied');
     }
 

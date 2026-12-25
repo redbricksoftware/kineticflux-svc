@@ -68,7 +68,7 @@ const VAULT_FETCH_TIMEOUT_MS = 'VAULT_FETCH_TIMEOUT_MS';
       provide: VAULT_FETCH_TIMEOUT_MS,
       useFactory: (): number => {
         const raw = process.env.VAULT_FETCH_TIMEOUT_MS;
-        if (raw === undefined) return DEFAULT_VAULT_FETCH_TIMEOUT_MS;
+        if (raw === undefined || raw.trim() === '') return DEFAULT_VAULT_FETCH_TIMEOUT_MS;
         const parsed = Number(raw);
         if (!Number.isFinite(parsed) || parsed <= 0) {
           throw new Error(`FATAL: VAULT_FETCH_TIMEOUT_MS must be a positive number of milliseconds, got "${raw}".`);
