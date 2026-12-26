@@ -3,7 +3,7 @@
 // @redbricksoftware/token-svc-sdk/types), and KF-only PostAdminUsageDTO comes
 // from @kineticflux/shared-dto.
 export { PostAdminUsageDTO } from '@kineticflux/shared-dto/token-svc/index';
-export { CreateOrgDTO, UpdateOrgDTO, OrgRowDTO } from './org.dto.js';
+export { CreateOrgDTO, UpdateOrgDTO, OrgRowDTO, ReparentOrgDTO } from './org.dto.js';
 export { CreateOrgApiKeyDTO, OrgApiKeyIssuedDTO, ApiKeyRowDTO } from './apiKey.dto.js';
 export { UpdateOrgWebhooksDTO, OrgWebhooksDTO } from './webhookConfig.dto.js';
 export { CreateLlmDTO, LlmRowDTO } from './llm.dto.js';

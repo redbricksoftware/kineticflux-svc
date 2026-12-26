@@ -2,6 +2,7 @@ import type {
   CreateOrgDTO as SdkCreateOrgDTO,
   UpdateOrgDTO as SdkUpdateOrgDTO,
   OrgRowDTO as SdkOrgRowDTO,
+  ReparentOrgDTO as SdkReparentOrgDTO,
 } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
@@ -11,10 +12,12 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Matches,
   Max,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 export class CreateOrgDTO implements SdkCreateOrgDTO {
@@ -94,4 +97,11 @@ export class OrgRowDTO implements SdkOrgRowDTO {
 
   @ApiProperty({ description: 'Updated-at ISO datetime.', example: '2026-05-09T00:00:00.000Z', type: String, format: 'date-time' })
   updatedAt!: string;
+}
+
+export class ReparentOrgDTO implements SdkReparentOrgDTO {
+  @ApiProperty({ nullable: true, description: 'New parent organization UUID, or null to promote to root.', type: String, format: 'uuid', example: null })
+  @ValidateIf((_obj, value) => value !== null)
+  @IsUUID()
+  parentOrgId!: string | null;
 }

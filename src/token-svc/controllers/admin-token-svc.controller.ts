@@ -1,8 +1,10 @@
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
+import { isUUID } from 'class-validator';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { isPublicUrlLiteral } from '@kineticflux/shared-dto/validators/isPublicUrl.validator';
+import type { OrgDescendantRowDTO, OrgEncryptionKeyStatusDTO, OrgTreeNodeDTO, PageResultDTO } from '@redbricksoftware/token-svc-sdk/types';
 import type { Response } from 'express';
 import { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
 import { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
@@ -37,6 +39,7 @@ import {
   OrgWebhooksDTO,
   PublicLlmDTO,
   PublicModelDTO,
+  ReparentOrgDTO,
   SetModelPriceDTO,
   SystemEnvDTO,
   UpdateOrgDTO,
@@ -136,6 +139,60 @@ export class AdminTokenSvcController {
   async updateOrg(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgDTO, @CurrentUser() user: RequestUser): Promise<OrgRowDTO> {
     const row = await this.client.adminPatch<OrgRowDTO>(`/v1/admin/organizations/${id}`, body);
     this.events.emit('token_svc.org.updated', { orgId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  // ─── Org hierarchy & encryption key ──────────────────────────────────
+
+  @Get('orgs/:id/tree')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Get the full organization hierarchy tree rooted at :id' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getOrgTree(@Param('id', ParseUUIDPipe) id: string): Promise<OrgTreeNodeDTO> {
+    return this.client.adminGet<OrgTreeNodeDTO>(`/v1/admin/organizations/${id}/tree`);
+  }
+
+  @Get('orgs/:id/descendants')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List an organization and all of its descendants' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async listOrgDescendants(@Param('id', ParseUUIDPipe) id: string): Promise<PageResultDTO<OrgDescendantRowDTO>> {
+    return this.client.adminGet<PageResultDTO<OrgDescendantRowDTO>>(`/v1/admin/organizations/${id}/descendants`);
+  }
+
+  @Post('orgs/:id/reparent')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Reparent a token-svc org (null promotes to root)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiBody({ type: ReparentOrgDTO })
+  @ApiOkResponse({ type: OrgRowDTO })
+  async reparentOrg(@Param('id', ParseUUIDPipe) id: string, @Body() body: ReparentOrgDTO, @CurrentUser() user: RequestUser): Promise<OrgRowDTO> {
+    const parentOrgId = body?.parentOrgId;
+    if (parentOrgId !== null && !isUUID(parentOrgId)) {
+      throw new BadRequestException('parentOrgId must be a valid UUID or null');
+    }
+    const row = await this.client.adminPost<OrgRowDTO>(`/v1/admin/organizations/${id}/reparent`, { parentOrgId });
+    this.events.emit('token_svc.org.reparented', { orgId: id, parentOrgId, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Get('orgs/:id/encryption-key')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Get per-tenant encryption key metadata (no key material)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getOrgEncryptionKey(@Param('id', ParseUUIDPipe) id: string): Promise<OrgEncryptionKeyStatusDTO> {
+    return this.client.adminGet<OrgEncryptionKeyStatusDTO>(`/v1/organizations/${id}/encryption-key`);
+  }
+
+  @Post('orgs/:id/encryption-key/rotate')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Rotate (re-wrap) the organization DEK under the active KEK' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async rotateOrgEncryptionKey(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<OrgEncryptionKeyStatusDTO> {
+    const row = await this.client.adminPost<OrgEncryptionKeyStatusDTO>(`/v1/organizations/${id}/encryption-key/rotate`, {});
+    this.events.emit('token_svc.org.encryption_key_rotated', { orgId: id, keyVersion: row?.keyVersion ?? null, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 

@@ -545,6 +545,16 @@ export class MutationAuditConsumer {
     return this.record(this.actor(p), 'token_svc.org.updated', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
   }
 
+  @OnEvent('token_svc.org.reparented')
+  async onTokenSvcOrgReparented(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.org.reparented', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']), { parentOrgId: p['parentOrgId'] ?? null });
+  }
+
+  @OnEvent('token_svc.org.encryption_key_rotated')
+  async onTokenSvcOrgEncryptionKeyRotated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.org.encryption_key_rotated', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']), { keyVersion: p['keyVersion'] ?? null });
+  }
+
   @OnEvent('token_svc.api_key.issued')
   async onTokenSvcApiKeyIssued(p: Record<string, unknown>): Promise<void> {
     return this.record(this.actor(p), 'token_svc.api_key.issued', asStringOrNull(p['orgId']), 'token_api_key', asStringOrNull(p['keyId']), { keyPrefix: p['keyPrefix'] ?? null });

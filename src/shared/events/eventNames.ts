@@ -210,6 +210,8 @@ export const EVENT_NAMES = [
   'token_svc.model.created',
   'token_svc.model_price.set',
   'token_svc.org.created',
+  'token_svc.org.encryption_key_rotated',
+  'token_svc.org.reparented',
   'token_svc.org.updated',
   'token_svc.org_plan.assigned',
   'token_svc.org_plan.unassigned',

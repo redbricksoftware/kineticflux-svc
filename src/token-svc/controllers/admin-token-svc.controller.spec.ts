@@ -17,6 +17,8 @@ import type { AddressInfo } from 'node:net';
 import type { AxiosResponse } from 'axios';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { WebhookEventTypeENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -25,6 +27,7 @@ import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AdminTokenSvcController } from './admin-token-svc.controller.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { ReparentOrgDTO } from '../dto/index.js';
 import type {
   ModelPriceRowDTO,
   PublicLlmDTO,
@@ -272,6 +275,115 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.updateOrg);
       expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  // ─── Org hierarchy & encryption key ────────────────────────────────────────
+
+  describe('Org hierarchy & encryption key routes', () => {
+    const ORG = '550e8400-e29b-41d4-a716-446655440000';
+    const PARENT = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+    const reflector = new Reflector();
+    const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const permsOf = (name: string) => reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto[name]);
+
+    it('GET orgs/:id/tree proxies to /v1/admin/organizations/:id/tree', async () => {
+      const tree = { id: ORG, name: 'Root', emailRecipients: [], currency: 'USD', isActive: true, billingExportDayOfMonth: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', children: [] };
+      clientMock.adminGet.mockResolvedValueOnce(tree);
+
+      const result = await controller.getOrgTree(ORG);
+
+      expect(result).toBe(tree);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/tree`);
+      expect(permsOf('getOrgTree')).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+
+    it('GET orgs/:id/descendants proxies to /v1/admin/organizations/:id/descendants', async () => {
+      const envelope = { items: [{ id: ORG, name: 'Root', depth: 0, relativeDepth: 0 }], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
+
+      const result = await controller.listOrgDescendants(ORG);
+
+      expect(result).toBe(envelope);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/descendants`);
+      expect(permsOf('listOrgDescendants')).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+
+    it('POST orgs/:id/reparent accepts a valid UUID parentOrgId, forwards it, and emits token_svc.org.reparented', async () => {
+      const body: ReparentOrgDTO = { parentOrgId: PARENT };
+      const row: OrgRowDTO = { id: ORG, name: 'Child', emailRecipients: [], currency: 'USD', isActive: true, billingExportDayOfMonth: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z' };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.reparentOrg(ORG, body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/reparent`, { parentOrgId: PARENT });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.org.reparented', { orgId: ORG, parentOrgId: PARENT, ...ACTOR_FIELDS });
+      expect(permsOf('reparentOrg')).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+
+    it('POST orgs/:id/reparent accepts null parentOrgId (promote to root) and emits token_svc.org.reparented', async () => {
+      const body: ReparentOrgDTO = { parentOrgId: null };
+      const row: OrgRowDTO = { id: ORG, name: 'Root', emailRecipients: [], currency: 'USD', isActive: true, billingExportDayOfMonth: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z' };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.reparentOrg(ORG, body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/reparent`, { parentOrgId: null });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.org.reparented', { orgId: ORG, parentOrgId: null, ...ACTOR_FIELDS });
+    });
+
+    it('POST orgs/:id/reparent rejects invalid parentOrgId without proxying or emitting', async () => {
+      for (const bad of ['not-a-uuid', '', 123, undefined, {}]) {
+        await expect(controller.reparentOrg(ORG, { parentOrgId: bad } as unknown as ReparentOrgDTO, PLATFORM_ADMIN_USER)).rejects.toBeInstanceOf(BadRequestException);
+      }
+      expect(clientMock.adminPost).not.toHaveBeenCalled();
+      expect(eventsMock.emit).not.toHaveBeenCalled();
+    });
+
+    it('ReparentOrgDTO validates null or UUID and rejects bad/missing values', async () => {
+      expect(await validate(plainToInstance(ReparentOrgDTO, { parentOrgId: null }))).toHaveLength(0);
+      expect(await validate(plainToInstance(ReparentOrgDTO, { parentOrgId: PARENT }))).toHaveLength(0);
+      expect((await validate(plainToInstance(ReparentOrgDTO, { parentOrgId: 'not-a-uuid' }))).length).toBeGreaterThan(0);
+      expect((await validate(plainToInstance(ReparentOrgDTO, {}))).length).toBeGreaterThan(0);
+    });
+
+    it('POST orgs/:id/reparent does not emit when upstream fails', async () => {
+      clientMock.adminPost.mockRejectedValueOnce(new Error('cycle'));
+
+      await expect(controller.reparentOrg(ORG, { parentOrgId: PARENT }, PLATFORM_ADMIN_USER)).rejects.toThrow('cycle');
+      expect(eventsMock.emit).not.toHaveBeenCalled();
+    });
+
+    it('GET orgs/:id/encryption-key proxies to /v1/organizations/:id/encryption-key', async () => {
+      const status = { orgId: ORG, keyVersion: 1, kekId: 'kek-1', status: 'active' as const, createdAt: '2026-12-01T00:00:00.000Z', rotatedAt: null };
+      clientMock.adminGet.mockResolvedValueOnce(status);
+
+      const result = await controller.getOrgEncryptionKey(ORG);
+
+      expect(result).toBe(status);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/organizations/${ORG}/encryption-key`);
+      expect(permsOf('getOrgEncryptionKey')).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+
+    it('POST orgs/:id/encryption-key/rotate proxies to /v1/organizations/:id/encryption-key/rotate and emits token_svc.org.encryption_key_rotated', async () => {
+      const status = { orgId: ORG, keyVersion: 2, kekId: 'kek-2', status: 'active' as const, createdAt: '2026-12-01T00:00:00.000Z', rotatedAt: '2026-12-02T00:00:00.000Z' };
+      clientMock.adminPost.mockResolvedValueOnce(status);
+
+      const result = await controller.rotateOrgEncryptionKey(ORG, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(status);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/organizations/${ORG}/encryption-key/rotate`, {});
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.org.encryption_key_rotated', { orgId: ORG, keyVersion: 2, ...ACTOR_FIELDS });
+      expect(permsOf('rotateOrgEncryptionKey')).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+
+    it('POST orgs/:id/encryption-key/rotate does not emit when upstream fails', async () => {
+      clientMock.adminPost.mockRejectedValueOnce(new Error('kms down'));
+
+      await expect(controller.rotateOrgEncryptionKey(ORG, PLATFORM_ADMIN_USER)).rejects.toThrow('kms down');
+      expect(eventsMock.emit).not.toHaveBeenCalled();
     });
   });
 
