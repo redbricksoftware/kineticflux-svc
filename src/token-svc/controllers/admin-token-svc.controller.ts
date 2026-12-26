@@ -16,6 +16,7 @@ import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { auditActorFields, auditActorOf } from '../../auth/helpers/auditActor.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ObjectBodyPipe } from '../objectBody.pipe.js';
+import { pathSegment } from '../../shared/http/pathSegment.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import {
   BillingExportRunRowDTO,
@@ -58,8 +59,17 @@ function assertIsoDate(value: string, paramName: string): void {
 /** An organization as token-svc returns it (`serializeOrganization`), of which the webhook routes use this part. */
 type TokenSvcOrganizationWebhooks = Omit<OrgWebhooksDTO, 'orgId'> & { id: string };
 
-function toOrgWebhooksDTO({ id, alertWebhookUrl, alertWebhookConfigured, billingWebhookUrl, billingWebhookConfigured, emailRecipients, billingExportDayOfMonth }: TokenSvcOrganizationWebhooks): OrgWebhooksDTO {
-  return { orgId: id, alertWebhookUrl, alertWebhookConfigured, billingWebhookUrl, billingWebhookConfigured, emailRecipients, billingExportDayOfMonth };
+function toOrgWebhooksDTO({ id, alertWebhookUrl, alertWebhookConfigured, alertEventFilter, billingWebhookUrl, billingWebhookConfigured, emailRecipients, billingExportDayOfMonth }: TokenSvcOrganizationWebhooks): OrgWebhooksDTO {
+  return {
+    orgId: id,
+    alertWebhookUrl,
+    alertWebhookConfigured,
+    ...(alertEventFilter !== undefined ? { alertEventFilter } : {}),
+    billingWebhookUrl,
+    billingWebhookConfigured,
+    emailRecipients,
+    billingExportDayOfMonth,
+  };
 }
 
 /**
@@ -232,6 +242,41 @@ export class AdminTokenSvcController {
     return toOrgWebhooksDTO(organization);
   }
 
+  @Get('orgs/:id/webhooks/deliveries')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List alert webhook deliveries for an org (cursor-paginated)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  @ApiQuery({ name: 'eventType', required: false, type: String })
+  @ApiQuery({ name: 'status', required: false, type: String })
+  async listWebhookDeliveries(@Param('id', ParseUUIDPipe) id: string, @Query('limit') limit?: string, @Query('cursor') cursor?: string, @Query('eventType') eventType?: string, @Query('status') status?: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/webhooks/deliveries`, { limit, cursor, eventType, status });
+  }
+
+  @Post('orgs/:id/webhooks/deliveries/:deliveryId/replay')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Replay a previously logged webhook delivery with a fresh signature' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'deliveryId', type: String, format: 'uuid' })
+  async replayWebhookDelivery(@Param('id', ParseUUIDPipe) id: string, @Param('deliveryId', ParseUUIDPipe) deliveryId: string, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/organizations/${id}/webhooks/deliveries/${deliveryId}/replay`, {});
+    this.events.emit('token_svc.webhook_delivery.replayed', { orgId: id, deliveryId, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Post('orgs/:id/webhooks/test')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Send a signed webhook.test ping to the org alertWebhookUrl' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async testWebhook(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown> = {}, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const result = await this.client.adminPost(`/v1/admin/organizations/${id}/webhooks/test`, body);
+    this.events.emit('token_svc.webhook.tested', { orgId: id, ...auditActorFields(auditActorOf(user)) });
+    return result;
+  }
+
   // ─── T13: Catalog mutations ──────────────────────────────────────────
 
   @Post('catalog/llms')
@@ -296,8 +341,64 @@ export class AdminTokenSvcController {
   @ApiQuery({ name: 'from', required: false, type: String })
   @ApiQuery({ name: 'to', required: false, type: String })
   @ApiQuery({ name: 'cursor', required: false, type: String })
-  async adminListUsage(@Param('id', ParseUUIDPipe) id: string, @Query('from') from?: string, @Query('to') to?: string, @Query('cursor') cursor?: string): Promise<unknown> {
-    return this.client.adminGet(`/v1/admin/organizations/${id}/usage`, { from, to, cursor });
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  async adminListUsage(@Param('id', ParseUUIDPipe) id: string, @Query('from') from?: string, @Query('to') to?: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/usage`, { from, to, cursor, ...(limit !== undefined ? { limit } : {}) });
+  }
+
+  @Get('orgs/:id/usage/rollups')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Daily usage rollups for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: true, type: String })
+  @ApiQuery({ name: 'to', required: true, type: String })
+  @ApiQuery({ name: 'granularity', required: false, type: String })
+  async adminUsageRollups(@Param('id', ParseUUIDPipe) id: string, @Query('from') from: string, @Query('to') to: string, @Query('granularity') granularity?: string): Promise<unknown> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    return this.client.adminGet(`/v1/admin/usage/${id}/rollups`, { from, to, ...(granularity ? { granularity } : {}) });
+  }
+
+  @Get('orgs/:id/usage/breakdown')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Usage cost breakdown by VENDOR or MODEL for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: true, type: String })
+  @ApiQuery({ name: 'to', required: true, type: String })
+  @ApiQuery({ name: 'by', required: true, type: String })
+  async adminUsageBreakdown(@Param('id', ParseUUIDPipe) id: string, @Query('from') from: string, @Query('to') to: string, @Query('by') by: string): Promise<unknown> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    return this.client.adminGet(`/v1/admin/usage/${id}/breakdown`, { from, to, by });
+  }
+
+  @Get('orgs/:id/credit/policy')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: "Get an org's effective credit policy" })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: CreditPolicyDTO })
+  async getCreditPolicy(@Param('id', ParseUUIDPipe) id: string): Promise<CreditPolicyDTO> {
+    return this.client.adminGet<CreditPolicyDTO>(`/v1/admin/organizations/${id}/credit/policy`);
+  }
+
+  @Put('orgs/:id/credit/metering')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Toggle credit metering on or off for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async setCreditMetering(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPut(`/v1/admin/organizations/${id}/credit/metering`, body);
+    this.events.emit('token_svc.credit_metering.updated', { orgId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Get('orgs/:id/credit/grants')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List credit grants and adjustments for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  async listCreditGrants(@Param('id', ParseUUIDPipe) id: string, @Query('limit') limit?: string, @Query('cursor') cursor?: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/credit/grants`, { limit, cursor });
   }
 
   // ─── T19: System env (synthesized) ──────────────────────────────────
@@ -615,6 +716,687 @@ export class AdminTokenSvcController {
     const code = typeof rawCode === 'string' ? rawCode : typeof rawCode === 'number' || typeof rawCode === 'boolean' ? String(rawCode) : '';
     const row = await this.client.adminPost('/v1/admin/billing/promo-codes', body);
     this.events.emit('token_svc.promo_code.minted', { code, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  // ─── Credit rate cards ──────────────────────────────────────────────────────
+
+  @Get('credit/rate-cards')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_VIEW)
+  @ApiOperation({ summary: 'List token-to-credit rate cards with optional status/model filters' })
+  @ApiQuery({ name: 'status', required: false, type: String })
+  @ApiQuery({ name: 'llmSlug', required: false, type: String })
+  @ApiQuery({ name: 'modelSlug', required: false, type: String })
+  async listCreditRateCards(@Query('status') status?: string, @Query('llmSlug') llmSlug?: string, @Query('modelSlug') modelSlug?: string): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/credit/rate-cards', { status, llmSlug, modelSlug });
+  }
+
+  @Get('credit/rate-cards/:id')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_VIEW)
+  @ApiOperation({ summary: 'Fetch a single token-to-credit rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getCreditRateCard(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/credit/rate-cards/${id}`);
+  }
+
+  @Post('credit/rate-cards')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Create a DRAFT token-to-credit rate card' })
+  async createCreditRateCard(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>('/v1/admin/credit/rate-cards', body);
+    this.events.emit('token_svc.credit_rate_card.created', { rateCardId: row?.id ?? null, actorUserId: user.sub });
+    return row;
+  }
+
+  @Patch('credit/rate-cards/:id')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Update a DRAFT token-to-credit rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async updateCreditRateCard(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/credit/rate-cards/${id}`, body);
+    this.events.emit('token_svc.credit_rate_card.updated', { rateCardId: id, actorUserId: user.sub });
+    return row;
+  }
+
+  @Delete('credit/rate-cards/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Delete a DRAFT token-to-credit rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deleteCreditRateCard(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/credit/rate-cards/${id}`);
+    this.events.emit('token_svc.credit_rate_card.deleted', { rateCardId: id, actorUserId: user.sub });
+  }
+
+  @Post('credit/rate-cards/:id/publish')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Publish a DRAFT token-to-credit rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async publishCreditRateCard(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown> = {}, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/credit/rate-cards/${id}/publish`, body);
+    this.events.emit('token_svc.credit_rate_card.published', { rateCardId: id, actorUserId: user.sub });
+    return row;
+  }
+
+  @Post('credit/rate-cards/:id/retire')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Retire a PUBLISHED token-to-credit rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async retireCreditRateCard(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown> = {}, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/credit/rate-cards/${id}/retire`, body);
+    this.events.emit('token_svc.credit_rate_card.retired', { rateCardId: id, actorUserId: user.sub });
+    return row;
+  }
+
+  @Get('credit/rate-cards/:id/margin-readout')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_VIEW)
+  @ApiOperation({ summary: 'Compute margin readout for a token-to-credit rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async creditRateCardMarginReadout(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/credit/rate-cards/${id}/margin-readout`);
+  }
+
+  // ─── Meters, rate cards, events, fees, caps & cross-org rating ──────────────
+
+  @Get('meters')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List all configured meters' })
+  async listMeters(): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/meters');
+  }
+
+  @Post('meters')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a billable meter' })
+  async createMeter(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>('/v1/admin/meters', body);
+    this.events.emit('token_svc.meter.created', { meterId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Patch('meters/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update a meter' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async updateMeter(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/meters/${id}`, body);
+    this.events.emit('token_svc.meter.updated', { meterId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  // Literal `meters/rate-cards/:id/*` routes declared before `:meterId/rate-cards`.
+
+  @Post('meters/rate-cards/:id/publish')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Publish a DRAFT meter rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async publishMeterRateCard(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/meters/rate-cards/${id}/publish`, {});
+    this.events.emit('token_svc.meter_rate_card.published', { rateCardId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Post('meters/rate-cards/:id/retire')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Retire a PUBLISHED meter rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async retireMeterRateCard(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/meters/rate-cards/${id}/retire`, {});
+    this.events.emit('token_svc.meter_rate_card.retired', { rateCardId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Post('meters/rate-cards/:id/simulate')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Simulate rated cost and credits for a meter rate card' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async simulateMeterRateCard(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>): Promise<unknown> {
+    return this.client.adminPost(`/v1/admin/meters/rate-cards/${id}/simulate`, body);
+  }
+
+  @Get('meters/:meterId/rate-cards')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List rate cards for a meter' })
+  @ApiParam({ name: 'meterId', type: String, format: 'uuid' })
+  async listMeterRateCards(@Param('meterId', ParseUUIDPipe) meterId: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/meters/${meterId}/rate-cards`);
+  }
+
+  @Post('meters/:meterId/rate-cards')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a DRAFT rate card for a meter' })
+  @ApiParam({ name: 'meterId', type: String, format: 'uuid' })
+  async createMeterRateCard(@Param('meterId', ParseUUIDPipe) meterId: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>(`/v1/admin/meters/${meterId}/rate-cards`, body);
+    this.events.emit('token_svc.meter_rate_card.created', { meterId, rateCardId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Post('meter-events')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Submit a meter usage event on behalf of an org' })
+  async recordMeterEvent(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>('/v1/admin/meter-events', body);
+    this.events.emit('token_svc.meter_event.recorded', { eventId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Post('meter-events/batch')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Submit a batch of meter usage events on behalf of orgs' })
+  async recordMeterEventBatch(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ succeededCount?: number; failedCount?: number }>('/v1/admin/meter-events/batch', body);
+    this.events.emit('token_svc.meter_event.batch_recorded', { succeededCount: row?.succeededCount ?? 0, failedCount: row?.failedCount ?? 0, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Get('orgs/:id/meter-events')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List submitted meter events for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'meterSlug', required: false, type: String })
+  @ApiQuery({ name: 'from', required: false, type: String })
+  @ApiQuery({ name: 'to', required: false, type: String })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  async listOrgMeterEvents(@Param('id', ParseUUIDPipe) id: string, @Query('meterSlug') meterSlug?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('limit') limit?: string, @Query('cursor') cursor?: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/meter-events`, { meterSlug, from, to, limit, cursor });
+  }
+
+  @Post('orgs/:id/meter-events/:eventId/void')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Void a submitted meter event' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'eventId', type: String, format: 'uuid' })
+  async voidOrgMeterEvent(@Param('id', ParseUUIDPipe) id: string, @Param('eventId', ParseUUIDPipe) eventId: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/organizations/${id}/meter-events/${eventId}/void`, body);
+    this.events.emit('token_svc.meter_event.voided', { orgId: id, eventId, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Get('orgs/:id/rating-summary')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Canonical rated billing summary for an org and period' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: true, type: String })
+  @ApiQuery({ name: 'to', required: true, type: String })
+  async orgRatingSummary(@Param('id', ParseUUIDPipe) id: string, @Query('from') from: string, @Query('to') to: string): Promise<unknown> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    return this.client.adminGet(`/v1/admin/organizations/${id}/rating-summary`, { from, to });
+  }
+
+  @Get('orgs/:id/meter-usage/breakdown')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Time-bucketed meter usage breakdown for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'meterSlug', required: true, type: String })
+  @ApiQuery({ name: 'from', required: true, type: String })
+  @ApiQuery({ name: 'to', required: true, type: String })
+  @ApiQuery({ name: 'granularity', required: false, type: String })
+  @ApiQuery({ name: 'groupBy', required: false, type: String })
+  async orgMeterBreakdown(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('meterSlug') meterSlug: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('granularity') granularity?: string,
+    @Query('groupBy') groupBy?: string,
+  ): Promise<unknown> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    return this.client.adminGet(`/v1/admin/organizations/${id}/meter-usage/breakdown`, { meterSlug, from, to, granularity, groupBy });
+  }
+
+  @Get('orgs/:id/fee-schedules')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List base and flat fee schedules for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async listOrgFeeSchedules(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/fee-schedules`);
+  }
+
+  @Post('orgs/:id/fee-schedules')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a fee schedule for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async createOrgFeeSchedule(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>(`/v1/admin/organizations/${id}/fee-schedules`, body);
+    this.events.emit('token_svc.fee_schedule.created', { orgId: id, feeId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Patch('orgs/:id/fee-schedules/:feeId')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update a fee schedule for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'feeId', type: String, format: 'uuid' })
+  async updateOrgFeeSchedule(@Param('id', ParseUUIDPipe) id: string, @Param('feeId', ParseUUIDPipe) feeId: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/organizations/${id}/fee-schedules/${feeId}`, body);
+    this.events.emit('token_svc.fee_schedule.updated', { orgId: id, feeId, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('orgs/:id/fee-schedules/:feeId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Delete a fee schedule for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'feeId', type: String, format: 'uuid' })
+  async deleteOrgFeeSchedule(@Param('id', ParseUUIDPipe) id: string, @Param('feeId', ParseUUIDPipe) feeId: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/organizations/${id}/fee-schedules/${feeId}`);
+    this.events.emit('token_svc.fee_schedule.deleted', { orgId: id, feeId, ...auditActorFields(auditActorOf(user)) });
+  }
+
+  @Get('orgs/:id/meter-caps')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List meter caps for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async listOrgMeterCaps(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/meter-caps`);
+  }
+
+  @Post('orgs/:id/meter-caps')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a meter cap for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async createOrgMeterCap(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>(`/v1/admin/organizations/${id}/meter-caps`, body);
+    this.events.emit('token_svc.meter_cap.created', { orgId: id, capId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Patch('orgs/:id/meter-caps/:capId')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update a meter cap for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'capId', type: String, format: 'uuid' })
+  async updateOrgMeterCap(@Param('id', ParseUUIDPipe) id: string, @Param('capId', ParseUUIDPipe) capId: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/organizations/${id}/meter-caps/${capId}`, body);
+    this.events.emit('token_svc.meter_cap.updated', { orgId: id, capId, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('orgs/:id/meter-caps/:capId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Delete a meter cap for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'capId', type: String, format: 'uuid' })
+  async deleteOrgMeterCap(@Param('id', ParseUUIDPipe) id: string, @Param('capId', ParseUUIDPipe) capId: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/organizations/${id}/meter-caps/${capId}`);
+    this.events.emit('token_svc.meter_cap.deleted', { orgId: id, capId, ...auditActorFields(auditActorOf(user)) });
+  }
+
+  @Get('rating/cross-org-summary')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Cross-org rated revenue summary for a period' })
+  @ApiQuery({ name: 'from', required: true, type: String })
+  @ApiQuery({ name: 'to', required: true, type: String })
+  @ApiQuery({ name: 'onlyActive', required: false, type: String })
+  async crossOrgRatingSummary(@Query('from') from: string, @Query('to') to: string, @Query('onlyActive') onlyActive?: string): Promise<unknown> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    return this.client.adminGet('/v1/admin/rating/cross-org-summary', { from, to, onlyActive });
+  }
+
+  // ─── Plans & org entitlements ───────────────────────────────────────────────
+
+  @Get('plans')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List reusable billing plans and entitlement templates' })
+  async listPlans(): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/plans');
+  }
+
+  @Get('plans/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Get a single plan by id' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getPlan(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/plans/${id}`);
+  }
+
+  @Post('plans')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a reusable plan' })
+  async createPlan(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>('/v1/admin/plans', body);
+    this.events.emit('token_svc.plan.created', { planId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Patch('plans/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update a reusable plan' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async updatePlan(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/plans/${id}`, body);
+    this.events.emit('token_svc.plan.updated', { planId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('plans/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Delete a plan' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deletePlan(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/plans/${id}`);
+    this.events.emit('token_svc.plan.deleted', { planId: id, ...auditActorFields(auditActorOf(user)) });
+  }
+
+  @Get('orgs/:id/plan')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Get the active plan assignment for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getOrgPlan(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/plan`);
+  }
+
+  @Put('orgs/:id/plan')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Assign or switch a plan for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async assignOrgPlan(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPut(`/v1/admin/organizations/${id}/plan`, body);
+    this.events.emit('token_svc.org_plan.assigned', { orgId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('orgs/:id/plan')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Unassign the active plan from an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async unassignOrgPlan(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/organizations/${id}/plan`);
+    this.events.emit('token_svc.org_plan.unassigned', { orgId: id, ...auditActorFields(auditActorOf(user)) });
+  }
+
+  @Get('orgs/:id/entitlements')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Resolve merged plan entitlements, meter caps, and credit verdict for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getOrgEntitlements(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/entitlements`);
+  }
+
+  // ─── Feature definitions catalog ────────────────────────────────────────────
+
+  @Get('features')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List configured feature definitions' })
+  async listFeatures(): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/features');
+  }
+
+  @Get('features/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Get a single feature definition by id' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getFeature(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/features/${id}`);
+  }
+
+  @Post('features')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a reusable feature definition' })
+  async createFeature(@Body(ObjectBodyPipe) body: Record<string, unknown>): Promise<unknown> {
+    return this.client.adminPost('/v1/admin/features', body);
+  }
+
+  @Patch('features/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update a feature definition' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async updateFeature(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>): Promise<unknown> {
+    return this.client.adminPatch(`/v1/admin/features/${id}`, body);
+  }
+
+  @Delete('features/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Delete a feature definition' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deleteFeature(@Param('id', ParseUUIDPipe) id: string): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/features/${id}`);
+  }
+
+  // ─── Billing targets & submissions ──────────────────────────────────────────
+
+  @Get('billing-targets')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List billing submission targets' })
+  @ApiQuery({ name: 'orgId', required: false, format: 'uuid' })
+  async listBillingTargets(@Query('orgId', new ParseUUIDPipe({ optional: true })) orgId?: string): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/billing-targets', { orgId });
+  }
+
+  @Get('billing-targets/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Get a billing target by id' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getBillingTarget(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/billing-targets/${id}`);
+  }
+
+  @Post('billing-targets')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a billing submission target' })
+  async createBillingTarget(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>('/v1/admin/billing-targets', body);
+    this.events.emit('token_svc.billing_target.created', { targetId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Patch('billing-targets/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update a billing target' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async updateBillingTarget(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/billing-targets/${id}`, body);
+    this.events.emit('token_svc.billing_target.updated', { targetId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('billing-targets/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Delete a billing target' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deleteBillingTarget(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/billing-targets/${id}`);
+    this.events.emit('token_svc.billing_target.deleted', { targetId: id, ...auditActorFields(auditActorOf(user)) });
+  }
+
+  @Post('billing-targets/:id/preview')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Dry-run preview rendered CSV, mapped JSON, or Stripe requests for a target' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async previewBillingTarget(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>): Promise<unknown> {
+    return this.client.adminPost(`/v1/admin/billing-targets/${id}/preview`, body);
+  }
+
+  @Post('billing-targets/:id/submit')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Submit rated period summary to a billing target' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async submitBillingTarget(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>(`/v1/admin/billing-targets/${id}/submit`, body);
+    this.events.emit('token_svc.billing_target.submitted', { targetId: id, submissionId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Get('billing-submissions')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List billing submission history' })
+  @ApiQuery({ name: 'targetId', required: false, format: 'uuid' })
+  @ApiQuery({ name: 'orgId', required: false, format: 'uuid' })
+  @ApiQuery({ name: 'status', required: false, type: String })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  async listBillingSubmissions(
+    @Query('targetId', new ParseUUIDPipe({ optional: true })) targetId?: string,
+    @Query('orgId', new ParseUUIDPipe({ optional: true })) orgId?: string,
+    @Query('status') status?: string,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
+  ): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/billing-submissions', { targetId, orgId, status, limit, cursor });
+  }
+
+  @Get('billing-submissions/:id/csv')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Stream rendered CSV output for a billing submission' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async billingSubmissionCsv(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response): Promise<void> {
+    const upstream = await this.client.adminStream(`/v1/admin/billing-submissions/${id}/csv`);
+    const contentType = (upstream.headers['content-type'] as string | undefined) ?? 'text/csv; charset=utf-8';
+    const disposition = (upstream.headers['content-disposition'] as string | undefined) ?? `attachment; filename="billing-submission-${id}.csv"`;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', disposition);
+
+    upstream.data.on('error', (err: Error) => {
+      this.logger.warn(`billingSubmissionCsv upstream stream error submissionId=${id}: ${err.message}`);
+      if (!res.headersSent) {
+        res.removeHeader('Content-Disposition');
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.status(502).end('upstream error');
+      } else {
+        res.destroy();
+      }
+      upstream.data.destroy();
+    });
+
+    res.on('close', () => {
+      upstream.data.destroy();
+    });
+    if (res.destroyed) {
+      upstream.data.destroy();
+      return;
+    }
+
+    upstream.data.pipe(res);
+  }
+
+  @Post('billing-submissions/:id/replay')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Replay a previous or failed billing submission' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async replayBillingSubmission(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/billing-submissions/${id}/replay`, {});
+    this.events.emit('token_svc.billing_submission.replayed', { submissionId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  // ─── AI Copilot ─────────────────────────────────────────────────────────────
+
+  @Get('ai/settings')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Read current BYOK AI configuration metadata' })
+  async getAiSettings(): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/ai/settings');
+  }
+
+  @Put('ai/settings')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update BYOK AI provider/model/key/baseUrl settings' })
+  async updateAiSettings(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPut('/v1/admin/ai/settings', body);
+    this.events.emit('token_svc.ai_settings.updated', { ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Post('ai/chat')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Stream an admin AI copilot conversation' })
+  async aiChat(@Body(ObjectBodyPipe) body: Record<string, unknown>, @Res() res: Response): Promise<void> {
+    const abortCtrl = new AbortController();
+    const onClose = (): void => {
+      if (!res.writableEnded) abortCtrl.abort();
+    };
+    res.on('close', onClose);
+    if (res.destroyed) {
+      res.removeListener('close', onClose);
+      return;
+    }
+
+    let upstream;
+    try {
+      upstream = await this.client.adminPostStream('/v1/admin/ai/chat', body, abortCtrl.signal);
+    } catch (err) {
+      res.removeListener('close', onClose);
+      throw err;
+    }
+
+    for (const headerName of ['content-type', 'x-vercel-ai-ui-message-stream', 'cache-control', 'x-accel-buffering'] as const) {
+      const val: unknown = upstream.headers[headerName];
+      if (typeof val === 'string') res.setHeader(headerName, val);
+    }
+    res.flushHeaders();
+
+    upstream.data.on('error', (err: Error) => {
+      this.logger.warn(`aiChat upstream stream error: ${err.message}`);
+      res.destroy();
+      upstream.data.destroy();
+    });
+    res.on('close', () => {
+      upstream.data.destroy();
+    });
+    if (res.destroyed) {
+      upstream.data.destroy();
+      return;
+    }
+
+    upstream.data.pipe(res);
+  }
+
+  @Get('ai/proposals/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Inspect a pending AI write-action proposal' })
+  @ApiParam({ name: 'id', type: String })
+  async getAiProposal(@Param('id') id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/ai/proposals/${pathSegment('id', id)}`);
+  }
+
+  @Post('ai/proposals/:id/confirm')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Confirm and execute a pending AI write-action proposal' })
+  @ApiParam({ name: 'id', type: String })
+  async confirmAiProposal(@Param('id') id: string, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/ai/proposals/${pathSegment('id', id)}/confirm`, {});
+    this.events.emit('token_svc.ai_proposal.confirmed', { proposalId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('ai/proposals/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Cancel a pending AI write-action proposal' })
+  @ApiParam({ name: 'id', type: String })
+  async cancelAiProposal(@Param('id') id: string, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminDelete(`/v1/admin/ai/proposals/${pathSegment('id', id)}`);
+    this.events.emit('token_svc.ai_proposal.cancelled', { proposalId: id, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 }

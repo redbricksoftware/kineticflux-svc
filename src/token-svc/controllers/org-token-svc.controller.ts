@@ -431,4 +431,54 @@ export class OrgTokenSvcController {
     await this.assertOrgKnown(orgId);
     return this.client.adminPost<{ canceled: true }>(`/v1/organizations/${orgId}/billing/cancel`);
   }
+
+  // ─── Entitlements & meter usage self-service ────────────────────────────────
+
+  @Get('entitlements')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Unified entitlements snapshot (plan, feature flags, meter cap utilization, credits)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  async entitlements(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<unknown> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet(`/v1/admin/organizations/${orgId}/entitlements`);
+  }
+
+  @Get('meter-usage/summary')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Self-service rated period summary (LLM + meters + fees) for the org' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: true, type: String, description: 'ISO-8601 lower bound (inclusive)' })
+  @ApiQuery({ name: 'to', required: true, type: String, description: 'ISO-8601 upper bound (exclusive)' })
+  async meterUsageSummary(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string): Promise<unknown> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    assertDateOrder(from, to);
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet(`/v1/admin/organizations/${orgId}/rating-summary`, { from, to });
+  }
+
+  @Get('meter-usage/breakdown')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Self-service time-bucketed meter usage breakdown for the org' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'meterSlug', required: true, type: String })
+  @ApiQuery({ name: 'from', required: true, type: String, description: 'ISO-8601 lower bound (inclusive)' })
+  @ApiQuery({ name: 'to', required: true, type: String, description: 'ISO-8601 upper bound (exclusive)' })
+  @ApiQuery({ name: 'granularity', required: false, enum: ['day', 'hour'] })
+  @ApiQuery({ name: 'groupBy', required: false, type: String })
+  async meterUsageBreakdown(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('meterSlug') meterSlug: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('granularity') granularity?: string,
+    @Query('groupBy') groupBy?: string,
+  ): Promise<unknown> {
+    if (!meterSlug) throw new BadRequestException('meterSlug is required');
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    assertDateOrder(from, to);
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet(`/v1/admin/organizations/${orgId}/meter-usage/breakdown`, { meterSlug, from, to, granularity, groupBy });
+  }
 }

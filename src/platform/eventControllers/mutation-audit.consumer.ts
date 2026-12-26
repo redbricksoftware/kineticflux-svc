@@ -1105,4 +1105,181 @@ export class MutationAuditConsumer {
   async onTokenSvcPromoCodeMinted(p: Record<string, unknown>): Promise<void> {
     return this.record(this.actor(p), 'token_svc.promo_code.minted', null, 'token_promo_code', asStringOrNull(p['code']), { code: p['code'] ?? null });
   }
+
+  // ─── token_svc.* extended BFF proxy mutations ───────────────────────────────
+
+  @OnEvent('token_svc.webhook_delivery.replayed')
+  async onTokenSvcWebhookDeliveryReplayed(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.webhook_delivery.replayed', asStringOrNull(p['orgId']), 'token_webhook_delivery', asStringOrNull(p['deliveryId']));
+  }
+
+  @OnEvent('token_svc.webhook.tested')
+  async onTokenSvcWebhookTested(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.webhook.tested', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
+  }
+
+  @OnEvent('token_svc.credit_metering.updated')
+  async onTokenSvcCreditMeteringUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.credit_metering.updated', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
+  }
+
+  @OnEvent('token_svc.credit_rate_card.created')
+  async onTokenSvcCreditRateCardCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.credit_rate_card.created', null, 'credit_rate_card', asStringOrNull(p['rateCardId']));
+  }
+
+  @OnEvent('token_svc.credit_rate_card.updated')
+  async onTokenSvcCreditRateCardUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.credit_rate_card.updated', null, 'credit_rate_card', asStringOrNull(p['rateCardId']));
+  }
+
+  @OnEvent('token_svc.credit_rate_card.deleted')
+  async onTokenSvcCreditRateCardDeleted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.credit_rate_card.deleted', null, 'credit_rate_card', asStringOrNull(p['rateCardId']));
+  }
+
+  @OnEvent('token_svc.credit_rate_card.published')
+  async onTokenSvcCreditRateCardPublished(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.credit_rate_card.published', null, 'credit_rate_card', asStringOrNull(p['rateCardId']));
+  }
+
+  @OnEvent('token_svc.credit_rate_card.retired')
+  async onTokenSvcCreditRateCardRetired(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.credit_rate_card.retired', null, 'credit_rate_card', asStringOrNull(p['rateCardId']));
+  }
+
+  @OnEvent('token_svc.meter.created')
+  async onTokenSvcMeterCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter.created', null, 'token_meter', asStringOrNull(p['meterId']));
+  }
+
+  @OnEvent('token_svc.meter.updated')
+  async onTokenSvcMeterUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter.updated', null, 'token_meter', asStringOrNull(p['meterId']));
+  }
+
+  @OnEvent('token_svc.meter_rate_card.created')
+  async onTokenSvcMeterRateCardCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_rate_card.created', null, 'token_meter_rate_card', asStringOrNull(p['rateCardId']), { meterId: p['meterId'] ?? null });
+  }
+
+  @OnEvent('token_svc.meter_rate_card.published')
+  async onTokenSvcMeterRateCardPublished(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_rate_card.published', null, 'token_meter_rate_card', asStringOrNull(p['rateCardId']));
+  }
+
+  @OnEvent('token_svc.meter_rate_card.retired')
+  async onTokenSvcMeterRateCardRetired(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_rate_card.retired', null, 'token_meter_rate_card', asStringOrNull(p['rateCardId']));
+  }
+
+  @OnEvent('token_svc.meter_event.recorded')
+  async onTokenSvcMeterEventRecorded(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_event.recorded', null, 'token_meter_event', asStringOrNull(p['eventId']));
+  }
+
+  @OnEvent('token_svc.meter_event.batch_recorded')
+  async onTokenSvcMeterEventBatchRecorded(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_event.batch_recorded', null, 'token_meter_event', null, { succeededCount: p['succeededCount'] ?? 0, failedCount: p['failedCount'] ?? 0 });
+  }
+
+  @OnEvent('token_svc.meter_event.voided')
+  async onTokenSvcMeterEventVoided(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_event.voided', asStringOrNull(p['orgId']), 'token_meter_event', asStringOrNull(p['eventId']));
+  }
+
+  @OnEvent('token_svc.fee_schedule.created')
+  async onTokenSvcFeeScheduleCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.fee_schedule.created', asStringOrNull(p['orgId']), 'token_fee_schedule', asStringOrNull(p['feeId']));
+  }
+
+  @OnEvent('token_svc.fee_schedule.updated')
+  async onTokenSvcFeeScheduleUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.fee_schedule.updated', asStringOrNull(p['orgId']), 'token_fee_schedule', asStringOrNull(p['feeId']));
+  }
+
+  @OnEvent('token_svc.fee_schedule.deleted')
+  async onTokenSvcFeeScheduleDeleted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.fee_schedule.deleted', asStringOrNull(p['orgId']), 'token_fee_schedule', asStringOrNull(p['feeId']));
+  }
+
+  @OnEvent('token_svc.meter_cap.created')
+  async onTokenSvcMeterCapCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_cap.created', asStringOrNull(p['orgId']), 'token_meter_cap', asStringOrNull(p['capId']));
+  }
+
+  @OnEvent('token_svc.meter_cap.updated')
+  async onTokenSvcMeterCapUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_cap.updated', asStringOrNull(p['orgId']), 'token_meter_cap', asStringOrNull(p['capId']));
+  }
+
+  @OnEvent('token_svc.meter_cap.deleted')
+  async onTokenSvcMeterCapDeleted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.meter_cap.deleted', asStringOrNull(p['orgId']), 'token_meter_cap', asStringOrNull(p['capId']));
+  }
+
+  @OnEvent('token_svc.plan.created')
+  async onTokenSvcPlanCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.plan.created', null, 'token_plan', asStringOrNull(p['planId']));
+  }
+
+  @OnEvent('token_svc.plan.updated')
+  async onTokenSvcPlanUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.plan.updated', null, 'token_plan', asStringOrNull(p['planId']));
+  }
+
+  @OnEvent('token_svc.plan.deleted')
+  async onTokenSvcPlanDeleted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.plan.deleted', null, 'token_plan', asStringOrNull(p['planId']));
+  }
+
+  @OnEvent('token_svc.org_plan.assigned')
+  async onTokenSvcOrgPlanAssigned(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.org_plan.assigned', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
+  }
+
+  @OnEvent('token_svc.org_plan.unassigned')
+  async onTokenSvcOrgPlanUnassigned(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.org_plan.unassigned', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
+  }
+
+  @OnEvent('token_svc.billing_target.created')
+  async onTokenSvcBillingTargetCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.billing_target.created', null, 'token_billing_target', asStringOrNull(p['targetId']));
+  }
+
+  @OnEvent('token_svc.billing_target.updated')
+  async onTokenSvcBillingTargetUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.billing_target.updated', null, 'token_billing_target', asStringOrNull(p['targetId']));
+  }
+
+  @OnEvent('token_svc.billing_target.deleted')
+  async onTokenSvcBillingTargetDeleted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.billing_target.deleted', null, 'token_billing_target', asStringOrNull(p['targetId']));
+  }
+
+  @OnEvent('token_svc.billing_target.submitted')
+  async onTokenSvcBillingTargetSubmitted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.billing_target.submitted', null, 'token_billing_target', asStringOrNull(p['targetId']), { submissionId: p['submissionId'] ?? null });
+  }
+
+  @OnEvent('token_svc.billing_submission.replayed')
+  async onTokenSvcBillingSubmissionReplayed(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.billing_submission.replayed', null, 'token_billing_submission', asStringOrNull(p['submissionId']));
+  }
+
+  @OnEvent('token_svc.ai_settings.updated')
+  async onTokenSvcAiSettingsUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.ai_settings.updated', null, 'token_ai_settings', null);
+  }
+
+  @OnEvent('token_svc.ai_proposal.confirmed')
+  async onTokenSvcAiProposalConfirmed(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.ai_proposal.confirmed', null, 'token_ai_proposal', asStringOrNull(p['proposalId']));
+  }
+
+  @OnEvent('token_svc.ai_proposal.cancelled')
+  async onTokenSvcAiProposalCancelled(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.ai_proposal.cancelled', null, 'token_ai_proposal', asStringOrNull(p['proposalId']));
+  }
 }

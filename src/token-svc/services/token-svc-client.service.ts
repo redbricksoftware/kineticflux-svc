@@ -523,6 +523,23 @@ export class TokenSvcClientService implements OnModuleDestroy {
     }
   }
 
+  async adminPostStream(path: string, body: unknown, signal?: AbortSignal): Promise<AxiosResponse<Readable>> {
+    try {
+      return await this.client.request<Readable>({
+        method: 'POST',
+        url: path,
+        data: body,
+        headers: this.adminHeaders(),
+        responseType: 'stream',
+        timeout: 120_000,
+        signal,
+        validateStatus: (status) => status >= 200 && status < 300,
+      });
+    } catch (err) {
+      throw await this.toHttpFromStream(err, path);
+    }
+  }
+
   /**
    * RES-SVC-14: bound a CSV response body that axios's request timeout no
    * longer covers (it stops applying once headers arrive). Destroying the

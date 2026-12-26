@@ -20,6 +20,7 @@ import { TokenWebhookController } from './controllers/token-webhook.controller.j
 import { AdminTokenSvcController } from './controllers/admin-token-svc.controller.js';
 import { OrgTokenSvcController } from './controllers/org-token-svc.controller.js';
 import { PublicCatalogController } from './controllers/public-catalog.controller.js';
+import { PublicTokenSvcController } from './controllers/public-token-svc.controller.js';
 
 const ENTITIES = [TokenWebhookConfig];
 
@@ -34,7 +35,7 @@ const ENTITIES = [TokenWebhookConfig];
     TypeOrmModule.forFeature([Organization], 'read'),
     TypeOrmModule.forFeature([FlowRun, Flow], 'read'),
   ],
-  controllers: [TokenWebhookController, AdminTokenSvcController, OrgTokenSvcController, PublicCatalogController],
+  controllers: [TokenWebhookController, AdminTokenSvcController, OrgTokenSvcController, PublicCatalogController, PublicTokenSvcController],
   providers: [KFEventEmitterV2, TokenSvcProvisioningService, TokenSvcProvisioningScheduler, TokenSvcClientService, UsageOutboxService, OrgKeyResolverService, TokenWebhookSignatureGuard, TopFlowsEnrichmentService, CreditEstimateService],
   exports: [TokenSvcProvisioningService, TokenSvcClientService, UsageOutboxService, OrgKeyResolverService],
 })

@@ -698,4 +698,50 @@ describe('OrgTokenSvcController', () => {
       expect(perms).toEqual([PermissionENUM.BILLING_MANAGE]);
     });
   });
+
+  describe('entitlements & meter usage self-service', () => {
+    const reflector = new Reflector();
+    const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+
+    it('proxies GET entitlements with FLOW_READ and assertOrgKnown', async () => {
+      const snapshot = { plan: null, features: {} };
+      clientMock.adminGet.mockResolvedValueOnce(snapshot);
+
+      const res = await controller.entitlements(ORG);
+
+      expect(res).toBe(snapshot);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/entitlements`);
+      expect(reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.entitlements)).toEqual([PermissionENUM.FLOW_READ]);
+    });
+
+    it('proxies GET meter-usage/summary with ISO date validation', async () => {
+      const summary = { totalCents: '0' };
+      clientMock.adminGet.mockResolvedValueOnce(summary);
+
+      const res = await controller.meterUsageSummary(ORG, '2026-12-01', '2026-12-31');
+
+      expect(res).toBe(summary);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/rating-summary`, { from: '2026-12-01', to: '2026-12-31' });
+      expect(reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.meterUsageSummary)).toEqual([PermissionENUM.FLOW_READ]);
+    });
+
+    it('proxies GET meter-usage/breakdown and requires meterSlug', async () => {
+      await expect(controller.meterUsageBreakdown(ORG, '', '2026-12-01', '2026-12-31')).rejects.toThrow();
+
+      const breakdown = { buckets: [] };
+      clientMock.adminGet.mockResolvedValueOnce(breakdown);
+      const res = await controller.meterUsageBreakdown(ORG, 'api_calls', '2026-12-01', '2026-12-31', 'day', 'region');
+
+      expect(res).toBe(breakdown);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/meter-usage/breakdown`, {
+        meterSlug: 'api_calls',
+        from: '2026-12-01',
+        to: '2026-12-31',
+        granularity: 'day',
+        groupBy: 'region',
+      });
+      expect(reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.meterUsageBreakdown)).toEqual([PermissionENUM.FLOW_READ]);
+    });
+  });
 });

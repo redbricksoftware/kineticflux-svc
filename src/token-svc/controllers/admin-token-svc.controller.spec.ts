@@ -55,7 +55,7 @@ import type { MintPromoCodeDTO } from '@kineticflux/shared-dto/billing/promoCode
 
 describe('AdminTokenSvcController — catalog routes', () => {
   let controller: AdminTokenSvcController;
-  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut' | 'adminDelete' | 'adminPatch' | 'adminStream'>>;
+  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut' | 'adminDelete' | 'adminPatch' | 'adminStream' | 'adminPostStream'>>;
   const eventsMock = { emit: jest.fn() };
   // The pricing routes gate on FLUX_PRICING_CONFIGURE, so their acting user is
   // not necessarily a PLATFORM_ADMIN — see the emit payloads' missing actorRole.
@@ -82,6 +82,7 @@ describe('AdminTokenSvcController — catalog routes', () => {
       adminDelete: jest.fn(),
       adminPatch: jest.fn(),
       adminStream: jest.fn(),
+      adminPostStream: jest.fn(),
     };
     eventsMock.emit.mockReset();
 
@@ -1097,6 +1098,384 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.mintPromoCode);
       expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  // ─── Extended BFF proxy routes ─────────────────────────────────────────────
+
+  describe('extended BFF proxy routes', () => {
+    const ORG = '11111111-1111-1111-1111-111111111111';
+    const ID2 = '22222222-2222-2222-2222-222222222222';
+    const reflector = new Reflector();
+    const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const permsOf = (name: string) => reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto[name]);
+
+    it('preserves alertEventFilter when returned by token-svc webhooks endpoints', async () => {
+      const orgWithFilter = {
+        id: ORG,
+        alertWebhookUrl: 'https://hooks.example.com/alerts',
+        alertWebhookConfigured: true,
+        alertEventFilter: ['credit.threshold'],
+        billingWebhookUrl: null,
+        billingWebhookConfigured: false,
+        emailRecipients: ['ops@example.com'],
+        billingExportDayOfMonth: 1,
+      };
+      clientMock.adminGet.mockResolvedValueOnce(orgWithFilter);
+      expect(await controller.getWebhooks(ORG)).toEqual({
+        orgId: ORG,
+        alertWebhookUrl: 'https://hooks.example.com/alerts',
+        alertWebhookConfigured: true,
+        alertEventFilter: ['credit.threshold'],
+        billingWebhookUrl: null,
+        billingWebhookConfigured: false,
+        emailRecipients: ['ops@example.com'],
+        billingExportDayOfMonth: 1,
+      });
+    });
+
+    it('proxies webhook deliveries, replay, and test ping', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], nextCursor: null });
+      await controller.listWebhookDeliveries(ORG, '20', 'cur1', 'webhook.test', 'DELIVERED');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/webhooks/deliveries`, {
+        limit: '20',
+        cursor: 'cur1',
+        eventType: 'webhook.test',
+        status: 'DELIVERED',
+      });
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.replayWebhookDelivery(ORG, ID2, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/webhooks/deliveries/${ID2}/replay`, {});
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.webhook_delivery.replayed', { orgId: ORG, deliveryId: ID2, ...ACTOR_FIELDS });
+
+      clientMock.adminPost.mockResolvedValueOnce({ delivered: true });
+      await controller.testWebhook(ORG, { message: 'hi' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/webhooks/test`, { message: 'hi' });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.webhook.tested', { orgId: ORG, ...ACTOR_FIELDS });
+
+      for (const fn of ['listWebhookDeliveries', 'replayWebhookDelivery', 'testWebhook']) {
+        expect(permsOf(fn)).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+      }
+    });
+
+    it('proxies usage limit, rollups, breakdown, credit policy GET, metering PUT, grants GET', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.adminListUsage(ORG, '2026-12-01', '2026-12-31', 'c1', '50');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/usage`, {
+        from: '2026-12-01',
+        to: '2026-12-31',
+        cursor: 'c1',
+        limit: '50',
+      });
+
+      clientMock.adminGet.mockResolvedValueOnce({ days: [] });
+      await controller.adminUsageRollups(ORG, '2026-12-01', '2026-12-31', 'day');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/rollups`, { from: '2026-12-01', to: '2026-12-31', granularity: 'day' });
+      await expect(controller.adminUsageRollups(ORG, 'bad-date', '2026-12-31')).rejects.toThrow(BadRequestException);
+
+      clientMock.adminGet.mockResolvedValueOnce({ rows: [] });
+      await controller.adminUsageBreakdown(ORG, '2026-12-01', '2026-12-31', 'VENDOR');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/breakdown`, { from: '2026-12-01', to: '2026-12-31', by: 'VENDOR' });
+
+      clientMock.adminGet.mockResolvedValueOnce({ orgId: ORG });
+      await controller.getCreditPolicy(ORG);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/policy`);
+
+      clientMock.adminPut.mockResolvedValueOnce({ metered: false, changed: true });
+      await controller.setCreditMetering(ORG, { metered: false, reason: 'test' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPut).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/metering`, { metered: false, reason: 'test' });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_metering.updated', { orgId: ORG, ...ACTOR_FIELDS });
+
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], nextCursor: null });
+      await controller.listCreditGrants(ORG, '10', 'cur');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/grants`, { limit: '10', cursor: 'cur' });
+    });
+
+    it('proxies credit rate cards with FLUX_PRICING_VIEW/CONFIGURE permissions', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], nextCursor: null });
+      await controller.listCreditRateCards('PUBLISHED', 'openai', 'gpt-4o');
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/credit/rate-cards', { status: 'PUBLISHED', llmSlug: 'openai', modelSlug: 'gpt-4o' });
+
+      clientMock.adminGet.mockResolvedValueOnce({ id: ID2 });
+      await controller.getCreditRateCard(ID2);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/credit/rate-cards/${ID2}`);
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.createCreditRateCard({ slug: 's' }, PRICING_ADMIN);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/credit/rate-cards', { slug: 's' });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_rate_card.created', { rateCardId: ID2, actorUserId: PRICING_ADMIN.sub });
+
+      clientMock.adminPatch.mockResolvedValueOnce({ id: ID2 });
+      await controller.updateCreditRateCard(ID2, { displayName: 'x' }, PRICING_ADMIN);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/credit/rate-cards/${ID2}`, { displayName: 'x' });
+
+      clientMock.adminDelete.mockResolvedValueOnce(undefined);
+      await controller.deleteCreditRateCard(ID2, PRICING_ADMIN);
+      expect(clientMock.adminDelete).toHaveBeenCalledWith(`/v1/admin/credit/rate-cards/${ID2}`);
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.publishCreditRateCard(ID2, {}, PRICING_ADMIN);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/credit/rate-cards/${ID2}/publish`, {});
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.retireCreditRateCard(ID2, {}, PRICING_ADMIN);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/credit/rate-cards/${ID2}/retire`, {});
+
+      clientMock.adminGet.mockResolvedValueOnce({ marginBps: 2000 });
+      await controller.creditRateCardMarginReadout(ID2);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/credit/rate-cards/${ID2}/margin-readout`);
+
+      for (const fn of ['listCreditRateCards', 'getCreditRateCard', 'creditRateCardMarginReadout']) {
+        expect(permsOf(fn)).toEqual([PermissionENUM.FLUX_PRICING_VIEW]);
+      }
+      for (const fn of ['createCreditRateCard', 'updateCreditRateCard', 'deleteCreditRateCard', 'publishCreditRateCard', 'retireCreditRateCard']) {
+        expect(permsOf(fn)).toEqual([PermissionENUM.FLUX_PRICING_CONFIGURE]);
+      }
+    });
+
+    it('proxies meters, rate cards, events, fees, caps, and cross-org rating', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listMeters();
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/meters');
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.createMeter({ slug: 'api_calls' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/meters', { slug: 'api_calls' });
+
+      clientMock.adminPatch.mockResolvedValueOnce({ id: ID2 });
+      await controller.updateMeter(ID2, { displayName: 'API' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/meters/${ID2}`, { displayName: 'API' });
+
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listMeterRateCards(ID2);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/meters/${ID2}/rate-cards`);
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.createMeterRateCard(ID2, { pricingModel: 'PER_UNIT' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/meters/${ID2}/rate-cards`, { pricingModel: 'PER_UNIT' });
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.publishMeterRateCard(ID2, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/meters/rate-cards/${ID2}/publish`, {});
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.retireMeterRateCard(ID2, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/meters/rate-cards/${ID2}/retire`, {});
+
+      clientMock.adminPost.mockResolvedValueOnce({ totalUsd: '$1.00' });
+      await controller.simulateMeterRateCard(ID2, { quantity: '10' });
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/meters/rate-cards/${ID2}/simulate`, { quantity: '10' });
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.recordMeterEvent({ orgId: ORG }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/meter-events', { orgId: ORG });
+
+      clientMock.adminPost.mockResolvedValueOnce({ succeededCount: 1, failedCount: 0 });
+      await controller.recordMeterEventBatch({ events: [] }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/meter-events/batch', { events: [] });
+
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listOrgMeterEvents(ORG, 'api_calls', '2026-12-01', '2026-12-31', '10', 'c');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/meter-events`, {
+        meterSlug: 'api_calls',
+        from: '2026-12-01',
+        to: '2026-12-31',
+        limit: '10',
+        cursor: 'c',
+      });
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.voidOrgMeterEvent(ORG, ID2, { reason: 'dup' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/meter-events/${ID2}/void`, { reason: 'dup' });
+
+      clientMock.adminGet.mockResolvedValueOnce({});
+      await controller.orgRatingSummary(ORG, '2026-12-01', '2026-12-31');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/rating-summary`, { from: '2026-12-01', to: '2026-12-31' });
+
+      clientMock.adminGet.mockResolvedValueOnce({});
+      await controller.orgMeterBreakdown(ORG, 'api_calls', '2026-12-01', '2026-12-31', 'day', 'region');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/meter-usage/breakdown`, {
+        meterSlug: 'api_calls',
+        from: '2026-12-01',
+        to: '2026-12-31',
+        granularity: 'day',
+        groupBy: 'region',
+      });
+
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listOrgFeeSchedules(ORG);
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.createOrgFeeSchedule(ORG, { name: 'Base' }, PLATFORM_ADMIN_USER);
+      clientMock.adminPatch.mockResolvedValueOnce({ id: ID2 });
+      await controller.updateOrgFeeSchedule(ORG, ID2, { name: 'Base2' }, PLATFORM_ADMIN_USER);
+      clientMock.adminDelete.mockResolvedValueOnce(undefined);
+      await controller.deleteOrgFeeSchedule(ORG, ID2, PLATFORM_ADMIN_USER);
+
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listOrgMeterCaps(ORG);
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.createOrgMeterCap(ORG, { meterSlug: 'api_calls' }, PLATFORM_ADMIN_USER);
+      clientMock.adminPatch.mockResolvedValueOnce({ id: ID2 });
+      await controller.updateOrgMeterCap(ORG, ID2, { enforceHardCap: true }, PLATFORM_ADMIN_USER);
+      clientMock.adminDelete.mockResolvedValueOnce(undefined);
+      await controller.deleteOrgMeterCap(ORG, ID2, PLATFORM_ADMIN_USER);
+
+      clientMock.adminGet.mockResolvedValueOnce({});
+      await controller.crossOrgRatingSummary('2026-12-01', '2026-12-31', 'true');
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/rating/cross-org-summary', {
+        from: '2026-12-01',
+        to: '2026-12-31',
+        onlyActive: 'true',
+      });
+    });
+
+    it('proxies plans, org plan assignment, entitlements, billing targets & submissions', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listPlans();
+      clientMock.adminGet.mockResolvedValueOnce({ id: ID2 });
+      await controller.getPlan(ID2);
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.createPlan({ slug: 'pro' }, PLATFORM_ADMIN_USER);
+      clientMock.adminPatch.mockResolvedValueOnce({ id: ID2 });
+      await controller.updatePlan(ID2, { name: 'Pro' }, PLATFORM_ADMIN_USER);
+      clientMock.adminDelete.mockResolvedValueOnce(undefined);
+      await controller.deletePlan(ID2, PLATFORM_ADMIN_USER);
+
+      clientMock.adminGet.mockResolvedValueOnce(null);
+      await controller.getOrgPlan(ORG);
+      clientMock.adminPut.mockResolvedValueOnce({ planId: ID2 });
+      await controller.assignOrgPlan(ORG, { planId: ID2 }, PLATFORM_ADMIN_USER);
+      clientMock.adminDelete.mockResolvedValueOnce(undefined);
+      await controller.unassignOrgPlan(ORG, PLATFORM_ADMIN_USER);
+      clientMock.adminGet.mockResolvedValueOnce({});
+      await controller.getOrgEntitlements(ORG);
+
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listFeatures();
+      clientMock.adminGet.mockResolvedValueOnce({ id: ID2 });
+      await controller.getFeature(ID2);
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.createFeature({ key: 'supportTier', name: 'Support tier', valueType: 'single_select', options: ['email', 'priority'] });
+      clientMock.adminPatch.mockResolvedValueOnce({ id: ID2 });
+      await controller.updateFeature(ID2, { name: 'Support Tier' });
+      clientMock.adminDelete.mockResolvedValueOnce(undefined);
+      await controller.deleteFeature(ID2);
+
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listBillingTargets(ORG);
+      clientMock.adminGet.mockResolvedValueOnce({ id: ID2 });
+      await controller.getBillingTarget(ID2);
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.createBillingTarget({ type: 'CSV_TEMPLATE' }, PLATFORM_ADMIN_USER);
+      clientMock.adminPatch.mockResolvedValueOnce({ id: ID2 });
+      await controller.updateBillingTarget(ID2, { isActive: false }, PLATFORM_ADMIN_USER);
+      clientMock.adminDelete.mockResolvedValueOnce(undefined);
+      await controller.deleteBillingTarget(ID2, PLATFORM_ADMIN_USER);
+      clientMock.adminPost.mockResolvedValueOnce({ preview: true });
+      await controller.previewBillingTarget(ID2, { orgId: ORG });
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.submitBillingTarget(ID2, { orgId: ORG }, PLATFORM_ADMIN_USER);
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.listBillingSubmissions(ID2, ORG, 'SUCCEEDED', '20', 'cur');
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.replayBillingSubmission(ID2, PLATFORM_ADMIN_USER);
+
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/billing-submissions', {
+        targetId: ID2,
+        orgId: ORG,
+        status: 'SUCCEEDED',
+        limit: '20',
+        cursor: 'cur',
+      });
+    });
+
+    it('streams billing submission CSV and proxies AI settings/chat/proposals', async () => {
+      const csvStream = Readable.from(['col1,col2\n']);
+      clientMock.adminStream.mockResolvedValueOnce({ headers: {}, data: csvStream } as unknown as AxiosResponse<Readable>);
+      const headers: Record<string, string> = {};
+      const chunks: string[] = [];
+      let ended!: () => void;
+      const done = new Promise<void>((r) => {
+        ended = r;
+      });
+      const resMock = {
+        headersSent: false,
+        destroyed: false,
+        setHeader: (k: string, v: string) => {
+          headers[k] = v;
+        },
+        removeHeader: jest.fn(),
+        on: jest.fn(),
+        write: (c: Buffer) => {
+          chunks.push(c.toString());
+          return true;
+        },
+        end: () => {
+          ended();
+        },
+        once: jest.fn(),
+        emit: jest.fn(),
+        destroy: jest.fn(),
+      } as unknown as Response;
+      await controller.billingSubmissionCsv(ID2, resMock);
+      await done;
+      expect(headers['Content-Type']).toBe('text/csv; charset=utf-8');
+      expect(headers['Content-Disposition']).toBe(`attachment; filename="billing-submission-${ID2}.csv"`);
+      expect(chunks.join('')).toBe('col1,col2\n');
+
+      clientMock.adminGet.mockResolvedValueOnce({ configured: false });
+      await controller.getAiSettings();
+      clientMock.adminPut.mockResolvedValueOnce({ configured: true });
+      await controller.updateAiSettings({ provider: 'openai' }, PLATFORM_ADMIN_USER);
+      clientMock.adminGet.mockResolvedValueOnce({ id: 'prop-1' });
+      await controller.getAiProposal('prop-1');
+      clientMock.adminPost.mockResolvedValueOnce({ ok: true });
+      await controller.confirmAiProposal('prop-1', PLATFORM_ADMIN_USER);
+      clientMock.adminDelete.mockResolvedValueOnce({ status: 'cancelled' });
+      await controller.cancelAiProposal('prop-1', PLATFORM_ADMIN_USER);
+
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/ai/proposals/prop-1');
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/ai/proposals/prop-1/confirm', {});
+      expect(clientMock.adminDelete).toHaveBeenCalledWith('/v1/admin/ai/proposals/prop-1');
+
+      const aiStream = Readable.from(['data: ok\n\n']);
+      clientMock.adminPostStream.mockResolvedValueOnce({
+        headers: { 'content-type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
+        data: aiStream,
+      } as unknown as AxiosResponse<Readable>);
+      const aiHeaders: Record<string, string> = {};
+      const aiChunks: string[] = [];
+      let aiEnded!: () => void;
+      const aiDone = new Promise<void>((r) => {
+        aiEnded = r;
+      });
+      const aiRes = {
+        headersSent: false,
+        destroyed: false,
+        writableEnded: false,
+        setHeader: (k: string, v: string) => {
+          aiHeaders[k] = v;
+        },
+        flushHeaders: jest.fn(),
+        on: jest.fn(),
+        once: jest.fn(),
+        emit: jest.fn(),
+        removeListener: jest.fn(),
+        write: (c: Buffer) => {
+          aiChunks.push(c.toString());
+          return true;
+        },
+        end: () => {
+          aiEnded();
+        },
+        destroy: jest.fn(),
+      } as unknown as Response;
+      await controller.aiChat({ messages: [] }, aiRes);
+      await aiDone;
+      expect(aiHeaders['content-type']).toBe('text/event-stream');
+      expect(aiHeaders['x-vercel-ai-ui-message-stream']).toBe('v1');
+      expect(aiChunks.join('')).toBe('data: ok\n\n');
     });
   });
 });
