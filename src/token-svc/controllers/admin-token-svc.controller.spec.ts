@@ -17,6 +17,7 @@ import type { AddressInfo } from 'node:net';
 import type { AxiosResponse } from 'axios';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
+import { WebhookEventTypeENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
@@ -1115,7 +1116,7 @@ describe('AdminTokenSvcController — catalog routes', () => {
         id: ORG,
         alertWebhookUrl: 'https://hooks.example.com/alerts',
         alertWebhookConfigured: true,
-        alertEventFilter: ['credit.threshold'],
+        alertEventFilter: [WebhookEventTypeENUM.CREDIT_THRESHOLD_REACHED],
         billingWebhookUrl: null,
         billingWebhookConfigured: false,
         emailRecipients: ['ops@example.com'],
@@ -1126,7 +1127,7 @@ describe('AdminTokenSvcController — catalog routes', () => {
         orgId: ORG,
         alertWebhookUrl: 'https://hooks.example.com/alerts',
         alertWebhookConfigured: true,
-        alertEventFilter: ['credit.threshold'],
+        alertEventFilter: [WebhookEventTypeENUM.CREDIT_THRESHOLD_REACHED],
         billingWebhookUrl: null,
         billingWebhookConfigured: false,
         emailRecipients: ['ops@example.com'],
