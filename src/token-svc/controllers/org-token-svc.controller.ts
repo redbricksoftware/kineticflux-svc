@@ -100,6 +100,12 @@ function assertIdempotencyKey(value: string): void {
   if (value.length === 0 || value.length > 255) {
     throw new BadRequestException('Idempotency-Key header must be a non-empty string of at most 255 characters');
   }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      throw new BadRequestException('Idempotency-Key header must not contain control characters');
+    }
+  }
 }
 
 /**
@@ -242,7 +248,7 @@ export class OrgTokenSvcController {
     // Apply alias first (e.g. 'flow' → 'flow_run_id'), then validate against the enum.
     // ParseEnumPipe is intentionally NOT used — the web client sends alias values ('flow')
     // not present in UsageBreakdownDimensionENUM; ParseEnumPipe would 400 before the handler.
-    const mappedBy = BY_ALIAS[by] ?? by;
+    const mappedBy = Object.hasOwn(BY_ALIAS, by) ? BY_ALIAS[by] : by;
     if (!VALID_BY_VALUES.has(mappedBy)) {
       throw new BadRequestException(`"by" must be one of: ${[...Object.keys(BY_ALIAS), ...VALID_BY_VALUES].join(', ')}`);
     }

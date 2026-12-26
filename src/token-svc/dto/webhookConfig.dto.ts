@@ -1,6 +1,6 @@
 import type { UpdateOrgWebhooksDTO as SdkUpdateOrgWebhooksDTO, OrgWebhooksDTO as SdkOrgWebhooksDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsEmail, IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsEmail, IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { IsPublicUrl } from '@kineticflux/shared-dto/validators/isPublicUrl.validator';
 
 export class UpdateOrgWebhooksDTO implements SdkUpdateOrgWebhooksDTO {
@@ -35,6 +35,7 @@ export class UpdateOrgWebhooksDTO implements SdkUpdateOrgWebhooksDTO {
 
   @ApiPropertyOptional({ description: 'Recipients for cap alerts and billing-export emails.', type: [String], example: ['ops@acme.com'] })
   @IsArray()
+  @ArrayMaxSize(50)
   @IsOptional()
   @IsEmail({}, { each: true })
   emailRecipients?: string[];
@@ -42,7 +43,9 @@ export class UpdateOrgWebhooksDTO implements SdkUpdateOrgWebhooksDTO {
   @ApiPropertyOptional({ description: 'Optional allow-list of alert webhook event types. Null clears the filter (receive all).', type: [String], nullable: true })
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(50)
   @IsString({ each: true })
+  @MaxLength(100, { each: true })
   alertEventFilter?: string[] | null;
 
   @ApiPropertyOptional({ description: 'Day of month for the monthly billing export (1-28).', example: 1, type: Number, minimum: 1, maximum: 28 })

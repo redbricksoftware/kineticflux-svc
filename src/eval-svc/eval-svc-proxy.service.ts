@@ -46,6 +46,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
     // (Option B — see commit message for full rationale).
     this.client = axios.create({
       baseURL: this.baseURL,
+      allowAbsoluteUrls: false,
       httpAgent: new http.Agent({ keepAlive: true }),
     });
   }

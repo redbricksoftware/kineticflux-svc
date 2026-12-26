@@ -184,6 +184,8 @@ describe('EvalSvcProxyController', () => {
     ['/admin/eval-svc/%2Finternal', 'encoded leading slash (%2F) — was bypass vector before normalize'],
     ['/admin/eval-svc/%2Finternal%2Fanything', 'encoded slashes around segment'],
     ['/admin/eval-svc/..%2F..%2Finternal', 'dot-segment traversal + encoded slash'],
+    ['/admin/eval-svc/%2569nternal/secrets', 'double-encoded %2569nternal bypass'],
+    ['/admin/eval-svc/%252e%252e/internal/secrets', 'double-encoded traversal bypass'],
   ])('refuses percent-encoded /internal path: %s (%s)', async (path) => {
     // G4 fix: posix.normalize(decodeURIComponent(stripped)) collapses encoded chars
     // AND encoded slashes/dot-segments before the /internal check.
@@ -206,6 +208,18 @@ describe('EvalSvcProxyController', () => {
     const req = makeReq({ method: 'GET', path: '/admin/eval-svc/test/%' });
     const res = makeRes();
     await expect(controller.proxyAll(req, res)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('forwards normalizedPath (never raw protocol-relative //host) and rejects control chars / bad SSE methods', async () => {
+    proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
+    const protoReq = makeReq({ method: 'GET', path: '/admin/eval-svc//attacker.example/hook' });
+    await controller.proxyAll(protoReq, makeRes());
+    expect(proxyService.forward).toHaveBeenCalledWith(expect.objectContaining({ path: '/attacker.example/hook' }));
+
+    await expect(controller.proxyAll(makeReq({ method: 'GET', path: '/admin/eval-svc/a%0ab' }), makeRes())).rejects.toMatchObject({ status: 400 });
+    await expect(controller.proxyAll(makeReq({ method: 'GET', path: '/admin/eval-svc/a\\b' }), makeRes())).rejects.toMatchObject({ status: 400 });
+    await expect(controller.proxyAll(makeReq({ method: 'DELETE', path: '/admin/eval-svc/runs/abc-123/events' }), makeRes())).rejects.toMatchObject({ status: 405 });
+    expect(proxyService.forwardStream).not.toHaveBeenCalled();
   });
 
   it('still proxies a path that merely contains the substring "internal" elsewhere', async () => {

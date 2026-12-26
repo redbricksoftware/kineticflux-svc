@@ -19,7 +19,7 @@
  *   - EVAL_SVC_SSE_MAX_DURATION_MS (default 1800000 / 30 min, like eval-svc):
  *     forced close to clean orphaned connections.
  */
-import { All, BadRequestException, Controller, ForbiddenException, Inject, Logger, Req, Res, UseGuards } from '@nestjs/common';
+import { All, BadRequestException, Controller, ForbiddenException, Inject, Logger, MethodNotAllowedException, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { posix } from 'node:path';
@@ -99,12 +99,33 @@ export class EvalSvcProxyController {
     //
     // Malformed percent-encoding (e.g. /%ZZ) would throw URIError from
     // decodeURIComponent — catch it and reject with 400 before reaching the guard.
-    let normalizedPath: string;
+    let decoded = stripped;
     try {
-      normalizedPath = posix.normalize(decodeURIComponent(stripped)).replace(/\/{2,}/g, '/');
-    } catch {
+      for (let round = 0; round < 5; round++) {
+        const next = decodeURIComponent(decoded);
+        if (next === decoded) break;
+        decoded = next;
+      }
+      if (decodeURIComponent(decoded) !== decoded) {
+        throw new BadRequestException('excessive path encoding');
+      }
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
       throw new BadRequestException('malformed path encoding');
     }
+
+    if (/[\\?#]/.test(decoded)) {
+      throw new BadRequestException('invalid characters in path');
+    }
+    for (let i = 0; i < decoded.length; i += 1) {
+      const code = decoded.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) {
+        throw new BadRequestException('invalid characters in path');
+      }
+    }
+
+    const rawNormalized = posix.normalize(decoded.startsWith('/') ? decoded : `/${decoded}`).replace(/\/{2,}/g, '/');
+    const normalizedPath = rawNormalized.startsWith('/') ? rawNormalized : `/${rawNormalized}`;
 
     const lowerPath = normalizedPath.toLowerCase();
     if (lowerPath === '/internal' || lowerPath.startsWith('/internal/')) {
@@ -118,12 +139,16 @@ export class EvalSvcProxyController {
     // serialises arrays correctly when the param is typed honestly.
     const params = req.query as Record<string, string | string[]>;
 
-    const isSSE = SSE_PATH_PATTERN.test(stripped);
+    const isSSE = SSE_PATH_PATTERN.test(normalizedPath);
 
     if (isSSE) {
-      await this.handleSse(req, res, stripped, params);
+      const method = req.method.toUpperCase();
+      if (method !== 'GET' && method !== 'POST') {
+        throw new MethodNotAllowedException('SSE endpoint only supports GET and POST');
+      }
+      await this.handleSse(req, res, normalizedPath, params);
     } else {
-      await this.handleJson(req, res, stripped, params);
+      await this.handleJson(req, res, normalizedPath, params);
     }
   }
 
