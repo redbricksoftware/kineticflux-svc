@@ -1157,16 +1157,20 @@ export class AdminTokenSvcController {
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Create a reusable feature definition' })
-  async createFeature(@Body(ObjectBodyPipe) body: Record<string, unknown>): Promise<unknown> {
-    return this.client.adminPost('/v1/admin/features', body);
+  async createFeature(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>('/v1/admin/features', body);
+    this.events.emit('token_svc.feature.created', { featureId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
   }
 
   @Patch('features/:id')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Update a feature definition' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
-  async updateFeature(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>): Promise<unknown> {
-    return this.client.adminPatch(`/v1/admin/features/${id}`, body);
+  async updateFeature(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/features/${id}`, body);
+    this.events.emit('token_svc.feature.updated', { featureId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
   }
 
   @Delete('features/:id')
@@ -1174,8 +1178,9 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Delete a feature definition' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
-  async deleteFeature(@Param('id', ParseUUIDPipe) id: string): Promise<void> {
+  async deleteFeature(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.client.adminDelete(`/v1/admin/features/${id}`);
+    this.events.emit('token_svc.feature.deleted', { featureId: id, ...auditActorFields(auditActorOf(user)) });
   }
 
   // ─── Billing targets & submissions ──────────────────────────────────────────
@@ -1332,20 +1337,26 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Stream an admin AI copilot conversation' })
   async aiChat(@Body(ObjectBodyPipe) body: Record<string, unknown>, @Res() res: Response): Promise<void> {
     const abortCtrl = new AbortController();
+    let upstream: Awaited<ReturnType<TokenSvcClientService['adminPostStream']>> | undefined;
     const onClose = (): void => {
       if (!res.writableEnded) abortCtrl.abort();
+      upstream?.data.destroy();
+    };
+    const cleanup = (): void => {
+      res.removeListener('close', onClose);
+      res.removeListener('finish', cleanup);
     };
     res.on('close', onClose);
+    res.once('finish', cleanup);
     if (res.destroyed) {
-      res.removeListener('close', onClose);
+      cleanup();
       return;
     }
 
-    let upstream;
     try {
       upstream = await this.client.adminPostStream('/v1/admin/ai/chat', body, abortCtrl.signal);
     } catch (err) {
-      res.removeListener('close', onClose);
+      cleanup();
       throw err;
     }
 
@@ -1357,13 +1368,13 @@ export class AdminTokenSvcController {
 
     upstream.data.on('error', (err: Error) => {
       this.logger.warn(`aiChat upstream stream error: ${err.message}`);
+      cleanup();
       res.destroy();
-      upstream.data.destroy();
+      upstream?.data.destroy();
     });
-    res.on('close', () => {
-      upstream.data.destroy();
-    });
+    upstream.data.once('end', cleanup);
     if (res.destroyed) {
+      cleanup();
       upstream.data.destroy();
       return;
     }

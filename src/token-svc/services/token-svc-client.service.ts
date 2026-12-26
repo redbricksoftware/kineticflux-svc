@@ -525,7 +525,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
 
   async adminPostStream(path: string, body: unknown, signal?: AbortSignal): Promise<AxiosResponse<Readable>> {
     try {
-      return await this.client.request<Readable>({
+      const res = await this.client.request<Readable>({
         method: 'POST',
         url: path,
         data: body,
@@ -535,25 +535,34 @@ export class TokenSvcClientService implements OnModuleDestroy {
         signal,
         validateStatus: (status) => status >= 200 && status < 300,
       });
+      this.armStreamWatchdogs(res.data, path, 'POST');
+      return res;
     } catch (err) {
       throw await this.toHttpFromStream(err, path);
     }
   }
 
   /**
-   * RES-SVC-14: bound a CSV response body that axios's request timeout no
-   * longer covers (it stops applying once headers arrive). Destroying the
-   * Readable is the signal both CSV controllers already handle via their
-   * existing `'error'` listeners, so no controller change is needed.
+   * RES-SVC-14: bound a CSV or streaming POST response body that axios's
+   * request timeout no longer covers (it stops applying once headers arrive).
+   * Destroying the Readable is the signal controllers already handle via their
+   * existing `'error'` listeners.
    */
   private armCsvStreamWatchdogs(stream: Readable, path: string): void {
+    this.armStreamWatchdogs(stream, path, 'CSV');
+  }
+
+  private armStreamWatchdogs(stream: Readable, path: string, label: 'CSV' | 'POST'): void {
     const maxDuration = setTimeout(() => {
-      this.logger.warn(`token-svc CSV stream exceeded ${CSV_STREAM_MAX_DURATION_MS.toString()}ms on ${path} — destroying`);
-      stream.destroy(new Error('token-svc CSV stream exceeded its maximum duration'));
+      this.logger.warn(`token-svc ${label} stream exceeded ${CSV_STREAM_MAX_DURATION_MS.toString()}ms on ${path} — destroying`);
+      stream.destroy(new Error(`token-svc ${label} stream exceeded its maximum duration`));
     }, CSV_STREAM_MAX_DURATION_MS);
     // Don't hold the event loop open on a stream that outlives its request.
     maxDuration.unref();
     stream.once('close', () => {
+      clearTimeout(maxDuration);
+    });
+    stream.once('end', () => {
       clearTimeout(maxDuration);
     });
 
@@ -563,8 +572,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
     const withTimeout = stream as Readable & { setTimeout?: (ms: number, cb: () => void) => unknown };
     if (typeof withTimeout.setTimeout === 'function') {
       withTimeout.setTimeout(CSV_STREAM_IDLE_TIMEOUT_MS, () => {
-        this.logger.warn(`token-svc CSV stream idle for ${CSV_STREAM_IDLE_TIMEOUT_MS.toString()}ms on ${path} — destroying`);
-        stream.destroy(new Error('token-svc CSV stream idle timeout'));
+        this.logger.warn(`token-svc ${label} stream idle for ${CSV_STREAM_IDLE_TIMEOUT_MS.toString()}ms on ${path} — destroying`);
+        stream.destroy(new Error(`token-svc ${label} stream idle timeout`));
       });
     }
   }

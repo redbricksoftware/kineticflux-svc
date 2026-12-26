@@ -1356,11 +1356,14 @@ describe('AdminTokenSvcController — catalog routes', () => {
       clientMock.adminGet.mockResolvedValueOnce({ id: ID2 });
       await controller.getFeature(ID2);
       clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
-      await controller.createFeature({ key: 'supportTier', name: 'Support tier', valueType: 'single_select', options: ['email', 'priority'] });
+      await controller.createFeature({ key: 'supportTier', name: 'Support tier', valueType: 'single_select', options: ['email', 'priority'] }, PLATFORM_ADMIN_USER);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.feature.created', { featureId: ID2, ...ACTOR_FIELDS });
       clientMock.adminPatch.mockResolvedValueOnce({ id: ID2 });
-      await controller.updateFeature(ID2, { name: 'Support Tier' });
+      await controller.updateFeature(ID2, { name: 'Support Tier' }, PLATFORM_ADMIN_USER);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.feature.updated', { featureId: ID2, ...ACTOR_FIELDS });
       clientMock.adminDelete.mockResolvedValueOnce(undefined);
-      await controller.deleteFeature(ID2);
+      await controller.deleteFeature(ID2, PLATFORM_ADMIN_USER);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.feature.deleted', { featureId: ID2, ...ACTOR_FIELDS });
 
       clientMock.adminGet.mockResolvedValueOnce({ items: [] });
       await controller.listBillingTargets(ORG);
@@ -1476,6 +1479,8 @@ describe('AdminTokenSvcController — catalog routes', () => {
       expect(aiHeaders['content-type']).toBe('text/event-stream');
       expect(aiHeaders['x-vercel-ai-ui-message-stream']).toBe('v1');
       expect(aiChunks.join('')).toBe('data: ok\n\n');
+      expect(aiRes.removeListener).toHaveBeenCalledWith('close', expect.any(Function));
+      expect(aiRes.removeListener).toHaveBeenCalledWith('finish', expect.any(Function));
     });
   });
 });

@@ -415,4 +415,29 @@ describe('TokenSvcClientService.adminStream — CSV watchdog timers (RES-SVC-14)
 
     svc.onModuleDestroy();
   });
+
+  it('arms max-duration and idle watchdogs for adminPostStream and clears timer on end', async () => {
+    const stream = fakeStream(true);
+    const svc = svcWithStream(stream);
+    const warnSpy = warnSpyOn(svc);
+
+    await svc.adminPostStream('/v1/admin/ai/chat', { messages: [] });
+
+    expect(stream.setTimeout).toHaveBeenCalledTimes(1);
+    const maxDurationTimer = findMaxDurationTimer();
+    expect(maxDurationTimer.ms).toBe(CSV_STREAM_MAX_DURATION_MS);
+    expect(maxDurationTimer.unref).toHaveBeenCalledTimes(1);
+
+    stream.emit('end');
+    expect(maxDurationTimer.cleared).toBe(true);
+
+    // Firing idle callback destroys the stream with a POST idle timeout error.
+    const [, idleCb] = (stream.setTimeout as jest.Mock).mock.calls[0] as [number, () => void];
+    idleCb();
+    expect(stream.destroy).toHaveBeenCalledTimes(1);
+    expect((stream.destroy.mock.calls[0][0] as Error).message).toMatch(/POST stream idle timeout/i);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    svc.onModuleDestroy();
+  });
 });

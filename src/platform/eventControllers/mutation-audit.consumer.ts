@@ -1233,6 +1233,21 @@ export class MutationAuditConsumer {
     return this.record(this.actor(p), 'token_svc.plan.deleted', null, 'token_plan', asStringOrNull(p['planId']));
   }
 
+  @OnEvent('token_svc.feature.created')
+  async onTokenSvcFeatureCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.feature.created', null, 'token_feature', asStringOrNull(p['featureId']));
+  }
+
+  @OnEvent('token_svc.feature.updated')
+  async onTokenSvcFeatureUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.feature.updated', null, 'token_feature', asStringOrNull(p['featureId']));
+  }
+
+  @OnEvent('token_svc.feature.deleted')
+  async onTokenSvcFeatureDeleted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.feature.deleted', null, 'token_feature', asStringOrNull(p['featureId']));
+  }
+
   @OnEvent('token_svc.org_plan.assigned')
   async onTokenSvcOrgPlanAssigned(p: Record<string, unknown>): Promise<void> {
     return this.record(this.actor(p), 'token_svc.org_plan.assigned', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
