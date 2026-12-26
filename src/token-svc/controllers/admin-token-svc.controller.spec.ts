@@ -1612,5 +1612,39 @@ describe('AdminTokenSvcController — catalog routes', () => {
         ...ACTOR_FIELDS,
       });
     });
+
+    it('proxies catalog discount CRUD and org discount lifecycle endpoints', async () => {
+      clientMock.adminGet.mockResolvedValue({ items: [], nextCursor: null });
+      clientMock.adminPost.mockResolvedValue({ id: ID2 });
+      clientMock.adminPatch.mockResolvedValue({ id: ID2 });
+      clientMock.adminDelete.mockResolvedValue(undefined);
+
+      await controller.listDiscounts('true');
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/discounts', { isActive: 'true' });
+      await controller.getDiscount(ID2);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/discounts/${ID2}`);
+      await controller.createDiscount({ code: 'P20', name: 'P20' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/discounts', { code: 'P20', name: 'P20' });
+      await controller.updateDiscount(ID2, { isActive: false }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/discounts/${ID2}`, { isActive: false });
+      await controller.deleteDiscount(ID2, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminDelete).toHaveBeenCalledWith(`/v1/admin/discounts/${ID2}`);
+
+      await controller.listOrgDiscounts(ORG, 'ACTIVE');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/discounts`, { status: 'ACTIVE' });
+      await controller.assignOrgDiscount(ORG, { templateCode: 'P20' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/discounts`, { templateCode: 'P20' });
+      await controller.updateOrgDiscount(ORG, ID2, { status: 'PAUSED' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/discounts/${ID2}`, { status: 'PAUSED' });
+      await controller.revokeOrgDiscount(ORG, ID2, { reason: 'bye' }, PLATFORM_ADMIN_USER);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/discounts/${ID2}/revoke`, { reason: 'bye' });
+      await controller.previewOrgDiscounts(ORG, { from: '2026-12-01T00:00:00Z', to: '2027-01-01T00:00:00Z' });
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/discounts/preview`, {
+        from: '2026-12-01T00:00:00Z',
+        to: '2027-01-01T00:00:00Z',
+      });
+      await controller.listOrgDiscountApplications(ORG);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/discount-applications`);
+    });
   });
 });

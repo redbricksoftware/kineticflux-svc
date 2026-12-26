@@ -1195,6 +1195,124 @@ export class AdminTokenSvcController {
     return this.client.adminGet(`/v1/admin/organizations/${id}/entitlements`);
   }
 
+  // ─── Discounts catalog & org discount assignments ───────────────────────────
+
+  @Get('discounts')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List reusable discount templates' })
+  @ApiQuery({ name: 'isActive', required: false, type: String })
+  async listDiscounts(@Query('isActive') isActive?: string): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/discounts', isActive !== undefined ? { isActive } : undefined);
+  }
+
+  @Get('discounts/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Get a discount template by id' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async getDiscount(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/discounts/${id}`);
+  }
+
+  @Post('discounts')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Create a reusable discount template' })
+  async createDiscount(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>('/v1/admin/discounts', body);
+    this.events.emit('token_svc.discount.created', { discountId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Patch('discounts/:id')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update a reusable discount template' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async updateDiscount(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/discounts/${id}`, body);
+    this.events.emit('token_svc.discount.updated', { discountId: id, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Delete('discounts/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Delete a discount template' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async deleteDiscount(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.client.adminDelete(`/v1/admin/discounts/${id}`);
+    this.events.emit('token_svc.discount.deleted', { discountId: id, ...auditActorFields(auditActorOf(user)) });
+  }
+
+  @Get('orgs/:id/discounts')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List discounts assigned to an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'status', required: false, type: String })
+  async listOrgDiscounts(@Param('id', ParseUUIDPipe) id: string, @Query('status') status?: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/discounts`, status ? { status } : undefined);
+  }
+
+  @Post('orgs/:id/discounts')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Assign a discount template or bespoke discount to an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async assignOrgDiscount(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPost<{ id?: string }>(`/v1/admin/organizations/${id}/discounts`, body);
+    this.events.emit('token_svc.org_discount.assigned', { orgId: id, discountId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Patch('orgs/:id/discounts/:discountId')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Pause, resume, or update an org-assigned discount' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'discountId', type: String, format: 'uuid' })
+  async updateOrgDiscount(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('discountId', ParseUUIDPipe) discountId: string,
+    @Body(ObjectBodyPipe) body: Record<string, unknown>,
+    @CurrentUser() user: RequestUser,
+  ): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/organizations/${id}/discounts/${discountId}`, body);
+    this.events.emit('token_svc.org_discount.updated', { orgId: id, discountId, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Post('orgs/:id/discounts/:discountId/revoke')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Revoke an org-assigned discount' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiParam({ name: 'discountId', type: String, format: 'uuid' })
+  async revokeOrgDiscount(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('discountId', ParseUUIDPipe) discountId: string,
+    @Body(ObjectBodyPipe) body: Record<string, unknown>,
+    @CurrentUser() user: RequestUser,
+  ): Promise<unknown> {
+    const row = await this.client.adminPost(`/v1/admin/organizations/${id}/discounts/${discountId}/revoke`, body);
+    this.events.emit('token_svc.org_discount.revoked', { orgId: id, discountId, ...auditActorFields(auditActorOf(user)) });
+    return row;
+  }
+
+  @Post('orgs/:id/discounts/preview')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Preview gross-to-net rating summary with candidate discounts' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async previewOrgDiscounts(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>): Promise<unknown> {
+    return this.client.adminPost(`/v1/admin/organizations/${id}/discounts/preview`, body);
+  }
+
+  @Get('orgs/:id/discount-applications')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List historical immutable discount application rows for an org' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  async listOrgDiscountApplications(@Param('id', ParseUUIDPipe) id: string): Promise<unknown> {
+    return this.client.adminGet(`/v1/admin/organizations/${id}/discount-applications`);
+  }
+
   // ─── Feature definitions catalog ────────────────────────────────────────────
 
   @Get('features')

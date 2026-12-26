@@ -496,4 +496,13 @@ export class OrgTokenSvcController {
     await this.assertOrgKnown(orgId);
     return this.client.adminGet(`/v1/admin/organizations/${orgId}/meter-usage/breakdown`, { meterSlug, from, to, granularity, groupBy });
   }
+
+  @Get('discounts')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'List active discounts for the organization' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  async listDiscounts(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<unknown> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet(`/v1/admin/organizations/${orgId}/discounts`, { status: 'ACTIVE' });
+  }
 }

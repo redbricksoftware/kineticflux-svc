@@ -1263,6 +1263,36 @@ export class MutationAuditConsumer {
     return this.record(this.actor(p), 'token_svc.org_plan.assigned', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
   }
 
+  @OnEvent('token_svc.discount.created')
+  async onTokenSvcDiscountCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.discount.created', null, 'token_discount', asStringOrNull(p['discountId']));
+  }
+
+  @OnEvent('token_svc.discount.updated')
+  async onTokenSvcDiscountUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.discount.updated', null, 'token_discount', asStringOrNull(p['discountId']));
+  }
+
+  @OnEvent('token_svc.discount.deleted')
+  async onTokenSvcDiscountDeleted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.discount.deleted', null, 'token_discount', asStringOrNull(p['discountId']));
+  }
+
+  @OnEvent('token_svc.org_discount.assigned')
+  async onTokenSvcOrgDiscountAssigned(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.org_discount.assigned', asStringOrNull(p['orgId']), 'token_org_discount', asStringOrNull(p['discountId']));
+  }
+
+  @OnEvent('token_svc.org_discount.updated')
+  async onTokenSvcOrgDiscountUpdated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.org_discount.updated', asStringOrNull(p['orgId']), 'token_org_discount', asStringOrNull(p['discountId']));
+  }
+
+  @OnEvent('token_svc.org_discount.revoked')
+  async onTokenSvcOrgDiscountRevoked(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'token_svc.org_discount.revoked', asStringOrNull(p['orgId']), 'token_org_discount', asStringOrNull(p['discountId']));
+  }
+
   @OnEvent('token_svc.org_plan.unassigned')
   async onTokenSvcOrgPlanUnassigned(p: Record<string, unknown>): Promise<void> {
     return this.record(this.actor(p), 'token_svc.org_plan.unassigned', asStringOrNull(p['orgId']), 'organization', asStringOrNull(p['orgId']));
