@@ -1175,7 +1175,7 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.meter_event.recorded')
   async onTokenSvcMeterEventRecorded(p: Record<string, unknown>): Promise<void> {
-    return this.record(this.actor(p), 'token_svc.meter_event.recorded', null, 'token_meter_event', asStringOrNull(p['eventId']));
+    return this.record(this.actor(p), 'token_svc.meter_event.recorded', asStringOrNull(p['orgId']), 'token_meter_event', asStringOrNull(p['eventId']));
   }
 
   @OnEvent('token_svc.meter_event.batch_recorded')
@@ -1260,7 +1260,7 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.billing_target.created')
   async onTokenSvcBillingTargetCreated(p: Record<string, unknown>): Promise<void> {
-    return this.record(this.actor(p), 'token_svc.billing_target.created', null, 'token_billing_target', asStringOrNull(p['targetId']));
+    return this.record(this.actor(p), 'token_svc.billing_target.created', asStringOrNull(p['orgId']), 'token_billing_target', asStringOrNull(p['targetId']));
   }
 
   @OnEvent('token_svc.billing_target.updated')
@@ -1275,7 +1275,7 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.billing_target.submitted')
   async onTokenSvcBillingTargetSubmitted(p: Record<string, unknown>): Promise<void> {
-    return this.record(this.actor(p), 'token_svc.billing_target.submitted', null, 'token_billing_target', asStringOrNull(p['targetId']), { submissionId: p['submissionId'] ?? null });
+    return this.record(this.actor(p), 'token_svc.billing_target.submitted', asStringOrNull(p['orgId']), 'token_billing_target', asStringOrNull(p['targetId']), { submissionId: p['submissionId'] ?? null });
   }
 
   @OnEvent('token_svc.billing_submission.replayed')

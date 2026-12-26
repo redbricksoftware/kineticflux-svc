@@ -2,6 +2,7 @@ import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatu
 import { ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { PermissionENUM } from '@kineticflux/shared-dto';
+import { isPublicUrlLiteral } from '@kineticflux/shared-dto/validators/isPublicUrl.validator';
 import type { Response } from 'express';
 import { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
 import { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
@@ -886,7 +887,8 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Submit a meter usage event on behalf of an org' })
   async recordMeterEvent(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     const row = await this.client.adminPost<{ id?: string }>('/v1/admin/meter-events', body);
-    this.events.emit('token_svc.meter_event.recorded', { eventId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    const orgId = typeof body.orgId === 'string' ? body.orgId : null;
+    this.events.emit('token_svc.meter_event.recorded', { eventId: row?.id ?? null, orgId, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -1206,8 +1208,16 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Create a billing submission target' })
   async createBillingTarget(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const cfg = body.config;
+    if (cfg && typeof cfg === 'object' && (cfg as Record<string, unknown>).type === 'HTTP_MAPPED') {
+      const targetUrl = (cfg as Record<string, unknown>).url;
+      if (typeof targetUrl === 'string' && !isPublicUrlLiteral(targetUrl, ['https'])) {
+        throw new BadRequestException('billing target HTTP_MAPPED config.url must be a public https URL');
+      }
+    }
     const row = await this.client.adminPost<{ id?: string }>('/v1/admin/billing-targets', body);
-    this.events.emit('token_svc.billing_target.created', { targetId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    const orgId = typeof body.orgId === 'string' ? body.orgId : null;
+    this.events.emit('token_svc.billing_target.created', { targetId: row?.id ?? null, orgId, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -1216,6 +1226,13 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Update a billing target' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   async updateBillingTarget(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const cfg = body.config;
+    if (cfg && typeof cfg === 'object' && (cfg as Record<string, unknown>).type === 'HTTP_MAPPED') {
+      const targetUrl = (cfg as Record<string, unknown>).url;
+      if (typeof targetUrl === 'string' && !isPublicUrlLiteral(targetUrl, ['https'])) {
+        throw new BadRequestException('billing target HTTP_MAPPED config.url must be a public https URL');
+      }
+    }
     const row = await this.client.adminPatch(`/v1/admin/billing-targets/${id}`, body);
     this.events.emit('token_svc.billing_target.updated', { targetId: id, ...auditActorFields(auditActorOf(user)) });
     return row;
@@ -1247,7 +1264,8 @@ export class AdminTokenSvcController {
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   async submitBillingTarget(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     const row = await this.client.adminPost<{ id?: string }>(`/v1/admin/billing-targets/${id}/submit`, body);
-    this.events.emit('token_svc.billing_target.submitted', { targetId: id, submissionId: row?.id ?? null, ...auditActorFields(auditActorOf(user)) });
+    const orgId = typeof body.orgId === 'string' ? body.orgId : null;
+    this.events.emit('token_svc.billing_target.submitted', { targetId: id, submissionId: row?.id ?? null, orgId, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -1327,6 +1345,9 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Update BYOK AI provider/model/key/baseUrl settings' })
   async updateAiSettings(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    if (typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' && !isPublicUrlLiteral(body.baseUrl.trim(), ['http', 'https'])) {
+      throw new BadRequestException('AI settings baseUrl must be a public http(s) URL');
+    }
     const row = await this.client.adminPut('/v1/admin/ai/settings', body);
     this.events.emit('token_svc.ai_settings.updated', { ...auditActorFields(auditActorOf(user)) });
     return row;

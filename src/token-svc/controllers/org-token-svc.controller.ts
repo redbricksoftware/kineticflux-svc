@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Logger, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { IsUrl, MaxLength } from 'class-validator';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageRollup.dto';
@@ -82,12 +83,20 @@ function assertDateOrder(from: string, to: string): void {
  * (`CreateCheckoutSessionDto`/`CreatePortalSessionDto`) do the real URL
  * validation on the receiving end — this proxy forwards the body unmodified.
  */
-interface CheckoutSessionRequestBody {
-  successUrl: string;
-  cancelUrl: string;
+export class CheckoutSessionRequestDto {
+  @IsUrl({ require_tld: false, protocols: ['http', 'https'], require_protocol: true })
+  @MaxLength(2048)
+  successUrl!: string;
+
+  @IsUrl({ require_tld: false, protocols: ['http', 'https'], require_protocol: true })
+  @MaxLength(2048)
+  cancelUrl!: string;
 }
-interface PortalSessionRequestBody {
-  returnUrl: string;
+
+export class PortalSessionRequestDto {
+  @IsUrl({ require_tld: false, protocols: ['http', 'https'], require_protocol: true })
+  @MaxLength(2048)
+  returnUrl!: string;
 }
 
 /**
@@ -397,7 +406,7 @@ export class OrgTokenSvcController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional caller-supplied key; forwarded verbatim to token-svc so a retry mints exactly one Checkout Session.' })
   @ApiOkResponse({ description: 'CheckoutSessionDTO — { url }.' })
-  async billingTopUp(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CheckoutSessionRequestBody, @Headers('idempotency-key') idempotencyKey?: string): Promise<CheckoutSessionDTO> {
+  async billingTopUp(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CheckoutSessionRequestDto, @Headers('idempotency-key') idempotencyKey?: string): Promise<CheckoutSessionDTO> {
     if (idempotencyKey !== undefined) assertIdempotencyKey(idempotencyKey);
     await this.assertOrgKnown(orgId);
     return this.client.adminPost<CheckoutSessionDTO>(`/v1/organizations/${orgId}/billing/top-up-session`, body, undefined, undefined, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined);
@@ -410,7 +419,7 @@ export class OrgTokenSvcController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional caller-supplied key; forwarded verbatim to token-svc so a retry mints exactly one Checkout Session.' })
   @ApiOkResponse({ description: 'CheckoutSessionDTO — { url }.' })
-  async billingSubscribe(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CheckoutSessionRequestBody, @Headers('idempotency-key') idempotencyKey?: string): Promise<CheckoutSessionDTO> {
+  async billingSubscribe(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CheckoutSessionRequestDto, @Headers('idempotency-key') idempotencyKey?: string): Promise<CheckoutSessionDTO> {
     if (idempotencyKey !== undefined) assertIdempotencyKey(idempotencyKey);
     await this.assertOrgKnown(orgId);
     return this.client.adminPost<CheckoutSessionDTO>(`/v1/organizations/${orgId}/billing/subscribe-session`, body, undefined, undefined, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined);
@@ -422,7 +431,7 @@ export class OrgTokenSvcController {
   @ApiOperation({ summary: 'Mint a Stripe Customer Portal session (card + invoice self-service)' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ description: 'PortalSessionDTO — { url }.' })
-  async billingPortal(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: PortalSessionRequestBody): Promise<PortalSessionDTO> {
+  async billingPortal(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: PortalSessionRequestDto): Promise<PortalSessionDTO> {
     await this.assertOrgKnown(orgId);
     return this.client.adminPost<PortalSessionDTO>(`/v1/organizations/${orgId}/billing/portal-session`, body);
   }

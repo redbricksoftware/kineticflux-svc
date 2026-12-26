@@ -1482,5 +1482,22 @@ describe('AdminTokenSvcController — catalog routes', () => {
       expect(aiRes.removeListener).toHaveBeenCalledWith('close', expect.any(Function));
       expect(aiRes.removeListener).toHaveBeenCalledWith('finish', expect.any(Function));
     });
+
+    it('rejects private/non-https outbound URLs on HTTP_MAPPED billing targets and AI baseUrl', async () => {
+      await expect(controller.createBillingTarget({ orgId: ORG, name: 'Bad', type: 'HTTP_MAPPED', config: { type: 'HTTP_MAPPED', url: 'http://127.0.0.1/hook' } }, PLATFORM_ADMIN_USER)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(controller.updateBillingTarget(ID2, { config: { type: 'HTTP_MAPPED', url: 'https://169.254.169.254/latest' } }, PLATFORM_ADMIN_USER)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(controller.updateAiSettings({ baseUrl: 'http://localhost:11434/v1' }, PLATFORM_ADMIN_USER)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminPost).not.toHaveBeenCalled();
+      expect(clientMock.adminPatch).not.toHaveBeenCalled();
+      expect(clientMock.adminPut).not.toHaveBeenCalled();
+
+      clientMock.adminPost.mockResolvedValueOnce({ id: ID2 });
+      await controller.recordMeterEvent({ orgId: ORG, meterSlug: 'jobs', quantity: '1' }, PLATFORM_ADMIN_USER);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.meter_event.recorded', {
+        eventId: ID2,
+        orgId: ORG,
+        ...ACTOR_FIELDS,
+      });
+    });
   });
 });

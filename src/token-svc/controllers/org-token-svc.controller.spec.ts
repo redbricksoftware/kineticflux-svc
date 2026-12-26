@@ -9,6 +9,7 @@
  */
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { validate } from 'class-validator';
 import { Reflector } from '@nestjs/core';
 import { EventEmitter, once } from 'node:events';
 import { Readable } from 'node:stream';
@@ -27,7 +28,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { OrgTokenSvcController } from './org-token-svc.controller.js';
+import { CheckoutSessionRequestDto, OrgTokenSvcController, PortalSessionRequestDto } from './org-token-svc.controller.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
@@ -742,6 +743,33 @@ describe('OrgTokenSvcController', () => {
         groupBy: 'region',
       });
       expect(reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.meterUsageBreakdown)).toEqual([PermissionENUM.FLOW_READ]);
+    });
+  });
+
+  describe('CheckoutSessionRequestDto & PortalSessionRequestDto validation', () => {
+    it('rejects javascript: and non-http(s) URLs while accepting http(s) URLs', async () => {
+      const badCheckout = Object.assign(new CheckoutSessionRequestDto(), {
+        successUrl: 'javascript:alert(1)',
+        cancelUrl: 'ftp://example.com/cancel',
+      });
+      const badCheckoutErrs = await validate(badCheckout);
+      expect(badCheckoutErrs.map((e) => e.property)).toEqual(expect.arrayContaining(['successUrl', 'cancelUrl']));
+
+      const goodCheckout = Object.assign(new CheckoutSessionRequestDto(), {
+        successUrl: 'https://app.example.com/success',
+        cancelUrl: 'http://localhost:5173/cancel',
+      });
+      expect(await validate(goodCheckout)).toEqual([]);
+
+      const badPortal = Object.assign(new PortalSessionRequestDto(), {
+        returnUrl: 'javascript:void(0)',
+      });
+      expect((await validate(badPortal)).map((e) => e.property)).toEqual(['returnUrl']);
+
+      const goodPortal = Object.assign(new PortalSessionRequestDto(), {
+        returnUrl: 'https://app.example.com/billing',
+      });
+      expect(await validate(goodPortal)).toEqual([]);
     });
   });
 });
