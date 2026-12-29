@@ -68,6 +68,36 @@ describe('TriggerPollGate — integration', () => {
     await Promise.all([served, ...running.slice(1)].map(release));
   });
 
+  it('serves a burst of triggers in the order they came, those of one millisecond too', async () => {
+    const running = await Promise.all(Array.from({ length: POLLS_PER_ORG }, (_, i) => podA.enter(org, trigger(i), `job-${i}`)));
+    // By name, which is how Redis sorts a tie, the last would be first.
+    const burst = Array.from({ length: 50 }, (_, i) => 99 - i);
+    const asked = await Promise.all(burst.map((n) => podA.enter(org, trigger(n), `w-${n}`)));
+    expect(asked).toEqual(burst.map((_, ahead) => ({ outcome: 'WAIT', ahead })));
+    // Asking again keeps the place.
+    expect(await Promise.all(burst.map((n) => podB.enter(org, trigger(n), `w-${n}`)))).toEqual(asked);
+    await Promise.all(running.map(release));
+    for (const n of burst) {
+      const served = await podB.enter(org, trigger(n), `w-${n}`);
+      expect(served.outcome).toBe('RUN');
+      await release(served);
+    }
+  });
+
+  it('has waited no time, and not less, when its place in the queue lies ahead of the clock', async () => {
+    const running = await Promise.all(Array.from({ length: POLLS_PER_ORG }, (_, i) => podA.enter(org, trigger(i), `job-${i}`)));
+    expect((await podA.enter(org, trigger(50), 'w-50')).outcome).toBe('WAIT');
+    // As after a long burst, or when the clock of Redis goes back.
+    await redis.zadd(`kf:poll-gate:${org}:waiting`, Date.now() + 60_000, trigger(50));
+    expect(await podA.enter(org, trigger(51), 'w-51')).toEqual({ outcome: 'WAIT', ahead: 1 });
+    await Promise.all(running.map(release));
+    for (const n of [50, 51]) {
+      const served = await podA.enter(org, trigger(n), `w-${n}`);
+      expect(served).toMatchObject({ outcome: 'RUN', waitedMs: 0 });
+      await release(served);
+    }
+  });
+
   it('tells a waiting job how many are ahead of it, and a running one how long it waited', async () => {
     const running = await Promise.all(Array.from({ length: POLLS_PER_ORG }, (_, i) => podA.enter(org, trigger(i), `job-${i}`)));
     expect(running[0]).toMatchObject({ outcome: 'RUN', waitedMs: 0 });

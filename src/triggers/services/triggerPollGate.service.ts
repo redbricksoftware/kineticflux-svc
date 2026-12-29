@@ -31,7 +31,8 @@ export type PollAdmission =
  * KEYS: active zset (trigger → end of hold), owners hash, waiting zset
  * (trigger → since), asked zset (trigger → last asked), waiting jobs hash.
  *
- * A waiting trigger gets a free place only when no older one needs it.
+ * A waiting trigger gets a free place only when no older one needs it. Each comes at least 1 ms
+ * after the one before: Redis sorts equal times by name.
  * Returns the outcome, and with RUN the time waited (ms), with WAIT the number ahead.
  */
 const ENTER_LUA = `
@@ -54,14 +55,17 @@ const ENTER_LUA = `
   local ahead = redis.call('ZRANK', KEYS[3], trigger) or redis.call('ZCARD', KEYS[3])
   local result
   if limit - redis.call('ZCARD', KEYS[1]) > ahead then
-    result = { 'RUN', now - (redis.call('ZSCORE', KEYS[3], trigger) or now) }
+    result = { 'RUN', math.max(0, now - (redis.call('ZSCORE', KEYS[3], trigger) or now)) }
     redis.call('ZADD', KEYS[1], now + hold, trigger)
     redis.call('HSET', KEYS[2], trigger, owner)
     redis.call('ZREM', KEYS[3], trigger)
     redis.call('ZREM', KEYS[4], trigger)
     redis.call('HDEL', KEYS[5], trigger)
   else
-    redis.call('ZADD', KEYS[3], 'NX', now, trigger)
+    if not redis.call('ZSCORE', KEYS[3], trigger) then
+      local last = redis.call('ZRANGE', KEYS[3], -1, -1, 'WITHSCORES')[2]
+      redis.call('ZADD', KEYS[3], last and math.max(now, last + 1) or now, trigger)
+    end
     redis.call('ZADD', KEYS[4], now, trigger)
     redis.call('HSET', KEYS[5], trigger, job)
     result = { 'WAIT', ahead }
