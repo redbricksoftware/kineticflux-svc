@@ -102,6 +102,7 @@ describe('TemplateReportService — report threshold (real DB)', () => {
   function makeCaller(orgId: string, userId: string = randomUUID()): TemplateCaller {
     return {
       userId,
+      actingUserId: userId,
       hasPlatformPermission: () => false,
       hasOrgRole: () => false,
       mayEditFlowsOf: () => true,

@@ -16,7 +16,10 @@ import { isForeignKeyViolation, rethrowIfNameCollision } from './templateNameCol
 // ─── Caller interface ──────────────────────────────────────────────────────────
 
 export interface TemplateCaller {
+  /** Who is recorded as having done it: during impersonation the administrator. */
   userId: string;
+  /** Whose templates count as their own: during impersonation the target. (svc-1003-02) */
+  actingUserId: string;
   hasPlatformPermission(p: PermissionENUM): boolean;
   hasOrgRole(orgId: string, roles: RoleENUM[]): boolean;
   membershipOrgIds: string[];
@@ -123,7 +126,7 @@ export class TemplateService {
 
     // createdByMe filter
     if (args.createdByMe === true) {
-      qb.andWhere('t.createdBy = :userId', { userId: caller.userId });
+      qb.andWhere('t.createdBy = :userId', { userId: caller.actingUserId });
     }
 
     // Category filter

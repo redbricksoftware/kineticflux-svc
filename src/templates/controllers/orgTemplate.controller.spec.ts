@@ -164,7 +164,7 @@ describe('OrgTemplateController', () => {
       service.create.mockResolvedValue(makeTemplate());
       await controller.createOrg(ORG_ID, { sourceFlowId: FLOW_ID, name: 'T', scope: TemplateScopeENUM.ORG }, Object.assign(req, { impersonation }) as never);
       const caller = service.create.mock.calls[0][1];
-      expect([caller.userId, caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN), caller.membershipOrgIds]).toEqual([ACTOR_ID, false, [ORG_ID]]);
+      expect([caller.userId, caller.actingUserId, caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN), caller.membershipOrgIds]).toEqual([ACTOR_ID, 'target', false, [ORG_ID]]);
     });
 
     it('hasPlatformPermission returns true for platform-level permission', async () => {

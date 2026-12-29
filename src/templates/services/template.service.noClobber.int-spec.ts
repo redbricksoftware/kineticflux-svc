@@ -36,6 +36,7 @@ describe('TemplateService — patch/archive/unarchive never clobber a concurrent
 
   const platformAdmin: TemplateCaller = {
     userId: randomUUID(),
+    actingUserId: randomUUID(),
     hasPlatformPermission: (p: PermissionENUM) => p === PermissionENUM.PLATFORM_ADMIN,
     hasOrgRole: () => false,
     mayEditFlowsOf: () => true,

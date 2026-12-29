@@ -123,6 +123,7 @@ function makeCategory(id = CAT_ID): Category {
 function makeCaller(overrides: Partial<TemplateCaller> = {}): TemplateCaller {
   return {
     userId: USER_ID,
+    actingUserId: USER_ID,
     hasPlatformPermission: jest.fn().mockReturnValue(false),
     hasOrgRole: jest.fn().mockReturnValue(false),
     mayEditFlowsOf: () => true,
@@ -138,6 +139,7 @@ function makePlatformAdminCaller(): TemplateCaller {
   // followup. PLATFORM_ADMIN no longer bypasses source-flow org membership.
   return {
     userId: USER_ID,
+    actingUserId: USER_ID,
     hasPlatformPermission: jest.fn().mockReturnValue(true),
     hasOrgRole: jest.fn().mockReturnValue(false),
     mayEditFlowsOf: () => true,
@@ -434,6 +436,15 @@ describe('TemplateService', () => {
       const calls = qb.andWhere.mock.calls;
       const hasCreatedBy = calls.some(([sql]: [string]) => sql.includes('t.createdBy = :userId'));
       expect(hasCreatedBy).toBe(true);
+    });
+
+    it('during impersonation createdByMe=true lists the templates of the target (svc-1003-02)', async () => {
+      const qb = makeQb([]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await service.list({ createdByMe: true }, makeCaller({ userId: 'staff', actingUserId: 'target' }));
+
+      expect(qb.andWhere).toHaveBeenCalledWith('t.createdBy = :userId', { userId: 'target' });
     });
 
     it('categoryName filter appends INNER JOIN with LOWER comparison', async () => {
@@ -793,6 +804,22 @@ describe('TemplateService', () => {
     it('calls canEditTemplate — non-admin on PLATFORM template → ForbiddenException', async () => {
       const caller = makeCaller({ hasPlatformPermission: jest.fn().mockReturnValue(false) });
       await expect(service.update(TPL_ID, makeUpdateDTO(), caller)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it.each([
+      ['target', true],
+      ['staff', false],
+    ])('during impersonation a template of %s may be changed: %s, and the administrator is recorded (svc-1003-02)', async (createdBy, allowed) => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.ORG, organizationId: ORG_A, createdBy }));
+      const tx = makeTxEm();
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
+
+      const updated = service.update(TPL_ID, makeUpdateDTO(), makeCaller({ userId: 'staff', actingUserId: 'target' }));
+
+      if (!allowed) return expect(updated).rejects.toBeInstanceOf(ForbiddenException);
+      await updated;
+      expect(tx.captured.setValues?.updatedBy).toBe('staff');
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UPDATED, expect.objectContaining({ actorUserId: 'staff' }));
     });
 
     it('replaces categories when categoryIds provided (join-table delta synced in-tx)', async () => {
@@ -1545,6 +1572,7 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
   function setup(opts: { callerMembershipOrgIds: string[]; flowOrgId: string }) {
     const caller: TemplateCaller = {
       userId: USER_ID,
+      actingUserId: USER_ID,
       hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
       hasOrgRole: jest.fn().mockReturnValue(false),
       mayEditFlowsOf: () => true,

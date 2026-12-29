@@ -55,9 +55,9 @@ export type AuthedRequest = Request & {
  * - membershipOrgIds: all non-null orgIds present in userPermissions.
  */
 export function buildTemplateCaller(req: AuthedRequest): TemplateCaller {
-  // During impersonation the rights and id of the target, as for the guard (svc-1003-02).
+  const userId = req.user.sub;
+  // During impersonation the rights of the target, as for the guard; what is done is recorded under `userId` (svc-1003-02).
   const acting = actingUserOf(req as ActingRequest);
-  const userId = acting?.sub ?? req.user.sub;
   const userPermissions = acting?.userPermissions ?? [];
 
   // Index: orgId → Set<PermissionENUM> for O(1) look-up
@@ -74,6 +74,7 @@ export function buildTemplateCaller(req: AuthedRequest): TemplateCaller {
 
   return {
     userId,
+    actingUserId: acting?.sub ?? userId,
 
     hasPlatformPermission(p: PermissionENUM): boolean {
       // Platform grants live on the null-org entry

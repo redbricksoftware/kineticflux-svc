@@ -31,6 +31,7 @@ describe('TemplateService — referenced-template delete is blocked by ON DELETE
 
   const platformAdmin: TemplateCaller = {
     userId: randomUUID(),
+    actingUserId: randomUUID(),
     hasPlatformPermission: (p: PermissionENUM) => p === PermissionENUM.PLATFORM_ADMIN,
     hasOrgRole: () => false,
     mayEditFlowsOf: () => true,

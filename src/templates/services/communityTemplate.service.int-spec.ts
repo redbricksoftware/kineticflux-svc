@@ -200,6 +200,7 @@ describe('CommunityTemplateService — real-DB hardening (F1-F4)', () => {
   function caller(orgId: string): TemplateCaller {
     return {
       userId: seedUserId,
+      actingUserId: seedUserId,
       hasPlatformPermission: (_p: PermissionENUM) => false,
       hasOrgRole: (_o: string, _r: RoleENUM[]) => false,
       mayEditFlowsOf: () => true,

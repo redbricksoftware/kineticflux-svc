@@ -55,6 +55,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
 function makeCaller(overrides: Partial<TemplateCaller> = {}): TemplateCaller {
   return {
     userId: USER_ID,
+    actingUserId: USER_ID,
     hasPlatformPermission: jest.fn().mockReturnValue(false),
     hasOrgRole: jest.fn().mockReturnValue(false),
     mayEditFlowsOf: () => true,

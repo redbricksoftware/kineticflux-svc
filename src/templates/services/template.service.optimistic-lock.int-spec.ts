@@ -33,6 +33,7 @@ describe('TemplateService — DB-enforced optimistic lock (real DB)', () => {
 
   const platformAdmin: TemplateCaller = {
     userId: randomUUID(),
+    actingUserId: randomUUID(),
     hasPlatformPermission: (p: PermissionENUM) => p === PermissionENUM.PLATFORM_ADMIN,
     hasOrgRole: () => false,
     mayEditFlowsOf: () => true,
