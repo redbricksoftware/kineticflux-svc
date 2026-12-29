@@ -5,7 +5,7 @@
   "author": "",
   "private": true,
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Elastic-2.0",
   "scripts": {
     "hooks:install": "git config core.hooksPath .githooks",
     "build": "nest build",

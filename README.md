@@ -1,6 +1,33 @@
-# kineticflux-svc
+<h1 align="center">kineticflux-svc</h1>
 
-NestJS 11 + TypeORM + Postgres backend service for the kineticflux iPaaS — REST API, org-scoped RBAC, runner-terminal bridge.
+<p align="center">
+  Backend REST API for the Kinetic Flux iPaaS — flows, connectors, org-scoped RBAC, and the bridge to the flow runner.
+</p>
+
+<p align="center">
+  <a href="https://github.com/redbricksoftware/kineticflux-svc/blob/main/package.json"><img src="https://img.shields.io/github/package-json/v/redbricksoftware/kineticflux-svc?color=0ea5e9&label=version" alt="Version" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Elastic%202.0-22c55e" alt="License: Elastic License 2.0" /></a>
+  <a href="https://github.com/redbricksoftware/kineticflux-svc/actions/workflows/ci.yml"><img src="https://github.com/redbricksoftware/kineticflux-svc/actions/workflows/ci.yml/badge.svg?branch=main" alt="Build Status" /></a>
+  <a href="https://github.com/sponsors/redbricksoftware"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor RedBrick Software" /></a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/NestJS-12-E0234E?logo=nestjs&logoColor=white" alt="NestJS 12" />
+  <img src="https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white" alt="TypeScript 6" />
+  <img src="https://img.shields.io/badge/PostgreSQL-TypeORM-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL and TypeORM" />
+  <img src="https://img.shields.io/badge/Redis-BullMQ-DC382D?logo=redis&logoColor=white" alt="Redis and BullMQ" />
+  <img src="https://img.shields.io/badge/Secrets-HashiCorp%20Vault-FFEC6E?logo=vault&logoColor=black" alt="HashiCorp Vault" />
+</p>
+
+<p align="center">
+  <a href="#project-setup">Setup</a> ·
+  <a href="#local-dev-prerequisites">Local Development</a> ·
+  <a href="#database-migrations">Migrations</a> ·
+  <a href="#run-tests">Tests</a> ·
+  <a href="#license">License</a>
+</p>
+
+NestJS 12 + TypeORM + Postgres backend service for the kineticflux iPaaS — REST API, org-scoped RBAC, runner-terminal bridge.
 
 ## Project setup
 
@@ -235,4 +262,5 @@ npm run test:chaos
 
 ## License
 
-UNLICENSED — proprietary. © Redbrick Software. All rights reserved.
+[Elastic License 2.0](./LICENSE) © Red Brick Software. You can use, modify, and self-host this software, but you may
+not offer it to third parties as a hosted or managed service.
