@@ -15,7 +15,7 @@ import type { SecretRefService } from '../../secretRefs/services/secretRef.servi
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import type { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
-import { adpCredentialsId, AdpProxyService, DEFAULT_TOKEN_URL, mtlsRequest } from './adpProxy.service.js';
+import { adpCredentialsId, AdpProxyService, mtlsRequest } from './adpProxy.service.js';
 import { LOCALHOST_TLS_CERT as cert, LOCALHOST_TLS_KEY as key } from '../../../test/fixtures/localhostTls.js';
 
 const CONNECT_MS = 400;
@@ -93,7 +93,7 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
 
     /** The service with a cached token, its resource host replaced by a local one. */
     function call(url: string, method: string): Promise<unknown> {
-      const run = { flowRunId: 'run', organizationId: 'org' };
+      const run = { flowRunId: 'run', organizationId: 'org', status: 'RUNNING' };
       const instance = { connectorInstanceId: 'inst', organizationId: 'org', enabled: true, secretRefId: 'ref', authType: null, connector: { vendor: 'adp', authType: 'MTLS_OAUTH2' }, metadata: { clientId: 'id' } };
       const repo = (row: unknown, connection: object) => ({ findOne: () => Promise.resolve(row), manager: { connection } });
       const service = new AdpProxyService(
@@ -108,7 +108,7 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
       service.tokenCache.set('inst', {
         token: 't',
         expiresAt: Date.now() + 3_600_000,
-        credentialsId: adpCredentialsId({ clientId: 'id', clientSecret: 's', certificatePem: cert, privateKeyPem: key, tokenUrl: DEFAULT_TOKEN_URL }),
+        credentialsId: adpCredentialsId({ clientId: 'id', clientSecret: 's', certificatePem: cert, privateKeyPem: key, region: 'na' }),
       });
       reached.length = 0;
       const port = Number(new URL(url).port);

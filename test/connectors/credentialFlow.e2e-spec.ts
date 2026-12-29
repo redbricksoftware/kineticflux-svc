@@ -33,23 +33,21 @@ import { ConnectorRegistryService } from '../../src/connectors/services/connecto
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker.js';
+import { LOCALHOST_TLS_CERT, LOCALHOST_TLS_KEY } from '../fixtures/localhostTls.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
 
 const INTERNAL_TOKEN = 'e2e-credential-flow-internal-token';
 
-// Hand-crafted PEM strings — match the AdpMTLSOAuth2CredentialsDTO regex
-// (`-----BEGIN CERTIFICATE-----` … `-----END CERTIFICATE-----`) and the >=50
-// char length floor, without being a real key/cert. The runner stub never
-// validates the bytes; svc only checks the regex.
-const PEM_CERT_A = `-----BEGIN CERTIFICATE-----\n${'A'.repeat(64)}\n${'B'.repeat(64)}\n-----END CERTIFICATE-----\n`;
+// The first pair is real: svc makes a TLS context of it before nock answers for ADP.
+// The other certificate is only stored, so it only has the form that the DTO asks for.
 const PEM_CERT_B = `-----BEGIN CERTIFICATE-----\n${'C'.repeat(64)}\n${'D'.repeat(64)}\n-----END CERTIFICATE-----\n`;
-const PEM_KEY_A = `-----BEGIN PRIVATE KEY-----\n${'E'.repeat(64)}\n${'F'.repeat(64)}\n-----END PRIVATE KEY-----\n`;
 
 const ADP_CREDS_A = {
+  region: 'na',
   clientId: 'adp-client-id-A',
   clientSecret: 'adp-client-secret-A',
-  certificatePem: PEM_CERT_A,
-  privateKeyPem: PEM_KEY_A,
+  certificatePem: LOCALHOST_TLS_CERT,
+  privateKeyPem: LOCALHOST_TLS_KEY,
 } as const;
 
 /**

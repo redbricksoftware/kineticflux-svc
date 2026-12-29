@@ -393,7 +393,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
         return ok;
       });
       // An object of its own for each read, as from the database.
-      return Promise.resolve(match ? { ...match } : null);
+      return Promise.resolve(match ? { ...match, connector: connectors.find((c) => c.connectorId === match.connectorId) ?? match.connector } : null);
     }),
     findOneOrFail: jest.fn(),
     existsBy: jest.fn().mockResolvedValue(false),
@@ -3080,9 +3080,10 @@ describe('ConnectorInstanceService', () => {
     const VALID_PEM_CERT = '-----BEGIN CERTIFICATE-----\n' + 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'x'.repeat(80) + '\n' + '-----END CERTIFICATE-----\n';
     const VALID_PEM_KEY = '-----BEGIN PRIVATE KEY-----\n' + 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIB' + 'y'.repeat(80) + '\n' + '-----END PRIVATE KEY-----\n';
 
-    it('persists MTLS_OAUTH2 secrets to Vault; clientId to metadata (schema-driven)', async () => {
-      // The ADP registered schema (ConnectorRegistryService) declares 4 fields:
-      // clientId (text), clientSecret (password), certificatePem (pem), privateKeyPem (pem).
+    it('persists MTLS_OAUTH2 secrets to Vault; region and clientId to metadata (schema-driven)', async () => {
+      // The ADP registered schema (ConnectorRegistryService) declares the fields:
+      // region (select), clientId (text), clientSecret (password), certificatePem (pem),
+      // privateKeyPem (pem), privateKeyPassphrase (password, optional).
       // tokenUrl is NOT in the ADP schema, so it must not be included in credsJson
       // (validateCredsViaSchema rejects unknown keys). The accepting test for a
       // fixture with tokenUrl is covered by 'accepts MTLS_OAUTH2 without tokenUrl'
@@ -3099,6 +3100,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Prod ADP',
         credsJson: {
+          region: 'eu',
           clientId: 'adp-client-id-123',
           clientSecret: 'adp-secret-shhh-abc-def',
           certificatePem: VALID_PEM_CERT,
@@ -3124,12 +3126,12 @@ describe('ConnectorInstanceService', () => {
       // Row was saved with clientId in metadata (tokenUrl not in ADP schema)
       expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ secretRefId: NEW_SECRET_REF_ID }));
       const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
-      expect(saveArg.metadata).toEqual({ clientId: 'adp-client-id-123' });
+      expect(saveArg.metadata).toEqual({ region: 'eu', clientId: 'adp-client-id-123' });
 
       expect(result).toBeDefined();
     });
 
-    it('accepts MTLS_OAUTH2 without tokenUrl — metadata carries clientId only', async () => {
+    it('accepts MTLS_OAUTH2 without tokenUrl — metadata carries region and clientId only', async () => {
       const adpConnector = buildConnector({
         connectorId: CONNECTOR_ID,
         vendor: 'adp',
@@ -3142,6 +3144,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Prod ADP (no token URL)',
         credsJson: {
+          region: 'eu',
           clientId: 'adp-client-id-123',
           clientSecret: 'adp-secret-shhh-abc-def',
           certificatePem: VALID_PEM_CERT,
@@ -3153,7 +3156,7 @@ describe('ConnectorInstanceService', () => {
       await svc.create(ORG_A, dto, ACTOR);
 
       const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
-      expect(saveArg.metadata).toEqual({ clientId: 'adp-client-id-123' });
+      expect(saveArg.metadata).toEqual({ region: 'eu', clientId: 'adp-client-id-123' });
     });
 
     it('rejects invalid certificatePem (malformed PEM) with BadRequest on certificatePem', async () => {
@@ -3173,6 +3176,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Bad ADP',
         credsJson: {
+          region: 'eu',
           clientId: 'adp-client-id-123',
           clientSecret: 'adp-secret-shhh-abc-def',
           certificatePem: 'not a valid pem',
@@ -3201,6 +3205,7 @@ describe('ConnectorInstanceService', () => {
         connectorId: CONNECTOR_ID,
         name: 'Bad ADP',
         credsJson: {
+          region: 'eu',
           clientId: 'adp-client-id-123',
           clientSecret: 'adp-secret-shhh-abc-def',
           certificatePem: VALID_PEM_CERT,
@@ -3932,6 +3937,86 @@ describe('ConnectorInstanceService', () => {
     });
   });
 
+  describe('the region of an ADP connection', () => {
+    const pem = (kind: string, fill: string): string => `-----BEGIN ${kind}-----\n${fill.repeat(80)}\n-----END ${kind}-----`;
+    const SECRETS = { clientSecret: 'old-secret', certificatePem: pem('CERTIFICATE', 'A'), privateKeyPem: pem('PRIVATE KEY', 'B') };
+
+    function saved(metadata: Record<string, unknown>, more: Partial<ConnectorInstance> = {}) {
+      const built = build([buildInstance({ metadata, ...more })], [buildConnector()]);
+      built.secretRefService.resolve.mockResolvedValue(JSON.stringify(SECRETS));
+      const result = () => ({
+        metadata: callArg<ConnectorInstance>(built.instanceWrite.save).metadata,
+        vault: JSON.parse(callArg<{ value: string }>(built.secretRefService.create, 1).value) as unknown,
+      });
+      return { ...built, result };
+    }
+
+    describe.each(['credsJson', 'credsJsonPatch'] as const)('a new secret by %s', (by) => {
+      it.each([
+        ['from before there was a choice', {}, 'na'],
+        ['outside North America', { region: 'eu' }, 'eu'],
+      ])('keeps that of a connection %s', async (_name, stored, region) => {
+        const { svc, result } = saved({ clientId: 'cid', ...stored });
+        await svc.update(ORG_A, INSTANCE_ID, { [by]: { clientSecret: 'new-secret' } }, ACTOR);
+        expect(result()).toEqual({ metadata: { clientId: 'cid', region }, vault: { ...SECRETS, clientSecret: 'new-secret' } });
+      });
+
+      it('needs no other secret when the form names the region that was in use', async () => {
+        const { svc, result } = saved({ clientId: 'cid' });
+        await svc.update(ORG_A, INSTANCE_ID, { [by]: { region: 'na', clientSecret: 'new-secret' } }, ACTOR);
+        expect(result()).toEqual({ metadata: { clientId: 'cid', region: 'na' }, vault: { ...SECRETS, clientSecret: 'new-secret' } });
+      });
+
+      it('needs all secrets for another region', async () => {
+        const { svc, instanceWrite } = saved({ clientId: 'cid' });
+        await expect(svc.update(ORG_A, INSTANCE_ID, { [by]: { region: 'eu', clientSecret: 'new-secret' } }, ACTOR)).rejects.toMatchObject({
+          response: { code: 'SECRET_REENTRY_REQUIRED', changedFields: ['region'], requiredFields: ['certificatePem', 'privateKeyPem'] },
+        });
+        expect(instanceWrite.save).not.toHaveBeenCalled();
+      });
+
+      it('refuses one that does not exist', async () => {
+        const { svc, instanceWrite } = saved({ clientId: 'cid' });
+        await expect(svc.update(ORG_A, INSTANCE_ID, { [by]: { region: 'mars', ...SECRETS } }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+        expect(instanceWrite.save).not.toHaveBeenCalled();
+      });
+
+      it('has to be chosen for a connection that never had credentials', async () => {
+        const { svc } = saved({}, { secretRefId: null });
+        await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { [by]: { clientId: 'cid', ...SECRETS } }, ACTOR), { property: 'region', constraintKey: 'required' });
+      });
+    });
+
+    it('is saved by an edit without a secret too', async () => {
+      const { svc, instanceWrite, secretRefService } = saved({ clientId: 'cid' });
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientId: 'new' } }, ACTOR);
+      expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toEqual({ clientId: 'new', region: 'na' });
+      expect(secretRefService.create).not.toHaveBeenCalled();
+    });
+
+    it('is the one in use when metadata is replaced without it', async () => {
+      const { svc, instanceWrite } = saved({ clientId: 'cid' });
+      await svc.update(ORG_A, INSTANCE_ID, { metadata: { clientId: 'new' } }, ACTOR);
+      expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toEqual({ clientId: 'new', region: 'na' });
+    });
+
+    it.each([
+      [{}, 'na'],
+      [{ region: 'eu' }, 'eu'],
+    ])('is tested as saved: %j', async (stored, region) => {
+      const { svc, connectorRegistry } = saved({ clientId: 'cid', ...stored });
+      const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+      await svc.testInstance(ORG_A, INSTANCE_ID, {});
+      expect(run).toHaveBeenCalledWith('adp', { clientId: 'cid', region, ...SECRETS });
+    });
+
+    it('has to be chosen for a new connection', async () => {
+      const { svc } = build([], [buildConnector()]);
+      const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New ADP', credsJson: { clientId: 'cid', ...SECRETS }, environment: ConnectorEnvironmentENUM.PRODUCTION };
+      await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { property: 'region', constraintKey: 'required' });
+    });
+  });
+
   describe('schema-driven split', () => {
     it('createConnectorInstance writes clientId to metadata column, NOT to the Vault envelope', async () => {
       const adpConnector: Connector = {
@@ -3959,6 +4044,7 @@ describe('ConnectorInstanceService', () => {
           connectorId: CONNECTOR_ID,
           name: 'Prod ADP (schema-driven)',
           credsJson: {
+            region: 'na',
             clientId: 'cid-X',
             clientSecret: 'shh',
             certificatePem: VALID_PEM_CERT,

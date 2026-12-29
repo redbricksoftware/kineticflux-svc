@@ -33,6 +33,7 @@ import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from '../internal/connectorInstanceInternal.service.js';
+import { withSavedAdpRegion } from '../internal/adpRegions.js';
 import { ConnectorRefreshLeaseService } from '../internal/credentials/refreshLease.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { reasonForUser } from '../internal/credentials/helpers.js';
@@ -579,6 +580,7 @@ export class ConnectorInstanceService {
     if (leased && leased.secretRefId !== instance.secretRefId) throw new ConnectionChangedMeanwhile();
     // Below, `metadata` is only ever replaced as a whole.
     const before = { ...instance };
+    instance.metadata = withSavedAdpRegion(instance.connector.vendor, instance.secretRefId, instance.metadata);
 
     // Same org-ownership gate as create(): never bind an instance to a ref we
     // cannot see in this org.
@@ -958,7 +960,7 @@ export class ConnectorInstanceService {
 
     if (dto.secretRefId !== undefined) instance.secretRefId = dto.secretRefId;
     if (dto.enabled !== undefined) instance.enabled = dto.enabled;
-    if (dto.metadata !== undefined) instance.metadata = dto.metadata;
+    if (dto.metadata !== undefined) instance.metadata = withSavedAdpRegion(instance.connector.vendor, oldSecretRefId, dto.metadata);
 
     assertVendorAddress(instance.connector.vendor, instance.metadata, previousMetadata);
     if (oldSecretRefId !== null && (pendingRotation !== null || instance.secretRefId === oldSecretRefId)) {
@@ -1499,6 +1501,7 @@ export class ConnectorInstanceService {
     // Throws on a disallowed vendor/authType pair.
     const authType = this.resolveEffectiveAuthType(connector, storedAuthTypeOf(instance, connector));
     const vendor = connector.vendor;
+    instance.metadata = withSavedAdpRegion(vendor, instance.secretRefId, instance.metadata);
 
     // Build merged credsJson: stored metadata + vault (when present) + caller patch.
     // Vault is authoritative for any key that appears in both metadata and vault

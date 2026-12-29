@@ -353,7 +353,7 @@ export const SAVED_STEPS: readonly SavedStep[] = [
     asks: { input: 'event_types', answer: { value: [ADP_EVENT] }, gets: { event_types: [ADP_EVENT], api_key: undefined } },
   },
   { name: 'a selection', componentId: 'adp.adp_trigger', from: 3, values: { event_types: [ADP_EVENT] }, status: 'upgraded', gets: { event_types: [ADP_EVENT] } },
-  { name: 'every event, made with version 4', componentId: 'adp.adp_trigger', from: 4, values: {}, status: 'current' },
+  { name: 'every event, made with version 4', componentId: 'adp.adp_trigger', from: 4, values: {}, status: 'upgraded', gets: {} },
 
   ...(
     [

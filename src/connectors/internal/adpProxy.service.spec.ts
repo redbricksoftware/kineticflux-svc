@@ -12,7 +12,7 @@
  * Coverage:
  *  - Token mint + cache reuse (no second mint within the safety margin)
  *  - 401 → re-mint once + retry
- *  - Host/path/query rejection (path traversal, query illegal chars, tokenUrl off-allowlist)
+ *  - Host/path/query rejection (path traversal, query illegal chars, unknown region)
  *  - Org binding (run from another org → NotFoundException)
  *  - Method allowlist
  *  - Response-size cap (via mocked response that exceeds 10 MB)
@@ -45,7 +45,7 @@ const ADP_VAULT_PAYLOAD = JSON.stringify({
 
 const ADP_METADATA = {
   clientId: 'my-client-id',
-  tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
+  region: 'na',
 };
 
 /** Build a minimal ConnectorInstance stub. */
@@ -250,7 +250,8 @@ const MOCK_ADP_SCHEMA = {
     { key: 'clientSecret', type: 'password' },
     { key: 'certificatePem', type: 'pem' },
     { key: 'privateKeyPem', type: 'pem' },
-    { key: 'tokenUrl', type: 'text' },
+    { key: 'privateKeyPassphrase', type: 'password' },
+    { key: 'region', type: 'select' },
   ],
 };
 
@@ -313,7 +314,7 @@ jestEsm.unstable_mockModule('node:https', () => {
 });
 
 // Dynamic-import SUT after mocks are registered.
-const { AdpProxyService, assertSafePath, assertAllowedTokenUrl, ADP_TOKEN_EXPIRY_SAFETY_MS, ADP_CHAIN_DEADLINE_MS, ADP_CONNECT_TIMEOUT_MS, ADP_TOKEN_CACHE_MAX_ENTRIES, legTimeoutMs } = await import('./adpProxy.service.js');
+const { AdpProxyService, assertSafePath, ADP_TOKEN_EXPIRY_SAFETY_MS, ADP_CHAIN_DEADLINE_MS, ADP_CONNECT_TIMEOUT_MS, ADP_TOKEN_CACHE_MAX_ENTRIES, legTimeoutMs } = await import('./adpProxy.service.js');
 const { AdpProxyRequestDTO } = await import('./adpProxy.request.dto.js');
 
 // ─── Helper: build a service instance with arbitrary deps ─────────────────────
@@ -454,6 +455,37 @@ describe('AdpProxyService', () => {
       expect(requestMock).toHaveBeenCalledTimes(4);
     });
 
+    const refusedWith400 = JSON.stringify({ error: 'invalid_request', error_description: 'Validation error' });
+
+    it('does the same for the 400 with which ADP refuses an expired token, also for a write', async () => {
+      requestMock
+        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-first', expires_in: 3600 })))
+        .mockImplementationOnce(makeHttpsMockImpl(400, refusedWith400))
+        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-second', expires_in: 3600 })))
+        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ done: true })));
+
+      expect(await buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec({ method: 'POST' }))).toEqual({ statusCode: 200, body: { done: true } });
+      expect(requestMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('gives the answer of ADP as it is when a new token does not help', async () => {
+      requestMock
+        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-first', expires_in: 3600 })))
+        .mockImplementationOnce(makeHttpsMockImpl(400, refusedWith400))
+        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-second', expires_in: 3600 })))
+        .mockImplementationOnce(makeHttpsMockImpl(400, refusedWith400));
+
+      expect((await buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).statusCode).toBe(400);
+      expect(requestMock).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([[{ confirmMessage: { processMessages: [] } }], ['Bad Request'], [null]])('gives any other 400 to the runner as it is: %j', async (body) => {
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(400, JSON.stringify(body)));
+
+      expect(await buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec({ method: 'POST' }))).toEqual({ statusCode: 400, body });
+      expect(requestMock).toHaveBeenCalledTimes(2);
+    });
+
     it('if re-mint also fails, returns the original 401 response', async () => {
       requestMock
         .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok', expires_in: 3600 })))
@@ -524,15 +556,35 @@ describe('AdpProxyService', () => {
     });
   });
 
-  // ── tokenUrl allowlist ──────────────────────────────────────────────────────
+  // ── Region ──────────────────────────────────────────────────────────────────
 
-  describe('tokenUrl allowlist — assertAllowedTokenUrl', () => {
-    it.each(['https://accounts.adp.com/auth/oauth/v2/token', 'https://iat-accounts.adp.com/auth/oauth/v2/token', 'https://api.adp.com/auth/oauth/v2/token', 'https://iat-api.adp.com/auth/oauth/v2/token'])('allows %s', (url) => {
-      expect(() => assertAllowedTokenUrl(url)).not.toThrow();
+  describe('region', () => {
+    const runWith = async (metadata: Record<string, unknown>, vault: Record<string, unknown> = {}) => {
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
+      const deps = buildDeps({
+        instanceRead: { findOne: jest.fn().mockResolvedValue(buildInstance({ metadata: { clientId: 'my-client-id', ...metadata } })) },
+        secretRefService: { resolve: jest.fn().mockResolvedValue(JSON.stringify({ ...(JSON.parse(ADP_VAULT_PAYLOAD) as object), ...vault })) },
+      });
+      await buildService(deps).executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+      return requestMock.mock.calls.map(([options]) => options as { hostname: string; passphrase?: string });
+    };
+
+    it.each([
+      ['na', ['accounts.adp.com', 'api.adp.com']],
+      ['eu', ['accounts.eu.adp.com', 'api.eu.adp.com']],
+      // From before there was a choice.
+      [undefined, ['accounts.adp.com', 'api.adp.com']],
+    ])('%s gets both the token and the data from its own hosts', async (region, hosts) => {
+      expect((await runWith({ region })).map(({ hostname }) => hostname)).toEqual(hosts);
     });
 
-    it.each(['https://evil.example.com/token', 'https://accounts.adp.com.evil.com/token', 'https://metadata.google.internal/token', 'http://localhost:8080/token'])('rejects %s', (url) => {
-      expect(() => assertAllowedTokenUrl(url)).toThrow(BadRequestException);
+    it.each(['mars', 'evil.example.com', 'toString'])('refuses %s before any request', async (region) => {
+      await expect(runWith({ region })).rejects.toMatchObject({ status: 400, refusal: 'credentials' });
+      expect(requestMock).not.toHaveBeenCalled();
+    });
+
+    it('opens an encrypted key with its passphrase at both calls', async () => {
+      expect((await runWith({}, { privateKeyPassphrase: 'p' })).map(({ passphrase }) => passphrase)).toEqual(['p', 'p']);
     });
   });
 
@@ -972,23 +1024,6 @@ describe('AdpProxyService', () => {
 
       expect(caught).toBeInstanceOf(BadRequestException);
       expect(caught!.message).toMatch(/access_token/i);
-    });
-
-    it('rejects an off-allowlist tokenUrl end-to-end (before any mint request)', async () => {
-      const deps = buildDeps({
-        instanceRead: {
-          findOne: jest.fn().mockResolvedValue(
-            buildInstance({
-              metadata: { clientId: 'my-client-id', tokenUrl: 'https://evil.example.com/token' },
-            }),
-          ),
-        },
-      });
-      const svc = buildService(deps);
-
-      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(BadRequestException);
-      // The allowlist gate fires before the token is ever minted.
-      expect(requestMock).not.toHaveBeenCalled();
     });
   });
 });

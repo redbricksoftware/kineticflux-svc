@@ -146,7 +146,7 @@ export class ConnectorInstanceInternalController {
     summary: 'Execute an ADP API request via the svc mTLS egress proxy (runner only)',
     description:
       'Performs the OAuth token mint (client_credentials + mTLS) and the resource call ' +
-      'to https://api.adp.com on behalf of the runner. cert/key/clientSecret never leave svc. ' +
+      "to the ADP host of the connection's region on behalf of the runner. cert/key/clientSecret never leave svc. " +
       'Returns the raw { statusCode, body } so the runner decides raise_on_status and pagination. ' +
       'Org is derived from X-KF-Run-Id (G2 IDOR binding — same as resolved-credentials). ' +
       'Ref: meta/todo_and_plans/_archive/2026-06-02-adp-mtls-egress-proxy.md',

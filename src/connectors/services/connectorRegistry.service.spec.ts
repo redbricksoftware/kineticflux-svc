@@ -345,6 +345,7 @@ describe('ConnectorRegistryService', () => {
   // Valid payloads per vendor — enough to satisfy the shape gate so the
   // adapter is actually invoked. Used by the dispatch tests below.
   const VALID_ADP = {
+    region: 'na',
     clientId: 'cid',
     clientSecret: 'csec',
     certificatePem: '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----',
@@ -696,6 +697,7 @@ describe('ConnectorRegistryService', () => {
     it('rejects missing required field (clientSecret) and does not invoke adapter', async () => {
       await expect(
         svc.validateAndRun('adp', {
+          region: 'na',
           clientId: 'cid',
           // clientSecret omitted
           certificatePem: '-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----',
@@ -708,6 +710,7 @@ describe('ConnectorRegistryService', () => {
     it('rejects unknown keys (typo defence) and does not invoke adapter', async () => {
       await expect(
         svc.validateAndRun('adp', {
+          region: 'na',
           clientId: 'cid',
           clientSecret: 'csec',
           certificatePem: 'x',
@@ -748,6 +751,7 @@ describe('ConnectorRegistryService', () => {
     it('treats empty string the same as undefined for required-field check (UI submits blank inputs as "")', async () => {
       await expect(
         svc.validateAndRun('adp', {
+          region: 'na',
           clientId: '',
           clientSecret: 'csec',
           certificatePem: 'x',
@@ -822,8 +826,8 @@ describe('ConnectorRegistryService', () => {
     it('dispatches the schema-driven SSRF guard on every call', async () => {
       adpTestCredentials.mockResolvedValue({ ok: true });
       const guardSpy = jest.spyOn(guard, 'enforceCredentialFieldsSsrfGuard');
-      await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
-      expect(guardSpy).toHaveBeenCalledWith('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      await svc.validateAndRun('adp', { region: 'na', clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      expect(guardSpy).toHaveBeenCalledWith('adp', { region: 'na', clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
     });
 
     // salesforce is the load-bearing case: it has NO adapter-level gate (no
@@ -1072,27 +1076,27 @@ describe('ConnectorRegistryService', () => {
 
     it('maps an adapter that rejects to FAILED rather than propagating a 500', async () => {
       adpTestCredentials.mockRejectedValue(new Error('boom'));
-      const result = await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      const result = await svc.validateAndRun('adp', { region: 'na', clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toMatch(ADAPTER_FAILURE_RE);
     });
 
     it('never leaks the adapter’s own error text into the reason (it reaches the model + the auth modal)', async () => {
       adpTestCredentials.mockRejectedValue(new Error('invalid token sk-live-SUPERSECRET'));
-      const result = await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      const result = await svc.validateAndRun('adp', { region: 'na', clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
       expect(result.reason).not.toMatch(/SUPERSECRET/);
     });
 
     it('maps a contract-violating return value to FAILED', async () => {
       adpTestCredentials.mockResolvedValue(undefined);
-      const result = await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      const result = await svc.validateAndRun('adp', { region: 'na', clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toMatch(ADAPTER_FAILURE_RE);
     });
 
     it('maps ok:false with no reason to FAILED (half-formed TestResult)', async () => {
       adpTestCredentials.mockResolvedValue({ ok: false });
-      const result = await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      const result = await svc.validateAndRun('adp', { region: 'na', clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
       expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
       expect(result.reason).toMatch(ADAPTER_FAILURE_RE);
     });

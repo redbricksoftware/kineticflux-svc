@@ -596,7 +596,7 @@ export class CredentialValidationService {
    * to be miscategorised as a vault field.
    *
    * Fields that appear in the validated DTO but are NOT declared in the runner
-   * schema (e.g. ADP `tokenUrl`, S3 `forcePathStyle`) are routed to metadata —
+   * schema (e.g. S3 `forcePathStyle`) are routed to metadata —
    * they are non-sensitive by construction (the DTO accepts them as primitives
    * the schema doesn't yet model). When Task 5 widens the registry, these
    * fields will be added to their respective schemas and the pre-strip step
@@ -638,7 +638,7 @@ export class CredentialValidationService {
    * Schema-driven split. Fields whose key appears in `schema.fields` are
    * partitioned by the shared-dto `splitCredsByClassification` util (which
    * routes `'password' | 'file' | 'pem'` to vault, everything else to
-   * metadata). Fields NOT in the schema (e.g. ADP `tokenUrl`, S3
+   * metadata). Fields NOT in the schema (e.g. S3
    * `forcePathStyle`) are routed to metadata — they are accepted by the DTO
    * but not yet modelled in the runner schema, and by construction are not
    * the secret-typed primitives that belong in Vault. Task 5 widens the

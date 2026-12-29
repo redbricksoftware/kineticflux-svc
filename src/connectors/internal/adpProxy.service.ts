@@ -10,6 +10,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 import { AdpRefusedError } from './adpReached.js';
+import { adpApiBase, adpTokenUrl, DEFAULT_ADP_REGION, isAdpRegion, type AdpRegion } from './adpRegions.js';
 // Shared credential helpers (single source of truth — do NOT re-implement locally;
 // see credentials/helpers.ts). throwClassifiedMintError/isTransientMintError map
 // transient IdP/transport failures to 503 (retryable) and genuine 4xx to 400,
@@ -21,21 +22,6 @@ import { readingForRun } from '../../orgVault/vaultRunContext.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 
 // ─── Public constants (also exported for tests) ───────────────────────────────
-
-/**
- * ADP resource API base URL — FIXED BY SVC, never taken from the runner.
- * Only calls to this host are made for resource requests.
- */
-export const ADP_API_BASE = 'https://api.adp.com';
-
-/**
- * Allowlist of hostnames permitted for the OAuth token endpoint (tokenUrl).
- * Mirrors `ADP_ALLOWED_HOSTS` in runner/src/connectors/adp/_shared.ts.
- */
-export const ADP_ALLOWED_TOKEN_HOSTS: ReadonlySet<string> = new Set(['accounts.adp.com', 'api.adp.com', 'iat-accounts.adp.com', 'iat-api.adp.com']);
-
-/** Default ADP token endpoint — matches the runner's DEFAULT_TOKEN_URL. */
-export const DEFAULT_TOKEN_URL = 'https://accounts.adp.com/auth/oauth/v2/token';
 
 /**
  * Safety margin for token cache expiry — evict a cached token when it has
@@ -52,7 +38,7 @@ export const ADP_RESPONSE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
 /**
  * Whole-CHAIN deadline (ms) across every leg of one proxied request: mint + resource +
- * (on a 401) re-mint + retry. Every leg takes what is left of it, and a leg that would
+ * (when the token is refused) re-mint + retry. Every leg takes what is left of it, and a leg that would
  * start past it is refused (transient → 503) instead of being dispatched.
  *
  * The runner gives up on this route after 30 s (`INTERNAL_REQUEST_TIMEOUT_MS` in its
@@ -122,7 +108,7 @@ const ALLOWED_METHODS: ReadonlySet<string> = new Set(['GET', 'POST', 'PATCH', 'P
 export function assertSafePath(path: string): void {
   const lower = path.toLowerCase();
   // Reject traversal sequences AND consecutive slashes. `//` can't redirect the
-  // host (it stays api.adp.com), but a `//evil.com`-style path is malformed and
+  // host (it stays that of the region), but a `//evil.com`-style path is malformed and
   // lets a caller probe ADP's path-normalization behaviour as an oracle
   // (SEC-ADP review SEV-M). A leading single `/` is required by the DTO regex.
   if (lower.includes('..') || lower.includes('%2e') || lower.includes('%2f') || path.includes('//')) {
@@ -139,19 +125,15 @@ function throwMintError(connectorInstanceId: string, err: unknown): never {
 }
 
 /**
- * Validate the tokenUrl against the ADP allowlist. Throws `BadRequestException`
- * if the host is not in `ADP_ALLOWED_TOKEN_HOSTS`.
+ * ADP refused the token, so it did nothing. That is a 401, but by the first known issue of
+ * https://developers.adp.com/articles/general/access-tokens at present a 400 with `invalid_request`. An
+ * error of the API itself has a confirmMessage and no `error`.
  */
-export function assertAllowedTokenUrl(tokenUrl: string): void {
-  let parsed: URL;
-  try {
-    parsed = new URL(tokenUrl);
-  } catch {
-    throw new BadRequestException(`ADP proxy: invalid tokenUrl format — ${tokenUrl.slice(0, 80)}`);
-  }
-  if (!ADP_ALLOWED_TOKEN_HOSTS.has(parsed.hostname)) {
-    throw new BadRequestException(`ADP proxy: tokenUrl hostname '${parsed.hostname}' is not in the ADP allowlist`);
-  }
+function isTokenRefused({ statusCode, body }: MtlsResponse): boolean {
+  if (statusCode === 401) return true;
+  if (statusCode !== 400 || typeof body !== 'object' || body === null) return false;
+  const { error } = body as { error?: unknown };
+  return error === 'invalid_request' || error === 'invalid_token';
 }
 
 // ─── mTLS HTTP layer ──────────────────────────────────────────────────────────
@@ -165,6 +147,8 @@ export interface MtlsRequestOptions {
   cert: string;
   /** PEM-encoded private key for mTLS. NEVER log. */
   key: string;
+  /** Of an encrypted `key`. NEVER log. */
+  passphrase?: string;
   /**
    * Pre-serialized request body bytes. If present, also set the appropriate
    * Content-Type and Content-Length in `headers`.
@@ -222,6 +206,7 @@ export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
       headers: opts.headers,
       cert: opts.cert,
       key: opts.key,
+      passphrase: opts.passphrase,
       rejectUnauthorized: true,
     };
 
@@ -363,7 +348,9 @@ interface AdpCreds {
   certificatePem: string;
   /** NEVER log. */
   privateKeyPem: string;
-  tokenUrl: string;
+  /** Of an encrypted `privateKeyPem`. NEVER log. */
+  privateKeyPassphrase?: string;
+  region: AdpRegion;
 }
 
 /**
@@ -372,7 +359,7 @@ interface AdpCreds {
  */
 export function adpCredentialsId(creds: AdpCreds): string {
   return createHash('sha256')
-    .update(JSON.stringify([creds.clientId, creds.clientSecret, creds.certificatePem, creds.privateKeyPem, creds.tokenUrl]))
+    .update(JSON.stringify([creds.clientId, creds.clientSecret, creds.certificatePem, creds.privateKeyPem, creds.privateKeyPassphrase, creds.region]))
     .digest('hex');
 }
 
@@ -387,8 +374,8 @@ export function adpCredentialsId(creds: AdpCreds): string {
  * NEVER leave svc.
  *
  * SSRF controls:
- *  1. Resource host is FIXED to `api.adp.com` — never runner-supplied.
- *  2. Token URL must pass the `ADP_ALLOWED_TOKEN_HOSTS` allowlist.
+ *  1. Both hosts come from the fixed table in adpRegions.ts — never runner-supplied.
+ *  2. The region of the connection only picks a row of it; an unknown one is refused.
  *  3. Path is validated against a safe charset + traversal rejection.
  *  4. Method is restricted to GET/POST/PATCH/PUT/DELETE.
  *  5. Response capped at 10 MB, a 5s connect bound and a 25s deadline
@@ -433,7 +420,7 @@ export class AdpProxyService {
    *                             derive the owning org and scope the instance lookup.
    * @param spec                 The validated request spec from the runner.
    * @param onReached            Told `true` as soon as ADP may have received the request,
-   *                             and `false` when ADP has refused it (401) without doing it.
+   *                             and `false` when ADP has refused the token without doing it.
    * @returns `{ statusCode, body }` — the raw ADP response. The runner decides
    *          `raise_on_status` and pagination; svc is a dumb single-request forwarder.
    */
@@ -493,7 +480,7 @@ export class AdpProxyService {
     // ── 4b. Assert the connector is actually ADP (defense-in-depth) ───────────
     // authType alone does NOT identify a vendor (documented project lesson). Below,
     // loadAdpCreds hardcodes getSchema('adp') and this service POSTs the instance's
-    // mTLS cert to the fixed api.adp.com. MTLS_OAUTH2 is ADP-exclusive today, but a
+    // mTLS cert to the hosts of ADP. MTLS_OAUTH2 is ADP-exclusive today, but a
     // future second MTLS_OAUTH2 vendor's cert must NOT be sent to ADP under the ADP
     // schema. Fail-closed BEFORE any schema lookup or cert materialisation.
     const vendor = instance.connector?.vendor;
@@ -504,22 +491,19 @@ export class AdpProxyService {
     // ── 5. Load ADP credentials from Vault ───────────────────────────────────
     const creds = await readingForRun(flowRunId, () => this.loadAdpCreds(connectorInstanceId, instance));
 
-    // ── 6. Validate tokenUrl against ADP allowlist ────────────────────────────
-    assertAllowedTokenUrl(creds.tokenUrl);
-
-    // ── 7. Get or mint access token (cached) ──────────────────────────────────
+    // ── 6. Get or mint access token (cached) ──────────────────────────────────
     let token = this.getCachedToken(connectorInstanceId, creds);
     if (!token) {
       token = await this.mintToken(connectorInstanceId, creds, deadlineAt);
     }
 
-    // ── 8. Build the resource URL ─────────────────────────────────────────────
-    // Host is FIXED — never taken from the runner.
-    const resourceUrl = `${ADP_API_BASE}${spec.path}${spec.query ? '?' + spec.query : ''}`;
+    // ── 7. Build the resource URL ─────────────────────────────────────────────
+    // Host is that of the region — never taken from the runner.
+    const resourceUrl = `${adpApiBase(creds.region)}${spec.path}${spec.query ? '?' + spec.query : ''}`;
 
     this.logger.debug(`ADP proxy: ${spec.method} ${resourceUrl} for instance=${connectorInstanceId}`);
 
-    // ── 9. Execute the resource call ──────────────────────────────────────────
+    // ── 8. Execute the resource call ──────────────────────────────────────────
     let result: MtlsResponse;
     try {
       result = await this.doResourceRequest(resourceUrl, spec.method, token, creds, deadlineAt, onReached, spec.body);
@@ -529,10 +513,10 @@ export class AdpProxyService {
       throw resourceCallFailure('ADP proxy resource call', err, msg);
     }
 
-    // ── 10. 401 → re-mint once + retry ────────────────────────────────────────
-    if (result.statusCode === 401) {
+    // ── 9. Token refused → re-mint once + retry ───────────────────────────────────
+    if (isTokenRefused(result)) {
       onReached(false);
-      this.logger.debug(`ADP proxy: 401 received, re-minting token for instance=${connectorInstanceId}`);
+      this.logger.debug(`ADP proxy: token refused with ${result.statusCode}, re-minting token for instance=${connectorInstanceId}`);
       this.invalidateCachedToken(connectorInstanceId);
 
       let freshToken: string;
@@ -543,8 +527,8 @@ export class AdpProxyService {
         this.logger.error(`ADP proxy token re-mint failed for instance=${connectorInstanceId}: ${msg}`);
         // ADP cannot be reached at the moment. To the runner a 401 means wrong credentials. (svc-028-05)
         if (mintErr instanceof ServiceUnavailableException) throw mintErr;
-        // Return the original 401 — the runner sees the terminal state.
-        return { statusCode: result.statusCode, body: result.body };
+        // The runner sees the terminal state, which it knows by the 401.
+        return { statusCode: 401, body: result.body };
       }
 
       try {
@@ -563,7 +547,7 @@ export class AdpProxyService {
   // ─── Private helpers ───────────────────────────────────────────────────────
 
   /**
-   * Build and execute the mTLS resource request to https://api.adp.com.
+   * Build and execute the mTLS resource request to ADP.
    * JSON-encodes `body` for write methods.
    */
   private async doResourceRequest(url: string, method: string, token: string, creds: AdpCreds, deadlineAt: number, onReached: (reached: boolean) => void, body?: unknown): Promise<MtlsResponse> {
@@ -591,6 +575,7 @@ export class AdpProxyService {
         headers,
         cert: creds.certificatePem,
         key: creds.privateKeyPem,
+        passphrase: creds.privateKeyPassphrase,
         rawBody,
         timeoutMs,
         onConnected: () => {
@@ -654,14 +639,17 @@ export class AdpProxyService {
     const schema = this.connectorRegistry.getSchema('adp');
     const require = (key: string): string => requireFieldFromMerged(connectorInstanceId, schema, merged, key);
 
-    const tokenUrlRaw = readMetadataString(instance.metadata, 'tokenUrl') ?? DEFAULT_TOKEN_URL;
+    const region = readMetadataString(instance.metadata, 'region') ?? DEFAULT_ADP_REGION;
+    if (!isAdpRegion(region)) throw new AdpRefusedError('credentials', `ConnectorInstance ${connectorInstanceId} has an unknown ADP region '${region}'`);
+    const passphrase = merged['privateKeyPassphrase'];
 
     return {
       clientId: require('clientId'),
       clientSecret: require('clientSecret'),
       certificatePem: require('certificatePem'),
       privateKeyPem: require('privateKeyPem'),
-      tokenUrl: tokenUrlRaw,
+      ...(typeof passphrase === 'string' && passphrase !== '' ? { privateKeyPassphrase: passphrase } : {}),
+      region,
     };
   }
 
@@ -686,7 +674,7 @@ export class AdpProxyService {
       // same helper as any other transient mint failure (→ 503), not leaked raw.
       const timeoutMs = legTimeoutMs(deadlineAt);
       resp = await mtlsRequest({
-        url: creds.tokenUrl,
+        url: adpTokenUrl(creds.region),
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -695,6 +683,7 @@ export class AdpProxyService {
         },
         cert: creds.certificatePem,
         key: creds.privateKeyPem,
+        passphrase: creds.privateKeyPassphrase,
         rawBody,
         timeoutMs,
       });
