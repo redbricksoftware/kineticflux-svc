@@ -81,12 +81,7 @@ async function cronBodies(rows: ReturnType<typeof cronRow>[]): Promise<Record<st
   const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true), resolveBilled: jest.fn().mockResolvedValue(undefined) };
   const vertexResults = { parkEventSeq: jest.fn<Promise<void>, unknown[]>().mockResolvedValue(undefined) };
 
-  await new UsageEventRetrySchedule(
-    repo as unknown as Repository<FlowRunVertexResult>,
-    tokenSvc as unknown as TokenSvcClientService,
-    droppedUsage as unknown as DroppedLlmUsageService,
-    vertexResults as unknown as FlowRunVertexResultService,
-  ).sweep();
+  await new UsageEventRetrySchedule(repo as unknown as Repository<FlowRunVertexResult>, tokenSvc as unknown as TokenSvcClientService, droppedUsage as unknown as DroppedLlmUsageService, vertexResults as unknown as FlowRunVertexResultService).sweep();
 
   return posted;
 }
@@ -133,7 +128,10 @@ describe('svc retry paths → token-svc usage body ⟷ PostAdminUsageDTO contrac
   });
 
   it('rejects an unknown top-level property — proof the guard would catch a drifting field', () => {
-    const errors = validateSync(plainToInstance(PostAdminUsageDTO, { orgId: ORG_ID, name: 'flow-run:v1', occurredAt: '2026-05-21T10:00:00.000Z', llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '1', outputTokens: '1', injected: 'evil' }), VALIDATION_OPTS);
+    const errors = validateSync(
+      plainToInstance(PostAdminUsageDTO, { orgId: ORG_ID, name: 'flow-run:v1', occurredAt: '2026-05-21T10:00:00.000Z', llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '1', outputTokens: '1', injected: 'evil' }),
+      VALIDATION_OPTS,
+    );
     expect(errors.length).toBeGreaterThan(0);
   });
 });

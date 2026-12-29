@@ -53,7 +53,7 @@ describe('RedisLeaderLockService (real Redis)', () => {
     await expect(b.acquire(lockName, 5_000)).resolves.toBe(true);
   });
 
-  it('release (real RELEASE_LUA) is a no-op for a non-holder and does not free a peer\'s lock', async () => {
+  it("release (real RELEASE_LUA) is a no-op for a non-holder and does not free a peer's lock", async () => {
     const a = new RedisLeaderLockService(redis);
     const b = new RedisLeaderLockService(redis);
     await expect(a.acquire(lockName, 5_000)).resolves.toBe(true);

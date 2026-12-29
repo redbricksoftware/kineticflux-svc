@@ -1,4 +1,3 @@
-import { jest as jestEsm } from '@jest/globals';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

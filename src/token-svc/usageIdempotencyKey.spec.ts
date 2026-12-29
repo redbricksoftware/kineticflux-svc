@@ -45,7 +45,7 @@ describe('bareEventSeq / isPlainEventSeqToken', () => {
     }
   });
 
-  it('recognizes only the record-0 shape as plain (parkEventSeq\'s $4::bigint contract)', () => {
+  it("recognizes only the record-0 shape as plain (parkEventSeq's $4::bigint contract)", () => {
     expect(isPlainEventSeqToken(eventSeqToken(SEQ, 0))).toBe(true);
     expect(isPlainEventSeqToken(eventSeqToken(SEQ, 1))).toBe(false);
     // Stricter than the Number.isInteger(Number(x)) check it replaced: these all

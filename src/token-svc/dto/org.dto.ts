@@ -1,24 +1,6 @@
-import type {
-  CreateOrgDTO as SdkCreateOrgDTO,
-  UpdateOrgDTO as SdkUpdateOrgDTO,
-  OrgRowDTO as SdkOrgRowDTO,
-  ReparentOrgDTO as SdkReparentOrgDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { CreateOrgDTO as SdkCreateOrgDTO, UpdateOrgDTO as SdkUpdateOrgDTO, OrgRowDTO as SdkOrgRowDTO, ReparentOrgDTO as SdkReparentOrgDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import {
-  IsArray,
-  IsBoolean,
-  IsEmail,
-  IsInt,
-  IsOptional,
-  IsString,
-  IsUUID,
-  Length,
-  Matches,
-  Max,
-  Min,
-  ValidateIf,
-} from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsInt, IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ValidateIf } from 'class-validator';
 
 export class CreateOrgDTO implements SdkCreateOrgDTO {
   @ApiProperty({ description: 'Display name for the organization.', example: 'Acme', type: String, minLength: 1, maxLength: 200 })

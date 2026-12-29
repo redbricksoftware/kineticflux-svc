@@ -1,8 +1,4 @@
-import type {
-  SetModelPriceDTO as SdkSetModelPriceDTO,
-  ModelPriceRowDTO as SdkModelPriceRowDTO,
-  ModelPriceHistoryDTO as SdkModelPriceHistoryDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { SetModelPriceDTO as SdkSetModelPriceDTO, ModelPriceRowDTO as SdkModelPriceRowDTO, ModelPriceHistoryDTO as SdkModelPriceHistoryDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsNumberString, IsOptional } from 'class-validator';
 

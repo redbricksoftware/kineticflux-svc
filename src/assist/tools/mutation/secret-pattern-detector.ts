@@ -221,7 +221,8 @@ export function isTooLongToRead(text: string): boolean {
 }
 
 /** Which layer of `looksLikeSecret` matches: a known form is certain, high entropy is a guess. */
-const PATTERN_FAST_PREFIX = /^(?:sk[_-]|pk[_-]|Bearer\s|xox[baprs]-|gh[pousr]_|github_pat_|AKIA|ASIA|AIzaSy|rk_|whsec_|xapp-|gl(?:pat|dt|rt|cbt)-|ya29\.|GOCSPX-|SG\.|shp(?:at|ss|ca|pa)_|ATATT3x|lin_(?:api|oauth)_|(?:ntn|secret)_|pat-|pat[A-Za-z0-9]{14}\.|gsk_|hf_|r8_|npm_|dop_v1_|glsa_|xkeysib-|NRAK-|PMAK-|pplx-|dapi|.{3}8Q~)/i;
+const PATTERN_FAST_PREFIX =
+  /^(?:sk[_-]|pk[_-]|Bearer\s|xox[baprs]-|gh[pousr]_|github_pat_|AKIA|ASIA|AIzaSy|rk_|whsec_|xapp-|gl(?:pat|dt|rt|cbt)-|ya29\.|GOCSPX-|SG\.|shp(?:at|ss|ca|pa)_|ATATT3x|lin_(?:api|oauth)_|(?:ntn|secret)_|pat-|pat[A-Za-z0-9]{14}\.|gsk_|hf_|r8_|npm_|dop_v1_|glsa_|xkeysib-|NRAK-|PMAK-|pplx-|dapi|.{3}8Q~)/i;
 
 export function secretKind(value: string): 'pattern' | 'entropy' | null {
   if (typeof value !== 'string') return null;

@@ -1,7 +1,4 @@
-import type {
-  CreditPolicyDTO as SdkCreditPolicyDTO,
-  UpdateCreditPolicyDTO as SdkUpdateCreditPolicyDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { CreditPolicyDTO as SdkCreditPolicyDTO, UpdateCreditPolicyDTO as SdkUpdateCreditPolicyDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsArray, IsEnum, IsInt, IsNumberString, IsOptional, Max, Min, ValidateIf } from 'class-validator';
 import { BillingModeENUM } from '@redbricksoftware/token-svc-sdk/types';

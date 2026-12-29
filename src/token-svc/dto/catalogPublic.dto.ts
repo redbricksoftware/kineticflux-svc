@@ -1,8 +1,4 @@
-import type {
-  PublicLlmDTO as SdkPublicLlmDTO,
-  PublicModelPriceDTO as SdkPublicModelPriceDTO,
-  PublicModelDTO as SdkPublicModelDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { PublicLlmDTO as SdkPublicLlmDTO, PublicModelPriceDTO as SdkPublicModelPriceDTO, PublicModelDTO as SdkPublicModelDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class PublicLlmDTO implements SdkPublicLlmDTO {

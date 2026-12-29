@@ -299,7 +299,11 @@ describe('Webhook ingress (e2e)', () => {
     const t = await createTrigger({ maxBodyBytes: 100 });
     const body = JSON.stringify({ huge: 'x'.repeat(500) });
     const send = (secret: string) =>
-      request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signHmacSha256({ secret, body: Buffer.from(body, 'utf8') })).send(body);
+      request(httpServer(app))
+        .post(`/webhooks/${org.flow.flowId}/${t.triggerId}`)
+        .set('Content-Type', 'application/json')
+        .set('X-Kf-Signature', signHmacSha256({ secret, body: Buffer.from(body, 'utf8') }))
+        .send(body);
 
     const other = await send('not the secret').expect(401);
     expect(jsonBody<{ error: string }>(other).error).toBe('unauthorized');

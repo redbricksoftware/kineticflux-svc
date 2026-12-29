@@ -41,7 +41,7 @@ export const applyTemplateTool: AssistToolDefinition<z.infer<typeof Input>, z.in
     const vertices: FlowNode[] = rawVertices.map((v) => ({
       ...v,
       id: idMap.get(v.id)!,
-      data: rewriteRefsInStepData((v.data ?? {}), idMap),
+      data: rewriteRefsInStepData(v.data ?? {}, idMap),
     }));
     const edges: FlowEdge[] = rawEdges.map((e) => ({
       ...e,

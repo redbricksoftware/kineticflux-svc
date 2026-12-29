@@ -106,8 +106,14 @@ describe('Flow save optimistic locking (e2e)', () => {
     // Both requests carry the SAME token — neither knows about the other. Fired
     // together; the pessimistic_write lock inside update() serializes them.
     const [a, b] = await Promise.all([
-      request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ data: graphWith('from-a'), expectedVersionId: token }),
-      request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${otherEditor.accessToken}`).send({ data: graphWith('from-b'), expectedVersionId: token }),
+      request(httpServer(app))
+        .patch(`/organizations/${orgId}/flows/${flowId}`)
+        .set('Authorization', `Bearer ${editor.accessToken}`)
+        .send({ data: graphWith('from-a'), expectedVersionId: token }),
+      request(httpServer(app))
+        .patch(`/organizations/${orgId}/flows/${flowId}`)
+        .set('Authorization', `Bearer ${otherEditor.accessToken}`)
+        .send({ data: graphWith('from-b'), expectedVersionId: token }),
     ]);
 
     const statuses = [a.status, b.status].sort((x, y) => x - y);
@@ -124,9 +130,17 @@ describe('Flow save optimistic locking (e2e)', () => {
     const { flowId, token } = await createFlow('Payload Flow');
 
     // Another editor saves, moving the pointer out from under `token`.
-    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${otherEditor.accessToken}`).send({ data: graphWith('theirs') }).expect(200);
+    await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${otherEditor.accessToken}`)
+      .send({ data: graphWith('theirs') })
+      .expect(200);
 
-    const res = await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ data: graphWith('mine'), expectedVersionId: token }).expect(409);
+    const res = await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${editor.accessToken}`)
+      .send({ data: graphWith('mine'), expectedVersionId: token })
+      .expect(409);
 
     const body = jsonBody<ConflictBody>(res);
     expect(body.code).toBe('FLOW_VERSION_STALE');
@@ -140,9 +154,17 @@ describe('Flow save optimistic locking (e2e)', () => {
   it('re-sending with the token from the 409 succeeds (the overwrite path)', async () => {
     const { flowId, token } = await createFlow('Overwrite Flow');
 
-    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${otherEditor.accessToken}`).send({ data: graphWith('theirs') }).expect(200);
+    await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${otherEditor.accessToken}`)
+      .send({ data: graphWith('theirs') })
+      .expect(200);
 
-    const conflict = await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ data: graphWith('mine'), expectedVersionId: token }).expect(409);
+    const conflict = await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${editor.accessToken}`)
+      .send({ data: graphWith('mine'), expectedVersionId: token })
+      .expect(409);
 
     // This is exactly what the conflict dialog's "Overwrite their version" does.
     await request(httpServer(app))
@@ -159,7 +181,11 @@ describe('Flow save optimistic locking (e2e)', () => {
   it('NEGATIVE CONTROL: a save with the correct token succeeds', async () => {
     const { flowId, token } = await createFlow('Correct Token Flow');
 
-    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ data: graphWith('n1'), expectedVersionId: token }).expect(200);
+    await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${editor.accessToken}`)
+      .send({ data: graphWith('n1'), expectedVersionId: token })
+      .expect(200);
   });
 
   it('NEGATIVE CONTROL: a second save using the token from the first RESPONSE succeeds (no refetch)', async () => {
@@ -167,19 +193,31 @@ describe('Flow save optimistic locking (e2e)', () => {
     // refetching — refetching is what would trip the canvas reseed effect.
     const { flowId, token } = await createFlow('Chained Save Flow');
 
-    const first = await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ data: graphWith('n1'), expectedVersionId: token }).expect(200);
+    const first = await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${editor.accessToken}`)
+      .send({ data: graphWith('n1'), expectedVersionId: token })
+      .expect(200);
 
     const next = jsonBody<FlowBody>(first).draftVersionId;
     expect(next).toBeTruthy();
     expect(next).not.toBe(token);
 
-    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ data: graphWith('n2'), expectedVersionId: next! }).expect(200);
+    await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${editor.accessToken}`)
+      .send({ data: graphWith('n2'), expectedVersionId: next! })
+      .expect(200);
   });
 
   it('NEGATIVE CONTROL: a save with NO token succeeds (Assist / programmatic path)', async () => {
     const { flowId } = await createFlow('No Token Flow');
 
-    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ data: graphWith('n1') }).expect(200);
+    await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${editor.accessToken}`)
+      .send({ data: graphWith('n1') })
+      .expect(200);
   });
 
   it('NEGATIVE CONTROL: a scalar-only patch with a STALE token succeeds', async () => {
@@ -187,7 +225,11 @@ describe('Flow save optimistic locking (e2e)', () => {
     // graph moved — nobody races over the name field.
     const { flowId, token } = await createFlow('Scalar Flow');
 
-    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${otherEditor.accessToken}`).send({ data: graphWith('theirs') }).expect(200);
+    await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${otherEditor.accessToken}`)
+      .send({ data: graphWith('theirs') })
+      .expect(200);
 
     await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ name: 'Renamed Anyway', expectedVersionId: token }).expect(200);
   });
@@ -195,6 +237,10 @@ describe('Flow save optimistic locking (e2e)', () => {
   it('rejects a malformed token at the DTO boundary (400, not 409)', async () => {
     const { flowId } = await createFlow('Malformed Token Flow');
 
-    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${editor.accessToken}`).send({ data: graphWith('n1'), expectedVersionId: 'not-a-uuid' }).expect(400);
+    await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${editor.accessToken}`)
+      .send({ data: graphWith('n1'), expectedVersionId: 'not-a-uuid' })
+      .expect(400);
   });
 });

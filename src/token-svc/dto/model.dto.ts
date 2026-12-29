@@ -1,7 +1,4 @@
-import type {
-  CreateModelDTO as SdkCreateModelDTO,
-  ModelRowDTO as SdkModelRowDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { CreateModelDTO as SdkCreateModelDTO, ModelRowDTO as SdkModelRowDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { PartialType, PickType, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsBoolean, IsInt, IsOptional, IsString, Length, Matches, Min } from 'class-validator';
 

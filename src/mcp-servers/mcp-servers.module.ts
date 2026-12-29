@@ -73,15 +73,7 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
     RunsModule,
     OauthModule,
   ],
-  providers: [
-    McpServerToolsetService,
-    McpServerDispatchService,
-    McpServerAuditService,
-    McpServerManagementService,
-    KFEventEmitterV2,
-    PerActorMcpThrottlerGuard,
-    { provide: 'MembershipService', useExisting: MembershipService },
-  ],
+  providers: [McpServerToolsetService, McpServerDispatchService, McpServerAuditService, McpServerManagementService, KFEventEmitterV2, PerActorMcpThrottlerGuard, { provide: 'MembershipService', useExisting: MembershipService }],
   controllers: [McpServerRuntimeController, McpServerManagementController, McpServerClientsController],
   exports: [McpServerToolsetService, McpServerDispatchService, McpServerAuditService, McpServerManagementService],
 })

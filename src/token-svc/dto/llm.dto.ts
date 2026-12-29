@@ -1,7 +1,4 @@
-import type {
-  CreateLlmDTO as SdkCreateLlmDTO,
-  LlmRowDTO as SdkLlmRowDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { CreateLlmDTO as SdkCreateLlmDTO, LlmRowDTO as SdkLlmRowDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { OmitType, PartialType, ApiProperty } from '@nestjs/swagger';
 import { IsString, Length, Matches } from 'class-validator';
 

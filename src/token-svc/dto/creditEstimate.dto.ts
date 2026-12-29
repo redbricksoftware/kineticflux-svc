@@ -1,8 +1,4 @@
-import type {
-  TokenEstimateDTO as SdkTokenEstimateDTO,
-  CreditEstimateRequestDTO as SdkCreditEstimateRequestDTO,
-  CreditEstimateDTO as SdkCreditEstimateDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { TokenEstimateDTO as SdkTokenEstimateDTO, CreditEstimateRequestDTO as SdkCreditEstimateRequestDTO, CreditEstimateDTO as SdkCreditEstimateDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsNumberString, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';

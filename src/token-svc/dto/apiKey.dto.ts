@@ -1,8 +1,4 @@
-import type {
-  CreateOrgApiKeyDTO as SdkCreateOrgApiKeyDTO,
-  OrgApiKeyIssuedDTO as SdkOrgApiKeyIssuedDTO,
-  ApiKeyRowDTO as SdkApiKeyRowDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { CreateOrgApiKeyDTO as SdkCreateOrgApiKeyDTO, OrgApiKeyIssuedDTO as SdkOrgApiKeyIssuedDTO, ApiKeyRowDTO as SdkApiKeyRowDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsString, Length } from 'class-validator';
 import { TokenApiKeyScopeENUM } from '@redbricksoftware/token-svc-sdk/types';

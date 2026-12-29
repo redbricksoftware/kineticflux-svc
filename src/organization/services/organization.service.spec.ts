@@ -135,7 +135,7 @@ function repoStub<T extends object>(rows: T[], qbResults: Array<QbResult<T>> = [
       if (!opts?.where) return Promise.resolve(rows);
       return Promise.resolve(rows.filter((r) => matchWhere(asRows(r), opts.where as Record<string, unknown>)));
     }),
-    findOne: jest.fn((opts: WhereOpts<T>) => Promise.resolve(rows.find((r) => matchWhere(asRows(r), (opts.where ?? {}))) ?? null)),
+    findOne: jest.fn((opts: WhereOpts<T>) => Promise.resolve(rows.find((r) => matchWhere(asRows(r), opts.where ?? {})) ?? null)),
     save: jest.fn((e: T) => {
       rows.push(e);
       return Promise.resolve(e);

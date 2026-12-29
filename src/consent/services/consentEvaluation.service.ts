@@ -268,11 +268,7 @@ export class ConsentEvaluationService {
       const needsOrgAck = notice.ackMode === ConsentAckModeENUM.ORG;
       const minCreatedAtMs = notice.frequency === ConsentFrequencyENUM.EVERY_TIME ? nowMs - notice.everyTimeTtlHours * 3600_000 : -Infinity;
       const satisfied = acks.some(
-        (ack) =>
-          ack.noticeId === notice.noticeId &&
-          ack.noticeVersion === notice.version &&
-          (needsOrgAck ? ack.userId === null : ack.userId === userId) &&
-          (minCreatedAtMs === -Infinity || ack.createdAt.getTime() > minCreatedAtMs),
+        (ack) => ack.noticeId === notice.noticeId && ack.noticeVersion === notice.version && (needsOrgAck ? ack.userId === null : ack.userId === userId) && (minCreatedAtMs === -Infinity || ack.createdAt.getTime() > minCreatedAtMs),
       );
       return { notice, callerRole, satisfied };
     });

@@ -125,21 +125,19 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     // Re-verify: now known.
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
     // Actual org-scoped read (any assertOrgKnown-guarded route will do).
-    tokenSvcAdminNock()
-      .get(`/v1/organizations/${orgAId}/credit/balance`)
-      .reply(200, {
-        configured: true,
-        canProceed: true,
-        blockedBy: null,
-        boundWindow: null,
-        billingMode: 'PREPAID',
-        allotmentCredits: '1000',
-        grantedCredits: '1000',
-        spentCredits: '0',
-        remainingCredits: '1000',
-        overageCapCredits: null,
-        effectiveLimitCredits: '1000',
-      });
+    tokenSvcAdminNock().get(`/v1/organizations/${orgAId}/credit/balance`).reply(200, {
+      configured: true,
+      canProceed: true,
+      blockedBy: null,
+      boundWindow: null,
+      billingMode: 'PREPAID',
+      allotmentCredits: '1000',
+      grantedCredits: '1000',
+      spentCredits: '0',
+      remainingCredits: '1000',
+      overageCapCredits: null,
+      effectiveLimitCredits: '1000',
+    });
     const res = await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/credit/balance`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
     expect(jsonBody<CreditVerdictDTO>(res).canProceed).toBe(true);
   });

@@ -1,6 +1,4 @@
-import type {
-  CreditVerdictDTO as SdkCreditVerdictDTO,
-} from '@redbricksoftware/token-svc-sdk/types';
+import type { CreditVerdictDTO as SdkCreditVerdictDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsNumberString, IsOptional, Matches } from 'class-validator';
 import { BillingModeENUM } from '@redbricksoftware/token-svc-sdk/types';

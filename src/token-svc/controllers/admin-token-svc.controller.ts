@@ -1268,12 +1268,7 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Pause, resume, or update an org-assigned discount' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiParam({ name: 'discountId', type: String, format: 'uuid' })
-  async updateOrgDiscount(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Param('discountId', ParseUUIDPipe) discountId: string,
-    @Body(ObjectBodyPipe) body: Record<string, unknown>,
-    @CurrentUser() user: RequestUser,
-  ): Promise<unknown> {
+  async updateOrgDiscount(@Param('id', ParseUUIDPipe) id: string, @Param('discountId', ParseUUIDPipe) discountId: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     const row = await this.client.adminPatch(`/v1/admin/organizations/${id}/discounts/${discountId}`, body);
     this.events.emit('token_svc.org_discount.updated', { orgId: id, discountId, ...auditActorFields(auditActorOf(user)) });
     return row;
@@ -1285,12 +1280,7 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Revoke an org-assigned discount' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiParam({ name: 'discountId', type: String, format: 'uuid' })
-  async revokeOrgDiscount(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Param('discountId', ParseUUIDPipe) discountId: string,
-    @Body(ObjectBodyPipe) body: Record<string, unknown>,
-    @CurrentUser() user: RequestUser,
-  ): Promise<unknown> {
+  async revokeOrgDiscount(@Param('id', ParseUUIDPipe) id: string, @Param('discountId', ParseUUIDPipe) discountId: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     const row = await this.client.adminPost(`/v1/admin/organizations/${id}/discounts/${discountId}/revoke`, body);
     this.events.emit('token_svc.org_discount.revoked', { orgId: id, discountId, ...auditActorFields(auditActorOf(user)) });
     return row;

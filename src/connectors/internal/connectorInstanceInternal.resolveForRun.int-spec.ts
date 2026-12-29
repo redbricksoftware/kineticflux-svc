@@ -180,7 +180,17 @@ describe('ConnectorInstanceInternalService.resolveCredentialsEnvelopeForRun — 
 
     // The catalog is written when the app starts, so a database that was only migrated has none.
     const known = await connectorRepo.findOne({ where: { vendor: 'generic_http' } });
-    const genericHttp = known ?? (await connectorRepo.save({ vendor: 'generic_http', displayName: 'generic_http', category: ConnectorCategoryENUM.OTHER, authType: ConnectorAuthTypeENUM.NONE, allowedAuthTypes: [ConnectorAuthTypeENUM.NONE], status: ConnectorStatusENUM.GA, icon: 'x' }));
+    const genericHttp =
+      known ??
+      (await connectorRepo.save({
+        vendor: 'generic_http',
+        displayName: 'generic_http',
+        category: ConnectorCategoryENUM.OTHER,
+        authType: ConnectorAuthTypeENUM.NONE,
+        allowedAuthTypes: [ConnectorAuthTypeENUM.NONE],
+        status: ConnectorStatusENUM.GA,
+        icon: 'x',
+      }));
     madeConnector = !known;
     genericHttpConnectorId = genericHttp.connectorId;
   }, 60000);

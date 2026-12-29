@@ -70,9 +70,7 @@ export class PermissionsRESTGuard implements CanActivate {
     }
 
     if (request.impersonation) {
-      const touchesExcluded =
-        (requireAny?.some((p) => PLATFORM_EXCLUDED_PERMISSIONS.has(p)) ?? false) ||
-        (requireAll?.some((p) => PLATFORM_EXCLUDED_PERMISSIONS.has(p)) ?? false);
+      const touchesExcluded = (requireAny?.some((p) => PLATFORM_EXCLUDED_PERMISSIONS.has(p)) ?? false) || (requireAll?.some((p) => PLATFORM_EXCLUDED_PERMISSIONS.has(p)) ?? false);
       if (touchesExcluded) {
         this.logger.warn(`Denied ${controllerName}.${handlerName}: impersonation cannot exercise platform-excluded vault permissions`);
         return false;
