@@ -66,7 +66,7 @@ describe('Assist secrets-from-form (e2e)', () => {
     await app.init();
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
-    const vault = module.get<VaultClient & { write: jest.Mock<Promise<void>, Parameters<VaultClient['write']>> }>(VaultClient);
+    const vault = module.get<VaultClient, { write: jest.Mock<Promise<void>, Parameters<VaultClient['write']>> }>(VaultClient);
     vaultWriteMock = vault.write;
 
     fixture = await seedOrgAndFlow(ds, { flowGraph: EMPTY_FLOW_GRAPH });

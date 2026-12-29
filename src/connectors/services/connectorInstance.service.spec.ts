@@ -436,7 +436,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     // Its transactions are those of `dataSource` below; `create` stands in for the insert of a new secret.
     transactionWithNewSecrets: fakeTransactionWithNewSecrets(
       (work) => transactionMock(work) as Promise<unknown>,
-      (...args): Promise<{ secretRefId: string }> => secretRefService.create(...args),
+      (...args) => secretRefService.create(...args) as Promise<{ secretRefId: string }>,
     ),
     create: jest.fn().mockResolvedValue(buildSecretRefRow()),
     softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),

@@ -21,14 +21,8 @@ const MODEL = { id: 'm-1', llmId: 'l-1', slug: 'claude-opus-4-7', displayName: '
 const UNIT_PEG = '1000000';
 
 function build(over: { models?: unknown; peg?: unknown; modelsThrows?: boolean; pegThrows?: boolean } = {}) {
-  const adminGet = jest.fn(async () => {
-    if (over.modelsThrows) throw new Error('token-svc down');
-    return over.models ?? { items: [MODEL] };
-  });
-  const getCreditPeg = jest.fn(async () => {
-    if (over.pegThrows) throw new Error('token-svc down');
-    return over.peg ?? { creditValueMicroCents: UNIT_PEG };
-  });
+  const adminGet = jest.fn(() => (over.modelsThrows ? Promise.reject(new Error('token-svc down')) : Promise.resolve(over.models ?? { items: [MODEL] })));
+  const getCreditPeg = jest.fn(() => (over.pegThrows ? Promise.reject(new Error('token-svc down')) : Promise.resolve(over.peg ?? { creditValueMicroCents: UNIT_PEG })));
   const client = { adminGet, getCreditPeg } as unknown as TokenSvcClientService;
   return { svc: new CreditEstimateService(client), adminGet, getCreditPeg };
 }

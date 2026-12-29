@@ -702,7 +702,7 @@ interface Harness {
   flowReadRepo: ReturnType<typeof repoMock>;
   versionReadRepo: ReturnType<typeof repoMock>;
   roleMembershipReadRepo: ReturnType<typeof repoMock>;
-  events: { emit: jest.Mock };
+  events: { emit: jest.Mock<boolean, [string, unknown]> };
   settings: { readSingleton: jest.Mock; readOrgConfig: jest.Mock; readMinutesMap: jest.Mock; resolveRateBand: jest.Mock };
   estimate: { aggregateMinutes: jest.Mock; computeCost: jest.Mock } | EstimateService;
   quoteTextGenerate: jest.Mock;
@@ -724,7 +724,7 @@ async function buildHarness(o: HarnessOverrides = {}): Promise<Harness> {
   const flowReadRepo = repoMock();
   const versionReadRepo = repoMock();
   const roleMembershipReadRepo = repoMock();
-  const events = { emit: jest.fn() };
+  const events = { emit: jest.fn<boolean, [string, unknown]>() };
 
   flowReadRepo.findOne.mockResolvedValue(o.flowRow === undefined ? { flowId: 'f1', organizationId: 'o1', proServiceQuoteActive: false, name: 'Flow' } : o.flowRow);
   versionReadRepo.findOne.mockResolvedValue(o.versionRow ?? null);

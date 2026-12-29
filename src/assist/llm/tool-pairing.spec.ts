@@ -47,13 +47,13 @@ describe('pairToolCalls', () => {
     const input = [assistant(call('form')), user(text('something else first')), assistant(text('sure')), user(result('form', '{"answer":"x"}'))];
     const out = pairToolCalls(input);
     expect(out[1]).toEqual(user(placeholder('form'), text('something else first')));
-    expect(out[3]).toEqual(user(text(expect.stringContaining('{"answer":"x"}'))));
+    expect(out[3]).toEqual(user(text(expect.stringContaining('{"answer":"x"}') as string)));
   });
 
   // flow 019f1ea7…: the assistant message that held the call was never stored.
   it('tells the model as text about a result whose call does not exist', () => {
     const out = pairToolCalls([user(text('build me a flow')), user(result('ghost', '{"answer":"x"}'))]);
-    expect(out).toEqual([user(text('build me a flow')), user(text(expect.stringContaining('{"answer":"x"}')))]);
+    expect(out).toEqual([user(text('build me a flow')), user(text(expect.stringContaining('{"answer":"x"}') as string))]);
   });
 
   it('drops a second result for the same call, wherever it is', () => {

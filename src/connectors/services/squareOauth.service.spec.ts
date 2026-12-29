@@ -38,7 +38,7 @@ function restoreEnv() {
 
 /** Minimal fetch response — only `ok`, `status` and `json` are read by the code under test. */
 type FetchStubResponse = { ok: boolean; status?: number; json: () => Promise<unknown> };
-function stubFetch(...responses: FetchStubResponse[]): jest.Mock {
+function stubFetch(...responses: FetchStubResponse[]): jest.Mock<Promise<Response>, Parameters<typeof fetch>> {
   const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
   for (const r of responses) fn.mockResolvedValueOnce({ status: 200, ...r } as unknown as Response);
   global.fetch = fn;
@@ -51,7 +51,7 @@ function build() {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'square' }),
   } as unknown as Repository<Connector>;
 
-  const instanceCreate = jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
+  const instanceCreate = jest.fn((d: Partial<ConnectorInstance>) => ({
     ...d,
     connectorInstanceId: 'new-instance-id',
   }));
@@ -104,7 +104,7 @@ function mintState(payload: { organizationId: string; userId: string; nonce?: st
 }
 
 /** The two responses a happy-path callback consumes: token exchange, then locations. */
-function stubHappyPath(expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()): jest.Mock {
+function stubHappyPath(expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()): jest.Mock<Promise<Response>, Parameters<typeof fetch>> {
   return stubFetch(
     {
       ok: true,

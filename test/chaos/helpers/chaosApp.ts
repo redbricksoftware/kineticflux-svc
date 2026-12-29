@@ -117,7 +117,7 @@ export async function createChaosApp(moduleRef: TestingModule): Promise<INestApp
 
 /** The ports that the app's own Redis clients go to. One with a URL of its own went to the developer's Redis. (svc-022-03) */
 export function redisPortsOf(app: INestApplication): number[] {
-  const clients = new Set<Redis>();
+  const clients = new Set<Pick<Redis, 'options'>>();
   for (const module of app.get(ModulesContainer).values()) {
     for (const { instance } of module.providers.values()) if (instance instanceof Redis) clients.add(instance);
   }

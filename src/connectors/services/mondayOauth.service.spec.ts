@@ -52,7 +52,7 @@ function restoreEnv() {
 }
 
 type FetchStubResponse = { ok: boolean; status?: number; json: () => Promise<unknown> };
-function stubFetch(...responses: FetchStubResponse[]): jest.Mock {
+function stubFetch(...responses: FetchStubResponse[]): jest.Mock<Promise<Response>, Parameters<typeof fetch>> {
   const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
   for (const r of responses) fn.mockResolvedValueOnce({ status: 200, ...r } as unknown as Response);
   global.fetch = fn;
@@ -65,7 +65,7 @@ function build() {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'monday' }),
   } as unknown as Repository<Connector>;
 
-  const instanceCreate = jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' }));
+  const instanceCreate = jest.fn((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' }));
   const instanceWrite = {
     findOne: jest.fn().mockResolvedValue(null),
     create: instanceCreate,
@@ -117,7 +117,7 @@ function mintState(payload: { organizationId: string; userId: string; nonce?: st
 }
 
 /** The two responses a happy-path callback consumes: token exchange, then the `me` query. */
-function stubHappyPath(): jest.Mock {
+function stubHappyPath(): jest.Mock<Promise<Response>, Parameters<typeof fetch>> {
   return stubFetch(
     { ok: true, json: () => Promise.resolve({ access_token: 'at-1', token_type: 'Bearer', scope: 'boards:read webhooks:write' }) },
     { ok: true, json: () => Promise.resolve({ data: { me: { id: 87654321, name: 'Ada', account: { id: ACCOUNT_ID, name: 'Acme Workspace' } } } }) },
@@ -246,7 +246,7 @@ describe('MondayOauthService', () => {
       expect(fetchMock.mock.calls[0][0]).toBe('https://auth.monday.com/oauth2/token');
       expect(fetchMock.mock.calls[1][0]).toBe('https://api.monday.com/v2');
 
-      const instance = instanceCreate.mock.calls[0][0] as Partial<ConnectorInstance>;
+      const instance = instanceCreate.mock.calls[0][0];
       expect(instance.authType).toBe(ConnectorAuthTypeENUM.MONDAY_OAUTH2);
       expect(instance.metadata).toMatchObject({ accountId: ACCOUNT_ID, accountName: 'Acme Workspace', userId: '87654321' });
       expect(secretRefCreate).toHaveBeenCalled();
@@ -282,7 +282,7 @@ describe('MondayOauthService', () => {
       stubHappyPath();
       await svc.completeCallback('code-1', mintState({ organizationId: ORG, userId: USER }));
 
-      const instance = instanceCreate.mock.calls[0][0] as Partial<ConnectorInstance>;
+      const instance = instanceCreate.mock.calls[0][0];
       expect(JSON.stringify(instance.metadata)).not.toContain(CLIENT_SECRET);
     });
 
@@ -291,7 +291,7 @@ describe('MondayOauthService', () => {
       stubHappyPath();
       await svc.completeCallback('code-1', mintState({ organizationId: ORG, userId: USER }));
 
-      const instance = instanceCreate.mock.calls[0][0] as Partial<ConnectorInstance>;
+      const instance = instanceCreate.mock.calls[0][0];
       expect((instance.metadata as Record<string, unknown>).grantedScope).toBe('boards:read webhooks:write');
     });
 
@@ -299,7 +299,7 @@ describe('MondayOauthService', () => {
       const { svc, instanceCreate } = build();
       stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-1' }) }, { ok: true, json: () => Promise.resolve({ data: { me: { id: 1, account: { id: ACCOUNT_ID } } } }) });
       await svc.completeCallback('code-1', mintState({ organizationId: ORG, userId: USER }));
-      const instance = instanceCreate.mock.calls[0][0] as Partial<ConnectorInstance>;
+      const instance = instanceCreate.mock.calls[0][0];
       expect((instance.metadata as Record<string, unknown>).accountName).toBeNull();
     });
   });

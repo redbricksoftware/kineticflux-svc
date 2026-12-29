@@ -51,7 +51,7 @@ describe('MondayTokenService', () => {
 
   describe('exchangeCode', () => {
     it('form-encodes the authorization_code grant against the fixed token host', async () => {
-      const fetchMock = stubFetch({ ok: true, json: async () => ({ access_token: 'at-1', token_type: 'Bearer', scope: 'boards:read webhooks:write' }) });
+      const fetchMock = stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-1', token_type: 'Bearer', scope: 'boards:read webhooks:write' }) });
 
       const result = await svc.exchangeCode(BASE);
 
@@ -73,10 +73,10 @@ describe('MondayTokenService', () => {
     });
 
     it('returns scope=null when monday omits or empties the scope field', async () => {
-      stubFetch({ ok: true, json: async () => ({ access_token: 'at-1', token_type: 'Bearer' }) });
+      stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-1', token_type: 'Bearer' }) });
       await expect(svc.exchangeCode(BASE)).resolves.toEqual({ accessToken: 'at-1', scope: null });
 
-      stubFetch({ ok: true, json: async () => ({ access_token: 'at-1', scope: '' }) });
+      stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-1', scope: '' }) });
       await expect(svc.exchangeCode(BASE)).resolves.toEqual({ accessToken: 'at-1', scope: null });
     });
 
@@ -88,7 +88,7 @@ describe('MondayTokenService', () => {
     });
 
     it('never returns a refreshToken or expiry field in the result', async () => {
-      stubFetch({ ok: true, json: async () => ({ access_token: 'at-1', refresh_token: 'rt-unexpected', expires_in: 3600, scope: 'boards:read' }) });
+      stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-1', refresh_token: 'rt-unexpected', expires_in: 3600, scope: 'boards:read' }) });
       const result = await svc.exchangeCode(BASE);
       // Even if monday's response grew these fields, the result is a projection
       // — nothing downstream should start persisting a token it cannot redeem.
@@ -99,13 +99,13 @@ describe('MondayTokenService', () => {
     // ─── failure paths ──────────────────────────────────────────────────────
 
     it('throws a sanitized 400 on a 400/401 from the token endpoint', async () => {
-      stubFetch({ ok: false, status: 401, json: async () => ({ error: 'invalid_client', error_description: 'bad client secret monday-client-secret' }) });
+      stubFetch({ ok: false, status: 401, json: () => Promise.resolve({ error: 'invalid_client', error_description: 'bad client secret monday-client-secret' }) });
 
       await expect(svc.exchangeCode(BASE)).rejects.toThrow(BadRequestException);
     });
 
     it('does NOT leak the vendor error text to the caller', async () => {
-      stubFetch({ ok: false, status: 400, json: async () => ({ error_description: 'VENDOR-INTERNAL-DETAIL-xyz' }) });
+      stubFetch({ ok: false, status: 400, json: () => Promise.resolve({ error_description: 'VENDOR-INTERNAL-DETAIL-xyz' }) });
 
       // Inspect the thrown value directly rather than via `rejects.not.toThrow`,
       // which passes for any rejection and would not discriminate here.
@@ -123,7 +123,7 @@ describe('MondayTokenService', () => {
       const warn = jest.spyOn((svc as unknown as { logger: { warn: (m: string) => void } }).logger, 'warn').mockImplementation(() => undefined);
       // A misconfigured or hostile IdP echoing the submitted secret back must
       // not turn a log line into a credential disclosure.
-      stubFetch({ ok: false, status: 400, json: async () => ({ error_description: `rejected secret ${BASE.clientSecret}` }) });
+      stubFetch({ ok: false, status: 400, json: () => Promise.resolve({ error_description: `rejected secret ${BASE.clientSecret}` }) });
 
       await expect(svc.exchangeCode(BASE)).rejects.toThrow(BadRequestException);
 
@@ -133,7 +133,7 @@ describe('MondayTokenService', () => {
     });
 
     it('classifies a non-4xx vendor status as a retryable-shaped error, not a re-authorize', async () => {
-      stubFetch({ ok: false, status: 503, json: async () => ({}) });
+      stubFetch({ ok: false, status: 503, json: () => Promise.resolve({}) });
       await expect(svc.exchangeCode(BASE)).rejects.toThrow(/returned an error \(503\)/);
     });
 
@@ -149,16 +149,14 @@ describe('MondayTokenService', () => {
       // monday reports some failures this way. Returning an envelope carrying
       // `undefined` here would defer the failure to the first API call with a
       // far more confusing message.
-      stubFetch({ ok: true, json: async () => ({ error: 'invalid_grant' }) });
+      stubFetch({ ok: true, json: () => Promise.resolve({ error: 'invalid_grant' }) });
       await expect(svc.exchangeCode(BASE)).rejects.toThrow(/did not include an access_token/);
     });
 
     it('FAILS when the token response body is not JSON at all', async () => {
       stubFetch({
         ok: true,
-        json: async () => {
-          throw new Error('not json');
-        },
+        json: () => Promise.reject(new Error('not json')),
       });
       await expect(svc.exchangeCode(BASE)).rejects.toThrow(/did not include an access_token/);
     });

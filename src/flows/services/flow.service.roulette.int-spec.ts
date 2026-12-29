@@ -53,13 +53,13 @@ let userId: string;
 function stubValidator(): FlowGraphValidator {
   return {
     validateStructure: () => [],
-    validateCompleteness: async () => [],
-    validate: async () => [],
+    validateCompleteness: () => Promise.resolve([]),
+    validate: () => Promise.resolve([]),
     sanitizeForTemplate: (d: unknown) => d,
   } as unknown as FlowGraphValidator;
 }
-const stubArtifact = { validateForSave: async () => ({ errors: [], warnings: [] }) } as unknown as ArtifactValidationService;
-const stubStaticNeed = { validateForPublish: async () => [] } as unknown as StaticNeedValidationService;
+const stubArtifact = { validateForSave: () => Promise.resolve({ errors: [], warnings: [] }) } as unknown as ArtifactValidationService;
+const stubStaticNeed = { validateForPublish: () => Promise.resolve([]) } as unknown as StaticNeedValidationService;
 
 /** createNewVersion → a REAL flow_versions insert on the transaction's em, so it commits/rolls back with the txn. */
 const realFlowVersionService = {

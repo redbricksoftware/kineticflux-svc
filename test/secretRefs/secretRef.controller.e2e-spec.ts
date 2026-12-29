@@ -55,7 +55,7 @@ describe('SecretRef CRUD (e2e)', () => {
     auditLogSvc = module.get(SecretAccessLogService);
 
     // Get refs to the mocks so tests can control them
-    const vaultMock = module.get<VaultClient & { write: jest.Mock; kvDeleteMetadata: jest.Mock; read: jest.Mock }>(VaultClient);
+    const vaultMock = module.get<VaultClient, { write: jest.Mock; kvDeleteMetadata: jest.Mock; read: jest.Mock }>(VaultClient);
     vaultWriteMock = vaultMock.write;
     vaultPurgeMock = vaultMock.kvDeleteMetadata;
 

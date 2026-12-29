@@ -191,7 +191,7 @@ describe('AgentsService', () => {
 
       await expect(svc.create('org-1', { name: 'X' }, 'user-1')).rejects.toBeInstanceOf(ConflictException);
       await expect(svc.create('org-1', { name: 'X' }, 'user-1')).rejects.toMatchObject({
-        message: expect.stringContaining('Revoke or delete it first'),
+        message: expect.stringContaining('Revoke or delete it first') as string,
       });
     });
 

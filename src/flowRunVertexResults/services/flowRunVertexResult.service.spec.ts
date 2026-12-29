@@ -70,7 +70,7 @@ function makeRepoMock() {
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(null),
     insert: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(undefined),
-    update: jest.fn().mockResolvedValue(undefined),
+    update: jest.fn<Promise<unknown>, [unknown, unknown]>().mockResolvedValue(undefined),
     createQueryBuilder: jest.fn((): MockQb => {
       const calls: QbCalls = { whereClauses: [] };
       const qb: MockQb = {

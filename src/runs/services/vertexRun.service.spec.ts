@@ -17,8 +17,8 @@ describe('VertexRunService', () => {
 
   beforeEach(async () => {
     delete process.env.VERTEX_RUN_SYNC_TIMEOUT_MS;
-    enqueue = { enqueueSingleVertex: jest.fn().mockResolvedValue({ flowRunId: RUN_ID }) };
-    waiter = { waitForTerminal: jest.fn().mockResolvedValue(succeededWith({ value: 'hi' })) };
+    enqueue = { enqueueSingleVertex: jest.fn<Promise<FlowRun>, [unknown]>().mockResolvedValue({ flowRunId: RUN_ID } as FlowRun) };
+    waiter = { waitForTerminal: jest.fn<Promise<TerminalOutcome>, [string, string, number]>().mockResolvedValue(succeededWith({ value: 'hi' })) };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [VertexRunService, { provide: RunsEnqueueService, useValue: enqueue }, { provide: RunTerminalWaiter, useValue: waiter }],

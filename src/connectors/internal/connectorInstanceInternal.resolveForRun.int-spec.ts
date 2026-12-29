@@ -125,7 +125,7 @@ const UNREACHED_COLLABORATOR_TOKENS = [
 ];
 
 const ssrfGuardStub: Pick<CredentialSsrfGuardService, 'enforceSchemaRegisteredUrlSsrfGuard'> = {
-  enforceSchemaRegisteredUrlSsrfGuard: async (): Promise<void> => undefined,
+  enforceSchemaRegisteredUrlSsrfGuard: () => Promise.resolve(),
 };
 
 interface RunFixture {
