@@ -99,13 +99,15 @@ describe('Global RBAC guard pipeline (e2e)', () => {
   });
 
   describe('routes with their own auth still enforce it (not swallowed by the global pipeline)', () => {
-    it('GET /internal/runs/:id/owner → 401 without the SVC_INTERNAL_TOKEN (own InternalRunnerGuard)', async () => {
+    it('GET /internal/runs/:id/owner → 401 without the SVC_INTERNAL_TOKEN (own SseGatewayInternalGuard)', async () => {
       // @Public() exempts it from the global AccessTokenGuard, but its own
-      // controller-scoped InternalRunnerGuard must still reject an unauthenticated call.
+      // controller-scoped SseGatewayInternalGuard must still reject an unauthenticated call.
       const url = '/internal/runs/00000000-0000-0000-0000-000000000000/owner';
       const before = process.env['SVC_INTERNAL_TOKEN'];
+      const dedicated = process.env['SSE_GATEWAY_INTERNAL_TOKEN'];
       try {
-        // Without a configured token the guard refuses everybody, with 503.
+        // Without a configured token the guard refuses everybody, with 503. It takes the one of the gateway first.
+        delete process.env['SSE_GATEWAY_INTERNAL_TOKEN'];
         delete process.env['SVC_INTERNAL_TOKEN'];
         await request(httpServer(app)).get(url).expect(503);
         process.env['SVC_INTERNAL_TOKEN'] = 'internal-token-of-this-test';
@@ -113,6 +115,7 @@ describe('Global RBAC guard pipeline (e2e)', () => {
       } finally {
         if (before === undefined) delete process.env['SVC_INTERNAL_TOKEN'];
         else process.env['SVC_INTERNAL_TOKEN'] = before;
+        if (dedicated !== undefined) process.env['SSE_GATEWAY_INTERNAL_TOKEN'] = dedicated;
       }
     });
   });

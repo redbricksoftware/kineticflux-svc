@@ -159,6 +159,10 @@ describe('a suspended organization (e2e)', () => {
     '/admin/metering/dropped-usage/:id/replay',
     '/admin/organizations/:orgId/flows/:flowId/restore',
     '/admin/token-svc/orgs/:id/billing-export/run',
+    // These three only pass a request on to token-svc.
+    '/admin/token-svc/billing-submissions/:id/replay',
+    '/admin/token-svc/orgs/:id/webhooks/deliveries/:deliveryId/replay',
+    '/admin/token-svc/orgs/:id/webhooks/test',
     '/organizations/:orgId/flows',
     '/organizations/:orgId/flows/:flowId',
     '/organizations/:orgId/flows/:flowId/assist/greet',
@@ -167,6 +171,7 @@ describe('a suspended organization (e2e)', () => {
     '/organizations/:orgId/flows/:flowId/assist/secrets/from-form',
     '/organizations/:orgId/flows/:flowId/assist/undo',
     '/organizations/:orgId/flows/:flowId/component-assist/stream',
+    '/organizations/:orgId/flows/:flowId/component-upgrade', // a preview, which saves nothing
     '/organizations/:orgId/flows/:flowId/cost-estimate',
     '/organizations/:orgId/flows/:flowId/disable',
     '/organizations/:orgId/flows/:flowId/duplicate',
