@@ -241,9 +241,9 @@ describe('ConnectorOauthAppService — integration', () => {
     vault.before = () => Promise.reject(new Error('down'));
     await a.remove(vendor, actor);
     vault.before = () => wait(1);
-    const { standardFields } = await apps().findOneOrFail({ where: { vendor }, withDeleted: true });
     await a.upsert(vendor, actor, { clientSecret: 'in use' });
-    await apps().update({ vendor }, { standardFields: { deletedDate: standardFields.deletedDate } });
+    // Clearly older: the clocks of the database and of this process can be some milliseconds apart.
+    await apps().update({ vendor }, { standardFields: { deletedDate: new Date(Date.now() - 60_000) } });
     await a.purgeDeleted();
     expect(vault.secretOf(vendor)).toBe('in use');
   });

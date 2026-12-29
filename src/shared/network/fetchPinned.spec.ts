@@ -396,7 +396,7 @@ describe('fetchPinned — one-shot stream body on 307/308 (F2)', () => {
     });
     let thrownErr: unknown;
     try {
-      await fetchPinned('https://victim.test/start', { method: 'POST', body: streamBody, headers: { 'Content-Type': 'application/octet-stream' } } as RequestInit, (r) => r.text());
+      await fetchPinned('https://victim.test/start', { method: 'POST', body: streamBody, headers: { 'Content-Type': 'application/octet-stream' } }, (r) => r.text());
     } catch (err) {
       thrownErr = err;
     }
@@ -413,7 +413,7 @@ describe('fetchPinned — one-shot stream body on 307/308 (F2)', () => {
         controller.close();
       },
     });
-    await expect(fetchPinned('https://victim.test/start', { method: 'PUT', body: streamBody } as RequestInit, (r) => r.text())).rejects.toBeInstanceOf(RedirectPolicyError);
+    await expect(fetchPinned('https://victim.test/start', { method: 'PUT', body: streamBody }, (r) => r.text())).rejects.toBeInstanceOf(RedirectPolicyError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -433,7 +433,7 @@ describe('fetchPinned — one-shot stream body on 307/308 (F2)', () => {
         controller.close();
       },
     });
-    const out = await fetchPinned('https://victim.test/start', { method: 'POST', body: streamBody } as RequestInit, (r) => r.text());
+    const out = await fetchPinned('https://victim.test/start', { method: 'POST', body: streamBody }, (r) => r.text());
     expect(out).toBe('ok');
     const hop1 = (fetchMock.mock.calls[1] as [string, { method?: string; body?: unknown }])[1];
     expect(hop1.method).toBe('GET');

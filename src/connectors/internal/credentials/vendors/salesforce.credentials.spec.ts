@@ -68,7 +68,7 @@ describe('salesforce SALESFORCE_CLIENT_CREDENTIALS materialiser (class-1 async-m
     expect(env.creds).toEqual({ ...LEGACY_CREDS, accessToken: ACCESS_TOKEN, instanceUrl: INSTANCE_URL });
     // Whole-set equality: an extra field fails as loudly as a missing one, so a
     // future Phase-3 `consumerSecret` drop cannot land here unnoticed.
-    expect(Object.keys(env.creds as object).sort()).toEqual(['accessToken', 'consumerKey', 'consumerSecret', 'instanceUrl', 'myDomainUrl']);
+    expect(Object.keys(env.creds).sort()).toEqual(['accessToken', 'consumerKey', 'consumerSecret', 'instanceUrl', 'myDomainUrl']);
     expect(mintToken).toHaveBeenCalledWith(MY_DOMAIN_URL, CONSUMER_KEY, CONSUMER_SECRET);
     expect(mintToken).toHaveBeenCalledTimes(1);
   });
@@ -95,7 +95,7 @@ describe('salesforce SALESFORCE_CLIENT_CREDENTIALS materialiser (class-1 async-m
       const env = await materialise(ctxOf({ metadata: { myDomainUrl: MY_DOMAIN_URL, consumerKey: CONSUMER_KEY }, parsed: { consumerSecret: CONSUMER_SECRET }, mintToken }));
 
       expect(env.creds).toEqual(LEGACY_CREDS);
-      expect(Object.keys(env.creds as object).sort()).toEqual(['consumerKey', 'consumerSecret', 'myDomainUrl']);
+      expect(Object.keys(env.creds).sort()).toEqual(['consumerKey', 'consumerSecret', 'myDomainUrl']);
       // No half-built envelope: the two new fields are absent, never undefined
       // placeholders that would render as `Bearer undefined` downstream.
       expect('accessToken' in (env.creds as object)).toBe(false);

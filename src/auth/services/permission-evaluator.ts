@@ -49,12 +49,12 @@ export function evaluateUserPermissions(user: EvaluatedUser, organizationId: str
   const allSeen = needsAll ? new Set<PermissionENUM>() : null;
 
   for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]!;
+    const entry = entries[i];
     if (entry.organizationId !== null && (organizationId === null || entry.organizationId !== organizationId)) continue;
     const perms = entry.permissions;
     if (!perms) continue;
     for (let j = 0; j < perms.length; j++) {
-      const p = perms[j]!;
+      const p = perms[j];
       if (!touchesExemptPermission && p === PermissionENUM.SUPER_ADMIN_SUPER_ADMIN) return true;
       if (!anyOk && requireAny.includes(p)) anyOk = true;
       if (allSeen && !allSeen.has(p) && requireAll.includes(p)) {

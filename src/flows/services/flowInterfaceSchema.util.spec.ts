@@ -58,7 +58,7 @@ describe('evaluateFlowToolEligibility', () => {
     ['the version has no stamped interface', { flowInterface: null }],
     ['the interface is not callable', { flowInterface: { inputs: [], outputs: [], hash: 'h', callable: false } }],
   ])('NOT_CALLABLE when %s', (_label, version) => {
-    expect(evaluateFlowToolEligibility({ publishedVersionId: 'v1', isActive: true }, version as { flowInterface?: FlowInterfaceDTO | null })).toEqual({ eligible: false, reason: 'NOT_CALLABLE' });
+    expect(evaluateFlowToolEligibility({ publishedVersionId: 'v1', isActive: true }, version)).toEqual({ eligible: false, reason: 'NOT_CALLABLE' });
   });
 
   it('FLOW_DISABLED when the flow is switched off, though it could run otherwise (svc-064-01)', () => {

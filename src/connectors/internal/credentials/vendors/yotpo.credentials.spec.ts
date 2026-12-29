@@ -63,7 +63,7 @@ describe('yotpo API_KEY materialiser (class-1 async-mint)', () => {
     // this is also the shape pin `oauthEnvelopeShape.spec.ts` uses for the
     // OAuth2 family, applied here for yotpo's API_KEY class-1 arm.
     expect(env.creds).toEqual({ appKey: APP_KEY, accessToken: ACCESS_TOKEN });
-    expect(Object.keys(env.creds as object).sort()).toEqual(['accessToken', 'appKey']);
+    expect(Object.keys(env.creds).sort()).toEqual(['accessToken', 'appKey']);
     expect(mintToken).toHaveBeenCalledWith(APP_KEY, SECRET_KEY);
     expect(mintToken).toHaveBeenCalledTimes(1);
   });

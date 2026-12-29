@@ -37,9 +37,9 @@ export function billingAnswers(next: BillingAnswer): void {
 }
 
 function reply(body: (verdict: CreditVerdictDTO) => Record<string, unknown>) {
-  return (_uri: string, _body: nock.Body, done: (err: NodeJS.ErrnoException | null, result: nock.ReplyFnResult) => void): void => {
-    if (answer === 'no answer') done(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), [500]);
-    else done(null, [200, body(answer)]);
+  return (): nock.ReplyFnResult => {
+    if (answer === 'no answer') throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    return [200, body(answer)];
   };
 }
 

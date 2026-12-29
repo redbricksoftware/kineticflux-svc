@@ -1,13 +1,13 @@
-import nock, { Scope } from 'nock';
+import nock from 'nock';
 
 const BASE = process.env.TOKEN_SVC_BASE_URL ?? 'http://token-svc.test';
 const ADMIN_KEY = process.env.TOKEN_SVC_ADMIN_KEY ?? 'admin-test-key';
 
-export function tokenSvcAdminNock(): Scope {
+export function tokenSvcAdminNock(): nock.Scope {
   return nock(BASE).matchHeader('x-admin-key', ADMIN_KEY);
 }
 
-export function tokenSvcOrgNock(orgKey: string): Scope {
+export function tokenSvcOrgNock(orgKey: string): nock.Scope {
   return nock(BASE).matchHeader('authorization', `Bearer ${orgKey}`);
 }
 

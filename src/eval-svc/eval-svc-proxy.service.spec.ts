@@ -9,6 +9,9 @@
  *   forwardStream() sets validateStatus: () => true per-call so the controller
  *   can inspect upstream.status and emit a well-formed SSE error frame.
  */
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import {
   BadGatewayException,
   BadRequestException,
@@ -244,7 +247,7 @@ describe('EvalSvcProxyService', () => {
         .get('/test-cases')
         .matchHeader('Authorization', `Bearer ${internalToken}`)
         .matchHeader('X-Kf-User-Id', 'user-123')
-        .matchHeader('Cookie', (val) => val === undefined)
+        .matchHeader('Cookie', (val) => val === null)
         .reply(200, { items: [] });
 
       const result = await svc.forward({
@@ -261,7 +264,7 @@ describe('EvalSvcProxyService', () => {
       nock(baseUrl)
         .get('/health')
         .matchHeader('Authorization', `Bearer ${internalToken}`)
-        .matchHeader('X-Kf-User-Id', (val) => val === undefined)
+        .matchHeader('X-Kf-User-Id', (val) => val === null)
         .reply(200, { ok: true });
 
       const result = await svc.forward({ method: 'GET', path: '/health' });
@@ -344,15 +347,24 @@ describe('EvalSvcProxyService — forwardStream connect-phase timeout (RES-SVC-1
 
   it('gives up on a connect that never produces response headers, as a 504', async () => {
     process.env.EVAL_SVC_CONNECT_TIMEOUT_MS = '60';
-    const svc = new EvalSvcProxyService();
-    // Headers never arrive within the budget — the exact shape of a blackholed upstream.
-    nock(baseUrl).get('/runs/abc/events').delayConnection(5_000).reply(200, 'data: hi\n\n');
+    // Takes the request and never answers — the exact shape of a blackholed upstream. A real
+    // server, because nock sends the headers at once and delays only the body.
+    const upstream = createServer(() => undefined).listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    nock.enableNetConnect('127.0.0.1');
+    try {
+      process.env.EVAL_SVC_BASE_URL = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+      const svc = new EvalSvcProxyService();
+      const started = Date.now();
+      const caught = (await svc.forwardStream({ method: 'GET', path: '/runs/abc/events' }).catch((e: unknown) => e)) as HttpException;
 
-    const started = Date.now();
-    const caught = (await svc.forwardStream({ method: 'GET', path: '/runs/abc/events' }).catch((e: unknown) => e)) as HttpException;
-
-    expect(caught).toBeInstanceOf(GatewayTimeoutException);
-    expect(Date.now() - started).toBeLessThan(4_000);
+      expect(caught).toBeInstanceOf(GatewayTimeoutException);
+      expect(Date.now() - started).toBeLessThan(4_000);
+    } finally {
+      nock.disableNetConnect();
+      upstream.closeAllConnections();
+      upstream.close();
+    }
   });
 
   it.each([404, 409, 429, 500, 503])('throws a refusal with %i as `forward` does, so that the browser does not take it for a stream (svc-050-03)', async (status) => {

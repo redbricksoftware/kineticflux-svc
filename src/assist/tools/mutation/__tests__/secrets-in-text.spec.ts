@@ -192,7 +192,7 @@ describe('a step with such a text', () => {
   };
 
   it('is shown without the credential, and keeps it when it is sent back', () => {
-    expect(hideSecretsInStep(step(real).data as Record<string, unknown>, componentInputs(manifests)).headers).toBe(hidden);
+    expect(hideSecretsInStep(step(real).data, componentInputs(manifests)).headers).toBe(hidden);
     expect(saved(hidden)).toEqual({ value: real, refused: [] });
   });
 

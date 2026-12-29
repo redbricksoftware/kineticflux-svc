@@ -41,7 +41,7 @@
     "test:e2e:webhook-deliverability": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-webhook-deliverability",
     "test:e2e:admin-user-no-secret": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=admin-user-no-secret",
     "test:e2e:connector-apps": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=connector-apps",
-    "test:e2e:build-fixtures": "tsc --ignoreConfig --module nodenext --moduleResolution nodenext --ignoreDeprecations 6.0 --target ES2022 --esModuleInterop --skipLibCheck --outDir test/helpers test/helpers/echoComponent.ts test/helpers/adpStubComponent.ts test/helpers/vaultTestcontainer.ts test/helpers/migrateDatabase.ts",
+    "test:e2e:build-fixtures": "tsc --ignoreConfig --module nodenext --moduleResolution nodenext --target ES2022 --esModuleInterop --skipLibCheck --outDir test/helpers test/helpers/echoComponent.ts test/helpers/adpStubComponent.ts test/helpers/vaultTestcontainer.ts test/helpers/migrateDatabase.ts",
     "pretest:e2e": "npm run test:e2e:build-fixtures",
     "pretest:e2e:parallel": "npm run test:e2e:build-fixtures",
     "pretest:e2e:serial": "npm run test:e2e:build-fixtures",
@@ -57,8 +57,8 @@
     "@aws-sdk/client-ses": "^3.1057.0",
     "@aws-sdk/s3-request-presigner": "^3.1057.0",
     "@kineticflux/logger": "github:redbricksoftware/kineticflux-logger",
-    "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#1e40b540b39ac7ffd8a8e70f1c481fc95ff15638",
-    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#c179edfc4ebb20723cc1eb06704918f41975dcd6",
+    "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#8c7b7334d99d0dcdf4d709e189bc49a2c78d0733",
+    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#0d146151322d3f52c640a27f71699ed22b80b957",
     "@linear/sdk": "^104.3.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@nestjs/bullmq": "^12.0.2",
@@ -127,10 +127,11 @@
     "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
     "@types/jsonwebtoken": "^9.0.10",
-    "@types/node": "^25.9.1",
+    "@types/node": "^26.6.12",
     "@types/passport-jwt": "^4.0.1",
     "@types/pg": "^8.20.0",
     "@types/supertest": "^7.2.0",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "eslint": "^10.4.1",
     "jest": "^30.4.2",
     "mjml": "^5.4.0",
@@ -141,7 +142,7 @@
     "testcontainers": "^12.0.1",
     "ts-jest": "^29.4.11",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "^6.0.3"
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "overrides": {
     "tmp": "^0.2.7",
@@ -149,7 +150,9 @@
       "@opentelemetry/core": "^2.9.0"
     },
     "@mistralai/mistralai": {
-      "@opentelemetry/resources": "$@opentelemetry/resources"
+      "@opentelemetry/resources": "$@opentelemetry/resources",
+      "@google-cloud/storage": "^9.1.0",
+      "@opentelemetry/exporter-trace-otlp-http": "^0.303.0"
     },
     "multer": "^2.2.0",
     "get-uri": {
@@ -160,9 +163,6 @@
       "uuid": "^11.1.1"
     },
     "gaxios": {
-      "uuid": "^11.1.1"
-    },
-    "@google-cloud/storage": {
       "uuid": "^11.1.1"
     },
     "parse5": "^8.1.1"

@@ -172,7 +172,7 @@ describe('TokenSvcClientService', () => {
   });
 
   it('maps timeout to GatewayTimeoutException', async () => {
-    nock(baseUrl).get('/v1/admin/organizations').delayConnection(200).reply(200, {});
+    nock(baseUrl).get('/v1/admin/organizations').delay(200).reply(200, {});
     const fastConfig = {
       get: (k: string) => {
         if (k === 'TOKEN_SVC_BASE_URL') return baseUrl;
@@ -203,8 +203,8 @@ describe('TokenSvcClientService', () => {
       let capturedPath = '';
       nock(baseUrl)
         .get(/.*/)
-        .reply(function (uri) {
-          capturedPath = uri;
+        .reply((request: Request) => {
+          capturedPath = new URL(request.url).pathname;
           return [200, { tierKey: 'FOCUS', version: '1', candidates: [] }];
         });
 
@@ -229,8 +229,8 @@ describe('TokenSvcClientService', () => {
       let capturedPath = '';
       nock(baseUrl)
         .post(/.*/)
-        .reply(function (uri) {
-          capturedPath = uri;
+        .reply((request: Request) => {
+          capturedPath = new URL(request.url).pathname;
           return [200, { remainingCredits: '0' }];
         });
 

@@ -434,7 +434,7 @@ describe('OAuthTokenService', () => {
         });
         // Payload hygiene: ids only, never token material.
         const graceCall = audit.record.mock.calls.find((c) => c[0] === 'oauth.refresh.replay_grace');
-        expect(Object.keys(graceCall![1] as object).sort()).toEqual(['clientId', 'mcpServerId', 'organizationId', 'userId']);
+        expect(Object.keys(graceCall![1]).sort()).toEqual(['clientId', 'mcpServerId', 'organizationId', 'userId']);
       });
 
       it('a replay whose SUCCESSOR was already rotated away still revokes, even inside the time window', async () => {

@@ -663,7 +663,7 @@ describe('GlobalExceptionFilter — a body that cannot be read (svc-062-02)', ()
     ['a charset', { 'Content-Type': 'application/json; charset=x-unknown' }],
     ['an encoding', { 'Content-Encoding': 'x-unknown' }],
   ])('answers 415 for %s that is not supported', async (_what, headers) => {
-    const { body } = (await post(headers as Record<string, string>, '{}').expect(415)) as { body: unknown };
+    const { body } = (await post(headers, '{}').expect(415)) as { body: unknown };
     expect(body).toMatchObject({ statusCode: 415, error: 'Unsupported Media Type' });
     expect(logged).not.toHaveBeenCalled();
   });

@@ -128,8 +128,8 @@ describe('Eval-svc proxy (e2e)', () => {
       const scope = nock(EVAL_SVC_BASE_URL)
         .matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`)
         .get('/test-cases')
-        .reply(function replyCapturingHeaders() {
-          capturedHeaders = this.req.headers;
+        .reply((request: Request) => {
+          capturedHeaders = Object.fromEntries(request.headers);
           return [200, { items: [], nextCursor: null }];
         });
 
@@ -268,10 +268,15 @@ describe('Eval-svc proxy (e2e)', () => {
 
       it('while eval-svc has not answered: the slot is given back and the upstream request ends', async () => {
         const before = await active();
+        let answer!: () => void;
+        const answered = new Promise<void>((resolve) => (answer = resolve));
         evalSvcNock()
           .get('/runs/run-abc/events')
-          .delay(8_000)
-          .reply(200, () => Readable.from('x'));
+          // Not `delay`: with that, the head of the answer comes at once.
+          .reply(async () => {
+            await answered;
+            return [200, 'x'];
+          });
         const forward = jest.spyOn(app.get(EvalSvcProxyService, { strict: false }), 'forwardStream');
         const req = connect();
         await until(() => forward.mock.calls.length > 0);
@@ -279,7 +284,7 @@ describe('Eval-svc proxy (e2e)', () => {
         await until(async () => (await active()) === before);
         await expect(forward.mock.results[0].value).rejects.toThrow();
         forward.mockRestore();
-        nock.abortPendingRequests();
+        answer();
       });
 
       it('at the moment eval-svc answers: the stream is closed and the slot is given back', async () => {

@@ -37,11 +37,11 @@ function repoStub<T extends ObjectLiteral>(rows: T[]): RepoStub<T> {
   const find = jest.fn((opts?: FindManyOptions<T>) => {
     const where = opts?.where as Record<string, unknown> | undefined;
     if (!where) return Promise.resolve(rows);
-    return Promise.resolve(rows.filter((r) => matchWhere(r as Record<string, unknown>, where)));
+    return Promise.resolve(rows.filter((r) => matchWhere(r, where)));
   });
   const findOne = jest.fn((opts: FindOneOptions<T>) => {
     const where = (opts.where ?? {}) as Record<string, unknown>;
-    return Promise.resolve(rows.find((r) => matchWhere(r as Record<string, unknown>, where)) ?? null);
+    return Promise.resolve(rows.find((r) => matchWhere(r, where)) ?? null);
   });
   const save = jest.fn((e: T) => {
     rows.push(e);

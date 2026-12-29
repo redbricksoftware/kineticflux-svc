@@ -17,8 +17,8 @@ type FetchStubResponse = { ok: boolean; status?: number; json: () => Promise<unk
 function stubFetch(...responses: FetchStubResponse[]): jest.Mock {
   const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
   for (const r of responses) fn.mockResolvedValueOnce({ status: 200, ...r } as unknown as Response);
-  global.fetch = fn as unknown as typeof fetch;
-  return fn as unknown as jest.Mock;
+  global.fetch = fn;
+  return fn;
 }
 const ORIGINAL_FETCH = global.fetch;
 
@@ -139,7 +139,7 @@ describe('MondayTokenService', () => {
 
     it('reports an unreachable token endpoint with the transient-classified phrase', async () => {
       const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockRejectedValueOnce(new Error('ECONNRESET'));
-      global.fetch = fn as unknown as typeof fetch;
+      global.fetch = fn;
       // "Unable to reach …" is what isTransientMintError keys on — a momentary
       // IdP blip must surface as retryable rather than a permanent failure.
       await expect(svc.exchangeCode(BASE)).rejects.toThrow(/Unable to reach the monday.com token endpoint/);

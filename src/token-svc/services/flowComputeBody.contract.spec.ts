@@ -102,13 +102,13 @@ describe('TokenSvcClientService.recordFlowComputeAdmin', () => {
       .matchHeader('x-admin-key', adminKey)
       .reply(201, { id: 'fc-1', creditsChargedMicro: '3000000', replayed: false });
 
-    await expect(svc.recordFlowComputeAdmin(flowComputeBody() as unknown as PostAdminFlowComputeDTO)).resolves.toEqual({ id: 'fc-1', creditsChargedMicro: '3000000', replayed: false });
+    await expect(svc.recordFlowComputeAdmin(flowComputeBody())).resolves.toEqual({ id: 'fc-1', creditsChargedMicro: '3000000', replayed: false });
     expect(scope.isDone()).toBe(true);
   });
 
   it('surfaces replayed=true so the caller can tell an idempotent no-op from a fresh charge', async () => {
     nock(baseUrl).post('/v1/admin/flow-compute').reply(201, { id: 'fc-1', creditsChargedMicro: '3000000', replayed: true });
-    await expect(svc.recordFlowComputeAdmin(flowComputeBody() as unknown as PostAdminFlowComputeDTO)).resolves.toMatchObject({ replayed: true });
+    await expect(svc.recordFlowComputeAdmin(flowComputeBody())).resolves.toMatchObject({ replayed: true });
   });
 
   /**
@@ -120,21 +120,21 @@ describe('TokenSvcClientService.recordFlowComputeAdmin', () => {
    */
   it('maps a 400 to a permanent BadRequestException', async () => {
     nock(baseUrl).post('/v1/admin/flow-compute').reply(400, { message: 'durationMs must be a number string' });
-    const err = await svc.recordFlowComputeAdmin(flowComputeBody() as unknown as PostAdminFlowComputeDTO).catch((e: unknown) => e);
+    const err = await svc.recordFlowComputeAdmin(flowComputeBody()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect(isPermanentTokenSvcError(err)).toBe(true);
   });
 
   it('maps a 401 to a NON-permanent UnauthorizedException (admin-key rotation self-heals on the sweep)', async () => {
     nock(baseUrl).post('/v1/admin/flow-compute').reply(401, { message: 'bad key' });
-    const err = await svc.recordFlowComputeAdmin(flowComputeBody() as unknown as PostAdminFlowComputeDTO).catch((e: unknown) => e);
+    const err = await svc.recordFlowComputeAdmin(flowComputeBody()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect(isPermanentTokenSvcError(err)).toBe(false);
   });
 
   it('maps a 5xx to a retryable BadGatewayException', async () => {
     nock(baseUrl).post('/v1/admin/flow-compute').reply(503, { message: 'down' });
-    const err = await svc.recordFlowComputeAdmin(flowComputeBody() as unknown as PostAdminFlowComputeDTO).catch((e: unknown) => e);
+    const err = await svc.recordFlowComputeAdmin(flowComputeBody()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ServiceUnavailableException);
     expect(isPermanentTokenSvcError(err)).toBe(false);
   });
