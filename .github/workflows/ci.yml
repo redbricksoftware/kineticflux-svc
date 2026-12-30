@@ -24,9 +24,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # HUSKY=0: a private dep's prepare runs `husky install` which is a no-op need in CI.
+  # HUSKY=0: a dep's prepare runs `husky install` which is a no-op need in CI.
   HUSKY: '0'
-  # The private @kineticflux/* deps build-on-install (prepare → nested `npm install`),
+  # The @kineticflux/* deps build-on-install (prepare → nested `npm install`),
   # which is network-heavy and was hitting ECONNRESET. Make npm's registry fetches resilient.
   npm_config_fetch_retries: '5'
   npm_config_fetch_retry_mintimeout: '20000'
@@ -61,22 +61,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          # Don't persist the repo-scoped GITHUB_TOKEN as a global http extraheader —
-          # it would override the PAT on the private @kineticflux/* dep clones.
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '26' # the current LTS release
           cache: npm
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
-        env:
-          GIT_CONFIG_COUNT: '3'
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
-          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
-          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0
@@ -137,14 +127,6 @@ jobs:
           node-version: '26'
           cache: npm
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
-        env:
-          GIT_CONFIG_COUNT: '3'
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
-          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
-          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0
@@ -218,14 +200,6 @@ jobs:
           node-version: '26'
           cache: npm
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
-        env:
-          GIT_CONFIG_COUNT: '3'
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
-          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
-          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0
@@ -307,14 +281,6 @@ jobs:
           node-version: '26'
           cache: npm
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
-        env:
-          GIT_CONFIG_COUNT: '3'
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
-          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
-          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0
@@ -343,14 +309,6 @@ jobs:
           node-version: '26'
           cache: npm
       - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
-        env:
-          GIT_CONFIG_COUNT: '3'
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
-          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
-          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: |
           for i in 1 2 3; do
             npm ci && exit 0
@@ -368,14 +326,6 @@ jobs:
           path: token-svc-pinned
           persist-credentials: false
       - name: Build the token service
-        env:
-          GIT_CONFIG_COUNT: '3'
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/redbricksoftware/
-          GIT_CONFIG_KEY_1: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_1: git@github.com:redbricksoftware/
-          GIT_CONFIG_KEY_2: url.https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/redbricksoftware/.insteadOf
-          GIT_CONFIG_VALUE_2: ssh://git@github.com/redbricksoftware/
         run: npm ci && npm run build
         working-directory: token-svc-pinned
       - name: Contract tests
