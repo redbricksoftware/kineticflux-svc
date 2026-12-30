@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { defaultPollConcurrency } from '@kineticflux/runner/poll/concurrency';
+import { ALLOW_MULTIPLE_ORGANIZATIONS_ENV } from '../../organization/services/organizationLimit.service.js';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
+import { requireBoolEnv } from '../../shared/config/requireBoolEnv.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 /**
@@ -12,11 +14,14 @@ import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
  */
 export const POLL_CONCURRENCY = posIntEnv(process.env.TRIGGER_POLL_CONCURRENCY, defaultPollConcurrency());
 
-/** One place in a pod stays free of an organization, or its idle queues would keep a small pod from all others. */
-export const defaultPollsPerOrg = (concurrency: number): number => Math.max(1, Math.min(4, concurrency - 1));
+/**
+ * The only organization of an installation gets every place of a pod. Among several, one place
+ * stays free of each, or its idle queues would keep a small pod from all others.
+ */
+export const defaultPollsPerOrg = (concurrency: number, severalOrganizations: boolean): number => (severalOrganizations ? Math.max(1, Math.min(4, concurrency - 1)) : concurrency);
 
 /** Polls of one organization that may run at the same time, over all pods. */
-export const POLLS_PER_ORG = posIntEnv(process.env.TRIGGER_POLL_ORG_CONCURRENCY, defaultPollsPerOrg(POLL_CONCURRENCY));
+export const POLLS_PER_ORG = posIntEnv(process.env.TRIGGER_POLL_ORG_CONCURRENCY, defaultPollsPerOrg(POLL_CONCURRENCY, requireBoolEnv(ALLOW_MULTIPLE_ORGANIZATIONS_ENV, process.env[ALLOW_MULTIPLE_ORGANIZATIONS_ENV], false)));
 
 const PREFIX = 'kf:poll-gate:';
 

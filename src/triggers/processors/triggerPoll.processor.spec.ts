@@ -33,7 +33,11 @@ describe('TriggerPollProcessor', () => {
     [4, 3],
     [10, 4],
   ])('leaves a place to the other organizations: of %i, one has %i at most', (concurrency, expected) => {
-    expect(defaultPollsPerOrg(concurrency)).toBe(expected);
+    expect(defaultPollsPerOrg(concurrency, true)).toBe(expected);
+  });
+
+  it.each([1, 4, 10])('gives the only organization all %i places', (concurrency) => {
+    expect(defaultPollsPerOrg(concurrency, false)).toBe(concurrency);
   });
 
   it('polls, then gives its place back', async () => {
