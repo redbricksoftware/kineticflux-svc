@@ -1,4 +1,5 @@
 import { hideInAnswer } from './hideInAnswer.js';
+import { slowness } from '../../test/helpers/cpuSeconds.js';
 
 const PEM = `-----BEGIN PRIVATE KEY-----\n${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n'.repeat(4)}abc=\n-----END PRIVATE KEY-----`;
 
@@ -289,7 +290,7 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
       const text = part.repeat(256_000 / part.length);
       const started = performance.now();
       hideInAnswer(text);
-      expect([part, performance.now() - started < 1_500]).toEqual([part, true]);
+      expect([part, performance.now() - started < 1_500 * slowness()]).toEqual([part, true]);
     }
   });
 

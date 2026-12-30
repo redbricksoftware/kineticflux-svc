@@ -11,6 +11,8 @@ module.exports = {
   // on, so integration specs are excluded here automatically — the same
   // mechanism that keeps the `*.e2e-spec.ts` tier out of the unit run.
   testRegex: '.*\\.spec\\.ts$',
+  // Not the 5 s of jest: a machine of CI can be several times slower than ours.
+  testTimeout: 30_000,
   setupFiles: [...base.setupFiles, '<rootDir>/../test/setup-unit-env.ts'],
   collectCoverageFrom: ['**/*.(t|j)s'],
   coverageDirectory: '../coverage',

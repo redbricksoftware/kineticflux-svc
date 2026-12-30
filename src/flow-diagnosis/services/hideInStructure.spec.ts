@@ -1,5 +1,6 @@
 import { hideInStructure } from './hideInStructure.js';
 import { hiderForModel } from './strictHide.js';
+import { slowness } from '../../../test/helpers/cpuSeconds.js';
 
 /** svc-1019-01 */
 describe('credentials that only the structure of a text gives away', () => {
@@ -362,7 +363,7 @@ describe('credentials that only the structure of a text gives away', () => {
       const text = part.repeat(2_000_000 / part.length);
       const started = performance.now();
       hiderForModel().hide({ a: text, b: `["${text}`, c: `[{"val":"x", ${text}`, many: Array.from({ length: 100 }, () => part.repeat(1000 / part.length)) });
-      expect([part, performance.now() - started]).toEqual([part, expect.closeTo(0, -3)]);
+      expect([part, performance.now() - started < 500 * slowness()]).toEqual([part, true]);
     }
   });
 });

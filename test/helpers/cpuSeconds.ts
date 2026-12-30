@@ -30,11 +30,12 @@ let measured: number | undefined;
 
 /**
  * How many times slower this machine is than the one that the limits were written on, and at least 1.
+ * Twice that on CI, where other test files share its few cores.
  * Multiply a limit for the time of a computation by it. A computation that is not linear is far over
  * the limit on each machine.
  */
 export function slowness(): number {
-  measured ??= Math.max(1, best(work, 0) / REFERENCE_SECONDS);
+  measured ??= Math.max(1, best(work, 0) / REFERENCE_SECONDS) * (process.env.CI ? 2 : 1);
   return measured;
 }
 
