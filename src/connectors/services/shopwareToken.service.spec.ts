@@ -86,6 +86,13 @@ describe('ShopwareTokenService (svc-984-01)', () => {
     expect(isTransientMintError(await failure())).toBe(true);
   });
 
+  it('says that an answer was too large, and nobody tries again', async () => {
+    answer.body = JSON.stringify({ access_token: 'token-1', filler: 'x'.repeat(1024 * 1024) });
+    const e = await failure();
+    expect(e.message).toBe('The answer of the token endpoint is too large. Check the URL.');
+    expect(isTransientMintError(e)).toBe(false);
+  });
+
   it('a store that is not reached can be tried again', async () => {
     await new Promise((resolve) => store.close(resolve));
     expect(isTransientMintError(await failure())).toBe(true);

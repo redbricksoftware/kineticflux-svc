@@ -88,6 +88,12 @@ export class DnsUnavailableError extends SsrfPolicyError {}
 export const DEFAULT_FETCH_PINNED_TIMEOUT_MS = 30_000;
 
 /**
+ * How much of an answer `consume` may read unless the caller says otherwise. One process serves
+ * everybody, and nothing that svc asks for this way is larger. Like the time, it cannot be switched off.
+ */
+export const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
+
+/**
  * Thrown when a response body exceeds the caller's `maxResponseBytes`. The
  * stream is errored MID-READ (and the upstream socket cancelled), so the bytes
  * past the cap are never buffered — a post-hoc `slice()` on an
@@ -119,10 +125,11 @@ export interface FetchPinnedOptions {
    */
   timeoutMs?: number;
   /**
-   * Optional streaming cap on the response body handed to `consume`. When set,
+   * Streaming cap on the response body handed to `consume`. Defaults to
+   * {@link DEFAULT_MAX_RESPONSE_BYTES}.
    * `consume` receives a `Response` whose body errors with
    * {@link ResponseTooLargeError} the moment the cap is crossed, cancelling the
-   * upstream stream. Unset (the default) leaves the body untouched.
+   * upstream stream.
    */
   maxResponseBytes?: number;
 }
@@ -133,7 +140,7 @@ export interface FetchPinnedOptions {
  * streaming rather than buffer-then-check so a hostile endpoint can never make
  * svc materialize an unbounded body first.
  */
-function capResponseBody(resp: Response, maxBytes: number): Response {
+export function capResponseBody(resp: Response, maxBytes: number): Response {
   if (!resp.body) return resp;
   let total = 0;
   const capped = resp.body.pipeThrough(
@@ -407,7 +414,7 @@ export function buildPinnedAgent(addresses: ReadonlyArray<{ address: string; fam
  * `consume` body read, composed with the caller's `init.signal` via
  * `AbortSignal.any` (whichever fires first wins). An already-aborted
  * `init.signal` throws its reason immediately, before the un-abortable DNS
- * lookup. `options.maxResponseBytes` additionally caps the body mid-stream.
+ * lookup. `options.maxResponseBytes` caps the body mid-stream, at 1 MB by default.
  *
  * @throws {SsrfPolicyError} on any SSRF policy violation (before a socket opens),
  *   including a redirect hop that re-validates to a blocked target.
@@ -424,7 +431,7 @@ export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume:
   const field = options.field ?? 'url';
   const allowPrivateTargets = options.allowPrivateTargets ?? false;
   const timeoutMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_FETCH_PINNED_TIMEOUT_MS;
-  const maxResponseBytes = options.maxResponseBytes;
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   // One deadline for the WHOLE interaction (all hops + the body read), composed
   // with the caller's own signal so whichever fires first wins.
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -478,7 +485,7 @@ export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume:
       if (requestedRedirect === 'manual') {
         // Caller inspects the 3xx itself — do not follow.
         try {
-          return await consume(maxResponseBytes === undefined ? resp : capResponseBody(resp, maxResponseBytes));
+          return await consume(capResponseBody(resp, maxResponseBytes));
         } finally {
           void agent.close().catch(() => undefined);
         }
@@ -530,7 +537,7 @@ export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume:
     // Terminal (non-redirect) response — keep the Agent alive across consume; the
     // finally closes it only after the body has been read.
     try {
-      return await consume(maxResponseBytes === undefined ? resp : capResponseBody(resp, maxResponseBytes));
+      return await consume(capResponseBody(resp, maxResponseBytes));
     } finally {
       // Best-effort close AFTER the body has been consumed; do not let a teardown
       // error mask the real result/throw.

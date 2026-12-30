@@ -155,6 +155,26 @@ describe('AlertService.create', () => {
     });
   });
 
+  describe('an entry that must not be lost', () => {
+    const input = { organizationId: ORG_A, kind: AlertKindENUM.DLQ_DEPTH, severity: AlertSeverityENUM.ERROR, title: 'Left out', body: 'These:', source: AlertSourceENUM.FLOW, sourceId: 'trigger' };
+    const bodyAfter = async (existing: string | null, entry: string): Promise<string | null | undefined> => {
+      const { svc, writeRepo } = build();
+      writeRepo.findOne.mockResolvedValueOnce(existing === null ? null : makeAlert({ body: existing }));
+      await svc.create({ ...input, entry });
+      return writeRepo.save.mock.calls[0][0].body;
+    };
+
+    it('stands below the body, and a merge keeps the ones before', async () => {
+      expect(await bodyAfter(null, 'offset 1')).toBe('These:\noffset 1');
+      expect(await bodyAfter('These:\noffset 1', 'offset 2')).toBe('These:\noffset 1\noffset 2');
+      expect(await bodyAfter('These:\noffset 1', 'offset 1')).toBe('These:\noffset 1');
+    });
+
+    it('begins another alert when the first one is full', async () => {
+      expect(await bodyAfter('x'.repeat(10_000), 'offset 2')).toBe('These:\noffset 2');
+    });
+  });
+
   describe('forceNew / debounceMs:0 bypass merge', () => {
     it('forceNew=true inserts a fresh row even when a merge candidate exists', async () => {
       const { svc, writeRepo, events } = build();

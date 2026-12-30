@@ -89,7 +89,7 @@ describe('ClientCredentialsTokenService (runner-080-02, runner-149-03)', () => {
     answer.body = big(60 * 1024);
     await expect(mint()).resolves.toMatchObject({ accessToken: 'token-1' });
     answer.body = big(65 * 1024);
-    expect((await failure()).message).toMatch(/no access token|Unable to reach/);
+    expect((await failure()).message).toBe('The answer of the token endpoint is too large. Check the URL.');
   });
 
   it('asks for the token of a user of the vendor', async () => {

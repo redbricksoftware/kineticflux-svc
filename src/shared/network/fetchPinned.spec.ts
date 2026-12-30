@@ -23,22 +23,13 @@ class FakeAgent {
 const fetchMock = jest.fn();
 jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent, fetch: fetchMock }));
 
-const { fetchPinned, resolveAndValidatePinnedTarget, SsrfPolicyError, RedirectPolicyError } = await import('./fetchPinned.js');
+const { fetchPinned, resolveAndValidatePinnedTarget, SsrfPolicyError, RedirectPolicyError, ResponseTooLargeError } = await import('./fetchPinned.js');
 
 /**
- * Build a fetch-`Response`-shaped stub for the mocked undici `fetch`. Carries a
- * real `Headers` (so `.get('location')` works), a drainable `body`, and
- * `text()`/`json()`. Redirects set `location`; terminal responses set `body`.
+ * An answer of the mocked undici `fetch`. Redirects set `location`; terminal responses set `body`.
  */
-function mockResp(opts: { status: number; location?: string; body?: string; ok?: boolean }): unknown {
-  return {
-    status: opts.status,
-    ok: opts.ok ?? (opts.status >= 200 && opts.status < 300),
-    headers: new Headers(opts.location ? { location: opts.location } : {}),
-    body: { cancel: () => Promise.resolve(undefined) },
-    text: () => Promise.resolve(opts.body ?? ''),
-    json: () => Promise.resolve(opts.body ? (JSON.parse(opts.body) as unknown) : {}),
-  };
+function mockResp(opts: { status: number; location?: string; body?: string }): Response {
+  return new Response(opts.body ?? '', { status: opts.status, headers: opts.location ? { location: opts.location } : {} });
 }
 
 describe('resolveAndValidatePinnedTarget', () => {
@@ -144,6 +135,15 @@ describe('fetchPinned', () => {
     agentInstances.length = 0;
     // fetchPinned calls undici's `fetch` (mocked above as fetchMock), not global.fetch.
     fetchMock.mockResolvedValue({ ok: true, status: 200, text: () => Promise.resolve('ok') });
+  });
+
+  it.each<RequestInit['redirect']>(['error', 'manual'])('reads at most 1 MB when the caller names no limit (redirect: %s)', async (redirect) => {
+    const read = (bytes: number): Promise<number> => {
+      fetchMock.mockResolvedValueOnce(new Response('x'.repeat(bytes)));
+      return fetchPinned('https://93.184.216.34/list', { redirect }, async (r) => (await r.text()).length);
+    };
+    await expect(read(1024 * 1024)).resolves.toBe(1024 * 1024);
+    await expect(read(1024 * 1024 + 1)).rejects.toBeInstanceOf(ResponseTooLargeError);
   });
 
   it('DNS-rebinding TOCTOU is closed: the connection is pinned to the validated IP, undici never re-resolves', async () => {

@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
 import { TransientMintError } from '../internal/mintErrorClassifier.js';
+import { readTokenAnswer } from '../internal/tokenAnswer.js';
 
 /** Vendors that give a token for the ID and the secret of an app: the client_credentials grant of RFC 6749. */
 export type ClientCredentialsVendor = 'helpscout' | 'zuora' | 'greenhouse';
@@ -55,11 +56,11 @@ export class ClientCredentialsTokenService {
       return await fetchPinned(
         url,
         { method: 'POST', redirect: 'manual', headers: { ...auth, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: form.toString() },
-        async (resp) => ({ status: resp.status, body: resp.status === 200 ? ((await resp.json().catch(() => null)) as unknown) : null }),
+        async (resp) => ({ status: resp.status, body: resp.status === 200 ? await readTokenAnswer(resp) : null }),
         { field: 'baseUrl', maxResponseBytes: MAX_ANSWER_BYTES },
       );
     } catch (e) {
-      if (e instanceof SsrfPolicyError) throw e;
+      if (e instanceof SsrfPolicyError || e instanceof BadRequestException) throw e;
       this.logger.warn(`${label} token request failed: ${e instanceof Error ? e.name : 'unknown'}`);
       throw new TransientMintError(`Unable to reach the ${label} token endpoint.`);
     }

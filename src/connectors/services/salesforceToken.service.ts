@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
 import { TransientMintError } from '../internal/mintErrorClassifier.js';
+import { readTokenAnswer } from '../internal/tokenAnswer.js';
 
 /**
  * Salesforce JIT token-minting service (OAuth2 client_credentials grant).
@@ -153,17 +154,12 @@ export class SalesforceTokenService {
           if (resp.status >= 300 && resp.status < 400) {
             throw new Error('Salesforce token endpoint returned a redirect — token endpoints must not redirect.');
           }
-          let parsed: unknown;
-          try {
-            parsed = await resp.json();
-          } catch {
-            parsed = null;
-          }
-          return [parsed != null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}, resp.status] as [Record<string, unknown>, number];
+          return [await readTokenAnswer(resp), resp.status] as [Record<string, unknown>, number];
         },
         { field: 'myDomainUrl' },
       );
     } catch (err) {
+      if (err instanceof BadRequestException) throw err;
       if (err instanceof SsrfPolicyError) {
         // Policy rejection, not an outage — permanent until the operator fixes
         // the stored URL, so it must NOT be classified transient. Safe to keep

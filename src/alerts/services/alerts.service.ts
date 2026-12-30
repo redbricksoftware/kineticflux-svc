@@ -14,6 +14,11 @@ export interface CreateAlertInput {
   severity: AlertSeverityENUM;
   title: string;
   body?: string | null;
+  /**
+   * A line below `body` that must not be lost. When the alert is merged, it is added to the lines that are there; when
+   * they are too many, another row begins. The same line is not added twice.
+   */
+  entry?: string;
   source: AlertSourceENUM;
   sourceId?: string | null;
   impact?: Record<string, unknown>;
@@ -32,6 +37,9 @@ export interface CreateAlertInput {
 
 /** 5 minutes — spec §11 Q1. Producers can override per call. */
 export const ALERT_DEFAULT_DEBOUNCE_MS = 5 * 60 * 1000;
+
+/** Text of one alert with an `entry`, before another row begins. */
+const MAX_ENTRIES_CHARS = 10_000;
 
 /**
  * Single funnel through which all `Alert` rows are written. Centralises:
@@ -91,7 +99,7 @@ export class AlertService {
       return this.ds.transaction(async (em) => {
         await this.serialize(em, input);
         const existing = await this.findMergeCandidate(em, input, debounceMs);
-        if (existing) {
+        if (existing && (input.entry === undefined || hasEntry(existing.body, input.entry) || (existing.body ?? '').length + input.entry.length <= MAX_ENTRIES_CHARS)) {
           return this.mergeIntoWithEm(em, existing, input);
         }
         return this.insertFreshWithEm(em, input);
@@ -166,7 +174,7 @@ export class AlertService {
         kind: input.kind,
         severity: input.severity,
         title: input.title,
-        body: input.body ?? null,
+        body: input.entry === undefined ? (input.body ?? null) : `${input.body ?? ''}\n${input.entry}`,
         source: input.source,
         sourceId: input.sourceId ?? null,
         impact,
@@ -215,7 +223,9 @@ export class AlertService {
     }
 
     existing.title = input.title;
-    if (input.body !== undefined) existing.body = input.body;
+    if (input.entry !== undefined) {
+      if (!hasEntry(existing.body, input.entry)) existing.body = `${existing.body ?? ''}\n${input.entry}`;
+    } else if (input.body !== undefined) existing.body = input.body;
     existing.severity = input.severity;
     existing.impact = mergedImpact;
     // ackAt deliberately preserved on merge (spec §11 Q5).
@@ -294,3 +304,5 @@ export class AlertService {
     return recovery;
   }
 }
+
+const hasEntry = (body: string | null, entry: string): boolean => (body ?? '').split('\n').includes(entry);

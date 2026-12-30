@@ -59,6 +59,11 @@ export interface PollOptions {
    * `stopBatch: true` tells it to stop and give the rest back at once.
    */
   onMessage: (msg: PollMessage) => Promise<void>;
+  /**
+   * A message that the runner will not hand over at any delivery, because it is too large for this process, without its
+   * body. It is not acknowledged. `reason` is a sentence for the user.
+   */
+  onRefused?: (msg: PollMessage, reason: string) => Promise<void>;
   /** Receive a message only when the one before is done. */
   oneAtATime?: boolean;
   /** How long an empty source may be waited on, in seconds. */
@@ -534,9 +539,19 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       }
     };
 
+    const onRefused = async (message: PollMessage, reason: string): Promise<void> => {
+      this.logger.warn('A poll message was refused; it stays in the source', { triggerId, organizationId, messageId: message.id, reason });
+      await noteUnsettled(message, reason);
+    };
+
     let result: Awaited<ReturnType<PollFunction>>;
     try {
-      const outcome = await withTimeout<PollResult | null>(pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage, oneAtATime, maxWaitSeconds }), POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS, () => null);
+      const outcome = await withTimeout<PollResult | null>(
+        // The runner shares the memory for large messages between the organizations.
+        pollFn({ vendor, componentName, config: { ...config, organizationId } }, creds, { signal, cursor, onMessage, onRefused, oneAtATime, maxWaitSeconds }),
+        POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS,
+        () => null,
+      );
       if (!outcome) {
         blocked = 'POLL_GIVEN_UP';
         this.logger.error('Poll function did not return after its deadline; giving it up', { triggerId, organizationId, pollKey });

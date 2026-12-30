@@ -34,9 +34,10 @@ function makeDeps(rows: Array<typeof ROW> = [ROW]) {
   const triggersRead = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
   const connectorInternal = { resolveCredentialsEnvelope: jest.fn().mockResolvedValue({ authType: 'KAFKA_SASL', creds: {} }) };
   const ingest = { ingest: jest.fn().mockResolvedValue('ENQUEUED') };
+  const alerts = { create: jest.fn().mockResolvedValue({}) };
   const coordinator = new ShutdownCoordinator();
-  const runtime = new TriggerStreamRuntime(triggersRead as never, connectorInternal as never, ingest as never, coordinator, { subscribe: jest.fn(() => ({ unsubscribe: jest.fn() })) } as never);
-  return { coordinator, qb, triggersRead, connectorInternal, ingest, runtime };
+  const runtime = new TriggerStreamRuntime(triggersRead as never, connectorInternal as never, ingest as never, coordinator, { subscribe: jest.fn(() => ({ unsubscribe: jest.fn() })) } as never, alerts as never);
+  return { alerts, coordinator, qb, triggersRead, connectorInternal, ingest, runtime };
 }
 
 describe('TriggerStreamRuntime', () => {
@@ -77,6 +78,35 @@ describe('TriggerStreamRuntime', () => {
     runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
     await runtime.reconcile();
     expect((fn.mock.calls[0] as [{ config: Record<string, unknown> }])[0].config['organizationId']).toBe('org-1');
+  });
+
+  it('stores the position of a refused message before the stream goes on, and fails if it cannot', async () => {
+    const { runtime, alerts, ingest } = makeDeps();
+    const fn = jest.fn().mockResolvedValue(makeSession());
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    const { onRefused } = (fn.mock.calls[0] as [unknown, unknown, { onRefused: (m: object, reason: string) => Promise<void> }])[2];
+    const message = { id: 't-3-42', body: undefined, metadata: { topic: 't', partition: '3', offset: '42' } };
+
+    let stored!: () => void;
+    alerts.create.mockReturnValueOnce(new Promise<void>((resolve) => (stored = resolve)));
+    let isDone = false;
+    const refused = onRefused(message, 'It is too large.').then(() => (isDone = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(isDone).toBe(false);
+    stored();
+    await refused;
+    expect(alerts.create).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1', sourceId: 'trg-1', entry: 'Topic t, partition 3, offset 42: It is too large.' }));
+    expect(ingest.ingest).not.toHaveBeenCalled();
+
+    alerts.create.mockRejectedValueOnce(new Error('no database'));
+    await expect(onRefused(message, 'It is too large.')).rejects.toThrow('no database');
+
+    // The next session gets the message again, and reports it.
+    await runtime.stopAll();
+    alerts.create.mockClear();
+    await expect(onRefused(message, 'It is too large.')).rejects.toThrow('The stream session was stopped');
+    expect(alerts.create).not.toHaveBeenCalled();
   });
 
   it('reconcile is idempotent — an unchanged trigger keeps its session', async () => {

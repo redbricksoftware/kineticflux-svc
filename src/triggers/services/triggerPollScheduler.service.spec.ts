@@ -18,7 +18,7 @@ import type { ConnectorInstanceInternalService } from '../../connectors/internal
 import type { TriggerMessageIngest } from './triggerMessageIngest.service.js';
 import type { TriggerPollGate } from './triggerPollGate.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import type { PollFunction, PollOptions, TriggerPollScheduler as TriggerPollSchedulerType } from './triggerPollScheduler.service.js';
+import type { PollFunction, PollOptions, PollResult, TriggerPollScheduler as TriggerPollSchedulerType } from './triggerPollScheduler.service.js';
 
 // Under jest ESM + ts-jest, jest.unstable_mockModule for relative-path modules
 // must use absolute paths (file:// URL) because jest resolves relative specifiers
@@ -657,6 +657,28 @@ describe('TriggerPollScheduler', () => {
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
       expect(events.sendMessage).toHaveBeenCalledTimes(reported ? 1 : 0);
       if (reported) expect(events.sendMessage).toHaveBeenCalledWith('trigger.message_stuck', expect.objectContaining({ deliveries }));
+    });
+
+    it.each([
+      ['at its 3rd delivery', 3, 1],
+      ['not yet at its 1st', 1, 0],
+    ])('reports a message that the runner refused as too large, %s', async (_name, counted, reports) => {
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (_c, _cr, { onRefused }) => {
+        await onRefused!({ id: 'm1', body: undefined, deliveries: counted }, 'The message is too large.');
+        return { messages: [] };
+      });
+      ingestService.countUnsettledDelivery.mockResolvedValue(counted);
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      expect(ingestService.ingest).not.toHaveBeenCalled();
+      expect(events.sendMessage).toHaveBeenCalledTimes(reports);
+      if (reports) expect(events.sendMessage).toHaveBeenCalledWith('trigger.message_stuck', expect.objectContaining({ reason: 'The message is too large.', sampleMessageId: 'm1' }));
+    });
+
+    it('tells the poll function whose messages they are', async () => {
+      const poll = jest.fn<Promise<PollResult>, Parameters<PollFunction>>().mockResolvedValue({ messages: [] });
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', poll);
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      expect(poll.mock.calls[0][0].config['organizationId']).toBe(ORG_A);
     });
 
     it('gives up a poll function that ignores its deadline, and takes nothing more from it', async () => {

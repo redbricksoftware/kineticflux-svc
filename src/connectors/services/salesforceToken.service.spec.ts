@@ -13,9 +13,11 @@ class MockSsrfPolicyError extends Error {
     this.name = 'SsrfPolicyError';
   }
 }
+class MockResponseTooLargeError extends Error {}
 jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
   fetchPinned: fetchPinnedMock,
   SsrfPolicyError: MockSsrfPolicyError,
+  ResponseTooLargeError: MockResponseTooLargeError,
 }));
 
 const { SalesforceTokenService } = await import('./salesforceToken.service.js');
@@ -39,6 +41,13 @@ describe('SalesforceTokenService', () => {
   beforeEach(() => {
     fetchPinnedMock.mockReset();
     service = new SalesforceTokenService();
+  });
+
+  it('says that an answer was too large, and does not blame the credentials or try again', async () => {
+    fetchPinnedMock.mockImplementationOnce(async (_url, _init, consume) => consume({ status: 200, json: () => Promise.reject(new MockResponseTooLargeError()) } as never));
+    const failure: unknown = await service.mintToken(MY_DOMAIN_URL, CONSUMER_KEY, CONSUMER_SECRET).catch((e: unknown) => e);
+    expect((failure as Error).message).toBe('The answer of the token endpoint is too large. Check the URL.');
+    expect(isTransientMintError(failure)).toBe(false);
   });
 
   describe('mintToken — success', () => {

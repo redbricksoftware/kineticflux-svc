@@ -3,7 +3,8 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { createHash } from 'node:crypto';
-import { ConnectorInstance, Flow, Organization, OrganizationVault, OrgVaultStatusENUM, Trigger, TriggerKindENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM, ConnectorInstance, Flow, Organization, OrganizationVault, OrgVaultStatusENUM, Trigger, TriggerKindENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { AlertService } from '../../alerts/services/alerts.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestMessage } from './triggerMessageIngest.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -23,6 +24,11 @@ import { type FanoutSubscription, RedisFanoutBus } from '../../shared/eventing/r
 export interface StreamOptions {
   signal: AbortSignal;
   onMessage: (msg: IngestMessage) => Promise<void>;
+  /**
+   * A message that is too large for this process, without its body, and a sentence for the user. The stream goes past it
+   * for good once this resolves, so its position must be stored by then.
+   */
+  onRefused?: (msg: IngestMessage, reason: string) => Promise<void>;
 }
 
 export interface StreamSession {
@@ -54,6 +60,8 @@ const VENDOR_CALLS_PER_ORG = 2;
 const VENDOR_CALL_WAIT_MS = 15_000;
 /** After this a start is given up and tried again with backoff: it may never return. */
 const START_GIVE_UP_MS = 60_000;
+/** Messages that are left out within this time share an alert. */
+const SKIPPED_ALERT_MERGE_MS = 60 * 60_000;
 
 interface DesiredTrigger {
   triggerId: string;
@@ -120,6 +128,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
     private readonly ingest: TriggerMessageIngest,
     private readonly shutdownCoordinator: ShutdownCoordinator,
     private readonly bus: RedisFanoutBus,
+    private readonly alerts: AlertService,
   ) {}
 
   /** Called by connector modules at startup. Key format: `vendor.componentName`. */
@@ -318,6 +327,10 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
           if (managed.stopping) throw new Error('The stream session was stopped');
           await this.ingest.ingest({ triggerId: t.triggerId, organizationId: t.organizationId, flowId: t.flowId, vertexId: t.vertexId }, msg, RunTriggerENUM.STREAMING);
         },
+        onRefused: async (msg, reason) => {
+          if (managed.stopping) throw new Error('The stream session was stopped');
+          await this.reportSkipped(t, vendor, msg, reason);
+        },
       });
       managed.session = session;
       if (managed.stopping) {
@@ -334,6 +347,28 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       this.logger.error('Stream session failed to start', { err, triggerId: t.triggerId });
       this.scheduleRestart(t.triggerId, managed);
     }
+  }
+
+  /**
+   * The alert is all that is left of a message once its stream has gone past it. So this fails if the alert
+   * cannot be stored, and each message has its line in it, whatever else is reported in the same hour.
+   */
+  private async reportSkipped(t: DesiredTrigger, vendor: string, msg: IngestMessage, reason: string): Promise<void> {
+    const { topic, partition, offset } = msg.metadata ?? {};
+    this.logger.warn('A stream message was refused; the stream goes on after it', { triggerId: t.triggerId, organizationId: t.organizationId, messageId: msg.id, reason });
+    await this.alerts.create({
+      organizationId: t.organizationId,
+      kind: AlertKindENUM.DLQ_DEPTH,
+      severity: AlertSeverityENUM.ERROR,
+      title: `Messages from ${vendor} were left out of a flow`,
+      body: 'These messages started no run, and will not come again. They are still in the topic for as long as it keeps them:',
+      entry: `Topic ${topic ?? '?'}, partition ${partition ?? '?'}, offset ${offset ?? msg.id}: ${reason}`,
+      source: AlertSourceENUM.FLOW,
+      // Not the flow: another alert about its messages would be merged with this one.
+      sourceId: t.triggerId,
+      impact: { flowId: t.flowId, triggerId: t.triggerId, sampleMessageId: msg.id },
+      debounceMs: SKIPPED_ALERT_MERGE_MS,
+    });
   }
 
   /** The vendor ignores its connection timeouts, or has none. */

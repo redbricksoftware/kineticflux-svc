@@ -5,6 +5,7 @@ import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.j
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../shared/shared.constants.js';
 import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
 import { Flow, FlowRun, FlowVersion, Organization, RUN_QUEUE_BY_TIER, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
+import { AlertsModule } from '../alerts/alerts.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { RunsModule } from '../runs/runs.module.js';
@@ -55,6 +56,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
 
 @Module({
   imports: [
+    AlertsModule,
     AuthModule,
     ConnectorsModule,
     RunsModule,

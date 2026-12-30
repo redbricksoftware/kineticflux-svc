@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
 import { TransientMintError } from '../internal/mintErrorClassifier.js';
+import { readTokenAnswer } from '../internal/tokenAnswer.js';
 
 /** How long a token is valid, for an answer that does not say it: 10 minutes. */
 const LIFETIME_SECONDS = 600;
@@ -47,11 +48,11 @@ export class ShopwareTokenService {
       return await fetchPinned(
         url,
         { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) },
-        async (resp) => ({ status: resp.status, body: resp.status === 200 ? ((await resp.json().catch(() => null)) as unknown) : null }),
+        async (resp) => ({ status: resp.status, body: resp.status === 200 ? await readTokenAnswer(resp) : null }),
         { field: 'baseUrl', maxResponseBytes: MAX_ANSWER_BYTES },
       );
     } catch (e) {
-      if (e instanceof SsrfPolicyError) throw e;
+      if (e instanceof SsrfPolicyError || e instanceof BadRequestException) throw e;
       this.logger.warn(`Shopware token request failed: ${e instanceof Error ? e.name : 'unknown'}`);
       throw new TransientMintError('Unable to reach the Shopware store. Check the Store URL and whether the store is online.');
     }
