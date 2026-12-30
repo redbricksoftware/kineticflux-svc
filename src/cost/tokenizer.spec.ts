@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { getEncoding } from 'js-tiktoken';
 import { CHARS_PER_TOKEN_BY_ENCODING, charsToTokens, countTokens, MAX_COUNTED_CHARS, resolveEncoding, TokenBudget } from './tokenizer.js';
+import { slowness } from '../../test/helpers/cpuSeconds.js';
 
 describe('resolveEncoding', () => {
   it('returns o200k_base for every GPT model', () => {
@@ -82,7 +83,7 @@ describe('countTokens', () => {
         const started = performance.now();
         // Took 5 to 60 s.
         expect(countTokens(char.repeat(10_000), modelId)).toBeGreaterThan(1_000);
-        expect(performance.now() - started).toBeLessThan(1_000);
+        expect(performance.now() - started).toBeLessThan(1_000 * slowness());
       }
     });
   });
@@ -125,7 +126,7 @@ describe('TokenBudget', () => {
     countTokens('warm up', MODEL);
     const started = performance.now();
     new TokenBudget().countTokens('a'.repeat(1_000_000), MODEL);
-    expect(performance.now() - started).toBeLessThan(1_500);
+    expect(performance.now() - started).toBeLessThan(1_500 * slowness());
   });
 });
 

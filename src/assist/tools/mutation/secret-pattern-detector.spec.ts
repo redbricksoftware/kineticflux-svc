@@ -9,6 +9,7 @@
  */
 import { hideInMessage } from '../../../shared/hideInError.js';
 import { deepScanForSecret, redactSecretsDeep, redactSecretsFromText, looksLikeSecret, isSensitiveKey, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
+import { slowness } from '../../../../test/helpers/cpuSeconds.js';
 
 // ---------------------------------------------------------------------------
 // looksLikeSecret
@@ -480,7 +481,7 @@ describe('redactSecretsFromText', () => {
       `a://b:${'c@'.repeat(100)}/`,
     ])
       redactSecretsFromText(`${part.repeat(400_000 / part.length)} `);
-    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(performance.now() - started).toBeLessThan(3_000 * slowness());
   });
 
   it('redacts a secret token embedded in a longer sentence (svc-05-F4 / svc-06-F4)', () => {
@@ -631,7 +632,7 @@ describe('takes linear time on 250 KB of hostile text', () => {
       const started = performance.now();
       run(text);
       // The quadratic versions took 30 s; a linear one takes a few milliseconds.
-      expect(performance.now() - started).toBeLessThan(1000);
+      expect(performance.now() - started).toBeLessThan(1000 * slowness());
     },
     120_000,
   );

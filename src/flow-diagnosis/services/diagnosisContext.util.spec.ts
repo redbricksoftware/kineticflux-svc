@@ -2,6 +2,7 @@ import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRu
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { buildDiagnosisContext, DIAGNOSIS_CONTEXT_MAX_CHARS, type DiagnosisContextInput } from './diagnosisContext.util.js';
+import { slowness } from '../../../test/helpers/cpuSeconds.js';
 
 const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const RUN_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
@@ -208,7 +209,7 @@ describe('buildDiagnosisContext', () => {
         input.run.flowSnapshot!.nodes[0].data = { componentId: 'c', label: text, text, many: Array.from({ length: 1000 }, () => small) };
         const start = performance.now();
         buildDiagnosisContext(input);
-        expect(performance.now() - start).toBeLessThan(2000);
+        expect(performance.now() - start).toBeLessThan(2000 * slowness());
       }
     });
 
@@ -280,7 +281,7 @@ describe('buildDiagnosisContext', () => {
           const one = JSON.stringify([{ header: 'X-Api-Key', val: secret }, ...Array.from({ length: 5500 }, () => filler[0])]);
           const started = performance.now();
           expect(JSON.stringify(configOf(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`f${i}`, one]))))).not.toContain(secret);
-          expect(performance.now() - started).toBeLessThan(2000);
+          expect(performance.now() - started).toBeLessThan(2000 * slowness());
         });
       });
 

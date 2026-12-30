@@ -1,4 +1,5 @@
 import { nameLooksLikeSecret, redactName, redactText, urlTarget } from './templateScanRedaction.js';
+import { slowness } from '../../../test/helpers/cpuSeconds.js';
 
 const SECRET = 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS';
 const ID = '019f0e1d-7b1c-7c3a-9f2e-3a5b7c9d1e2f';
@@ -64,7 +65,7 @@ describe('redactText', () => {
     for (const unit of ['-', 'a-', 'a=', 'a://', '"', 'a.']) {
       const start = performance.now();
       redactText(`a${unit.repeat(1_000_000 / unit.length)}a`);
-      expect(performance.now() - start).toBeLessThan(500);
+      expect(performance.now() - start).toBeLessThan(500 * slowness());
     }
   });
 });

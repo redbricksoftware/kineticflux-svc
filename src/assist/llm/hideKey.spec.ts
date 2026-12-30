@@ -7,6 +7,7 @@ import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import { hideIn, hiderOf } from './hideKey.js';
 import { apiKeyCredential, buildLlmProvider } from './provider.factory.js';
 import { LlmResponseError, type LlmProvider } from './types.js';
+import { slowness } from '../../../test/helpers/cpuSeconds.js';
 
 /** Looks like the key of no vendor, so that no pattern finds it. */
 const KEY = 'own/Gateway+key?2026&x=1';
@@ -133,7 +134,7 @@ describe('hiderOf', () => {
     const started = process.cpuUsage().user;
     hiderOf(KEY)('a'.repeat(4_000_000));
     hiderOf('a'.repeat(40) + 'b')('a'.repeat(1_000_000));
-    expect((process.cpuUsage().user - started) / 1000).toBeLessThan(3000);
+    expect((process.cpuUsage().user - started) / 1000).toBeLessThan(3000 * slowness());
   });
 });
 

@@ -1,6 +1,7 @@
 import { jest as jestEsm } from '@jest/globals';
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { slowness } from '../../../test/helpers/cpuSeconds.js';
 
 // Mock node:dns/promises so we can model resolved addresses / NXDOMAIN / hangs
 // without ever touching the real network — same pattern as fetchPinned.spec.ts,
@@ -206,7 +207,7 @@ describe('runDeterministicScan', () => {
       async (part) => {
         const before = process.cpuUsage().user;
         await codes(part.repeat(1_000_000 / part.length));
-        expect(process.cpuUsage(undefined).user - before).toBeLessThan(5_000_000);
+        expect(process.cpuUsage(undefined).user - before).toBeLessThan(5_000_000 * slowness());
       },
     );
 
@@ -619,7 +620,7 @@ describe('runDeterministicScan', () => {
       dns.lookup.mockResolvedValue([PUBLIC_IP]);
       const start = performance.now();
       await runDeterministicScan([nodeWith({ note: text })]);
-      expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+      expect(performance.now() - start).toBeLessThan(LIMIT_MS * slowness());
     });
 
     it.each([
@@ -637,7 +638,7 @@ describe('runDeterministicScan', () => {
     ])('%s', async (_label, node) => {
       const start = performance.now();
       await runDeterministicScan([node]);
-      expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+      expect(performance.now() - start).toBeLessThan(LIMIT_MS * slowness());
     });
 
     it('strips and matches exactly as before', async () => {

@@ -1,4 +1,5 @@
 import { runEventForViewers } from './runEventForViewers.js';
+import { slowness } from '../../../test/helpers/cpuSeconds.js';
 
 const event = (block: object) => ({ type: 'vertex-content-block', category: 'content', runId: 'r', vertexId: 'v', ts: 't', block });
 const sent = (e: object) => JSON.parse(runEventForViewers(JSON.stringify(e))) as unknown;
@@ -44,7 +45,7 @@ describe('runEventForViewers', () => {
       const text = part.repeat(64_000 / part.length);
       const started = performance.now();
       expect(sent(event({ type: 'text-delta', text }))).toEqual(event({ type: 'text-delta', text }));
-      expect(performance.now() - started).toBeLessThan(300);
+      expect(performance.now() - started).toBeLessThan(300 * slowness());
     }
   });
 

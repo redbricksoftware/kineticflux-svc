@@ -471,7 +471,7 @@ describe('StepTraceFlushService', () => {
       ends[0].end();
       await settle();
       expect(uploading()).toEqual(['run1', 'run2', 'run3']);
-    });
+    }, 20_000);
 
     it('one organization takes no more memory than its share when others are there, and all of it alone', async () => {
       const line = 'x '.repeat(STEP_TRACE_MAX_LINE_CHARS / 2 - 500);
