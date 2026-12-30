@@ -9,10 +9,13 @@
  * consumers.
  *
  * The functions below are thin call wrappers; they delegate entirely to the
- * underlying ioredis client and add no buffering or retries of their own.
+ * underlying ioredis client and add no buffering or retries of their own. Those
+ * that end in `Within` also limit how much one reply brings into memory.
  */
 
 import type { Redis } from 'ioredis';
+
+const IDS_IN_ONE_SCRIPT = 500;
 
 /** A single Redis Stream entry: [id, fields-flat-array]. */
 export type StreamEntry = [string, string[]];
@@ -47,6 +50,100 @@ export function xrange(redis: Redis, key: string, start: string, end: string, co
     return redis.xrange(key, start, end, 'COUNT', count);
   }
   return redis.xrange(key, start, end);
+}
+
+const BYTES_OF_LUA = `
+local function bytesOf(entry)
+  local n = 0
+  for _, field in ipairs(entry[2]) do n = n + #field end
+  return n
+end
+`;
+
+/** Entries one by one, until there are ARGV[count] or they take ARGV[bytes]. Only the last one may go beyond that. */
+const READ_GROUP_WITHIN_LUA = `${BYTES_OF_LUA}
+local got, bytes = {}, 0
+while #got < tonumber(ARGV[3]) and bytes < tonumber(ARGV[4]) do
+  local reply = redis.call('XREADGROUP', 'GROUP', ARGV[1], ARGV[2], 'COUNT', 1, 'STREAMS', KEYS[1], '>')
+  if not reply then break end
+  local entry = reply[1][2][1]
+  got[#got + 1] = entry
+  bytes = bytes + bytesOf(entry)
+end
+return got
+`;
+const RANGE_WITHIN_LUA = `${BYTES_OF_LUA}
+local got, bytes, cursor = {}, 0, ARGV[1]
+while #got < tonumber(ARGV[2]) and bytes < tonumber(ARGV[3]) do
+  local entry = redis.call('XRANGE', KEYS[1], '(' .. cursor, '+', 'COUNT', 1)[1]
+  if not entry then break end
+  got[#got + 1] = entry
+  cursor = entry[1]
+  bytes = bytes + bytesOf(entry)
+end
+return {(#got >= tonumber(ARGV[2]) or bytes >= tonumber(ARGV[3])) and 1 or 0, got}
+`;
+/** Returns how many of the ids it has looked up, and what it has found. */
+const ENTRIES_WITHIN_LUA = `${BYTES_OF_LUA}
+local got, bytes, looked = {}, 0, 0
+for i = 2, #ARGV do
+  if bytes >= tonumber(ARGV[1]) then break end
+  looked = looked + 1
+  local entry = redis.call('XRANGE', KEYS[1], ARGV[i], ARGV[i])[1]
+  if entry then
+    got[#got + 1] = entry
+    bytes = bytes + bytesOf(entry)
+  end
+end
+return {looked, got}
+`;
+
+/** Ordinary events have a few KB. One with a large result of a tool can have many MB, and a hundred of those do not fit into memory. */
+export const READ_BYTES = 8 * 1024 * 1024;
+
+const charsOf = ([, fields]: StreamEntry): number => fields.reduce((n, field) => n + field.length, 0);
+
+/**
+ * XREADGROUP for new entries that waits for the first one, and then takes those that are there up to `count` and
+ * {@link READ_BYTES}. Without the rest when that fails: whatever was delivered and not returned stays pending, and the
+ * reaper brings it.
+ */
+export async function xreadgroupWithin(redis: Redis, group: string, consumer: string, key: string, count: number, blockMs: number, onRestFailed: (err: Error) => void): Promise<StreamEntry[]> {
+  const first = (await xreadgroup(redis, group, consumer, key, 1, blockMs))?.[0]?.[1] ?? [];
+  const left = READ_BYTES - first.reduce((n, entry) => n + charsOf(entry), 0);
+  if (first.length === 0 || first.length >= count || left <= 0) return first;
+  try {
+    return [...first, ...((await redis.eval(READ_GROUP_WITHIN_LUA, 1, key, group, consumer, count - first.length, left)) as StreamEntry[])];
+  } catch (err) {
+    onRestFailed(err as Error);
+    return first;
+  }
+}
+
+/** XRANGE for the entries after `cursor`, up to `count` and `bytes`. `more`: there may be others. */
+export async function xrangeWithin(redis: Redis, key: string, cursor: string, count: number, bytes = READ_BYTES): Promise<{ entries: StreamEntry[]; more: boolean }> {
+  const [more, entries] = (await redis.eval(RANGE_WITHIN_LUA, 1, key, cursor, count, bytes)) as [0 | 1, StreamEntry[]];
+  return { entries, more: more === 1 };
+}
+
+/** XREAD that waits for the first entry after `cursor`, and then takes more as {@link xrangeWithin} does. */
+export async function xreadWithin(redis: Redis, key: string, cursor: string, count: number, blockMs: number): Promise<StreamEntry[]> {
+  const first = (await xread(redis, key, cursor, 1, blockMs))?.[0]?.[1] ?? [];
+  const last = first.at(-1);
+  const left = READ_BYTES - first.reduce((n, entry) => n + charsOf(entry), 0);
+  if (!last || first.length >= count || left <= 0) return first;
+  // When this fails, nothing is lost: the caller goes on after what it got.
+  const rest = await xrangeWithin(redis, key, last[0], count - first.length, left).catch(() => null);
+  return [...first, ...(rest?.entries ?? [])];
+}
+
+/** The entries with these ids, a part at a time. Those that were trimmed away are left out. */
+export async function* entriesOf(redis: Redis, key: string, ids: string[]): AsyncGenerator<StreamEntry[]> {
+  for (let at = 0; at < ids.length;) {
+    const [looked, entries] = (await redis.eval(ENTRIES_WITHIN_LUA, 1, key, READ_BYTES, ...ids.slice(at, at + IDS_IN_ONE_SCRIPT))) as [number, StreamEntry[]];
+    at += looked;
+    yield entries;
+  }
 }
 
 /**
@@ -129,7 +226,6 @@ for i = 4, #ARGV do
 end
 return mine
 `;
-const IDS_IN_ONE_SCRIPT = 500;
 
 async function keepOrGiveBack(redis: Redis, key: string, group: string, consumer: string, idleMs: number | '', ids: string[], isStillMeant: (id: string) => boolean = () => true): Promise<string[]> {
   const mine: string[] = [];

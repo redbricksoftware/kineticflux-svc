@@ -3,7 +3,7 @@ import { Inject, Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nest
 import type { Redis } from 'ioredis';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events';
 import { SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service.js';
-import { xreadgroup, xack } from './redisStreamHelpers.js';
+import { type StreamEntry, xreadgroupWithin, xack } from './redisStreamHelpers.js';
 import { SSE_BRIDGE_REDIS_CLIENT, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { isLargeEntry, runEventForLiveView } from './runEventForLiveView.js';
@@ -108,9 +108,9 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
    * important events; the bridge is best-effort fan-out.
    */
   async poll(): Promise<void> {
-    let result: Array<[string, Array<[string, string[]]>]> | null;
+    let entries: StreamEntry[];
     try {
-      result = await xreadgroup(this.streamRedis, this.groupName, this.consumerName, this.streamKey, 100, 5000);
+      entries = await xreadgroupWithin(this.streamRedis, this.groupName, this.consumerName, this.streamKey, 100, 5000, (err) => this.logger.warn(`Bridge: the rest of a batch could not be read: ${err.message}`));
     } catch (err) {
       if ((err as Error).message?.includes('NOGROUP')) {
         // svc-31-F3: the self-heal xgroup CREATE swallows BUSYGROUP exactly as
@@ -125,9 +125,8 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
       throw err;
     }
 
-    if (!result) return; // BLOCK timeout — nothing to process
+    if (entries.length === 0) return; // BLOCK timeout — nothing to process
 
-    const entries = result[0][1];
     const ackIds: string[] = [];
 
     for (const [id, fields] of entries) {

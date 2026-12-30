@@ -13,12 +13,13 @@ import { vertexPayloadRetentionDays } from '../../flowRunVertexResults/services/
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { BucketUnavailableError, S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { REAPER_IDLE_THRESHOLD_MS, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, runEventsConsumerName } from '../runEvents.constants.js';
-import { type StreamEntry, giveBackClaims, renewClaims, sayWhetherAble, xack, xdel, xpending } from './redisStreamHelpers.js';
+import { entriesOf, giveBackClaims, renewClaims, sayWhetherAble, xack, xdel, xpending } from './redisStreamHelpers.js';
 import { runEventForViewers } from './runEventForViewers.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 
-/** How many entries are asked for in one round trip. */
+/** How many pending ids are asked for in one round trip. */
 const FETCH_CHUNK = 1000;
 
 /** Longer than an entry stays in the stream of a run that still goes on. */
@@ -37,6 +38,9 @@ const MEMORY_BYTES = 32 * 1024 * 1024;
 const MEMORY_BYTES_FOR_ONE = MEMORY_BYTES / 2;
 /** On top, for an organization of which nothing is under way: two others may have taken all the rest. */
 const MEMORY_BYTES_FOR_NEXT = MEMORY_BYTES / 4;
+/** One trace. What is beyond is named in it and left out. */
+const MAX_TRACE_BYTES = requirePosIntEnv('STEP_TRACE_MAX_MB', process.env.STEP_TRACE_MAX_MB, 64) * 1024 * 1024;
+const LINE_END = Buffer.from('\n');
 const UPLOAD_WITHIN_MS = REAPER_IDLE_THRESHOLD_MS / 2;
 /** On a connection that is away a command waits, and on one that has fallen silent for ever. */
 export const READ_WITHIN_MS = REAPER_IDLE_THRESHOLD_MS / 5;
@@ -210,7 +214,8 @@ export class StepTraceFlushService {
     if (await isNoted()) return true;
     const pending = await this.pendingIds(redis, organizationId, runId, entryId);
     // What another server was still at work on may have been noted meanwhile.
-    return (await this.readEntries(redis, runId, pending)).length > 0 || (await isNoted());
+    for await (const _ of this.contentOf(redis, runId, pending)) return true;
+    return isNoted();
   }
 
   /** Stores the trace in its turn and then acknowledges the entry. Never throws. */
@@ -490,36 +495,47 @@ export class StepTraceFlushService {
     // pending ones first, then the index.
     const pending = await this.pendingIds(this.redis, organizationId, runId, entryId, signal);
     const noted = await this.redis.smembers(contentIndexKey(runId));
-    const contentEntries = await this.readEntries(this.redis, runId, [...pending, ...noted], signal);
-    if (contentEntries.length === 0) {
+    const ids: string[] = [];
+    const lines: Buffer[] = [];
+    let bytes = 0;
+    const isKept = this.artifactStore.isConfigured();
+    // In the order of the stream = ts order. Only the lines stay in memory, and not the events.
+    for await (const { id, ev } of this.contentOf(this.redis, runId, [...pending, ...noted], signal)) {
+      ids.push(id);
+      if (!isKept) break;
+      let line = Buffer.from(this.lineOf(ev), 'utf8');
+      if (bytes + line.length > MAX_TRACE_BYTES) line = Buffer.from(omittedTraceLine('too much', ev), 'utf8');
+      bytes += line.length + 1;
+      if (lines.length > 0) lines.push(LINE_END);
+      lines.push(line);
+    }
+    if (ids.length === 0) {
       // There was some when the run was handed over.
       this.logger.warn(`the step trace of run ${runId} is lost: its content is no longer in the stream`);
       return null;
     }
 
     // Trying again does not help, so this is no failure.
-    if (!this.artifactStore.isConfigured()) {
+    if (!isKept) {
       this.logger.warn(`step trace of run ${runId} is not kept: KF_S3_BUCKET is not set`);
       return null;
     }
 
-    // In the order of the stream = ts order.
-    const jsonl = contentEntries
-      .map(({ ev }) => {
-        // What the live view hides is not stored either. (svc-1011-01)
-        const line = runEventForViewers(
-          JSON.stringify({
-            vertexId: ev.vertexId,
-            ts: ev.ts,
-            block: ev.block,
-            ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
-            ...(ev.agentDepth !== undefined ? { agentDepth: ev.agentDepth } : {}),
-          }),
-        );
-        return line.length > STEP_TRACE_MAX_LINE_CHARS ? omittedTraceLine('too long', ev) : line;
-      })
-      .join('\n');
-    return { body: Buffer.from(jsonl, 'utf8'), ids: contentEntries.map(({ id }) => id) };
+    return { body: Buffer.concat(lines), ids };
+  }
+
+  private lineOf(ev: Record<string, unknown>): string {
+    // What the live view hides is not stored either. (svc-1011-01)
+    const line = runEventForViewers(
+      JSON.stringify({
+        vertexId: ev.vertexId,
+        ts: ev.ts,
+        block: ev.block,
+        ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
+        ...(ev.agentDepth !== undefined ? { agentDepth: ev.agentDepth } : {}),
+      }),
+    );
+    return line.length > STEP_TRACE_MAX_LINE_CHARS ? omittedTraceLine('too long', ev) : line;
   }
 
   private async store({ runId, organizationId }: FinishedRun, { body, ids }: Trace, signal: AbortSignal): Promise<void> {
@@ -620,31 +636,22 @@ export class StepTraceFlushService {
     return pending;
   }
 
-  /** Those of these entries that are content of the run. */
-  private async readEntries(redis: Redis, runId: string, ids: string[], signal?: AbortSignal): Promise<ContentEntry[]> {
-    const sorted = [...new Set(ids)].sort(byStreamId);
-    const content: ContentEntry[] = [];
-    for (let i = 0; i < sorted.length; i += FETCH_CHUNK) {
+  /** Those of these entries that are content of the run, in the order of the stream. */
+  private async *contentOf(redis: Redis, runId: string, ids: string[], signal?: AbortSignal): AsyncGenerator<ContentEntry> {
+    for await (const entries of entriesOf(redis, RUN_EVENTS_STREAM_KEY, [...new Set(ids)].sort(byStreamId))) {
       signal?.throwIfAborted();
-      const pipeline = redis.pipeline();
-      for (const id of sorted.slice(i, i + FETCH_CHUNK)) pipeline.xrange(RUN_EVENTS_STREAM_KEY, id, id);
-      for (const [err, reply] of (await pipeline.exec()) ?? []) {
-        if (err) throw err;
-        // Empty when the entry was trimmed away.
-        for (const [id, fields] of reply as StreamEntry[]) {
-          const eventIdx = fields.indexOf('event');
-          if (eventIdx < 0) continue;
-          let ev: Record<string, unknown>;
-          try {
-            ev = JSON.parse(fields[eventIdx + 1]) as Record<string, unknown>;
-          } catch {
-            continue;
-          }
-          if (ev.category === 'content' && ev.runId === runId) content.push({ id, ev });
+      for (const [id, fields] of entries) {
+        const eventIdx = fields.indexOf('event');
+        if (eventIdx < 0) continue;
+        let ev: Record<string, unknown>;
+        try {
+          ev = JSON.parse(fields[eventIdx + 1]) as Record<string, unknown>;
+        } catch {
+          continue;
         }
+        if (ev.category === 'content' && ev.runId === runId) yield { id, ev };
       }
     }
-    return content;
   }
 
   /**

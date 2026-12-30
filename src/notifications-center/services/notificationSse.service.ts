@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { Observable, Subject, interval } from 'rxjs';
 import { map, takeUntil } from 'rxjs/operators';
 import { RedisFanoutBus, type FanoutSubscription } from '../../shared/eventing/redisFanoutBus.service.js';
@@ -37,6 +37,9 @@ interface ClientEntry {
   busSub: FanoutSubscription;
 }
 
+/** On this server. One for each open tab, so far more than a person has. */
+export const MAX_STREAMS_PER_USER = 50;
+
 /**
  * Per-user SSE fan-out for the in-app notification bell (ADR 2026-08-02, P1).
  *
@@ -68,6 +71,7 @@ export class NotificationSseService {
   constructor(private readonly bus: RedisFanoutBus) {}
 
   subscribe(userId: string): Observable<MessageEvent> {
+    if (this.localConnectionCount(userId) >= MAX_STREAMS_PER_USER) throw new HttpException({ error: 'too_many_streams', limit: MAX_STREAMS_PER_USER }, HttpStatus.TOO_MANY_REQUESTS);
     return new Observable<MessageEvent>((subscriber) => {
       const entry = this.acquire(userId);
 

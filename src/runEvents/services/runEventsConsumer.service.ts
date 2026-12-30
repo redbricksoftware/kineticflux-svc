@@ -34,7 +34,7 @@ import {
 import { forceDisconnectClient, isRedisReady } from '../../shared/redisShutdownGuard.js';
 import { withStorableText } from '../../shared/storableText.js';
 import { withTimeout } from '../../shared/withTimeout.js';
-import { xreadgroup, xpendingIdle, xclaim, xack } from './redisStreamHelpers.js';
+import { xreadgroupWithin, xpendingIdle, xclaim, xack } from './redisStreamHelpers.js';
 
 // Re-exported from the leaf constants module (see runEvents.constants.ts for
 // why) so existing importers of these names from this file keep working.
@@ -343,10 +343,11 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   private async runReadLoop(): Promise<void> {
     while (this.running) {
       try {
-        const result = await xreadgroup(this.redis, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, RUN_EVENTS_STREAM_KEY, READ_BATCH_SIZE, READ_BLOCK_MS);
-        if (!result || result.length === 0) continue;
+        const entries = await xreadgroupWithin(this.redis, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, RUN_EVENTS_STREAM_KEY, READ_BATCH_SIZE, READ_BLOCK_MS, (err) =>
+          this.logger.warn(`the rest of a batch could not be read, the reaper brings what was delivered of it: ${err.message}`),
+        );
+        if (entries.length === 0) continue;
 
-        const entries = result[0][1];
         const batchAcks: string[] = [];
         this.pendingAckIds = batchAcks;
         try {

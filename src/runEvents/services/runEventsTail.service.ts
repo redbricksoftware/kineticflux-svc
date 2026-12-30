@@ -4,7 +4,7 @@ import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_TAIL_REDIS_CLIENT } from '../runEvents.constants.js';
 import { isLargeEntry, runEventForLiveView } from './runEventForLiveView.js';
-import { xread, xrevrange, type StreamEntry } from './redisStreamHelpers.js';
+import { xreadWithin, xrevrange, type StreamEntry } from './redisStreamHelpers.js';
 
 const BLOCK_MS = 5_000;
 const READ_COUNT = 200;
@@ -160,8 +160,7 @@ export class RunEventsTailService implements OnModuleDestroy {
           this.cursor = (await xrevrange(this.redis, RUN_EVENTS_STREAM_KEY, '+', '-', 1))[0]?.[0] ?? '0';
           started(this.cursor);
         }
-        const result = await xread(this.redis, RUN_EVENTS_STREAM_KEY, this.cursor, READ_COUNT, BLOCK_MS);
-        for (const entry of result?.[0][1] ?? []) {
+        for (const entry of await xreadWithin(this.redis, RUN_EVENTS_STREAM_KEY, this.cursor, READ_COUNT, BLOCK_MS)) {
           this.cursor = entry[0];
           this.deliver(entry);
           if (isLargeEntry(entry)) await setImmediate();

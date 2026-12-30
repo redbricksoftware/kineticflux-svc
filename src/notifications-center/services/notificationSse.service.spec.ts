@@ -1,6 +1,6 @@
 import type { RedisFanoutBus, FanoutHandler, FanoutSubscription } from '../../shared/eventing/redisFanoutBus.service.js';
 import { notificationFanoutChannel } from '../../shared/eventing/fanout.constants.js';
-import { NotificationSseService, type MessageEvent, type NotificationSseEvent } from './notificationSse.service.js';
+import { MAX_STREAMS_PER_USER, NotificationSseService, type MessageEvent, type NotificationSseEvent } from './notificationSse.service.js';
 
 const HEARTBEAT_MS = 30_000;
 const USER_ID = 'user-1';
@@ -152,5 +152,17 @@ describe('NotificationSseService — heartbeat lifetime (SVC-BUG-110)', () => {
     publish(notificationFanoutChannel('user-b'), { type: 'notification.created', notification: { id: 'n-other' } });
 
     expect(notifications(frames)).toHaveLength(0);
+  });
+
+  it('has a limit for the streams of one user, and none is lost to it', () => {
+    const { bus } = makeBus();
+    const service = new NotificationSseService(bus);
+    const streams = Array.from({ length: MAX_STREAMS_PER_USER }, () => open(service));
+    expect(() => service.subscribe(USER_ID)).toThrow(expect.objectContaining({ status: 429 }) as Error);
+    open(service, 'another').close();
+    streams[0].close();
+    const again = open(service);
+    for (const stream of [again, ...streams.slice(1)]) stream.close();
+    expect(service.localConnectionCount(USER_ID)).toBe(0);
   });
 });

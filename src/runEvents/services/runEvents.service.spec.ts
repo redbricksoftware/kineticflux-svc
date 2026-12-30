@@ -18,7 +18,12 @@ function makeRepo(overrides: Partial<{ findOne: jest.Mock }> = {}) {
 }
 
 function makeRedis() {
-  return {
+  const redis = {
+    // One page of the stream, as the script reads it.
+    eval: jest.fn(async (_lua: string, _n: number, key: string, cursor: string, count: number): Promise<unknown> => {
+      const entries = (await redis.xrange(key, `(${cursor}`, '+', 'COUNT', count)) as unknown[];
+      return [entries.length === count ? 1 : 0, entries];
+    }),
     // Like Redis with BLOCK: no answer while nothing new comes.
     xread: jest.fn((..._args: unknown[]): Promise<unknown> => new Promise(() => {})),
     // What a viewer with a Last-Event-ID reads first.
@@ -29,6 +34,7 @@ function makeRedis() {
     xrevrange: jest.fn().mockResolvedValue([['0-9', ['event', '{}']]]),
     publish: jest.fn(),
   };
+  return redis;
 }
 
 function makeRes(overrides: Record<string, unknown> = {}) {
@@ -158,7 +164,7 @@ describe('RunEventsService', () => {
       // not '0' — see svc-flows-runs-7. We still read from the tail forward, so a
       // run-finished arriving after connect is delivered.
       expect(redis.xrevrange).toHaveBeenCalledWith(SHARED_RUN_EVENTS_STREAM_KEY, '+', '-', 'COUNT', 1);
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 200, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 1, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
       expect(res.write).toHaveBeenCalledWith(`id: 1-1\nevent: run-finished\ndata: ${runFinishedPayload}\n\n`);
       expect(res.end).toHaveBeenCalled();
     });
@@ -196,8 +202,8 @@ describe('RunEventsService', () => {
       await svc.pipeStream(orgId, flowRunId, malformedId, res as unknown as Response);
 
       // The malformed value never reaches Redis; the stream begins at the tail.
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 200, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
-      expect(redis.xrange).not.toHaveBeenCalled();
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 1, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
+      expect(redis.xrange).not.toHaveBeenCalledWith(SHARED_RUN_EVENTS_STREAM_KEY, expect.anything(), '+', 'COUNT', 200);
     });
 
     it('falls back to the stream TAIL when Last-Event-ID is an empty string', async () => {
@@ -210,7 +216,7 @@ describe('RunEventsService', () => {
 
       await svc.pipeStream(orgId, flowRunId, '', res as unknown as Response);
 
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 200, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 1, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0-9');
     });
 
     it('starts at "0" only when the stream is EMPTY and no Last-Event-ID is supplied', async () => {
@@ -224,7 +230,7 @@ describe('RunEventsService', () => {
 
       await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
 
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 200, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 5000, 'COUNT', 1, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
     });
 
     it('a reconnect resumes from the exact cursor, and writes what is in the replay and in the live events once', async () => {

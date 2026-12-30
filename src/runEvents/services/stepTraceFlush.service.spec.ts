@@ -54,10 +54,6 @@ describe('StepTraceFlushService', () => {
     del: jest.fn().mockResolvedValue(1),
     xdel: jest.fn().mockResolvedValue(1),
     xack: jest.fn().mockResolvedValue(1),
-    pipeline: () => {
-      const asked: string[] = [];
-      return { xrange: (_key: string, id: string) => asked.push(id), exec: () => Promise.resolve(asked.map((id) => [null, stream.filter(([i]) => i === id)])) };
-    },
   };
   const artifactStore = {
     upload: jest.fn() as jest.Mock<Promise<S3UploadResult>, [S3UploadInput]>,
@@ -74,7 +70,12 @@ describe('StepTraceFlushService', () => {
   const getInt = jest.fn();
 
   // It blocks while it reads the stream: only what the consumer waits for may use it.
-  const consumerRedis = { scard: (...args: []) => redis.scard(...args), xpending: (...args: unknown[]) => redis.xpending(...args) as unknown, pipeline: () => redis.pipeline() };
+  const consumerRedis = { scard: (...args: []) => redis.scard(...args), xpending: (...args: unknown[]) => redis.xpending(...args) as unknown, eval: (...args: unknown[]) => entriesOrClaims(...args) };
+  /** The script that reads entries by their ids is no call about claims. */
+  function entriesOrClaims(...args: unknown[]): unknown {
+    const [lua, , , , ...ids] = args as string[];
+    return lua.includes('looked') ? Promise.resolve([ids.length, ids.flatMap((id) => stream.filter(([i]) => i === id))]) : (redis.eval(...args) as unknown);
+  }
   const findRun = jest.fn();
   /** Other servers that can store, and what this one said of itself. */
   let ableOthers: number;
@@ -115,7 +116,7 @@ describe('StepTraceFlushService', () => {
     };
     service = new StepTraceFlushService(
       consumerRedis as unknown as Redis,
-      redis as unknown as Redis,
+      Object.assign(Object.create(redis) as object, { eval: entriesOrClaims }) as unknown as Redis,
       artifactStore as unknown as S3ArtifactStore,
       runArtifactService as unknown as RunArtifactService,
       kfEvents as unknown as KFEventEmitterV2,
@@ -165,6 +166,19 @@ describe('StepTraceFlushService', () => {
     await flush('9-0');
     const lines = artifactStore.upload.mock.calls[0][0].body.toString('utf8').split('\n');
     expect(lines).toEqual([omittedTraceLine('too long', { vertexId: 'v1', ts: 't1' }), JSON.stringify({ vertexId: 'v1', ts: 't2', block: { type: 'text-delta', text: 'y' } })]);
+  });
+
+  it('names what goes beyond the size of a trace, and keeps the small steps after it', async () => {
+    const large = 'x '.repeat(6 * 1024 * 1024);
+    const event = (n: number, text: string): Entry => [`${n}-0`, ['event', makeContentEvent('run1', 'v1', `t${n}`, { type: 'text-delta', text })]];
+    setStream([...Array.from({ length: 7 }, (_, i) => event(i + 1, large)), event(8, 'small')]);
+    await flush('9-0');
+    const { body } = artifactStore.upload.mock.calls[0][0];
+    expect(body.byteLength).toBeLessThan(65 * 1024 * 1024);
+    const lines = body.toString('utf8').split('\n');
+    expect(lines).toHaveLength(8);
+    expect(lines.slice(5, 7)).toEqual([6, 7].map((n) => omittedTraceLine('too much', { vertexId: 'v1', ts: `t${n}` })));
+    expect(lines[7]).toContain('small');
   });
 
   it('is no failure, which would be tried again, when there is no bucket', async () => {

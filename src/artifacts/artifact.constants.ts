@@ -41,9 +41,15 @@ export function stepTraceKeyOfRow(row: { organizationId: string; flowRunId: stri
 /** Far more than a step gives. A longer line is neither stored nor read into memory. */
 export const STEP_TRACE_MAX_LINE_CHARS = 16 * 1024 * 1024;
 
+const OMITTED = {
+  'too long': 'This part of the trace is too large to be shown.',
+  'too much': 'This part of the trace is left out, because the trace of this run is too large.',
+  unreadable: 'This part of the trace could not be read.',
+};
+
 /** Stands in a step trace for a line that is left out. Clients show it like an error of the step. */
-export function omittedTraceLine(why: 'too long' | 'unreadable', of: { vertexId?: unknown; ts?: unknown } = {}): string {
-  const message = why === 'too long' ? 'This part of the trace is too large to be shown.' : 'This part of the trace could not be read.';
+export function omittedTraceLine(why: 'too long' | 'too much' | 'unreadable', of: { vertexId?: unknown; ts?: unknown } = {}): string {
+  const message = OMITTED[why];
   return JSON.stringify({ vertexId: of.vertexId ?? '', ts: of.ts ?? '', block: { type: 'error', reason: 'unknown', message } });
 }
 

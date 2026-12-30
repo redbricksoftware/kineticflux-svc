@@ -13,7 +13,8 @@ import { FlowRun } from '@kineticflux/shared-dto';
 // the production stream even when tests isolate to ':e2e-test'.
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import { xrange } from './redisStreamHelpers.js';
+import { KeyedLimiter } from '../../shared/keyedLimiter.js';
+import { xrangeWithin } from './redisStreamHelpers.js';
 import { isLargeEntry } from './runEventForLiveView.js';
 import { isLaterStreamId, RunEventsTailService, toRunEventFrame, type RunEventFrame, type RunEventsViewer } from './runEventsTail.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -35,6 +36,8 @@ const HEARTBEAT_MS = 30 * 1000;
 
 /** Entries of the shared stream per read, for a viewer that has to catch up. */
 const CATCH_UP_COUNT = 200;
+/** Each viewer that catches up has so much in memory. */
+const CATCH_UP_BYTES = 2 * 1024 * 1024;
 
 // SECURITY (audit L5): per-org concurrent SSE connection cap. Default 50;
 // override via SSE_PER_ORG_LIMIT.
@@ -66,6 +69,8 @@ export class RunEventsService {
   // returns `admitted: true, count: -1` and this map is the only bound left,
   // which is exactly the pre-B3 behaviour.
   private readonly orgConnections = new Map<string, number>();
+  /** After an outage all viewers come back at once, and each reads events that may have many MB. */
+  private readonly catchingUp = new KeyedLimiter(8, 2);
 
   constructor(
     @InjectRepository(FlowRun, 'read')
@@ -263,14 +268,16 @@ export class RunEventsService {
   /** The events of a run after `cursor`, from one page of the shared stream. */
   private async readAfter(cursor: string, flowRunId: string): Promise<{ events: RunEventFrame[]; cursor: string; more: boolean }> {
     try {
-      const entries = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, `(${cursor}`, '+', CATCH_UP_COUNT);
-      const events: RunEventFrame[] = [];
-      for (const entry of entries) {
-        const event = toRunEventFrame(entry, (runId) => runId === flowRunId);
-        if (event) events.push(event);
-        if (isLargeEntry(entry)) await setImmediate();
-      }
-      return { events, cursor: entries.at(-1)?.[0] ?? cursor, more: entries.length === CATCH_UP_COUNT };
+      return await this.catchingUp.run(flowRunId, async () => {
+        const { entries, more } = await xrangeWithin(this.redis, RUN_EVENTS_STREAM_KEY, cursor, CATCH_UP_COUNT, CATCH_UP_BYTES);
+        const events: RunEventFrame[] = [];
+        for (const entry of entries) {
+          const event = toRunEventFrame(entry, (runId) => runId === flowRunId);
+          if (event) events.push(event);
+          if (isLargeEntry(entry)) await setImmediate();
+        }
+        return { events, cursor: entries.at(-1)?.[0] ?? cursor, more };
+      });
     } catch (err) {
       // roulette 5-4: a transient Redis condition (failover, connection reset) must
       // not 500 after headers are flushed: log, back off 1s, retry.
