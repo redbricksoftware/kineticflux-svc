@@ -56,7 +56,7 @@ export class FlowController {
   @ApiOperation({
     summary: 'Create a flow',
     description:
-      'Creates a new flow inside the organization with an empty graph by default. It is published at once if the caller has FLOW_PUBLISH and the graph is complete, else it is a draft (`publishedVersionId` is null). Emits flow.created. Requires FLOW_EDIT.',
+      'Creates a new flow inside the organization with an empty graph by default. It is published at once if the caller has FLOW_PUBLISH and the graph is complete, else it is a draft (`publishedVersionId` is null). A step without `componentVersion` gets the live version of its component, and with it the defaults of the published manifest. Emits flow.created. Requires FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiCreatedResponse({ type: FlowWithTriggerSecretsDTO, description: 'The newly-created flow, with the one-time `triggerSecrets` of the webhook triggers in its graph.' })
@@ -102,17 +102,19 @@ export class FlowController {
   @ApiOperation({
     summary: 'Update a flow',
     description:
-      'Patches the flow header (name/description/icon/gradient/isActive, the webhook that is told of the end of its runs) and/or the working graph. Emits flow.updated. When a graph patch introduces new webhook trigger vertices, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. Requires FLOW_EDIT.',
+      'Patches the flow header (name/description/icon/gradient/isActive, the webhook that is told of the end of its runs) and/or the working graph. A step without `componentVersion` keeps the version that the flow stored it with, also when it was stored without one; a new step gets the live version of its component. Emits flow.updated. When a graph patch introduces new webhook trigger vertices, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. Requires FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
   @ApiOkResponse({ type: FlowWithTriggerSecretsDTO, description: 'The updated flow. `triggerSecrets` is omitted when no new webhook trigger vertices were introduced by this save.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body. `CONNECTOR_HOST_NOT_ALLOWED`: `webhookUrl` is not public. `WEBHOOK_HOST_NOT_FOUND`: its host does not exist.' })
-  @ApiUnprocessableEntityResponse({ description: 'The graph is not valid, or `WEBHOOK_SECRET_NOT_USABLE`: `webhookSecretRefId` is not a secret of this organization that a flow can use.' })
+  @ApiUnprocessableEntityResponse({
+    description: 'The graph is not valid, for one because a `componentVersion` is not a whole number of at least 1 (`INVALID_TYPE`), or `WEBHOOK_SECRET_NOT_USABLE`: `webhookSecretRefId` is not a secret of this organization that a flow can use.',
+  })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @ApiConflictResponse({
     description:
-      'Two distinct conflicts, discriminated by the `code` field. `FLOW_LOCKED` — another user holds the advisory edit lock; body carries `lockedByUserId`/`lockedByName`/`lockedAt`. ' +
+      'Three distinct conflicts, discriminated by the `code` field. `COMPONENT_VERSION_NEWER` — a step is of a newer `componentVersion` than this server knows; `errors` names the steps, and nothing was saved. `FLOW_LOCKED` — another user holds the advisory edit lock; body carries `lockedByUserId`/`lockedByName`/`lockedAt`. ' +
       '`FLOW_VERSION_STALE` — the `expectedVersionId` sent with a graph patch no longer matches the server, i.e. someone else saved in between; body is FlowVersionConflictDTO plus `updatedByName`, whose `currentVersionId` is both the version to display and the token to re-send in order to overwrite. Only raised when `data` is present and a token was supplied.',
     type: FlowVersionConflictDTO,
   })

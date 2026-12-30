@@ -26,9 +26,6 @@ import type { CreditCapWindowENUM } from '@redbricksoftware/token-svc-sdk/types'
 import type { CreditPegCurrentDTO } from '../dto/index.js';
 import type { CreditVerdictDTO, MeterEventResponseDTO, PostAdminMeterEventDTO } from '@redbricksoftware/token-svc-sdk/types';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
-import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
-import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
-import type { ServedModelDTO } from '@kineticflux/shared-dto/tiers/servedModel.dto';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { toAdminUsageBody, type UsageRecord } from '../usage/usageRecord.js';
 
@@ -431,45 +428,6 @@ export class TokenSvcClientService implements OnModuleDestroy {
       asOf: asOf?.toISOString(),
       ...(cursor ? { cursor } : {}),
     });
-  }
-
-  /**
-   * The PUBLISHED tier-routing view (latest, or a pinned version). token-svc's
-   * `TierReadController` 404s when no PUBLISHED version resolves, which `run()`
-   * would otherwise surface as a generic NotFoundException; translate that one
-   * case to `null` here (same catch-and-sentinel idiom as
-   * `OrgKeyResolverService.verifyOrgKnown`) so `TierResolutionService` can throw
-   * its own richer `TierNotPublishedError` instead of the bare upstream 404.
-   */
-  async resolveTierRouting(tierKey: string, versionPin?: string): Promise<TierRoutingViewDTO | null> {
-    try {
-      // roulette 1-1a: encode the interpolated segment. `tierKey` can reach here
-      // from free-form flow-graph vertex data (StaticNeedValidationService), so a
-      // crafted `../`-bearing value would otherwise be normalized by axios'
-      // `new URL()` into a DIFFERENT admin route while still carrying X-Admin-Key.
-      // (The graph-level enum-membership check is the paired defense.)
-      return await this.adminGet<TierRoutingViewDTO>(`/v1/tier-routing/${pathSegment('tierKey', tierKey)}/resolve`, versionPin ? { versionPin } : undefined);
-    } catch (err) {
-      if (err instanceof NotFoundException) return null;
-      throw err;
-    }
-  }
-
-  resolveModelCapabilities(provider: string, modelSlug: string): Promise<ModelCapabilityDTO> {
-    return this.adminGet<ModelCapabilityDTO>('/v1/catalog/models/capabilities', { provider, modelSlug });
-  }
-
-  /**
-   * Flux B Task 20 — per-vertex served-model disclosure rows for a run,
-   * sourced from usage_events' actual-served stamps (Task 15). Items are
-   * DISTINCT serve identities (vertexId, tierKey, tierVersion, servedProvider,
-   * servedModel); a vertex shed to a backup candidate (circuit-breaker) yields
-   * two rows — intentional shed observability (spec §10). BYO/non-tier-routed
-   * calls are excluded server-side. Caller (ServedModelService) is
-   * responsible for the org disclosure-setting gate before calling this.
-   */
-  async getServedModelsForRun(orgId: string, flowRunId: string): Promise<{ items: ServedModelDTO[]; nextCursor: string | null }> {
-    return this.adminGet(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/usage/flow-runs/${pathSegment('flowRunId', flowRunId)}/served-models`);
   }
 
   // `async` (roulette 1-3): so a throw while building the headers becomes a

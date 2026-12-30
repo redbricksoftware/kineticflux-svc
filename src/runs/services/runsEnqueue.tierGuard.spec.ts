@@ -12,14 +12,14 @@ describe('graphHasKfTierLlmVertex', () => {
     expect(graphHasKfTierLlmVertex({ nodes: [{ type: 'component', data: { componentId: 'http_request' } }] } as never)).toBe(false);
   });
 
-  // runsenq-1: the kineticflux.llm manifest ships modelSource default = KF_TIER,
-  // filled by applyDefaultInputs at runtime and NOT persisted into node.data — so
-  // a default-configured KF-tier vertex (the common case) and any legacy vertex
-  // saved before the field existed carry NO modelSource key, yet are effectively
-  // KF-tier and must trip the guard. (Mutation check: reverting the guard to match
-  // only the persisted literal turns this RED.)
-  it('treats an llm vertex with NO modelSource key as KF-tier (manifest default), catching default-configured / legacy vertices', () => {
-    expect(graphHasKfTierLlmVertex({ nodes: [{ type: 'component', data: { componentId: 'kineticflux.llm' } }] } as never)).toBe(true);
+  // The default is filled in when the step runs and is not in the saved graph (runsenq-1). Up to version 8 it was KF_TIER.
+  it.each([
+    [undefined, true],
+    [8, true],
+    [9, false],
+  ])('a step of version %s that says nothing is on a tier: %s', (componentVersion, onTier) => {
+    const data = { componentId: 'kineticflux.llm', ...(componentVersion ? { componentVersion } : {}) };
+    expect(graphHasKfTierLlmVertex({ nodes: [{ id: 'llm', type: 'component', data }], edges: [] } as never)).toBe(onTier);
   });
 
   it('still ignores a BYO llm vertex that carries no other keys (explicit modelSource wins over the default)', () => {

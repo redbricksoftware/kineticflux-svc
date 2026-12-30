@@ -63,6 +63,7 @@ const stubStaticNeed = { validateForPublish: () => Promise.resolve([]) } as unkn
 
 /** createNewVersion → a REAL flow_versions insert on the transaction's em, so it commits/rolls back with the txn. */
 const realFlowVersionService = {
+  lastStoredSteps: jest.fn().mockResolvedValue([]),
   createNewVersion: async (em: EntityManager, o: { organizationId: string; flowId: string; createdByUserId: string; data: FlowGraph; overrideVersionNumber?: number }) => {
     const next = o.overrideVersionNumber ?? (await em.createQueryBuilder(FlowVersion, 'v').select('COALESCE(MAX(v.versionNumber), 0) + 1', 'n').where('v.flowId = :flowId', { flowId: o.flowId }).getRawOne<{ n: number }>())!.n;
     return em.save(FlowVersion, { organizationId: o.organizationId, flowId: o.flowId, versionNumber: Number(next), data: o.data, createdByUserId: o.createdByUserId });

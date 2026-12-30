@@ -3,7 +3,7 @@ import type { ProviderAllowlistService } from './provider-allowlist.service.js';
 import type { Organization, TierOrgConfig } from '@kineticflux/shared-dto';
 
 /**
- * SEC-B-03 (security review, Flux B Task 21): the >=2/no-starve allowlist
+ * SEC-B-03 (security review, Flux B Task 21): the no-starve allowlist
  * invariant must travel with the write, not the route — a second caller of
  * `update()` (event handler, bulk-config path, etc.) must not be able to
  * bypass it by skipping a controller-only check. These tests call the
@@ -14,9 +14,9 @@ import type { Organization, TierOrgConfig } from '@kineticflux/shared-dto';
  * read-modify-write of a security control, so its base must come from the
  * WRITER under a row lock, never from the read replica.
  */
-describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', () => {
+describe('TierOrgConfigService.update — no-starve invariant enforcement', () => {
   let em: { findOne: jest.Mock; save: jest.Mock };
-  let repo: { manager: { transaction: jest.Mock } };
+  let repo: { findOne: jest.Mock; manager: { transaction: jest.Mock } };
   let repoRead: { findOne: jest.Mock };
   let organizationRepoRead: { findOne: jest.Mock };
   let providerAllowlist: { assertChangeKeepsCoverage: jest.Mock };
@@ -26,6 +26,7 @@ describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', 
   beforeEach(() => {
     em = { findOne: jest.fn().mockResolvedValue(null), save: jest.fn() };
     repo = {
+      findOne: jest.fn().mockResolvedValue({ providerAllowlist: ['openai'] }),
       manager: {
         transaction: jest.fn(async (cb: (m: typeof em) => Promise<unknown>) => cb(em)),
       },
@@ -48,7 +49,7 @@ describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', 
 
     await expect(service.update('org-1', { providerAllowlist: ['anthropic'] }, 'user-1')).rejects.toThrow('would starve tier SWIFT v1');
 
-    expect(providerAllowlist.assertChangeKeepsCoverage).toHaveBeenCalledWith(['anthropic']);
+    expect(providerAllowlist.assertChangeKeepsCoverage).toHaveBeenCalledWith(['openai'], ['anthropic']);
     expect(em.save).not.toHaveBeenCalled();
     expect(repo.manager.transaction).not.toHaveBeenCalled();
   });
@@ -74,7 +75,7 @@ describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', 
 
     const result = await service.update('org-1', { providerAllowlist: ['anthropic', 'openai'] }, 'user-1');
 
-    expect(providerAllowlist.assertChangeKeepsCoverage).toHaveBeenCalledWith(['anthropic', 'openai']);
+    expect(providerAllowlist.assertChangeKeepsCoverage).toHaveBeenCalledWith(['openai'], ['anthropic', 'openai']);
     expect(em.save).toHaveBeenCalled();
     expect(events.emit).toHaveBeenCalled();
     expect(result.providerAllowlist).toEqual(['anthropic', 'openai']);

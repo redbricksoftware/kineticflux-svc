@@ -4,7 +4,8 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
-import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, Template, TemplateScopeENUM, type TestRunResponseDTO } from '@kineticflux/shared-dto';
+import { Flow, type FlowNode, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, Template, TemplateScopeENUM, type TestRunResponseDTO } from '@kineticflux/shared-dto';
+import { refuseNoVersion, withVersions } from '../../flows/stepVersions.js';
 import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -67,6 +68,10 @@ export class TemplateTestRunService {
       throw new NotFoundException(`Template not found: ${templateId}`);
     }
 
+    refuseNoVersion(graph.nodes as FlowNode[]);
+    // As in a flow that is made from the template: every step without a version is new.
+    const nodes = withVersions(graph.nodes as FlowNode[]);
+
     // SVC-SEC-173: the template test-run is a real, billable run — it creates a
     // FlowRun and the worker executes the graph — but it reaches
     // `kickoffWithinTransaction` DIRECTLY, and that chokepoint carries only the
@@ -118,7 +123,7 @@ export class TemplateTestRunService {
         organizationId: orgId,
         flowId: flow.flowId,
         versionNumber,
-        data: { nodes: graph.nodes, edges: graph.edges, viewport: { x: 0, y: 0, zoom: 1 } },
+        data: { nodes, edges: graph.edges, viewport: { x: 0, y: 0, zoom: 1 } },
         publishedAt: new Date(), // published immediately for test-run purposes
         createdByUserId: caller.userId,
       } as Partial<FlowVersion>);
@@ -134,7 +139,7 @@ export class TemplateTestRunService {
 
       // 5. Build the flow snapshot to pass to the runner.
       const flowSnapshot = {
-        nodes: graph.nodes,
+        nodes,
         edges: graph.edges,
         viewport: { x: 0, y: 0, zoom: 1 },
       };

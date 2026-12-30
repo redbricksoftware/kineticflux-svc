@@ -132,6 +132,9 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
 
 import { ALL_MANIFESTS as RUNNER_MANIFESTS } from '@kineticflux/runner/manifests';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
+import { usableTier, withTierKey } from '../../../test-support/usableTier.js';
+
+withTierKey();
 
 const TEST_MANIFEST_BY_ID = new Map<string, ComponentManifestDTO>(RUNNER_MANIFESTS.map((m) => [m.componentId, m] as const));
 const TEST_COMPONENT_ID = 'core.halt';
@@ -245,6 +248,7 @@ describe('RunsEnqueueService', () => {
     mockTransactionEm = {
       save: jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-1' })),
       create: jest.fn((_entity: unknown, data: unknown) => data),
+      ...usableTier,
       query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
     } as unknown as Partial<DataSource['manager']>;
     mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
@@ -1548,6 +1552,7 @@ describe('RunsEnqueueService', () => {
       const mockEm = {
         save: saveMock,
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        ...usableTier,
         query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as EntityManager;
 
@@ -1616,6 +1621,7 @@ describe('RunsEnqueueService', () => {
       const mockEm = {
         save: saveMock,
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        ...usableTier,
         query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as EntityManager;
 
@@ -1640,6 +1646,7 @@ describe('RunsEnqueueService', () => {
       const mockEm = {
         save: saveMock,
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        ...usableTier,
         query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as EntityManager;
 

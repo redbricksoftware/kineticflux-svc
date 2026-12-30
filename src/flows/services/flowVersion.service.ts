@@ -1,7 +1,8 @@
 import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph, type ValidationError } from '@kineticflux/shared-dto';
+import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph, type FlowNode, type ValidationError } from '@kineticflux/shared-dto';
 import { EntityManager, QueryFailedError, Repository } from 'typeorm';
+import { type KnownStep, knownSteps } from '../stepVersions.js';
 import { connectorInputsOf } from './connectorInputs.js';
 import { computeFlowInterface } from './flowInterface.util.js';
 
@@ -95,6 +96,22 @@ export class FlowVersionService {
     await this.syncConnectorInstanceUsages(em, input.organizationId, input.flowId, saved.flowVersionId, normalizedData);
 
     return saved;
+  }
+
+  /**
+   * These steps as the flow last held them, once for each component that a step had. Reads every version of
+   * the flow, so only for steps that its current version does not have.
+   */
+  async lastStoredSteps(em: EntityManager, organizationId: string, flowId: string, stepIds: string[]): Promise<KnownStep[]> {
+    const rows = await em.query<Array<{ id: string; componentId: string; componentVersion: unknown }>>(
+      `SELECT DISTINCT ON (1, 2) node->>'id' AS "id", node->'data'->>'componentId' AS "componentId", node->'data'->'componentVersion' AS "componentVersion"
+         FROM "flow_versions" v
+         CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v."data"->'nodes') WHEN 'array' THEN v."data"->'nodes' ELSE '[]'::jsonb END) node
+        WHERE v."flowId" = $1 AND v."organizationId" = $2 AND node->>'id' = ANY($3::text[]) AND node->'data'->>'componentId' IS NOT NULL
+        ORDER BY 1, 2, v."versionNumber" DESC`,
+      [flowId, organizationId, stepIds],
+    );
+    return knownSteps(rows.map(({ id, ...data }) => ({ id, data }) as unknown as FlowNode));
   }
 
   /**

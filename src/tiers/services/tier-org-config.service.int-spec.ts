@@ -10,14 +10,12 @@ import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TierOrgConfigService } from './tier-org-config.service.js';
 import { ProviderAllowlistService } from './provider-allowlist.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { TierRoutingService } from './tier-routing.service.js';
 
 /**
  * Config round-trip against a real Postgres DB, proving the migration + entity
  * + service line up (default view when no row exists, patch persistence,
- * partial-patch preservation), plus the >=2/no-starve invariant against a
- * stubbed token-svc response (no real token-svc call — that boundary is
- * covered by TokenSvcClientService's own tests). Run via `npm run test:int`.
+ * partial-patch preservation). Run via `npm run test:int`.
  */
 describe('TierOrgConfigService — config round-trip (real DB)', () => {
   let moduleRef: TestingModule;
@@ -51,14 +49,9 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
     userRepo = moduleRef.get(getRepositoryToken(User));
     // Single test DB, no separate read replica here — the same repo instance
     // stands in for both the write and 'read' injection points.
-    // SEC-B-03: TierOrgConfigService now owns the >=2/no-starve invariant
-    // (moved out of the controller), so it needs a ProviderAllowlistService.
-    // Stub token-svc to return zero published tiers — the persistence tests
-    // below are not exercising the invariant itself (that has its own
-    // dedicated describe block further down), so an empty tier list makes
-    // the coverage check a no-op regardless of the allowlist under test.
-    const stubTokenSvc = { adminGet: jest.fn().mockResolvedValue({ items: [], nextCursor: null }) };
-    service = new TierOrgConfigService(cfgRepo, cfgRepo, orgRepo, new KFEventEmitterV2(new EventEmitter2()), new ProviderAllowlistService(stubTokenSvc as unknown as TokenSvcClientService));
+    // No tier is published, so every list keeps its coverage: provider-allowlist.service.spec.ts has the rule itself.
+    const noTiers = { listPublished: () => Promise.resolve([]) } as unknown as TierRoutingService;
+    service = new TierOrgConfigService(cfgRepo, cfgRepo, orgRepo, new KFEventEmitterV2(new EventEmitter2()), new ProviderAllowlistService(noTiers));
 
     // updatedByUserId is a uuid column — a real User row (not a bare literal
     // like 'user-1') is required for the value to pass Postgres's uuid syntax
@@ -115,72 +108,5 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
 
   it('getForOrg throws NotFoundException for a nonexistent org', async () => {
     await expect(service.getForOrg('00000000-0000-0000-0000-000000000000')).rejects.toThrow('not found');
-  });
-});
-
-describe('ProviderAllowlistService.assertChangeKeepsCoverage — >=2/no-starve invariant (stubbed token-svc)', () => {
-  it('rejects a patch that would starve a published tier of failover coverage', async () => {
-    const tokenSvc = {
-      adminGet: jest.fn().mockResolvedValue({
-        items: [
-          {
-            tierKey: 'SWIFT',
-            version: '1.0.0',
-            candidates: [
-              { provider: 'anthropic', modelSlug: 'x' },
-              { provider: 'openai', modelSlug: 'y' },
-            ],
-          },
-        ],
-        nextCursor: null,
-      }),
-    };
-    const svc = new ProviderAllowlistService(tokenSvc as unknown as TokenSvcClientService);
-
-    await expect(svc.assertChangeKeepsCoverage(['anthropic'])).rejects.toThrow(/fewer than 2 usable providers/);
-    expect(tokenSvc.adminGet).toHaveBeenCalledWith('/v1/admin/tier-routing/published');
-  });
-
-  it('allows a patch that keeps every published tier at >=2 serviceable providers', async () => {
-    const tokenSvc = {
-      adminGet: jest.fn().mockResolvedValue({
-        items: [
-          {
-            tierKey: 'SWIFT',
-            version: '1.0.0',
-            candidates: [
-              { provider: 'anthropic', modelSlug: 'x' },
-              { provider: 'openai', modelSlug: 'y' },
-              { provider: 'bedrock', modelSlug: 'z' },
-            ],
-          },
-        ],
-        nextCursor: null,
-      }),
-    };
-    const svc = new ProviderAllowlistService(tokenSvc as unknown as TokenSvcClientService);
-
-    await expect(svc.assertChangeKeepsCoverage(['anthropic', 'openai'])).resolves.toBeUndefined();
-  });
-
-  it('an empty (all-providers) allowlist never starves any published tier', async () => {
-    const tokenSvc = {
-      adminGet: jest.fn().mockResolvedValue({
-        items: [
-          {
-            tierKey: 'SWIFT',
-            version: '1.0.0',
-            candidates: [
-              { provider: 'anthropic', modelSlug: 'x' },
-              { provider: 'openai', modelSlug: 'y' },
-            ],
-          },
-        ],
-        nextCursor: null,
-      }),
-    };
-    const svc = new ProviderAllowlistService(tokenSvc as unknown as TokenSvcClientService);
-
-    await expect(svc.assertChangeKeepsCoverage([])).resolves.toBeUndefined();
   });
 });

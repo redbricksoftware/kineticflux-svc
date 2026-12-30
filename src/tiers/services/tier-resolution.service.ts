@@ -1,10 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { ResolveTierResponseDTO, ResolvedCandidateDTO, TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/index';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
+import type { ResolveTierResponseDTO, ResolvedCandidateDTO } from '@kineticflux/shared-dto/tiers/index';
+import type { TierRouting } from '../entities/tier-routing.entity.js';
+import { filterCandidates, publishedCandidates } from '../tierAvailability.js';
 import { TierOrgConfigService } from './tier-org-config.service.js';
 import type { LlmCredential } from '../dto/llmCredential.type.js';
 import { PlatformLlmCredentialService } from './platform-llm-credential.service.js';
-import { filterCandidates } from './provider-allowlist.service.js';
+import { TierRoutingService } from './tier-routing.service.js';
 import { TierCapabilityMissError, TierNotPublishedError } from '../errors/tierResolution.errors.js';
 
 export interface RequestNeeds {
@@ -15,7 +17,7 @@ export interface RequestNeeds {
 }
 
 export interface ResolveTierInput {
-  tierKey: TierRoutingViewDTO['tierKey'];
+  tierKey: TierKeyENUM;
   versionPin?: string;
   orgId: string;
   needs: RequestNeeds;
@@ -37,29 +39,29 @@ export class TierResolutionService {
   private readonly logger = new Logger(TierResolutionService.name);
 
   constructor(
-    private readonly tokenSvc: TokenSvcClientService,
+    private readonly tiers: TierRoutingService,
     private readonly orgConfig: TierOrgConfigService,
     private readonly creds: PlatformLlmCredentialService,
   ) {}
 
   async resolveTier(input: ResolveTierInput): Promise<ResolveTierResponseDTO> {
-    const view = await this.tokenSvc.resolveTierRouting(input.tierKey, input.versionPin);
+    // 'latest' is not the name of a version: the editor and older steps may send it for "no pin".
+    const view = await this.tiers.findPublished(input.tierKey, input.versionPin && input.versionPin !== 'latest' ? input.versionPin : undefined);
     if (!view) {
       throw new TierNotPublishedError(`Tier ${input.tierKey}${input.versionPin ? ` ${input.versionPin}` : ''} has no published version. Publish a tier-version or choose BYO.`);
     }
 
     // 1. Allowlist ∩ candidates (empty allowlist = all eligible).
     const cfg = await this.orgConfig.getForOrg(input.orgId);
-    const allowed = filterCandidates(view.candidates, cfg.providerAllowlist);
+    const allowed = filterCandidates(publishedCandidates(view), cfg.providerAllowlist);
 
     // 2. Request-need gate per candidate (publish-time floor already holds — this is the dynamic gate).
     const resolved: ResolvedCandidateDTO[] = [];
     let failure: Error | undefined;
     for (const cand of allowed) {
-      let cap: ResolvedCandidateDTO['capabilities'];
+      const cap = cand.capabilities;
       let credential: LlmCredential;
       try {
-        cap = await this.tokenSvc.resolveModelCapabilities(cand.provider, cand.modelSlug);
         credential = this.creds.resolveFor(cand.provider);
       } catch (err) {
         // One candidate that this deployment cannot use must not take the others with it (svc-110-04).
@@ -99,7 +101,7 @@ export class TierResolutionService {
     return { tierKey: view.tierKey, tierVersion: view.version, candidates: resolved };
   }
 
-  private missMessage(input: ResolveTierInput, view: TierRoutingViewDTO): string {
+  private missMessage(input: ResolveTierInput, view: TierRouting): string {
     const needs: string[] = [];
     if (input.needs.tools) needs.push('tool calling');
     if (input.needs.vision) needs.push('vision');

@@ -7,7 +7,6 @@ import type { TriggerSyncService } from '../../triggers/services/triggerSync.ser
 import type { FlowGraphValidator } from './flowGraph.validator.js';
 import type { FlowVersionService } from './flowVersion.service.js';
 import type { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
-import type { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
 import { fakeTransactionWithNewSecrets } from '../../../test/helpers/newSecrets.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
@@ -255,6 +254,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
 
   const newVersion = buildVersion({ flowVersionId: 'new-version-id', versionNumber: 2 });
   const flowVersionService = {
+    lastStoredSteps: jest.fn().mockResolvedValue([]),
     createNewVersion: jest.fn().mockResolvedValue(newVersion),
     lockConnectorInstances: jest.fn().mockResolvedValue(undefined),
   };
@@ -277,7 +277,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     flowVersionService as unknown as FlowVersionService,
     mockArtifactValidation,
     triggerSync as unknown as TriggerSyncService,
-    staticNeedValidation as unknown as StaticNeedValidationService,
+    staticNeedValidation,
     secretRefsWith(dataSource),
   );
 
@@ -976,7 +976,7 @@ describe('FlowService.update scalar-only patch', () => {
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(null), find: jest.fn(), findBy: jest.fn() };
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn() };
-    const flowVersionService = { createNewVersion: jest.fn() };
+    const flowVersionService = { lastStoredSteps: jest.fn().mockResolvedValue([]), createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [], invalidSchedules: [], switchedOff: [] }) };
 
     const sut = new FlowService(
@@ -988,7 +988,7 @@ describe('FlowService.update scalar-only patch', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1174,7 +1174,7 @@ describe('FlowService.publish', () => {
       return Promise.resolve(flow);
     });
     staticNeedValidation.validateForPublish.mockResolvedValueOnce([
-      { code: 'TIER_STATIC_CAPABILITY_MISS', vertexId: 'llm-1', tierKey: 'FOCUS', tierVersion: '1.0', missing: ['tools'], message: "FOCUS 1.0 can't serve this step — it requires tool calling..." },
+      { code: 'TIER_STATIC_CAPABILITY_MISS', nodeId: 'llm-1', tierKey: 'FOCUS', tierVersion: '1.0', missing: ['tools'], message: "FOCUS 1.0 can't serve this step — it requires tool calling..." },
     ]);
 
     await expect(sut.publish(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
@@ -1400,7 +1400,7 @@ describe('FlowService.disable', () => {
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(activeFlow), find: jest.fn(), findBy: jest.fn() };
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    const flowVersionService = { createNewVersion: jest.fn() };
+    const flowVersionService = { lastStoredSteps: jest.fn().mockResolvedValue([]), createNewVersion: jest.fn() };
     const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [], invalidSchedules: [], switchedOff: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
@@ -1411,7 +1411,7 @@ describe('FlowService.disable', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1428,7 +1428,7 @@ describe('FlowService.disable', () => {
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(disabledFlow), find: jest.fn(), findBy: jest.fn() };
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    const flowVersionService = { createNewVersion: jest.fn() };
+    const flowVersionService = { lastStoredSteps: jest.fn().mockResolvedValue([]), createNewVersion: jest.fn() };
     const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [], invalidSchedules: [], switchedOff: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
@@ -1439,7 +1439,7 @@ describe('FlowService.disable', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1460,7 +1460,7 @@ describe('FlowService.enable', () => {
     const flowReadRepo = { findOne: jest.fn().mockResolvedValue(disabledFlow), find: jest.fn(), findBy: jest.fn() };
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    const flowVersionService = { createNewVersion: jest.fn() };
+    const flowVersionService = { lastStoredSteps: jest.fn().mockResolvedValue([]), createNewVersion: jest.fn() };
     const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [], invalidSchedules: [], switchedOff: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
@@ -1471,7 +1471,7 @@ describe('FlowService.enable', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1679,7 +1679,7 @@ describe('FlowService.deleteFlow', () => {
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn().mockReturnValue(true) };
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const validator = { validate: jest.fn(), validateStructure: jest.fn(), validateCompleteness: jest.fn(), sanitizeForTemplate: jest.fn() };
-    const flowVersionService = { createNewVersion: jest.fn() };
+    const flowVersionService = { lastStoredSteps: jest.fn().mockResolvedValue([]), createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [], invalidSchedules: [], switchedOff: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
@@ -1690,7 +1690,7 @@ describe('FlowService.deleteFlow', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1724,7 +1724,7 @@ describe('FlowService.deleteFlow', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1757,7 +1757,7 @@ describe('FlowService.deleteFlow', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1781,7 +1781,7 @@ describe('FlowService.deleteFlow', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1855,7 +1855,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
     em.save.mockResolvedValue(buildFlow({ isActive: false }));
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() };
-    const flowVersionService = { createNewVersion: jest.fn() };
+    const flowVersionService = { lastStoredSteps: jest.fn().mockResolvedValue([]), createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [], invalidSchedules: [], switchedOff: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
@@ -1866,7 +1866,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -1886,7 +1886,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
     em.save.mockResolvedValue(buildFlow({ isActive: true }));
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() };
-    const flowVersionService = { createNewVersion: jest.fn() };
+    const flowVersionService = { lastStoredSteps: jest.fn().mockResolvedValue([]), createNewVersion: jest.fn() };
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [], invalidSchedules: [], switchedOff: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
@@ -1897,7 +1897,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) },
       secretRefsWith(dataSource),
     );
 
@@ -2049,6 +2049,18 @@ describe('FlowService.collectReadiness', () => {
 
     expect(validator.validate).toHaveBeenCalledWith(graph, ORG, MANAGER);
     expect(result).toEqual(errors);
+  });
+
+  it('says that a tier cannot be used, as publishing does', async () => {
+    const { sut, flowReadRepo, staticNeedValidation } = build(buildFlow());
+    const MANAGER = { __isManager: true } as unknown as EntityManager;
+    (flowReadRepo as unknown as { manager: EntityManager }).manager = MANAGER;
+    const error = { code: 'TIER_NOT_AVAILABLE' as const, nodeId: 'llm-1', tierKey: 'FOCUS', tierVersion: null, message: 'not published' };
+    staticNeedValidation.validateForPublish.mockResolvedValueOnce([error]);
+    const graph = { nodes: [], edges: [] } as unknown as FlowGraph;
+
+    expect(await sut.collectReadiness(ORG, graph)).toEqual([error]);
+    expect(staticNeedValidation.validateForPublish).toHaveBeenCalledWith(graph, ORG, MANAGER);
   });
 });
 

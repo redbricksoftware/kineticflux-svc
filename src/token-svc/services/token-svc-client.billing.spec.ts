@@ -6,7 +6,7 @@ import { TokenSvcClientService } from './token-svc-client.service.js';
  * Wire-contract test for TokenSvcClientService.adminPost's optional
  * extraHeaders param — Flux Credit Core Workstream C, Task 7's client-supplied
  * Idempotency-Key threading (svc → token-svc leg). Mirrors the nock-style
- * pattern in token-svc-client.getServedModelsForRun.spec.ts.
+ * pattern in token-svc-client.service.spec.ts.
  */
 describe('TokenSvcClientService.adminPost — extraHeaders (Idempotency-Key)', () => {
   const baseUrl = 'http://token-svc.test';

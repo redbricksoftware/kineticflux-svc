@@ -86,6 +86,7 @@ import { AssistUserConfig } from './assist-config/entities/assist-user-config.en
 import { RefusedFlowCompute } from './runs/entities/refusedFlowCompute.entity.js';
 import { CreditLimitState } from './token-svc/entities/creditLimitState.entity.js';
 import { UnsentUsage } from './token-svc/entities/unsent-usage.entity.js';
+import { TierRouting } from './tiers/entities/tier-routing.entity.js';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
 import { BillingEventDelivery } from './notifications-center/entities/billingEventDelivery.entity.js';
 
@@ -155,6 +156,7 @@ export const ENTITIES = [
   TemplateRating,
   TemplateReport,
   TierOrgConfig,
+  TierRouting,
   TokenWebhookConfig,
   Trigger,
   TriggerPollCursor,

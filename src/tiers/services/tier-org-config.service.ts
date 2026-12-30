@@ -33,11 +33,10 @@ export class TierOrgConfigService {
   }
 
   async update(organizationId: string, patch: UpdateTierOrgConfigDTO, actorUserId: string): Promise<TierOrgConfigViewDTO> {
-    // SEC-B-03 (security review, Flux B Task 21): enforced here — not in the
-    // controller — so the >=2/no-starve invariant travels with every write
-    // path, not just the one route that happens to call it today.
+    // SEC-B-03: enforced here, not in the controller, so that it holds for every way to write the list.
     if (patch.providerAllowlist !== undefined) {
-      await this.providerAllowlist.assertChangeKeepsCoverage(patch.providerAllowlist);
+      const current = await this.repo.findOne({ where: { organizationId } });
+      await this.providerAllowlist.assertChangeKeepsCoverage(current?.providerAllowlist ?? [], patch.providerAllowlist);
     }
 
     const org = await this.organizationRepoRead.findOne({ where: { organizationId } });

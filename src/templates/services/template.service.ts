@@ -4,6 +4,8 @@ import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Category, type ComponentManifestDTO, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, OptimisticLockVersionMismatchError, Repository, In } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity.js';
+import { liveGraph, openUpgrades } from '../../flows/liveGraph.js';
+import { knownSteps, refuseNewer, refuseNoVersion, withVersions } from '../../flows/stepVersions.js';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -442,8 +444,12 @@ export class TemplateService {
     const template = await this._loadAndCheckEditable(templateId, caller);
     this._assertLockVersion(template, dto.lockVersion);
 
+    const sent = dto.graph!.nodes ?? [];
+    refuseNoVersion(sent);
+    const steps = withVersions(sent, knownSteps(template.nodes));
+    refuseNewer(openUpgrades(liveGraph({ ...dto.graph!, nodes: steps, edges: dto.graph!.edges ?? [] }).steps), 'The template was not saved.');
     // The graph is the caller's own, so nothing in it is hidden from them.
-    const { nodes, blankedFields } = stepsForTemplate(dto.graph!.nodes ?? [], dto.blankedFields ?? [], this.manifestById, true);
+    const { nodes, blankedFields } = stepsForTemplate(steps, dto.blankedFields ?? [], this.manifestById, true);
     const edges = dto.graph!.edges ?? [];
 
     const prevCategories = template.categories;

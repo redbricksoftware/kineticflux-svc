@@ -150,7 +150,7 @@ describe('CostEstimatorService', () => {
 
   // svc-047-05: on a managed tier the runner does not read `model`.
   it.each([
-    ['as it is by default', {}],
+    ['with nothing else', {}],
     ['with the model of an earlier choice still there', { model: 'claude-haiku-5-5' }],
   ])('does not price a step on a managed tier from `model`, and says so (%s)', (_name, llm) => {
     const manifests = Object.fromEntries(ALL_MANIFESTS.map((m) => [m.componentId, m]));
@@ -159,7 +159,7 @@ describe('CostEstimatorService', () => {
       expect(manifests[componentId]).toBeDefined();
       const flowData: FlowGraph = {
         nodes: [
-          { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', ...llm } },
+          { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'KF_TIER', ...llm } },
           { id: 'step', position: { x: 0, y: 0 }, data: { componentId, input: 'hi' } },
         ],
         edges: [{ id: 'e1', source: 'llm', target: 'step', sourceHandle: 'llm', targetHandle: 'llm' }],

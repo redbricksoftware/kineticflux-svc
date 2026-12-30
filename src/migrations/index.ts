@@ -119,6 +119,7 @@ import { DeleteOrphanedConversations1781510000000 } from './1781510000000-Delete
 import { AddSecretRefsValueChangedAt1781520000000 } from './1781520000000-AddSecretRefsValueChangedAt.js';
 import { KeepFlowWebhookSecret1781530000000 } from './1781530000000-KeepFlowWebhookSecret.js';
 import { CreateRefusedFlowComputeAndCreditLimitStates1781540000000 } from './1781540000000-CreateRefusedFlowComputeAndCreditLimitStates.js';
+import { CreateTierRoutings1781560000000 } from './1781560000000-CreateTierRoutings.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -248,4 +249,5 @@ export const MIGRATIONS = [
   AddSecretRefsValueChangedAt1781520000000,
   KeepFlowWebhookSecret1781530000000,
   CreateRefusedFlowComputeAndCreditLimitStates1781540000000,
+  CreateTierRoutings1781560000000,
 ];

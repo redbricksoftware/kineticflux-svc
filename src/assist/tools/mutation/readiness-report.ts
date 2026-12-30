@@ -1,7 +1,7 @@
 import { activeWhenMatches, wiredInputsOf } from '../../../flows/services/activeInputs.js';
 import { z } from 'zod';
-import type { FlowEdge, FlowNode, ValidationError } from '@kineticflux/shared-dto';
-import type { ComponentUpgradeError } from '../../../flows/liveGraph.js';
+import type { FlowEdge, FlowNode } from '@kineticflux/shared-dto';
+import type { ReadinessError } from '../../../flows/services/flow.service.js';
 import { buildSetupChecklist } from './setup-checklist.js';
 import { isTriggerComponentId } from '../trigger/trigger-catalog.js';
 
@@ -55,11 +55,11 @@ interface ReadinessGraph {
 /** Heuristic, forward-compatible bucketing (spec §5). */
 function bucketFor(code: string): 'setup' | 'config' | 'graph' {
   if (code === 'MISSING_REQUIRED_INPUT') return 'setup';
-  if (code === 'COMPONENT_UPGRADE' || code === 'INVALID_TYPE' || code === 'INVALID_ENUM_VALUE' || code.startsWith('TEMPLATE_') || code.startsWith('SECRET_')) return 'config';
+  if (code === 'COMPONENT_UPGRADE' || code === 'INVALID_TYPE' || code === 'INVALID_ENUM_VALUE' || code.startsWith('TEMPLATE_') || code.startsWith('TIER_') || code.startsWith('SECRET_')) return 'config';
   return 'graph';
 }
 
-export function buildReadinessReport(graph: ReadinessGraph, components: ComponentsLike, validationErrors: (ValidationError | ComponentUpgradeError)[]): ReadinessReport {
+export function buildReadinessReport(graph: ReadinessGraph, components: ComponentsLike, validationErrors: readonly ReadinessError[]): ReadinessReport {
   const manifests = components.listManifests();
   const manifestByComponentId = new Map(manifests.map((m) => [m.componentId, m]));
   const componentIdByVertex = new Map<string, string>();
@@ -111,7 +111,7 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
       ...(vertexId ? { vertexId } : {}),
       ...(displayName ? { displayName } : {}),
       ...('inputName' in err ? { field: (err as { inputName: string }).inputName } : {}),
-      detail: err.code === 'COMPONENT_UPGRADE' ? err.message : describeValidationError(err, displayName),
+      detail: describeValidationError(err, displayName),
     });
   }
 
@@ -181,9 +181,13 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
   return { ready, setupNeeded, issues, summary: summarize(setupNeeded, issues) };
 }
 
-function describeValidationError(err: ValidationError, displayName?: string): string {
+function describeValidationError(err: ReadinessError, displayName?: string): string {
   const where = displayName ? ` on "${displayName}"` : '';
   switch (err.code) {
+    case 'COMPONENT_UPGRADE':
+    case 'TIER_NOT_AVAILABLE':
+    case 'TIER_STATIC_CAPABILITY_MISS':
+      return err.message;
     case 'INVALID_ENUM_VALUE':
       return `Field "${err.inputName}"${where} has invalid value "${err.value}". Allowed: [${err.allowed.join(', ')}].`;
     case 'INVALID_TYPE':

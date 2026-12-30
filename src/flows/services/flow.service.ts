@@ -27,6 +27,7 @@ import {
 import { secretsOf } from '../../agents/agentSecretsPolicy.js';
 import type { ComponentUpgradeDTO } from '../dto/componentUpgrade.dto.js';
 import { type ComponentUpgradeError, liveGraph, MANIFEST_BY_ID, openUpgrades } from '../liveGraph.js';
+import { knownSteps, refuseNewer, refuseNoVersion, unknownSteps, withVersions } from '../stepVersions.js';
 import { keepHiddenSecrets, marksWithoutValue } from '../../assist/tools/mutation/config-secrets.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
@@ -45,10 +46,13 @@ import { computeDuplicateName } from './flowNaming.js';
 import { assertWebhookAddress, assertWebhookSecret } from './flowWebhook.js';
 import { type FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
-import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
+import { StaticNeedValidationService, type TierValidationError } from '../../tiers/services/static-need-validation.service.js';
 import { memoryOnAgent } from '../../runs/services/memoryOnAgent.js';
 import { cancelWaitingRunsOfDeletedFlows } from '../../runs/services/runsOfDeletedFlows.js';
 import { personOrNull } from '../../shared/events/personOrNull.js';
+
+/** What keeps a graph from running or from being published. */
+export type ReadinessError = ValidationError | ComponentUpgradeError | TierValidationError;
 
 /** A trigger that publishing leaves off, because a person switched it off or no reason is known. */
 export interface TriggerSwitchedOffWarning {
@@ -373,10 +377,11 @@ export class FlowService {
       publish: boolean;
       validate: boolean;
     },
-    graphData: FlowGraph,
+    sent: FlowGraph,
     actorUserId: string,
   ): Promise<{ created: Flow; triggerSecrets: TriggerSecretReveal[]; events: PendingEmit[] }> {
-    if (fields.validate) this.refuseNoVersion(graphData);
+    // Every step of a new flow is new, also when it comes from a template. A copy holds what its original holds.
+    const graphData = fields.validate ? await this.withStepVersions(em, sent, fields.organizationId, fields.flowId, null) : sent;
     const { graph: live, steps: liveSteps } = liveGraph(graphData);
     if (fields.validate) {
       this.refuseNewerSteps(liveSteps, 'saved');
@@ -709,10 +714,13 @@ export class FlowService {
           throw await this.staleVersion(em, organizationId, currentVersionId);
         }
 
+        // SECURITY (audit 2026-05-21 svc-Vuln-2): scope FlowVersion lookup by organizationId.
+        // FlowVersion is not in TENANT_SCOPED_TABLES, so installMissingOrgFilterGuard does not
+        // catch a missing predicate here. Same anti-pattern the org-filter-guard memo flags.
+        const current = currentVersionId ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
         // Whoever loaded the flow without the right to edit has marks in place of its secrets.
-        const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
-        const graph = this.withSecretIds(this.withHiddenValues(patch.data, current?.data ?? null));
-        this.refuseNoVersion(graph);
+        const revealed = this.withSecretIds(this.withHiddenValues(patch.data, current?.data ?? null));
+        const graph = await this.withStepVersions(em, revealed, organizationId, flowId, current);
         const { graph: live, steps } = liveGraph(graph);
         this.refuseNewerSteps(steps, 'saved');
         await this.validateGraphStructure(live, organizationId, em);
@@ -721,12 +729,7 @@ export class FlowService {
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
         // would fail. Order: actor → lock holder → existing version's author.
-        const fallbackVersionId = currentVersionId;
-        // SECURITY (audit 2026-05-21 svc-Vuln-2): scope FlowVersion lookup by organizationId.
-        // FlowVersion is not in TENANT_SCOPED_TABLES, so installMissingOrgFilterGuard does not
-        // catch a missing predicate here. Same anti-pattern the org-filter-guard memo flags.
-        const fallbackAuthor = fallbackVersionId ? (await em.findOne(FlowVersion, { where: { flowVersionId: fallbackVersionId, organizationId } }))?.createdByUserId : null;
-        const resolvedCreatedBy = actorUserId && actorUserId !== 'system' ? actorUserId : (flow.lockedByUserId ?? fallbackAuthor ?? actorUserId ?? 'system');
+        const resolvedCreatedBy = actorUserId && actorUserId !== 'system' ? actorUserId : (flow.lockedByUserId ?? current?.createdByUserId ?? actorUserId ?? 'system');
         const newVersion = await this.flowVersionService.createNewVersion(em, {
           organizationId,
           flowId: flow.flowId,
@@ -1154,9 +1157,10 @@ export class FlowService {
    * intentionally NOT reported here — the validator treats them as run-time-only; the
    * Assist tool layers those in via buildSetupChecklist. Uses the read replica.
    */
-  async collectReadiness(organizationId: string, graph: FlowGraph): Promise<(ValidationError | ComponentUpgradeError)[]> {
+  async collectReadiness(organizationId: string, graph: FlowGraph): Promise<ReadinessError[]> {
     const { graph: live, steps } = liveGraph(graph);
-    return [...openUpgrades(steps), ...(await this.validator.validate(live, organizationId, this.flowReadRepo.manager))];
+    const { manager } = this.flowReadRepo;
+    return [...openUpgrades(steps), ...(await this.validator.validate(live, organizationId, manager)), ...(await this.staticNeedValidation.validateForPublish(live, organizationId, manager))];
   }
 
   /** What the update of the steps of this graph would do. The graph is the one on the canvas, and nothing is saved (D122). */
@@ -1165,7 +1169,7 @@ export class FlowService {
     this.enforceSizeLimits(graph);
     const isObject = (item: unknown): boolean => item !== null && typeof item === 'object';
     if (![...graph.nodes, ...graph.edges].every(isObject)) throw new UnprocessableEntityException({ code: 'FLOW_GRAPH_MALFORMED', message: 'Every node and edge must be an object' });
-    this.refuseNoVersion(graph);
+    refuseNoVersion(graph.nodes);
     const result = liveGraph(graph, { ...(nodeIds ? { only: new Set(nodeIds) } : {}), decisions, unstamped });
     for (const { status, componentId, from, failedAt } of result.steps) {
       if (status === 'failed') this.logger.error(`A step of ${componentId} version ${from} could not be updated: the migrator of version ${failedAt} failed`);
@@ -1182,19 +1186,24 @@ export class FlowService {
     return graph;
   }
 
-  /** Of a graph that somebody sends. In a stored one, such a step counts as one without a version. */
-  private refuseNoVersion(graph: FlowGraph): void {
-    if (!Array.isArray(graph.nodes)) return; // refused by enforceSizeLimits()
-    const errors = graph.nodes
-      .filter((node) => node?.data?.componentVersion !== undefined && !(Number.isSafeInteger(node.data.componentVersion) && Number(node.data.componentVersion) >= 1))
-      .map(({ id }) => ({ code: 'INVALID_TYPE', nodeId: id, inputName: 'componentVersion', expected: 'a whole number of at least 1' }));
-    if (errors.length > 0) throw new UnprocessableEntityException({ message: 'Flow graph invalid', errors });
-  }
-
   /** While a release rolls out, a server can be older than the page that made the step. */
   private refuseNewerSteps(steps: GraphUpgrade<FlowGraph>['steps'], was: 'saved' | 'published' | 'reverted'): void {
-    const errors = openUpgrades(steps).filter(({ status }) => status === 'newer');
-    if (errors.length > 0) throw new ConflictException({ code: 'COMPONENT_VERSION_NEWER', message: `The flow was not ${was}. ${errors[0].message}`, errors });
+    refuseNewer(openUpgrades(steps), `The flow was not ${was}.`);
+  }
+
+  /**
+   * A graph that somebody sends, with the version of each step that came without one: see `withVersions`.
+   * `current` is what the flow holds, null for a new flow. A step that is not in it can still be an old one:
+   * who takes back the removal of a step, in the editor or with the undo of the assistant, sends it again.
+   */
+  private async withStepVersions(em: EntityManager, sent: FlowGraph, organizationId: string, flowId: string, current: FlowVersion | null): Promise<FlowGraph> {
+    if (!Array.isArray(sent.nodes)) return sent; // refused by enforceSizeLimits()
+    refuseNoVersion(sent.nodes);
+    const known = knownSteps(current?.data?.nodes);
+    const ids = current ? unknownSteps(sent.nodes, known).map(({ id }) => id) : [];
+    if (ids.length > 0) known.unshift(...(await this.flowVersionService.lastStoredSteps(em, organizationId, flowId, ids)));
+    const nodes = withVersions(sent.nodes, known);
+    return nodes === sent.nodes ? sent : { ...sent, nodes };
   }
 
   private async validateGraphStructure(data: FlowGraph, _organizationId: string, _em: EntityManager): Promise<void> {
@@ -1266,12 +1275,8 @@ export class FlowService {
     const completenessErrors = await this.validator.validateCompleteness(data, organizationId, em);
     if (completenessErrors.length) return { message: 'Flow graph invalid', errors: completenessErrors };
 
-    // Build-time static-need gate (Flux Credits Workstream B, Task 16): for every
-    // KF_TIER `llm` vertex, block publish when its statically-knowable downstream
-    // needs (tools/structuredOutput/vision) exceed what the pinned tier-version's
-    // capability floor guarantees. Publish-only (not the save-time
-    // validateGraphStructure pass) — a draft may reference a tier mid-edit.
-    const tierErrors = await this.staticNeedValidation.validateForPublish(data);
+    // Not when a draft is saved: it may name a tier that is not published yet.
+    const tierErrors = await this.staticNeedValidation.validateForPublish(data, organizationId, em);
     return tierErrors.length ? { message: 'Flow graph has unmet KF-tier capability requirements', errors: tierErrors } : null;
   }
 

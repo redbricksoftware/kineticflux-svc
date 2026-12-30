@@ -27,10 +27,10 @@ export class TierServedModelController {
   @ApiOperation({
     summary: 'Per-vertex served-model disclosure for a flow run.',
     description: [
-      "Returns the actual provider/model that served each vertex's LLM call(s) on this run, sourced from usage_events.",
+      "Returns the actual provider/model that served each vertex's LLM call(s) on this run, from the results of its steps.",
       "Empty (never an error) when the org's model-disclosure setting is OFF — this endpoint is intentionally opaque",
-      'rather than distinguishing that case from a run with no served rows yet. A vertex that failed over to a backup',
-      'candidate (circuit-breaker shed) appears as two rows for the same vertexId — intentional shed observability.',
+      'rather than distinguishing that case from a run with no served rows yet. A step whose calls went to',
+      'several models is left out; a step in a Loop can have several rows, one for each model.',
     ].join(' '),
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })

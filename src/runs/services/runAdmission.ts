@@ -2,11 +2,13 @@ import { ConflictException } from '@nestjs/common';
 import { type EntityManager, type FindOptionsWhere, MoreThan } from 'typeorm';
 import { AgentSecretsRefusalENUM, type FlowGraph, type FlowRun, type Organization } from '@kineticflux/shared-dto';
 import { agentSecretsProblem } from '../../agents/agentSecretsPolicy.js';
+import { liveGraph } from '../../flows/liveGraph.js';
+import { tiersOfSteps } from '../../tiers/tierAvailability.js';
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 export interface RunRefusal {
-  code: 'ORG_NOT_FOUND' | 'ORG_SUSPENDED' | 'VAULT_LOCKED' | AgentSecretsRefusalENUM;
+  code: 'ORG_NOT_FOUND' | 'ORG_SUSPENDED' | 'VAULT_LOCKED' | 'TIER_NOT_AVAILABLE' | AgentSecretsRefusalENUM;
   message: string;
 }
 
@@ -44,6 +46,10 @@ export function assertNotSuspended(org: Pick<Organization, 'isActive'>): void {
  * name. The lock itself is enforced where secrets are read; this only says so
  * before the first steps of a run that cannot finish have had their effect.
  *
+ * TIER_NOT_AVAILABLE: a Language Model step runs on a capability tier that is not published, or that this
+ * organization cannot use here (no key, or no allowed provider). Such a run would end at that step, after
+ * the steps before it have had their effect.
+ *
  * For a run on an on-prem agent also when the agent may not have the secrets of the
  * graph (D16): the codes of `AgentSecretsRefusalENUM`.
  */
@@ -62,6 +68,8 @@ export async function runRefusal(em: EntityManager, organizationId: string, grap
   if (state.needsLockedVault) {
     return { code: 'VAULT_LOCKED', message: 'This flow uses secrets, and the organization vault is locked. Unlock the vault with the organization token or the recovery shares, then run it again.' };
   }
+  const tier = (await tiersOfSteps(em, organizationId, liveGraph(graph).graph)).find((step) => step.problem !== null);
+  if (tier?.problem) return { code: 'TIER_NOT_AVAILABLE', message: `Step ${tier.nodeId}: ${tier.problem}` };
   const problem = agentId ? await agentSecretsProblem(em, organizationId, agentId, graph) : null;
   return problem && { code: problem.code, message: problem.message };
 }

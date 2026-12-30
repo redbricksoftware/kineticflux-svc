@@ -47,10 +47,10 @@ describe('the version of a step that the assistant makes (runner-161-03)', () =>
     expect(versions(ctx)).toEqual([live.get(trigger), live.get(step)]);
   });
 
-  it('apply_template: what the template says, also when that is old or nothing', async () => {
+  it('apply_template: what the template says, also when that is old, and the live one when it says nothing', async () => {
     const step = (id: string, componentVersion?: number) => ({ id, type: 'component', position, data: { componentId: newer[0].componentId, componentVersion } });
     const ctx = context({ templates: { applyTo: () => Promise.resolve({ vertices: [step('a', 1), step('b')], edges: [] }) } });
     await applyTemplateTool.handler({ templateId: '11111111-1111-4111-8111-111111111111' }, ctx);
-    expect(versions(ctx)).toEqual([1, undefined]);
+    expect(versions(ctx)).toEqual([1, newer[0].version]);
   });
 });

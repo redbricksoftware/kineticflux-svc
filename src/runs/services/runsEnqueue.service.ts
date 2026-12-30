@@ -59,8 +59,8 @@ const LLM_COMPONENT_ID = 'kineticflux.llm';
 /**
  * The `kineticflux.llm` manifest's DEFAULT `modelSource` — read once from the
  * pinned manifest rather than hardcoded so this guard tracks the manifest if the
- * default ever moves. `modelSource` is a TAB input whose default `value` is
- * `KF_TIER` (runner `llm.component.ts`). `undefined` if a future runner pin drops
+ * default moves. It is BYO since version 9 of the component; `liveGraph` writes KF_TIER into a step from
+ * before that says nothing. `undefined` if a future runner pin drops
  * the input or its default — in which case a default-configured vertex is, by the
  * manifest's own contract, no longer KF-tier and correctly does NOT trip the guard.
  */
@@ -77,18 +77,12 @@ const LLM_MANIFEST_MODEL_SOURCE_DEFAULT: string | undefined = (() => {
  * worker can reach — such a flow must never be allowed to run on an on-prem agent
  * (see the `executionTargetAgentId` check in enqueue/enqueuePartial).
  *
- * "Effective" is the crux (runsenq-1): the `kineticflux.llm` manifest now ships
- * `modelSource` with a `KF_TIER` DEFAULT that `applyDefaultInputs` fills at
- * runtime but that is NOT persisted into `node.data`. So the common case — a
- * default-configured KF-tier vertex — and any legacy vertex saved before the
- * field existed both carry NO `modelSource` key. Matching only the persisted
- * literal (the pre-fix behaviour) let those slip the guard and be enqueued to an
- * on-prem agent, where `build()` hard-fails (no `tierModelResolver`). We therefore
- * fall back to the manifest default when the key is absent:
- * `data.modelSource ?? <manifest default>`.
+ * "Effective" (runsenq-1): a default of the manifest is filled in at run time and is not in `node.data`,
+ * so a step without the key has `data.modelSource ?? <manifest default>`.
  *
  * The step is read as the run has it, moved to the live version (D122): one from before
- * `modelSource` existed that has a connection of its own runs with BYO.
+ * `modelSource` existed that has a connection of its own runs with BYO, and one from before version 9
+ * that says nothing runs on a tier.
  */
 export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
   for (const n of liveGraph(data).graph.nodes ?? []) {

@@ -6,12 +6,11 @@
  */
 import { NotFoundException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
-import type { FlowRun } from '@kineticflux/shared-dto';
+import type { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import type { ServedModelDTO } from '@kineticflux/shared-dto/tiers/servedModel.dto';
 import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import { ServedModelService } from './served-model.service.js';
 import type { TierOrgConfigService } from './tier-org-config.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 
 const ORG_ID = '1c7ca961-89cc-4407-9945-a53d5cce15f4';
 const RUN_ID = '019e1c2e-5df4-7677-9bac-bed2516120a5';
@@ -29,20 +28,22 @@ function makeService(opts: { runFound?: boolean; modelDisclosure?: boolean } = {
   const getForOrg = jest.fn().mockResolvedValue({ providerAllowlist: [], modelDisclosure, updatedAt: null });
   const tierOrgConfig = { getForOrg } as unknown as TierOrgConfigService;
 
-  const getServedModelsForRun = jest.fn().mockResolvedValue({ items: ROWS, nextCursor: null });
-  const tokenSvc = { getServedModelsForRun } as unknown as TokenSvcClientService;
+  const getRawMany = jest.fn().mockResolvedValue(ROWS);
+  const query: Record<string, jest.Mock> = { getRawMany };
+  for (const step of ['select', 'addSelect', 'where', 'andWhere', 'groupBy', 'addGroupBy', 'orderBy']) query[step] = jest.fn(() => query);
+  const results = { createQueryBuilder: () => query } as unknown as Repository<FlowRunVertexResult>;
 
-  const service = new ServedModelService(runsRepo, tierOrgConfig, tokenSvc);
-  return { service, findOne, getForOrg, getServedModelsForRun };
+  const service = new ServedModelService(runsRepo, tierOrgConfig, results);
+  return { service, findOne, getForOrg, getRawMany, where: query.where };
 }
 
 describe('ServedModelService.getForRun', () => {
-  it('throws NotFoundException for a flowRunId not owned by the org, without checking disclosure or calling token-svc', async () => {
-    const { service, getForOrg, getServedModelsForRun } = makeService({ runFound: false });
+  it('throws NotFoundException for a flowRunId not owned by the org, without checking disclosure or reading the results', async () => {
+    const { service, getForOrg, getRawMany } = makeService({ runFound: false });
 
     await expect(service.getForRun(ORG_ID, RUN_ID)).rejects.toBeInstanceOf(NotFoundException);
     expect(getForOrg).not.toHaveBeenCalled();
-    expect(getServedModelsForRun).not.toHaveBeenCalled();
+    expect(getRawMany).not.toHaveBeenCalled();
   });
 
   it('scopes the ownership lookup by both flowRunId and organizationId', async () => {
@@ -51,28 +52,21 @@ describe('ServedModelService.getForRun', () => {
     expect(findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { flowRunId: RUN_ID, organizationId: ORG_ID } }));
   });
 
-  it('returns [] (opaque) when the org disclosure setting is OFF, without calling token-svc', async () => {
-    const { service, getServedModelsForRun } = makeService({ modelDisclosure: false });
+  it('returns [] (opaque) when the org disclosure setting is OFF, without reading the results', async () => {
+    const { service, getRawMany } = makeService({ modelDisclosure: false });
 
     const result = await service.getForRun(ORG_ID, RUN_ID);
 
     expect(result).toEqual([]);
-    expect(getServedModelsForRun).not.toHaveBeenCalled();
+    expect(getRawMany).not.toHaveBeenCalled();
   });
 
-  it('calls token-svc and returns the served-model rows when disclosure is ON', async () => {
-    const { service, getServedModelsForRun } = makeService({ modelDisclosure: true });
+  it('returns the served-model rows when disclosure is ON', async () => {
+    const { service, where } = makeService({ modelDisclosure: true });
 
     const result = await service.getForRun(ORG_ID, RUN_ID);
 
     expect(result).toEqual(ROWS);
-    expect(getServedModelsForRun).toHaveBeenCalledWith(ORG_ID, RUN_ID);
-  });
-
-  it('passes through multiple rows for the same vertexId unchanged (circuit-breaker shed observability)', async () => {
-    const { service } = makeService({ modelDisclosure: true });
-    const result = await service.getForRun(ORG_ID, RUN_ID);
-    const forV1 = result.filter((r) => r.vertexId === 'v1');
-    expect(forV1).toHaveLength(2);
+    expect(where).toHaveBeenCalledWith(expect.stringContaining('r.organizationId = :orgId AND r.flowRunId = :flowRunId'), { orgId: ORG_ID, flowRunId: RUN_ID, tier: 'KF_TIER' });
   });
 });

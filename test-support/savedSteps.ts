@@ -290,6 +290,7 @@ export const SAVED_STEPS: readonly SavedStep[] = [
     status: 'decide',
     asks: { input: 'modelSource', answer: { value: 'KF_TIER' }, gets: { modelSource: 'KF_TIER' } },
   },
+  { name: 'nothing chosen, while the managed models were the default', componentId: llm, from: 8, values: {}, status: 'upgraded', gets: { modelSource: 'KF_TIER', tier: 'FOCUS' } },
   { name: 'the managed models, chosen, and a connection left over', componentId: llm, from: 3, values: { modelSource: 'KF_TIER', anthropicCredential: CONNECTION }, status: 'upgraded', gets: { modelSource: 'KF_TIER' } },
   {
     name: 'a key in the step',

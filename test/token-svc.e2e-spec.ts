@@ -116,10 +116,7 @@ describe('Token-svc proxy (e2e)', () => {
     });
   });
 
-  describe.each([
-    ['tier-routing', { slaProfile: { targetLatencyP50Ms: 1, targetLatencyP95Ms: 2 } }, 'tier_registry.draft_updated', 'tier_registry.draft_deleted'],
-    ['credit/tier-rates', { inPerCredit: 7 }, 'token_svc.tier_rate.draft_updated', 'token_svc.tier_rate.draft_deleted'],
-  ])('drafts of %s (token-svc-017-03, web-032-02)', (path, change, updated, deleted) => {
+  describe.each([['credit/tier-rates', { inPerCredit: 7 }, 'token_svc.tier_rate.draft_updated', 'token_svc.tier_rate.draft_deleted']])('drafts of %s (token-svc-017-03, web-032-02)', (path, change, updated, deleted) => {
     const id = '33333333-3333-4333-8333-333333333333';
     const draft = { id, tierKey: 'FOCUS', version: '1.0' };
     const staffToken = () =>
@@ -183,6 +180,56 @@ describe('Token-svc proxy (e2e)', () => {
       await as('patch', `/${id}`, memberA.accessToken).send(change).expect(403);
       await as('delete', `/${id}`, memberA.accessToken).expect(403);
       await as('delete', '/published').expect(400);
+    });
+  });
+
+  // Tiers are kept by svc; token-svc is asked only for its catalog, when one is checked.
+  describe('a capability tier', () => {
+    const settings = ['KF_TIER_ANTHROPIC_KEY', 'KF_TIER_OPENAI_KEY'];
+    const before = settings.map((name) => process.env[name]);
+    const staffToken = () => {
+      const { userId, emailOrUserName, tokenVersion } = platformAdmin.user;
+      const userPermissions = [{ organizationId: null, permissions: [PermissionENUM.TIER_VIEW, PermissionENUM.TIER_CONFIGURE] }];
+      return jwt.sign({ sub: userId, username: emailOrUserName, tokenVersion, userPermissions }, { secret: process.env.JWT_ACCESS_SECRET, expiresIn: '15m' });
+    };
+    const send = (method: 'get' | 'post', path: string, token = staffToken()) => request(httpServer(app))[method](path).set('Authorization', `Bearer ${token}`);
+    const can = { maxContextTokens: 200_000, supportsToolCalling: true, supportsStructuredOutput: true, supportsStreaming: true, supportsVision: false };
+    beforeEach(() => settings.forEach((name) => delete process.env[name]));
+    afterAll(async () => {
+      settings.forEach((name, i) => (before[i] === undefined ? delete process.env[name] : (process.env[name] = before[i])));
+      await ds.query('DELETE FROM tier_routings');
+    });
+
+    it('is made by staff, goes live only with a key, and is offered to the members without its models', async () => {
+      const body = {
+        tierKey: 'DEEP',
+        version: 'e2e-1',
+        candidates: [{ provider: 'anthropic', modelSlug: 'some-model' }],
+        capabilityFloor: { minContextTokens: 1000, requiresToolCalling: true, requiresStructuredOutput: false, requiresStreaming: false, requiresVision: false },
+        slaProfile: { targetLatencyP50Ms: 1, targetLatencyP95Ms: 2 },
+      };
+      await send('post', '/admin/tier-routing', memberA.accessToken).send(body).expect(403);
+      const { id } = jsonBody<{ id: string }>(await send('post', '/admin/tier-routing').send(body).expect(201));
+      const catalog = () =>
+        tokenSvcAdminNock()
+          .get('/v1/catalog/models')
+          .query({ llm: 'anthropic' })
+          .reply(200, { items: [{ slug: 'some-model', isActive: true, retiredAt: null, ...can }] });
+
+      catalog();
+      const refused = jsonBody(await send('post', `/admin/tier-routing/${id}/publish`).send({ expectedRevision: 1 }).expect(400));
+      expect(refused).toMatchObject({ code: 'TIER_NOT_PUBLISHABLE', problems: [{ code: 'TIER_KEY_MISSING' }] });
+
+      process.env.KF_TIER_ANTHROPIC_KEY = 'k';
+      catalog();
+      const published = jsonBody(await send('post', `/admin/tier-routing/${id}/publish`).send({ expectedRevision: 1 }).expect(201));
+      expect(published).toMatchObject({ status: 'PUBLISHED', publishedByUserId: platformAdmin.user.userId, warnings: [{ code: 'TIER_NO_FALLBACK' }] });
+
+      const offered = () => send('get', `/organizations/${orgAId}/tiers/published`, memberA.accessToken).expect(200);
+      const tier = { tierKey: 'DEEP', version: 'e2e-1', servableCapabilities: can, slaProfile: body.slaProfile };
+      expect(jsonBody(await offered())).toEqual({ items: [{ ...tier, usable: true }], nextCursor: null });
+      delete process.env.KF_TIER_ANTHROPIC_KEY;
+      expect(jsonBody(await offered())).toEqual({ items: [{ ...tier, usable: false }], nextCursor: null });
     });
   });
 

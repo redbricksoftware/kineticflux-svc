@@ -537,8 +537,8 @@ describe('mutation tools', () => {
       });
       await applyTemplateTool.handler({ templateId: 't-3' }, ctx);
       const [loop, end] = ctx.workingFlowData!.nodes;
-      expect(loop.data).toEqual({ componentId: 'core.loop', endVertexId: end.id, itemsPath: 'end' });
-      expect(end.data).toEqual({ componentId: 'core.loop-end', loopId: loop.id });
+      expect(loop.data).toMatchObject({ componentId: 'core.loop', endVertexId: end.id, itemsPath: 'end' });
+      expect(end.data).toMatchObject({ componentId: 'core.loop-end', loopId: loop.id });
     });
 
     it('rejects when target flow already has nodes', async () => {

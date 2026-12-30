@@ -199,27 +199,9 @@ describe('TokenSvcClientService', () => {
   // X-Admin-Key. encodeURIComponent on each segment keeps `../` inert.
   // ---------------------------------------------------------------------------
   describe('path-segment encoding prevents traversal (roulette 1-1a)', () => {
-    it('percent-encodes a ../-bearing tierKey so it cannot traverse to a sibling admin route', async () => {
-      let capturedPath = '';
-      nock(baseUrl)
-        .get(/.*/)
-        .reply((request: Request) => {
-          capturedPath = new URL(request.url).pathname;
-          return [200, { tierKey: 'FOCUS', version: '1', candidates: [] }];
-        });
-
-      // Unencoded, `/v1/tier-routing/../admin/credit/peg/resolve` normalizes to
-      // `/v1/admin/credit/peg/resolve`. Encoded, the `..` stays inside one segment.
-      await svc.resolveTierRouting('../admin/credit/peg');
-
-      expect(capturedPath).toBe('/v1/tier-routing/..%2Fadmin%2Fcredit%2Fpeg/resolve');
-      expect(capturedPath).not.toContain('/admin/credit/peg');
-    });
-
     // Encoding leaves a value of only dots as it is, so it has to be refused (svc-920-01).
     it.each(['..', '.', '%2e%2E', ' ', ''])('refuses the path segment "%s" and sends nothing', async (value) => {
       const scope = nock(baseUrl).get(/.*/).reply(200, {}).post(/.*/).reply(200, {});
-      await expect(svc.resolveTierRouting(value)).rejects.toBeInstanceOf(BadRequestException);
       await expect(svc.creditCheck(value)).rejects.toBeInstanceOf(BadRequestException);
       expect(scope.pendingMocks()).toHaveLength(2);
       nock.cleanAll();

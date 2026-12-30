@@ -34,20 +34,17 @@ export class OrgTierConfigController {
     summary: "Update the org's tier-routing policy.",
     description: [
       'Patches the provider allowlist and/or model-disclosure flag for this org.',
-      'A providerAllowlist change is rejected when it would leave any PUBLISHED tier with fewer than 2 serviceable providers (no failover).',
+      'A providerAllowlist change is rejected when it takes the last usable provider from the latest version of a published tier (TIER_WITHOUT_PROVIDER).',
       'Requires PROVIDER_ALLOWLIST_MANAGE in the route org.',
     ].join(' '),
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
   @ApiBody({ type: UpdateTierOrgConfigDTO })
   @ApiOkResponse({ type: TierOrgConfigViewDTO, description: "Updated org's tier policy." })
-  @ApiBadRequestResponse({ description: 'Validation failure or the change would starve a published tier of failover coverage.' })
+  @ApiBadRequestResponse({ description: 'Validation failure or the change takes the last usable provider from a published tier.' })
   @Patch('tier-policy')
   @RequirePermissions(PermissionENUM.PROVIDER_ALLOWLIST_MANAGE)
   async patch(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: UpdateTierOrgConfigDTO): Promise<TierOrgConfigViewDTO> {
-    // SEC-B-03: the >=2/no-starve invariant is enforced inside
-    // TierOrgConfigService.update() so it travels with every write path, not
-    // just this route.
     return this.tierOrgConfig.update(orgId, body, user.sub);
   }
 }

@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowRun, RunPriorityTierENUM, RunTriggerENUM, Template } from '@kineticflux/shared-dto';
+import { MANIFEST_BY_ID } from '../../flows/liveGraph.js';
 import { TemplateTestRunService } from './templateTestRun.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -150,6 +151,23 @@ describe('TemplateTestRunService', () => {
           flowSnapshot: expect.any(Object) as object,
         }),
       );
+    });
+
+    it('runs a step without a version as the live one, as a flow that is made from the template does', async () => {
+      const step = (id: string, data: object = {}) => ({ id, type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', ...data } });
+      await service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [step('new'), step('old', { componentVersion: 8 })], edges: [] }, platformAdminCaller);
+
+      const live = MANIFEST_BY_ID.get('kineticflux.llm')!.version;
+      expect(runsEnqueueService.kickoffWithinTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ flowSnapshot: expect.objectContaining({ nodes: [step('new', { componentVersion: live }), step('old', { componentVersion: 8 })] }) as object }),
+      );
+    });
+
+    it('refuses a version that is none, which a run would take for a missing one', async () => {
+      const nodes = [{ id: 'a', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', componentVersion: '9' } }];
+      await expect(service.kickoff(ORG_ID, TEMPLATE_ID, { nodes, edges: [] }, platformAdminCaller)).rejects.toMatchObject({ status: 422, response: { errors: [{ nodeId: 'a', inputName: 'componentVersion' }] } });
+      expect(dataSource.transaction).not.toHaveBeenCalled();
     });
 
     it('calls enqueueRun post-commit with the descriptor', async () => {

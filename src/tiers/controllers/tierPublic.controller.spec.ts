@@ -48,6 +48,7 @@ describe('TierPublicController', () => {
           {
             tierKey: TierKeyENUM.FOCUS,
             version: '1.0',
+            usable: true,
             servableCapabilities: { maxContextTokens: 200_000, supportsToolCalling: true, supportsStructuredOutput: true, supportsStreaming: true, supportsVision: false },
             slaProfile: { targetLatencyP50Ms: 1000, targetLatencyP95Ms: 3000 },
           },
@@ -56,11 +57,11 @@ describe('TierPublicController', () => {
       };
       serviceMock.listPublished.mockResolvedValueOnce(list);
 
-      const result = await controller.listPublished();
+      const result = await controller.listPublished('org-1');
 
       expect(result).toBe(list);
       expect(serviceMock.listPublished).toHaveBeenCalledTimes(1);
-      expect(serviceMock.listPublished).toHaveBeenCalledWith();
+      expect(serviceMock.listPublished).toHaveBeenCalledWith('org-1');
     });
 
     it('is decorated with FLOW_READ permission', () => {

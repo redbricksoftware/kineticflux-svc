@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { DataSource, QueryFailedError, Relation, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
 import {
@@ -1286,6 +1287,31 @@ describe('TemplateService', () => {
       // aiUsageNotes absent from the DTO → cleared to null (UpdateTemplateDTO is a
       // full replace, matching how description/icon/gradient behave here).
       expect(tx.captured.setValues?.aiUsageNotes).toBeNull();
+    });
+  });
+
+  describe('updateInline() — the versions of the steps', () => {
+    const LLM = 'kineticflux.llm';
+    const step = (id: string, data: object) => ({ id, type: 'component', position: { x: 0, y: 0 }, data: { componentId: LLM, ...data } });
+    const save = async (stored: object[], sent: object[]) => {
+      const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 1, nodes: stored as never });
+      templateWrite.findOne.mockResolvedValue(template);
+      const tx = makeTxEm({ affected: 1 });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
+      await service.update(TPL_ID, { name: 'edited', graph: { nodes: sent, edges: [] } as GraphPayloadDTO, blankedFields: [], lockVersion: 1 }, makePlatformAdminCaller());
+      return (tx.captured.setValues?.nodes as Array<{ data: { componentVersion?: number } }>).map(({ data }) => data.componentVersion);
+    };
+
+    it('a new step gets the live version, and a stored one keeps what it was stored with', async () => {
+      const live = ALL_MANIFESTS.find(({ componentId }) => componentId === LLM)!.version;
+      expect(await save([step('none', {}), step('old', { componentVersion: 8 })], [step('none', {}), step('old', {}), step('new', {}), step('chosen', { componentVersion: 7 })])).toEqual([undefined, 8, live, 7]);
+    });
+
+    it.each([
+      [99, 409, { code: 'COMPONENT_VERSION_NEWER', errors: [{ nodeId: 'a', from: 99, status: 'newer' }] }],
+      ['4', 422, { message: 'Flow graph invalid', errors: [{ code: 'INVALID_TYPE', nodeId: 'a', inputName: 'componentVersion' }] }],
+    ])('refuses the version %j', async (componentVersion, status, response) => {
+      await expect(save([], [step('a', { componentVersion })])).rejects.toMatchObject({ status, response });
     });
   });
 

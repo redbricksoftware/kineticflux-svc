@@ -43,6 +43,12 @@ describe('buildReadinessReport', () => {
     expect(r).toMatchObject({ ready: false, issues: [{ bucket: 'config', code: 'COMPONENT_UPGRADE', vertexId: 't', detail: 'price: It may be cents.' }] });
   });
 
+  it('says that a step is on a tier that cannot be used, instead of calling the flow ready', () => {
+    const error = { code: 'TIER_NOT_AVAILABLE' as const, nodeId: 't', tierKey: 'FOCUS', tierVersion: null, message: 'The tier FOCUS is not published.' };
+    const r = buildReadinessReport({ nodes: [node('t', 'generic.webhook_trigger')], edges: [] }, components, [error]);
+    expect(r).toMatchObject({ ready: false, issues: [{ bucket: 'config', code: 'TIER_NOT_AVAILABLE', vertexId: 't', detail: 'The tier FOCUS is not published.' }] });
+  });
+
   it('is ready when there is one trigger, no setup, no issues', () => {
     const nodes = [node('t', 'generic.webhook_trigger')];
     const r = buildReadinessReport({ nodes, edges: [] }, components, []);

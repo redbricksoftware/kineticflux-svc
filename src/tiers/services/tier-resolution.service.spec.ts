@@ -8,22 +8,14 @@ const capNoVision = { ...capFull, supportsVision: false };
 const capNoStructured = { ...capFull, supportsStructuredOutput: false };
 const capSmallContext = { ...capFull, maxContextTokens: 500 };
 
-function build(over: Partial<Record<string, unknown>> = {}) {
-  const tokenSvc = {
-    resolveTierRouting: jest.fn().mockResolvedValue({
-      tierKey: 'FOCUS',
-      version: '1.0',
-      candidates: [
-        { provider: 'anthropic', modelSlug: 'sonnet', config: {} },
-        { provider: 'openai', modelSlug: 'gpt5', config: {} },
-      ],
-    }),
-    resolveModelCapabilities: jest.fn().mockImplementation((p: string) => (p === 'openai' ? capNoTools : capFull)),
-    ...((over.tokenSvc as object) ?? {}),
-  };
+type Cap = typeof capFull;
+const candidate = (provider: string, capabilities: Cap) => ({ provider, modelSlug: provider === 'openai' ? 'gpt5' : 'sonnet', config: {}, capabilities });
+
+function build(candidates = [candidate('anthropic', capFull), candidate('openai', capNoTools)], published = true) {
+  const tiers = { findPublished: jest.fn().mockResolvedValue(published ? { tierKey: 'FOCUS', version: '1.0', candidates } : null) };
   const orgConfig = { getForOrg: jest.fn().mockResolvedValue({ providerAllowlist: [], modelDisclosure: false }) };
   const creds = { resolveFor: jest.fn().mockReturnValue({ kind: 'api_key', apiKey: 'k', baseUrl: null }) };
-  return new TierResolutionService(tokenSvc as never, orgConfig as never, creds as never);
+  return new TierResolutionService(tiers as never, orgConfig as never, creds as never);
 }
 
 describe('resolveTier', () => {
@@ -41,14 +33,14 @@ describe('resolveTier', () => {
     expect(res.candidates.map((c) => c.provider)).toEqual(['anthropic']); // openai (no tools) filtered out
   });
 
-  it.each(['its credential', 'its capabilities'])('leaves out a candidate when %s cannot be had, and fails with that only when no other is left (svc-110-04)', async (what) => {
+  it('leaves out a candidate when its credential cannot be had, and fails with that only when no other is left (svc-110-04)', async () => {
     const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     const unusable = new Set(['openai']);
     const down = (provider: string) => {
       if (unusable.has(provider)) throw new ServiceUnavailableException(`${provider} is not configured`);
     };
-    const svc = build(what === 'its capabilities' ? { tokenSvc: { resolveModelCapabilities: jest.fn((p: string) => Promise.resolve().then(() => (down(p), capFull))) } } : {});
-    if (what === 'its credential') (svc as unknown as { creds: { resolveFor: jest.Mock } }).creds.resolveFor.mockImplementation((p: string) => (down(p), { kind: 'api_key', apiKey: 'k', baseUrl: null }));
+    const svc = build();
+    (svc as unknown as { creds: { resolveFor: jest.Mock } }).creds.resolveFor.mockImplementation((p: string) => (down(p), { kind: 'api_key', apiKey: 'k', baseUrl: null }));
 
     expect((await svc.resolveTier(base)).candidates.map((c) => c.provider)).toEqual(['anthropic']);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('openai/gpt5'));
@@ -58,7 +50,7 @@ describe('resolveTier', () => {
   });
 
   it('hard-fails when NO candidate can serve the need', async () => {
-    const svc = build({ tokenSvc: { resolveModelCapabilities: jest.fn().mockResolvedValue(capNoTools) } });
+    const svc = build([candidate('anthropic', capNoTools), candidate('openai', capNoTools)]);
     await expect(svc.resolveTier({ ...base, needs: { ...base.needs, tools: true } })).rejects.toThrow(TierCapabilityMissError);
   });
 
@@ -75,49 +67,41 @@ describe('resolveTier', () => {
   });
 
   it('throws TierNotPublishedError when the tier has no published version', async () => {
-    const svc = build({ tokenSvc: { resolveTierRouting: jest.fn().mockResolvedValue(null) } });
+    const svc = build([], false);
     await expect(svc.resolveTier(base)).rejects.toThrow(TierNotPublishedError);
   });
 
   it('drops a candidate that cannot meet the vision need', async () => {
-    const svc = build({ tokenSvc: { resolveModelCapabilities: jest.fn().mockImplementation((p: string) => (p === 'openai' ? capNoVision : capFull)) } });
+    const svc = build([candidate('anthropic', capFull), candidate('openai', capNoVision)]);
     const res = await svc.resolveTier({ ...base, needs: { ...base.needs, vision: true } });
     expect(res.candidates.map((c) => c.provider)).toEqual(['anthropic']);
   });
 
   it('drops a candidate that cannot meet the structuredOutput need', async () => {
-    const svc = build({ tokenSvc: { resolveModelCapabilities: jest.fn().mockImplementation((p: string) => (p === 'openai' ? capNoStructured : capFull)) } });
+    const svc = build([candidate('anthropic', capFull), candidate('openai', capNoStructured)]);
     const res = await svc.resolveTier({ ...base, needs: { ...base.needs, structuredOutput: true } });
     expect(res.candidates.map((c) => c.provider)).toEqual(['anthropic']);
   });
 
   it('drops a candidate whose context window cannot fit the estimated prompt', async () => {
-    const svc = build({ tokenSvc: { resolveModelCapabilities: jest.fn().mockImplementation((p: string) => (p === 'openai' ? capSmallContext : capFull)) } });
+    const svc = build([candidate('anthropic', capFull), candidate('openai', capSmallContext)]);
     const res = await svc.resolveTier({ ...base, needs: { ...base.needs, estimatedPromptTokens: 1000 } });
     expect(res.candidates.map((c) => c.provider)).toEqual(['anthropic']);
   });
 
-  it('passes versionPin through to the token-svc routing lookup', async () => {
+  it('takes the pinned version, and the latest one for "latest"', async () => {
     const svc = build();
-    await svc.resolveTier({ ...base, versionPin: '2.0' });
-    expect((svc as unknown as { tokenSvc: { resolveTierRouting: jest.Mock } }).tokenSvc.resolveTierRouting).toHaveBeenCalledWith('FOCUS', '2.0');
+    const { findPublished } = (svc as unknown as { tiers: { findPublished: jest.Mock } }).tiers;
+    for (const versionPin of ['2.0', 'latest', undefined]) await svc.resolveTier({ ...base, versionPin });
+    expect(findPublished.mock.calls).toEqual([
+      ['FOCUS', '2.0'],
+      ['FOCUS', undefined],
+      ['FOCUS', undefined],
+    ]);
   });
 
-  it('preserves candidate order from the routing view (primary first) when both survive the gate', async () => {
-    const svc = build({
-      tokenSvc: {
-        resolveTierRouting: jest.fn().mockResolvedValue({
-          tierKey: 'FOCUS',
-          version: '1.0',
-          candidates: [
-            { provider: 'openai', modelSlug: 'gpt5', config: {} },
-            { provider: 'anthropic', modelSlug: 'sonnet', config: {} },
-          ],
-        }),
-        resolveModelCapabilities: jest.fn().mockResolvedValue(capFull),
-      },
-    });
-    const res = await svc.resolveTier(base);
+  it('keeps the order of the tier (primary first)', async () => {
+    const res = await build([candidate('openai', capFull), candidate('anthropic', capFull)]).resolveTier(base);
     expect(res.candidates.map((c) => c.provider)).toEqual(['openai', 'anthropic']);
   });
 });

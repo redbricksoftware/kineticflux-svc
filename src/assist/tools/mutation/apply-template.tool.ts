@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
+import { withVersions } from '../../../flows/stepVersions.js';
 import { rewriteRefsInStepData } from './rewrite-refs.js';
 
 const Input = z.object({ templateId: z.string().min(1) }).strict();
@@ -38,7 +39,7 @@ export const applyTemplateTool: AssistToolDefinition<z.infer<typeof Input>, z.in
     // two ends of a loop name each other, to the new ids so intra-template references still resolve.
     const idMap = new Map<string, string>();
     for (const v of rawVertices) idMap.set(v.id, uuidv7());
-    const vertices: FlowNode[] = rawVertices.map((v) => ({
+    const vertices: FlowNode[] = withVersions(rawVertices).map((v) => ({
       ...v,
       id: idMap.get(v.id)!,
       data: rewriteRefsInStepData(v.data ?? {}, idMap),

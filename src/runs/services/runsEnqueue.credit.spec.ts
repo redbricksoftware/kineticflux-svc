@@ -25,6 +25,9 @@ import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
+import { usableTier, withTierKey } from '../../../test-support/usableTier.js';
+
+withTierKey();
 
 const ORG_ID = 'org-credit-1';
 const FLOW_ID = 'flow-credit-1';
@@ -144,6 +147,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       mockTransactionEm = {
         save: jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-credit-1' })),
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        ...usableTier,
         query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as Partial<DataSource['manager']>;
       mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));

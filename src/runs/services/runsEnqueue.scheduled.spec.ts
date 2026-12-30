@@ -18,6 +18,9 @@ import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { usableTier, withTierKey } from '../../../test-support/usableTier.js';
+
+withTierKey();
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -151,7 +154,7 @@ function buildEmMock(entityResults: { org?: Organization | null; flow?: Flow | n
     }
     return { findOne: jest.fn().mockResolvedValue(null) };
   };
-  return { getRepository: jest.fn(repoMock), query: jest.fn().mockResolvedValue([{}]) } as unknown as EntityManager;
+  return { getRepository: jest.fn(repoMock), ...usableTier, query: jest.fn().mockResolvedValue([{}]) } as unknown as EntityManager;
 }
 
 // ---------------------------------------------------------------------------
@@ -463,6 +466,13 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const data = { ...KF_TIER_LLM_FLOW_DATA, nodes: KF_TIER_LLM_FLOW_DATA.nodes.map((n) => ({ ...n, data: { componentId: 'kineticflux.memory' } })) };
     const em = buildEmMock({ org: buildOrg(), flow: buildFlow({ executionTargetAgentId }), version: buildVersion({ data }) });
     expect(await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID)).toMatchObject(expected);
+  });
+
+  it('skips the tick when the tier of a step is not published, so the steps before it have no effect', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: KF_TIER_LLM_FLOW_DATA }) });
+    Object.assign(em, { find: () => Promise.resolve([]) });
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+    expect(result).toEqual({ fire: false, reason: 'TIER_NOT_AVAILABLE' });
   });
 
   it('fires for a KF-tier LLM vertex when the flow has no on-prem target (cloud run)', async () => {

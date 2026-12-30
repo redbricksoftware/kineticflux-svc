@@ -1,6 +1,7 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { LlmCredential } from '../dto/llmCredential.type.js';
+import { missingKeySettings, TIER_PROVIDERS } from '../platformKeys.js';
 
 /**
  * Resolves KF PLATFORM LLM credentials for KF-tier execution. These are the
@@ -12,33 +13,23 @@ import type { LlmCredential } from '../dto/llmCredential.type.js';
 export class PlatformLlmCredentialService {
   constructor(private readonly config: ConfigService) {}
 
+  /** The settings that are missing for this vendor; null when a tier cannot use it at all. */
+  missingFor(provider: string): readonly string[] | null {
+    return missingKeySettings(provider, (name) => this.config.get<string>(name));
+  }
+
   resolveFor(provider: string): LlmCredential {
-    switch (provider) {
-      case 'anthropic':
-        return this.apiKey('anthropic', 'KF_TIER_ANTHROPIC_KEY', 'KF_TIER_ANTHROPIC_BASE_URL');
-      case 'openai':
-        return this.apiKey('openai', 'KF_TIER_OPENAI_KEY', 'KF_TIER_OPENAI_BASE_URL');
-      case 'aws-bedrock': {
-        const region = this.require('aws-bedrock', 'KF_TIER_BEDROCK_REGION');
-        // The runner refuses Bedrock without keys of its own: it never uses those of its host (svc-110-02).
-        const accessKeyId = this.require('aws-bedrock', 'KF_TIER_BEDROCK_ACCESS_KEY_ID');
-        const secretAccessKey = this.require('aws-bedrock', 'KF_TIER_BEDROCK_SECRET_ACCESS_KEY');
-        return { kind: 'aws', region, accessKeyId, secretAccessKey };
-      }
-      default:
-        throw new ServiceUnavailableException(`No KF platform key configured for provider '${provider}' (KF tiers support anthropic / openai / aws-bedrock).`);
+    const missing = this.missingFor(provider);
+    if (missing === null) throw new ServiceUnavailableException(`No KF platform key configured for provider '${provider}' (KF tiers support ${TIER_PROVIDERS.join(' / ')}).`);
+    if (missing.length > 0) throw new ServiceUnavailableException(`KF platform key for '${provider}' is not configured (${missing.join(', ')}).`);
+    if (provider === 'aws-bedrock') {
+      return { kind: 'aws', region: this.setting('KF_TIER_BEDROCK_REGION'), accessKeyId: this.setting('KF_TIER_BEDROCK_ACCESS_KEY_ID'), secretAccessKey: this.setting('KF_TIER_BEDROCK_SECRET_ACCESS_KEY') };
     }
+    const prefix = provider === 'anthropic' ? 'KF_TIER_ANTHROPIC' : 'KF_TIER_OPENAI';
+    return { kind: 'api_key', apiKey: this.setting(`${prefix}_KEY`), baseUrl: this.config.get<string>(`${prefix}_BASE_URL`) || null };
   }
 
-  private apiKey(provider: string, keyVar: string, baseUrlVar: string): LlmCredential {
-    const apiKey = this.require(provider, keyVar);
-    const baseUrl = this.config.get<string>(baseUrlVar) ?? null;
-    return { kind: 'api_key', apiKey, baseUrl };
-  }
-
-  private require(provider: string, keyVar: string): string {
-    const v = this.config.get<string>(keyVar);
-    if (!v) throw new ServiceUnavailableException(`KF platform key for '${provider}' is not configured (${keyVar}).`);
-    return v;
+  private setting(name: string): string {
+    return this.config.get<string>(name) ?? '';
   }
 }
