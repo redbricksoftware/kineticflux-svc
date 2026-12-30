@@ -131,27 +131,26 @@ export class McpToolDispatcher {
     const hasPerm = evaluateUserPermissions(user, orgId, { requireAll: required });
     if (!hasPerm) return this.deny(tool.name, orgId, started, user.sub);
 
-    const isMember = await this.membership.isMember(user.sub, orgId);
-    if (!isMember) return this.deny(tool.name, orgId, started, user.sub);
-
-    if (flowId !== undefined) {
-      const owningOrg = await this.flows.getOwningOrgId(flowId);
-      if (owningOrg !== orgId) return this.deny(tool.name, orgId, started, user.sub);
-    }
-
-    const ctx: AssistToolContext = {
-      organizationId: orgId,
-      actorUserId: user.sub,
-      flowId: flowId ?? '',
-      conversationId: '',
-      messageId: '',
-      workingFlowData: { nodes: [], edges: [] },
-      emit: () => undefined,
-      services: this.toolServices as AssistToolServices,
-      signal,
-    };
-
     try {
+      const isMember = await this.membership.isMember(user.sub, orgId);
+      if (!isMember) return this.deny(tool.name, orgId, started, user.sub);
+
+      if (flowId !== undefined) {
+        const owningOrg = await this.flows.getOwningOrgId(flowId);
+        if (owningOrg !== orgId) return this.deny(tool.name, orgId, started, user.sub);
+      }
+
+      const ctx: AssistToolContext = {
+        organizationId: orgId,
+        actorUserId: user.sub,
+        flowId: flowId ?? '',
+        conversationId: '',
+        messageId: '',
+        workingFlowData: { nodes: [], edges: [] },
+        emit: () => undefined,
+        services: this.toolServices as AssistToolServices,
+        signal,
+      };
       const result = await tool.handler(parsed.data, ctx);
       const output = this.withoutSecrets(tool.name, result);
       this.audit.record({ userId: user.sub, organizationId: orgId, toolName: tool.name, outcome: 'success', durationMs: Date.now() - started });

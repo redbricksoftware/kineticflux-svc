@@ -282,6 +282,30 @@ describe('McpToolDispatcher', () => {
     expect((audit.calls[0] as { errorId?: string }).errorId).toBeDefined();
   });
 
+  it.each([
+    ['membership', { isMember: () => Promise.reject(new Error('connect ECONNREFUSED db.internal:5432')) }, flowOwnerOk(orgA)],
+    ['flow', memberOk, { getOwningOrgId: () => Promise.reject(new Error('connect ECONNREFUSED db.internal:5432')) }],
+  ])('the %s check fails → internal error with errorId, no word of the cause, and audited', async (_check, membership, flows) => {
+    const audit = fakeAudit();
+    const handler = jest.fn(() => Promise.resolve({ variables: [] }));
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [flowTool({ handler })] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: membership },
+        { provide: 'FlowsService', useValue: flows },
+      ],
+    }).compile();
+    const res = await m.get(McpToolDispatcher).dispatch(reqFor(userWith([PermissionENUM.FLOW_READ])), { name: AssistToolNameENUM.LIST_USER_VARIABLES, arguments: { organizationId: orgA, flowId: flowA } });
+    const { errorId } = res.error?.data as { errorId?: string };
+    expect(errorId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(JSON.stringify(res)).not.toContain('ECONNREFUSED');
+    expect(audit.calls).toEqual([expect.objectContaining({ outcome: 'internal_error', errorId })]);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it('successful dispatch returns content: [{ type: text, text: JSON }]', async () => {
     const audit = fakeAudit();
     const m = await Test.createTestingModule({
