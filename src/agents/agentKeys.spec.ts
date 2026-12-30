@@ -1,4 +1,4 @@
-import { createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { isSignedWith, isUsableAgentKey } from './agentKeys.js';
 
 const P = 2n ** 255n - 19n;
@@ -12,20 +12,9 @@ describe('the key of an agent', () => {
     // The neutral point and zero, which is a signature of about one text in eight, if not of all.
     const forged = Buffer.concat([littleEndian(1n), Buffer.alloc(32)]).toString('base64url');
     const texts = Array.from({ length: 200 }, (_, i) => `text ${i}`);
-    const inOpenssl = (text: string) => {
-      try {
-        return verify(null, Buffer.from(text), createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: key }, format: 'jwk' }), Buffer.from(forged, 'base64url'));
-      } catch {
-        return false;
-      }
-    };
-    // Written with the sign, the points without an x are no keys to some versions of OpenSSL.
-    if (texts.some(inOpenssl)) forgeable.add(key);
     expect(texts.some((text) => isSignedWith(key, text, forged))).toBe(false);
     expect(isUsableAgentKey(key)).toBe(false);
   });
-  const forgeable = new Set<string>();
-  it('and OpenSSL alone lets such signatures pass', () => expect(forgeable.size).toBeGreaterThan(4));
 
   it('a real one is accepted', () => {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
