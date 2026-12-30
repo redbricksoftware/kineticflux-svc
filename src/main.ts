@@ -2,7 +2,8 @@
 // `node --import ./dist/instrument.js` (see package.json). Under native ESM the
 // old in-file `initTracing()` call would run after all imports are hoisted and
 // evaluated — too late to instrument the libraries main.ts pulls in.
-import { Logger, ValidationPipe } from '@nestjs/common';
+import type { Server } from 'node:http';
+import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { KFLogger } from '@kineticflux/logger';
 import { getDataSourceToken } from '@nestjs/typeorm';
@@ -13,7 +14,7 @@ import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
 import { adpNotReachedMiddleware } from './connectors/internal/adpReached.js';
-import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, CORS_EXPOSED_HEADERS, mountBodyParsers, oauthCallbackCspMiddleware, resolveTrustProxy } from './httpHardening.js';
+import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, CORS_EXPOSED_HEADERS, oauthCallbackCspMiddleware, resolveTrustProxy } from './httpHardening.js';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
@@ -22,8 +23,10 @@ import { assertMailProductionConfig } from './mail/mailStartupAssertions.js';
 import { assertOauthProductionConfig } from './oauth/oauth.config.js';
 import { mountOauth } from './oauth/express/mountOauth.js';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
+import { limitConnections, mountRequestBodies } from './requestBodies/mountRequestBodies.js';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 import { installProcessGuards } from './process-guards.js';
+import { OneObjectValidationPipe } from './shared/oneObjectValidationPipe.js';
 import { assertRecognizedNodeEnv } from './shared/config/assertRecognizedNodeEnv.js';
 import { describePoolBudget } from './shared/config/dbPoolConfig.js';
 import { assertRedisNotPublic } from './shared/redisStartupAssertions.js';
@@ -81,14 +84,8 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     // Nest prints what fails in here by itself, and ends the process.
     logger,
-    // X1: disable Nest's built-in body parser entirely. The ONLY body parsers
-    // are the app's own split-limit ones of mountBodyParsers(), mounted below
-    // (a wide 2mb webhook-ingress parser + a 1mb global parser), both of which
-    // install the verify hook that keeps `req.rawBody`. Nest's default 100kb parser
-    // would otherwise run first and consume the stream WITHOUT the verify hook,
-    // leaving `req.rawBody` undefined for any payload it handled — silently
-    // breaking webhook HMAC verification. Making ours the only parsers removes
-    // that fragile coexistence.
+    // X1: Nest's own body parsers stay off. mountRequestBodies() below is the only reader
+    // of bodies: it limits them before any guard, and keeps `req.rawBody` for signatures.
     bodyParser: false,
   });
   // SECURITY (audit I1): when svc runs behind a reverse proxy / load balancer
@@ -152,7 +149,6 @@ async function bootstrap() {
   // policy just set.
   app.use(oauthCallbackCspMiddleware());
   app.use(cookieParser());
-  mountBodyParsers(app);
   // SECURITY (XC-jwt-cors-cookies-F1): allowedHeaders must include every custom
   // request header the web client sends on CORS preflight. Missing headers cause
   // the browser to block the request before it reaches svc — silently breaking
@@ -176,8 +172,10 @@ async function bootstrap() {
     allowedHeaders: [...CORS_ALLOWED_HEADERS],
     exposedHeaders: [...CORS_EXPOSED_HEADERS],
   });
+  // After CORS, so that web can read why a body was refused.
+  mountRequestBodies(app);
   app.useGlobalPipes(
-    new ValidationPipe({
+    new OneObjectValidationPipe({
       whitelist: true,
       forbidNonWhitelisted: true,
       transform: true,
@@ -192,8 +190,7 @@ async function bootstrap() {
   // instance so its endpoints live at ROOT (/.well-known/oauth-authorization-server,
   // /authorize, /token, /register, /revoke), bypassing any Nest global prefix as
   // RFC 8414/9728 require. Runs after helmet/CORS/body-parser setup and before
-  // listen — the scoped urlencoded parser it adds handles the OAuth form-encoded
-  // POST bodies (the global express.json() above ignores those content types).
+  // listen: mountRequestBodies() has read the forms of its POST endpoints.
   mountOauth(app);
 
   // SECURITY/RELIABILITY (audit H19): wire NestJS SIGTERM/SIGINT handling so a
@@ -202,6 +199,7 @@ async function bootstrap() {
   // consumer, stopping reapers, and zeroing the KEK cache — instead of being
   // hard-killed mid-flight. Must be enabled before listen().
   app.enableShutdownHooks();
+  limitConnections(app.getHttpServer() as Server);
   await app.listen(process.env.PORT ?? 3000);
 }
 // Funnel any unhandled rejection / uncaught exception (e.g. a stray OTLP

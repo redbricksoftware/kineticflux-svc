@@ -9,9 +9,8 @@ import { TokenSvcClientService } from '../token-svc/services/token-svc-client.se
  * svc holds NO Stripe secret. Auth is the `stripe-signature` header, verified
  * downstream in token-svc (`POST /v1/admin/billing/stripe/webhook`) against
  * the EXACT raw bytes Stripe signed. This controller does nothing but
- * forward `req.rawBody` (captured by httpHardening.ts's `captureRawBody` verify hook,
- * mounted for the `/webhooks` prefix — see `WEBHOOK_INGRESS_PREFIXES` in
- * httpHardening.ts) and the signature header — no parsing, no
+ * forward `req.rawBody` (kept by requestBodies.ts for the routes of
+ * `WEBHOOK_INGRESS_PREFIXES`) and the signature header — no parsing, no
  * re-serialization, since any re-encoding of the JSON would change the bytes
  * and break the HMAC.
  */

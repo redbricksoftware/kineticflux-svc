@@ -82,6 +82,9 @@ export function bucketKeyForIp(ip: string): string {
   return new ipaddr.IPv6([h0, h1, h2, h3, 0, 0, 0, 0]).toNormalizedString();
 }
 
+/** Several modules have a guard of their own, so the requests are known to all of them. */
+const countedByAddress = new WeakSet<object>();
+
 /** The requests to a trigger in the current minute. WebhookIgnoredEvents takes some out again. */
 export const webhookTriggerRateKey = (triggerId: string): string => `kf:wh:trigger:${triggerId}:rl`;
 
@@ -141,12 +144,19 @@ export class WebhookRateLimitGuard implements CanActivate {
 
   constructor(@Inject(IB_REDIS_CLIENT) private readonly redis: Redis) {}
 
+  /** Layer 1 alone. It is called before the body is read; the guard then does not count the request again. */
+  async countAddress(req: { ip?: string }): Promise<void> {
+    if (countedByAddress.has(req)) return;
+    countedByAddress.add(req);
+    await this.enforceIpLimit(req.ip ?? 'unknown');
+  }
+
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<{ params?: { triggerId?: string }; ip?: string }>();
 
     // Layer 1 — per-source-IP abuse cap. Checked first so a flood from one source
     // is rejected before we even touch the per-trigger counter.
-    await this.enforceIpLimit(req.ip ?? 'unknown');
+    await this.countAddress(req);
 
     // Guards run BEFORE pipes, so ParseUUIDPipe has not seen the id yet: it is any text. As part of a
     // key it could name another counter, such as that of a sender's address. (svc-990-01)
@@ -173,7 +183,7 @@ export class WebhookRateLimitGuard implements CanActivate {
     }
     if (count > WEBHOOK_RATE_LIMIT_PER_MIN) {
       KFMetrics.webhookTriggerRlExceeded.add(1);
-      throw new HttpException({ error: 'too_many_requests' }, HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException({ error: 'too_many_requests', retryAfterSeconds: WINDOW_SECONDS }, HttpStatus.TOO_MANY_REQUESTS);
     }
     return true;
   }
@@ -201,7 +211,7 @@ export class WebhookRateLimitGuard implements CanActivate {
     }
     if (ipCount > WEBHOOK_IP_RATE_LIMIT_PER_MIN) {
       KFMetrics.webhookIpRlExceeded.add(1);
-      throw new HttpException({ error: 'too_many_requests' }, HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException({ error: 'too_many_requests', retryAfterSeconds: WINDOW_SECONDS }, HttpStatus.TOO_MANY_REQUESTS);
     }
   }
 

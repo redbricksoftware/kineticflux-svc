@@ -6,7 +6,7 @@ import { KFHttpError } from '@kineticflux/shared-dto/errors/http-error';
 import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/enums/httpErrorCode.enum';
 import { PostCommitEnqueueError } from './runs/exceptions/postCommitEnqueue.exception.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
-import { mountBodyParsers } from './httpHardening.js';
+import { requestBodies } from './requestBodies/requestBodies.js';
 
 // The error-response body the filter writes via res.json(body).
 interface ErrorResponseBody {
@@ -643,7 +643,7 @@ describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
 
 describe('GlobalExceptionFilter — a body that cannot be read (svc-062-02)', () => {
   const app = express();
-  mountBodyParsers(app);
+  app.use(requestBodies());
   app.post(/.*/, (_req, res) => void res.json({}));
   app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     new GlobalExceptionFilter().catch(err, { switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }) } as unknown as ArgumentsHost);

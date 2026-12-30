@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { ClassSerializerInterceptor, Global, Module, type INestApplication, type Provider, ValidationPipe } from '@nestjs/common';
+import { ClassSerializerInterceptor, Global, Module, type INestApplication, type Provider, UnauthorizedException } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { EventEmitter2, EventEmitterModule } from '@nestjs/event-emitter';
 import { PassportModule } from '@nestjs/passport';
@@ -10,6 +10,7 @@ import jsonwebtoken from 'jsonwebtoken';
 import { Client as Client2025 } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport as Transport2025 } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { AgentAuthService } from '../agents/services/agentAuth.service.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
 import { PasswordChangeRequiredGuard } from '../auth/guards/passwordChangeRequired.guard.js';
@@ -28,7 +29,7 @@ import { GlobalExceptionFilter } from '../exception.filter.js';
 import { FlowsModule } from '../flows/flows.module.js';
 import { FlowSecretsForReadersInterceptor } from '../flows/services/flowSecretsForReaders.js';
 import { FlowService } from '../flows/services/flow.service.js';
-import { mountBodyParsers } from '../httpHardening.js';
+import { OAuthTokenService } from '../oauth/services/oauthToken.service.js';
 import { OrganizationModule } from '../organization/organization.module.js';
 import { MembershipService } from '../organization/services/membership.service.js';
 import { RunsModule } from '../runs/runs.module.js';
@@ -37,8 +38,11 @@ import { RunsQueryService } from '../runs/services/runsQuery.service.js';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { SecretRefService } from '../secretRefs/services/secretRef.service.js';
 import { RateLimitGuard } from '../shared/guards/rateLimit.guard.js';
+import { mountRequestBodies } from '../requestBodies/mountRequestBodies.js';
+import { OneObjectValidationPipe } from '../shared/oneObjectValidationPipe.js';
 import { TemplatesModule } from '../templates/templates.module.js';
 import { TemplateService } from '../templates/services/template.service.js';
+import { WebhookRateLimitGuard } from '../triggers/guards/webhook-rate-limit.guard.js';
 import { MCP_EVENTS, type McpToolInvokedPayload } from './events/mcp.events.js';
 import { McpModule } from './mcp.module.js';
 
@@ -75,6 +79,10 @@ const mustChangePassword = new Set<string>();
     { provide: ACCESS_TOKEN_SECRET_INJECT, useValue: SECRET },
     { provide: UserService, useValue: { findActiveById: (id: string) => Promise.resolve(id === 'gone' ? null : { tokenVersion: 1, mustChangePassword: mustChangePassword.has(id) }) } },
     { provide: COMPONENT_MANIFESTS_TOKEN, useValue: [] },
+    // The reader of bodies asks these about agents, MCP tokens and webhooks. None comes here.
+    { provide: AgentAuthService, useValue: { verifyBearer: () => Promise.reject(new UnauthorizedException()) } },
+    { provide: OAuthTokenService, useValue: { verifyAccessToken: () => Promise.reject(new UnauthorizedException()) } },
+    { provide: WebhookRateLimitGuard, useValue: { countAddress: () => Promise.reject(new Error('not a webhook')) } },
   ],
   exports: [COMPONENT_MANIFESTS_TOKEN],
 })
@@ -117,12 +125,12 @@ async function startEndpoint(): Promise<{ app: INestApplication; port: number; e
     .useModule(standIn({ provide: RunsQueryService, useValue: runsQuery }, { provide: RunInspectorService, useValue: runInspector }))
     .compile();
   const app = module.createNestApplication({ bodyParser: false, logger: false });
-  mountBodyParsers(app);
+  mountRequestBodies(app);
   app.use((req: http.IncomingMessage & { impersonation?: object }, _res: unknown, next: () => void) => {
     if (req.headers['x-test-impersonation']) req.impersonation = { sessionId: 's' };
     next();
   });
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+  app.useGlobalPipes(new OneObjectValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   app.useGlobalFilters(new GlobalExceptionFilter());
   await app.init();
   await app.listen(0, '127.0.0.1');

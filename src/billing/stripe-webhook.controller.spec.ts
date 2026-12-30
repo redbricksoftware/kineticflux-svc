@@ -3,7 +3,7 @@
  *
  * svc holds NO Stripe secret; auth is the `stripe-signature` header, verified
  * downstream in token-svc. This edge's only job is to forward the EXACT raw
- * bytes captured by httpHardening.ts's `captureRawBody` verify hook plus the signature
+ * bytes captured by requestBodies.ts plus the signature
  * header. Strategy: construct the controller directly (no TestingModule
  * needed — no guards to bypass since @Public() exempts it from the global
  * auth pipeline), mock TokenSvcClientService.forwardStripeWebhook.

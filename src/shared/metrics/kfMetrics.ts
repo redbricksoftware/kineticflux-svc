@@ -48,6 +48,9 @@ export const KFMetrics = {
   webhookCbTripped: meter.createCounter('kf.webhook.cb_tripped_total', {
     description: 'Outbound-webhook circuit breaker trip transitions, labelled by receiver host',
   }),
+  requestBodiesRefused: meter.createCounter('kf.http.request_bodies_refused_total', {
+    description: 'Request bodies refused before any guard, by reason (too_large, too_slow, no_room, too_many)',
+  }),
   sseConnections: meter.createUpDownCounter('kf.sse.active_connections', {
     description: 'Active SSE connections',
   }),

@@ -9,8 +9,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { InternalServerErrorException } from '@nestjs/common';
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import helmet, { type HelmetOptions } from 'helmet';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 
@@ -164,54 +163,6 @@ export function resolveTrustProxy(raw: string | undefined, required = false): bo
     }
   }
   return raw;
-}
-
-/**
- * Routes whose auth IS the HMAC signature over the raw request body. They need
- * both the original bytes preserved (for signature recomputation) and the
- * wider 2mb body cap; every other route is capped at the documented 1mb
- * per-trigger default. Mounted ahead of the global JSON parser in `main.ts`
- * (Express runs path-scoped middleware first, so the larger limit wins here).
- *
- * IMPORTANT (svc-auth-rbac-15): any NEW HMAC-authenticated webhook route whose
- * path prefix is NOT listed here falls under the global 1mb body-parser cap —
- * rawBody is still captured (the global parser also installs captureRawBody, so
- * HMAC verification keeps working), but valid vendor payloads >1mb are rejected
- * with 413. Add the prefix here when you add a new webhook ingress endpoint.
- * Future: derive this list from the trigger connector registry automatically.
- */
-export const WEBHOOK_INGRESS_PREFIXES = ['/webhooks', '/triggers/github/events', '/triggers/zendesk/events', '/triggers/slack/events'] as const;
-
-/** Global (non-webhook) JSON body cap — matches the documented per-trigger default. */
-export const GLOBAL_JSON_BODY_LIMIT = '1mb';
-
-/** Webhook-ingress JSON body cap — the documented hard ceiling for vendor payloads. */
-export const WEBHOOK_JSON_BODY_LIMIT = '2mb';
-
-/**
- * Mounts the body parsers of svc, which are the only ones (Nest's own is off).
- *
- * SECURITY (audit M1): body-size limits are split by route class.
- *  - The global JSON parser caps at 1mb. This matches the documented per-trigger
- *    default and bounds memory for the bulk of the API (CRUD routes that never need
- *    a megabyte of JSON).
- *  - Webhook/HMAC ingress routes get a wider 2mb parser mounted *before* the global
- *    one (Express runs path-scoped middleware first), so the larger limit wins for
- *    them. These are the only routes that legitimately receive vendor payloads up to
- *    the documented 2mb hard cap; the ingress service re-checks the per-trigger limit
- *    inside the handler.
- *
- * Each one keeps the original bytes on `req.rawBody`, which HMAC signatures are
- * computed over. GitHub also sends forms, and signs them as they were sent; the
- * controller reads the form. (svc-027-03)
- */
-export function mountBodyParsers(app: { use(...args: unknown[]): unknown }): void {
-  const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
-    req.rawBody = Buffer.from(buf);
-  };
-  for (const prefix of WEBHOOK_INGRESS_PREFIXES) app.use(prefix, express.json({ limit: WEBHOOK_JSON_BODY_LIMIT, verify: captureRawBody }));
-  app.use('/triggers/github/events', express.raw({ type: 'application/x-www-form-urlencoded', limit: WEBHOOK_JSON_BODY_LIMIT, verify: captureRawBody }));
-  app.use(express.json({ limit: GLOBAL_JSON_BODY_LIMIT, verify: captureRawBody }));
 }
 
 /**

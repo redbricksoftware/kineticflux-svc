@@ -13,6 +13,7 @@ import { AppModule } from '../src/app.module.js';
 import { OauthModule } from '../src/oauth/oauth.module.js';
 import { AuthModule } from '../src/auth/auth.module.js';
 import { mountOauth } from '../src/oauth/express/mountOauth.js';
+import { mountRequestBodies } from '../src/requestBodies/mountRequestBodies.js';
 import { McpOAuthGuard } from '../src/oauth/guards/mcpOAuth.guard.js';
 import { OAuthClientService } from '../src/oauth/services/oauthClient.service.js';
 import { OAuthTokenService } from '../src/oauth/services/oauthToken.service.js';
@@ -139,6 +140,7 @@ describe('OAuth 2.1 dance (e2e)', () => {
     // these appended express layers, so /authorize, /token, /register, /revoke
     // and the AS-metadata doc would all 404. Providers are already instantiated
     // by moduleRef.compile(), so the app.get() calls inside mountOauth resolve.
+    mountRequestBodies(app);
     mountOauth(app);
     await app.init();
 

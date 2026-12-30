@@ -1790,6 +1790,12 @@ describe('WebhookIngressService — vendor endpoint-ownership challenge', () => 
     expect(enqueueMock).not.toHaveBeenCalled();
   });
 
+  it('answers no unsigned challenge that is larger than a challenge can be', async () => {
+    const { svc } = mondaySvc({ signatures: { verify: jest.fn().mockRejectedValue(new Error('not signed')) } });
+    const rawBody = Buffer.from(JSON.stringify({ challenge: 'abc-123' }).padEnd(17_000));
+    await expect(svc.ingress({ ...baseArgs, rawBody })).rejects.toThrow();
+  });
+
   it('writes a webhook_deliveries row with result=CHALLENGE for a monday unsigned challenge — no dedup claim taken', async () => {
     const { delivery } = makeClaimTable();
     const { svc } = mondaySvc({ delivery });

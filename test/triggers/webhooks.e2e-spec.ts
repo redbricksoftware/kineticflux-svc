@@ -1,4 +1,3 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
@@ -7,10 +6,10 @@ import { FlowRun, FlowVersion, PermissionENUM, RoleENUM, RunStatusENUM, RunTrigg
 import { signHmacSha256 } from '@kineticflux/runner';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
-import express from 'express';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
+import { mountRequestBodies } from '../../src/requestBodies/mountRequestBodies.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -49,16 +48,9 @@ describe('Webhook ingress (e2e)', () => {
       .compile();
 
     secretByPath = new Map();
-    app = module.createNestApplication();
-    // Mirror main.ts wiring so request raw-body is preserved.
-    app.use(
-      express.json({
-        limit: '2mb',
-        verify: (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer) => {
-          req.rawBody = Buffer.from(buf);
-        },
-      }),
-    );
+    // Bodies are read as in main.ts.
+    app = module.createNestApplication({ bodyParser: false });
+    mountRequestBodies(app);
     app.useGlobalPipes(prodValidationPipe());
     app.useGlobalFilters(new GlobalExceptionFilter());
     await app.init();
@@ -117,6 +109,33 @@ describe('Webhook ingress (e2e)', () => {
       signingSecret: body.signingSecret,
     };
   }
+
+  it('takes as much of a body as the sender may send, and leaves the rest to the guards', async () => {
+    const post = (path: string, bytes: number, headers: Record<string, string> = {}): request.Test =>
+      request(httpServer(app))
+        .post(path)
+        .set({ 'Content-Type': 'application/json', ...headers })
+        .send(JSON.stringify({ filler: 'x'.repeat(bytes) }));
+    const flows = `/organizations/${org.org.organizationId}/flows`;
+    const user = { Authorization: `Bearer ${userEdit.accessToken}` };
+
+    const refused = await post('/auth/login', 20_000).expect(413);
+    expect(jsonBody<{ statusCode: number; message: string }>(refused)).toMatchObject({ statusCode: 413, message: 'Request body is too large. The limit is 16 KB.' });
+    await post(flows, 1_100_000, user).expect(413);
+    // Read, and refused for what is in it.
+    await post(flows, 900_000, user).expect(400);
+    // Not read: the client is told that its token is no longer valid, and not that the flow is too large.
+    await post(flows, 900_000, { Authorization: 'Bearer expired' }).expect(401);
+    const internalToken = process.env.SVC_INTERNAL_TOKEN;
+    process.env.SVC_INTERNAL_TOKEN = 'the-token-of-the-runner-in-this-test';
+    try {
+      await post(`/internal/runs/${org.flow.flowId}/terminal`, 900_000, { Authorization: 'Bearer another' }).expect(401);
+    } finally {
+      if (internalToken === undefined) delete process.env.SVC_INTERNAL_TOKEN;
+      else process.env.SVC_INTERNAL_TOKEN = internalToken;
+    }
+    await post(`/webhooks/${org.flow.flowId}/${org.flow.flowId}`, 2_200_000).expect(413);
+  });
 
   it('happy path: signed POST returns 202 with runId and writes ACCEPTED delivery + QUEUED run', async () => {
     const t = await createTrigger();

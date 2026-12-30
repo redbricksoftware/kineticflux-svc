@@ -12,6 +12,7 @@ import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAutho
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
 import { AppModule } from '../src/app.module.js';
 import { mountOauth } from '../src/oauth/express/mountOauth.js';
+import { mountRequestBodies } from '../src/requestBodies/mountRequestBodies.js';
 import { OAuthTokenService } from '../src/oauth/services/oauthToken.service.js';
 import { canonicalServerUrl } from '../src/oauth/oauth.config.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -60,6 +61,7 @@ describe('connected apps (e2e, two servers on one database)', () => {
     const app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication<NestExpressApplication>();
     app.set('trust proxy', 1);
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    mountRequestBodies(app);
     mountOauth(app);
     await app.init();
     return app;

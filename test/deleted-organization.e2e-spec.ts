@@ -32,6 +32,7 @@ import { SecretRefService } from '../src/secretRefs/services/secretRef.service.j
 import { reissueOAuthSecretAndUpsertInstance } from '../src/connectors/services/reissueOAuthInstance.util.js';
 import { KFEventEmitterV2 } from '../src/shared/events/kfEventEmitterV2.service.js';
 import { mountOauth } from '../src/oauth/express/mountOauth.js';
+import { mountRequestBodies } from '../src/requestBodies/mountRequestBodies.js';
 import { OAuthClientService } from '../src/oauth/services/oauthClient.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -55,6 +56,7 @@ describe('a deleted organization (e2e)', () => {
     app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
     app.use(cookieParser());
     app.useGlobalPipes(prodValidationPipe());
+    mountRequestBodies(app);
     mountOauth(app);
     await app.init();
     ds = app.get(DataSource);

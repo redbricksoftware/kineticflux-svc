@@ -51,6 +51,20 @@ describe('WebhookRateLimitGuard', () => {
     redis.eval.mockImplementation((_lua: string, _n: number, key: string) => Promise.resolve(isIpKey(key) ? ipCount : triggerCount));
   }
 
+  it('does not count a request again whose address was counted before its body was read', async () => {
+    stage(1, 1);
+    const ctx = makeCtx(idOf('t1'));
+    const other = new WebhookRateLimitGuard(redis as unknown as Redis);
+    await other.countAddress(ctx.switchToHttp().getRequest());
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect((redis.eval.mock.calls as unknown[][]).filter((call) => isIpKey(call[2]))).toHaveLength(1);
+  });
+
+  it('says when to come back', async () => {
+    stage(WEBHOOK_IP_RATE_LIMIT_PER_MIN + 1, 1);
+    await expect(guard.countAddress({ ip: '10.0.0.1' })).rejects.toMatchObject({ status: 429, response: { retryAfterSeconds: 60 } });
+  });
+
   describe('per-trigger functional cap', () => {
     it('allows the first request (count = 1, below cap)', async () => {
       stage(1, 1);

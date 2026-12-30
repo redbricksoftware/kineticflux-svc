@@ -142,6 +142,9 @@ function hashOfDelivery(bodyHash: string, more: { query: string; eventType: stri
     .digest('hex');
 }
 
+/** A challenge or a handshake is a token and a few words. Nothing larger is parsed before its signature is checked. */
+const MAX_UNSIGNED_JSON_BYTES = 16 * 1024;
+
 /**
  * Parse a raw body for the CHALLENGE PROBE only — never for the run path.
  *
@@ -152,7 +155,7 @@ function hashOfDelivery(bodyHash: string, more: { query: string; eventType: stri
  * a second audit row for the same request.
  */
 function parseJsonObjectQuietly(rawBody: Buffer): Record<string, unknown> | null {
-  if (rawBody.length === 0) return null;
+  if (rawBody.length === 0 || rawBody.length > MAX_UNSIGNED_JSON_BYTES) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawBody.toString('utf8'));
