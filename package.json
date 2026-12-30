@@ -17,7 +17,7 @@
     "prestart:debug": "npm run migration:run",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node --import ./dist/instrument.js dist/main.js",
-    "lint": "eslint \"{src,test}/**/*.ts\"",
+    "lint": "NODE_OPTIONS=--max-old-space-size=8192 eslint \"{src,test}/**/*.ts\"",
     "lint:fix": "eslint \"{src,test}/**/*.ts\" --fix",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "check:oauth-reissue": "node scripts/check-oauth-reissue.mjs",
