@@ -234,7 +234,7 @@ describe('Step trace of a finished run (e2e)', () => {
     it('breaks off for a reader that takes nothing, who then has room again; the sixth at once is a 429', async () => {
       for (const run of runIds) await trace(inAnHour(), undefined, run);
       // Time for the sixth to come while all five are still there, on a busy machine too.
-      Object.assign(service, { idleMs: 3_000 });
+      Object.assign(service, { firstByteMs: 10_000, idleMs: 5_000 });
       const piece = `${JSON.stringify({ vertexId: 'a', block: { type: 'text', text: 'x'.repeat(100_000) } })}\n`;
       let open = 0;
       answer = (res) => {
