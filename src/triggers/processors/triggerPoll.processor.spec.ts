@@ -3,7 +3,8 @@ import { DelayedError } from 'bullmq';
 import type { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import type { PollJobData, TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
 import type { PollAdmission, TriggerPollGate } from '../services/triggerPollGate.service.js';
-import { defaultPollConcurrency, TriggerPollProcessor } from './triggerPoll.processor.js';
+import { defaultPollsPerOrg, POLL_CONCURRENCY } from '../services/triggerPollGate.service.js';
+import { TriggerPollProcessor } from './triggerPoll.processor.js';
 
 describe('TriggerPollProcessor', () => {
   const release = jest.fn().mockResolvedValue(undefined);
@@ -22,16 +23,17 @@ describe('TriggerPollProcessor', () => {
   // One long poll on an empty queue takes 20 s: at BullMQ's default of 1 a few
   // idle triggers would hold up every tenant (runner-110-02).
   it('polls several triggers at a time per pod', () => {
-    expect(Reflect.getMetadata('bullmq:worker_metadata', TriggerPollProcessor)).toMatchObject({ concurrency: defaultPollConcurrency() });
+    expect(Reflect.getMetadata('bullmq:worker_metadata', TriggerPollProcessor)).toMatchObject({ concurrency: POLL_CONCURRENCY });
+    expect(POLL_CONCURRENCY).toBeGreaterThan(1);
   });
 
-  // In MB, what Node gives in a container with 256 MB, 1 GB and 4 GB.
   it.each([
-    [132, 2],
-    [560, 8],
-    [2_240, 10],
-  ])('polls fewer at a time with a small heap: %i MB', (heapMb, expected) => {
-    expect(defaultPollConcurrency(heapMb * 1024 * 1024)).toBe(expected);
+    [1, 1],
+    [2, 1],
+    [4, 3],
+    [10, 4],
+  ])('leaves a place to the other organizations: of %i, one has %i at most', (concurrency, expected) => {
+    expect(defaultPollsPerOrg(concurrency)).toBe(expected);
   });
 
   it('polls, then gives its place back', async () => {

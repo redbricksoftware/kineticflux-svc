@@ -1,11 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
+import { defaultPollConcurrency } from '@kineticflux/runner/poll/concurrency';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
+/**
+ * Polls one pod runs at the same time: as many as its heap has room for. A long poll on an empty
+ * queue takes up to 20 s, so at BullMQ's default of 1 a few idle triggers delay everyone else's
+ * (runner-110-02).
+ */
+export const POLL_CONCURRENCY = posIntEnv(process.env.TRIGGER_POLL_CONCURRENCY, defaultPollConcurrency());
+
+/** One place in a pod stays free of an organization, or its idle queues would keep a small pod from all others. */
+export const defaultPollsPerOrg = (concurrency: number): number => Math.max(1, Math.min(4, concurrency - 1));
+
 /** Polls of one organization that may run at the same time, over all pods. */
-export const POLLS_PER_ORG = posIntEnv(process.env.TRIGGER_POLL_ORG_CONCURRENCY, 4);
+export const POLLS_PER_ORG = posIntEnv(process.env.TRIGGER_POLL_ORG_CONCURRENCY, defaultPollsPerOrg(POLL_CONCURRENCY));
 
 const PREFIX = 'kf:poll-gate:';
 
