@@ -663,8 +663,8 @@ describe('TriggerPollScheduler', () => {
       ['at its 3rd delivery', 3, 1],
       ['not yet at its 1st', 1, 0],
     ])('reports a message that the runner refused as too large, %s', async (_name, counted, reports) => {
-      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (_c, _cr, { onRefused }) => {
-        await onRefused!({ id: 'm1', body: undefined, deliveries: counted }, 'The message is too large.');
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (_c, _cr, { onNotHandedOver }) => {
+        await onNotHandedOver({ id: 'm1', body: undefined, deliveries: counted }, 'The message is too large.');
         return { messages: [] };
       });
       ingestService.countUnsettledDelivery.mockResolvedValue(counted);
@@ -674,11 +674,25 @@ describe('TriggerPollScheduler', () => {
       if (reports) expect(events.sendMessage).toHaveBeenCalledWith('trigger.message_stuck', expect.objectContaining({ reason: 'The message is too large.', sampleMessageId: 'm1' }));
     });
 
-    it('tells the poll function whose messages they are', async () => {
+    it('counts nothing against a message that comes back because this server stops', async () => {
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (_c, _cr, { onNotHandedOver }) => {
+        scheduler.onModuleDestroy();
+        await onNotHandedOver({ id: 'm1', body: undefined, deliveries: 3 }, 'The poll ended before its turn.');
+        return { messages: [] };
+      });
+      ingestService.countUnsettledDelivery.mockResolvedValue(3);
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      expect(ingestService.countUnsettledDelivery).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('tells the poll function whose messages they are, and how long it may ask for more', async () => {
       const poll = jest.fn<Promise<PollResult>, Parameters<PollFunction>>().mockResolvedValue({ messages: [] });
       scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', poll);
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
       expect(poll.mock.calls[0][0].config['organizationId']).toBe(ORG_A);
+      // Half of the deadline is left for the messages that it has by then.
+      expect(poll.mock.calls[0][2].receiveForMs).toBe(30_000);
     });
 
     it('gives up a poll function that ignores its deadline, and takes nothing more from it', async () => {

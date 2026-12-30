@@ -1,3 +1,4 @@
+import { getHeapStatistics } from 'node:v8';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { DelayedError, Job } from 'bullmq';
@@ -8,12 +9,22 @@ import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
+const MB = 1024 * 1024;
+const MAX_DEFAULT_POLLS = 10;
+/** Each poll can have one message that it received before there was memory for it. */
+const HEAP_PER_POLL = 64 * MB;
+
+/** How many polls the heap has room for: 8 in a container with 1 GB, 10 from about 1.2 GB on. */
+export function defaultPollConcurrency(heapLimit = getHeapStatistics().heap_size_limit): number {
+  return Math.max(2, Math.min(MAX_DEFAULT_POLLS, Math.floor(heapLimit / HEAP_PER_POLL)));
+}
+
 /**
  * Polls one pod runs at the same time. A long poll on an empty queue takes up to
  * 20 s, so at BullMQ's default of 1 a few idle triggers delay everyone else's
  * (runner-110-02).
  */
-const POLL_CONCURRENCY = posIntEnv(process.env.TRIGGER_POLL_CONCURRENCY, 10);
+const POLL_CONCURRENCY = posIntEnv(process.env.TRIGGER_POLL_CONCURRENCY, defaultPollConcurrency());
 
 /**
  * How soon a job asks again when its organization is at its limit. A place that

@@ -60,10 +60,12 @@ export interface PollOptions {
    */
   onMessage: (msg: PollMessage) => Promise<void>;
   /**
-   * A message that the runner will not hand over at any delivery, because it is too large for this process, without its
-   * body. It is not acknowledged. `reason` is a sentence for the user.
+   * A message that was received and not handed over, without its body: it is too large for this process, at any delivery,
+   * or the poll ended before its turn. It is not acknowledged. `reason` is a sentence for the user.
    */
-  onRefused?: (msg: PollMessage, reason: string) => Promise<void>;
+  onNotHandedOver: (msg: PollMessage, reason: string) => Promise<void>;
+  /** How long the poll may ask for further messages, in ms. */
+  receiveForMs: number;
   /** Receive a message only when the one before is done. */
   oneAtATime?: boolean;
   /** How long an empty source may be waited on, in seconds. */
@@ -539,8 +541,10 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       }
     };
 
-    const onRefused = async (message: PollMessage, reason: string): Promise<void> => {
-      this.logger.warn('A poll message was refused; it stays in the source', { triggerId, organizationId, messageId: message.id, reason });
+    const onNotHandedOver = async (message: PollMessage, reason: string): Promise<void> => {
+      // Every deploy ends polls. That says nothing about the message, and must raise no alert.
+      if (this.shutdownController.signal.aborted) return;
+      this.logger.warn('A poll message was not handed over; it stays in the source', { triggerId, organizationId, messageId: message.id, reason });
       await noteUnsettled(message, reason);
     };
 
@@ -548,7 +552,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     try {
       const outcome = await withTimeout<PollResult | null>(
         // The runner shares the memory for large messages between the organizations.
-        pollFn({ vendor, componentName, config: { ...config, organizationId } }, creds, { signal, cursor, onMessage, onRefused, oneAtATime, maxWaitSeconds }),
+        pollFn({ vendor, componentName, config: { ...config, organizationId } }, creds, { signal, cursor, onMessage, onNotHandedOver, receiveForMs: POLL_EXECUTION_TIMEOUT_MS / 2, oneAtATime, maxWaitSeconds }),
         POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS,
         () => null,
       );
