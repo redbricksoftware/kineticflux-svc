@@ -212,6 +212,10 @@ The `vendor` identifier on each row is derived from the manifest `componentId` a
 
 The cost & usage board (`/platform/cost-usage`) composes (a) authoritative LLM spend from token-svc via the existing admin proxy, and (b) runner compute time from the local `flow_run_vertex_results` table on the `read` replica. token-svc returns per-org rollup over fixed 24h/7d windows from `GET /v1/admin/cost/cross-org-summary` (single conditional-aggregate over `usage_events`); svc outer-joins by orgId and left-joins svc `Organization` for display names. No new env vars, no new Redis keys, no new domain events, no new tables, no new indexes. Snapshot is built per-request; the client polls every 30 seconds.
 
+## Calls to model vendors
+
+Assist, flow diagnosis, the template screen and the quotes take the key and the address of the model from the settings of the organization or the platform, and nothing else. The variables that the vendors' SDKs read by themselves (`ANTHROPIC_*`, `OPENAI_*`) have no effect on them. Until now, `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` on svc sent the requests of all organizations without an address of their own, with their keys, to that address. If you used that for a gateway, route the traffic in your network instead: the settings have an address only for Ollama, not for Anthropic and OpenAI. The runner has the same rule.
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.

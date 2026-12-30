@@ -144,10 +144,10 @@ export class OpenAiProvider implements LlmProvider {
     if (!s) return {};
     try {
       return JSON.parse(s);
-    } catch (e) {
-      // SVC-XUX-006: log length ONLY, never a content prefix (LLM-controlled args
+    } catch {
+      // SVC-XUX-006: log length ONLY, never a content prefix, which the message of `JSON.parse` quotes (LLM-controlled args
       // may echo a credential; KFLogger does not scrub message strings).
-      this.logger.warn(`function_call_arguments parse failed for ${name}: ${(e as Error).message}; rawLen=${s.length}`);
+      this.logger.warn(`function_call_arguments parse failed for ${name}; rawLen=${s.length}`);
       return {};
     }
   }

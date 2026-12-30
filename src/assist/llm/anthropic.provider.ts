@@ -194,11 +194,11 @@ export class AnthropicProvider implements LlmProvider {
     if (partialJson.length === 0) return block.input;
     try {
       return JSON.parse(partialJson);
-    } catch (e) {
-      // SVC-XUX-006: log the length ONLY, never a content prefix. The accumulated
+    } catch {
+      // SVC-XUX-006: log the length ONLY, never a content prefix, which the message of `JSON.parse` quotes. The accumulated
       // JSON is LLM-controlled and may echo a credential typed into the prompt, and
       // KFLogger does not scrub message strings.
-      this.logger.warn(`tool_use input_json_delta parse failed for ${block.name ?? ''}: ${(e as Error).message}; rawLen=${partialJson.length}`);
+      this.logger.warn(`tool_use input_json_delta parse failed for ${block.name ?? ''}; rawLen=${partialJson.length}`);
       return {};
     }
   }

@@ -4,6 +4,8 @@ import OpenAI from 'openai';
 import type { Agent } from 'undici';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import type { LlmProvider, LlmCredential } from './types.js';
+import { hideKeyInErrors } from './hideKey.js';
+import { withoutVendorEnv } from './vendorEnv.js';
 import { AnthropicProvider } from './anthropic.provider.js';
 import { OpenAiProvider } from './openai.provider.js';
 import { resolveAndValidatePinnedTarget, buildPinnedAgent, pinnedFetch } from '../../shared/network/fetchPinned.js';
@@ -133,7 +135,7 @@ async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_ke
  * still read `X-Api-Key`, as earlier versions of the SDK sent it, so there both go out.
  */
 function anthropicClient(opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch; maxRetries: number }): Anthropic {
-  return new Anthropic({ ...opts, ...(opts.baseURL ? { defaultHeaders: { 'X-Api-Key': opts.apiKey } } : {}) });
+  return withoutVendorEnv(() => new Anthropic({ ...opts, ...(opts.baseURL ? { defaultHeaders: { 'X-Api-Key': opts.apiKey } } : {}) }));
 }
 
 /**
@@ -149,9 +151,9 @@ export async function buildLlmProvider(cfg: ResolvedProviderConfig, options?: Bu
   switch (cfg.provider) {
     case AssistProviderENUM.ANTHROPIC:
     case AssistProviderENUM.OLLAMA:
-      return new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, anthropicClient), cfg.provider === AssistProviderENUM.OLLAMA ? 'ollama' : 'anthropic');
+      return hideKeyInErrors(new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, anthropicClient), cfg.provider === AssistProviderENUM.OLLAMA ? 'ollama' : 'anthropic'), requireApiKey(cfg).apiKey);
     case AssistProviderENUM.OPENAI:
-      return new OpenAiProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => new OpenAI(o)));
+      return hideKeyInErrors(new OpenAiProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => withoutVendorEnv(() => new OpenAI(o)))), requireApiKey(cfg).apiKey);
     default:
       // BEDROCK is added in Phase 3. Fail closed for anything else.
       throw new BadRequestException(`Assist provider ${String(cfg.provider)} is not yet supported`);
