@@ -21,8 +21,10 @@ import { NoPermissionCheck, RequirePermissions } from '../../auth/decorators/per
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { CreateOrganizationWithOwnerDTO, NameFirstOwnerDTO } from '../dto/firstOwner.dto.js';
+import { OrganizationCreationDTO } from '../dto/organizationCreation.dto.js';
 import { FirstOwnerService } from '../services/firstOwner.service.js';
 import { OrganizationService } from '../services/organization.service.js';
+import { OrganizationLimitService } from '../services/organizationLimit.service.js';
 import { auditActorOf } from '../../auth/helpers/auditActor.js';
 
 @ApiTags('Organizations')
@@ -33,6 +35,7 @@ export class OrganizationController {
   constructor(
     private readonly service: OrganizationService,
     private readonly firstOwner: FirstOwnerService,
+    private readonly limit: OrganizationLimitService,
   ) {}
 
   // SECURITY (audit svc-H4): GET /organizations is intentionally auth-only,
@@ -72,7 +75,7 @@ export class OrganizationController {
   @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN, or the first owner is platform staff.' })
-  @ApiConflictResponse({ description: 'Slug already in use.' })
+  @ApiConflictResponse({ description: 'Slug already in use, or the installation has an organization and may have only one (SINGLE_ORGANIZATION_ONLY).' })
   @ApiUnprocessableEntityResponse({ description: 'No active account has the email address of the first owner.' })
   create(@Body() dto: CreateOrganizationWithOwnerDTO, @CurrentUser() user: RequestUser): Promise<Organization> {
     return this.service.create(dto, auditActorOf(user));
@@ -95,6 +98,21 @@ export class OrganizationController {
   @ApiUnprocessableEntityResponse({ description: 'No active account has this email address.' })
   nameFirstOwner(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: NameFirstOwnerDTO, @CurrentUser() user: RequestUser): Promise<RoleMembership> {
     return this.firstOwner.name(orgId, dto.email, auditActorOf(user));
+  }
+
+  // Above :orgId, which would take the path for an id.
+  @Get('creation')
+  @UseGuards(PermissionsRESTGuard)
+  @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Whether an organization can be created',
+    description: 'An installation has one organization, unless ALLOW_MULTIPLE_ORGANIZATIONS is on. Requires SUPER_ADMIN_SUPER_ADMIN, as creating does.',
+  })
+  @ApiOkResponse({ type: OrganizationCreationDTO, description: 'What this installation allows, and whether creating would be refused now.' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN.' })
+  creation(): Promise<OrganizationCreationDTO> {
+    return this.limit.creation();
   }
 
   @Get(':orgId')

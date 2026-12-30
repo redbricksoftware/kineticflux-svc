@@ -68,6 +68,22 @@ runner and sse-gateway with the new value. When svc no longer warns about
 `SVC_INTERNAL_TOKEN_PREVIOUS`, remove it and restart svc. `NOTIFY_INTERNAL_TOKEN`
 is changed the same way; its only caller is token-svc.
 
+## One organization per installation
+
+This release supports one organization per installation, and svc enforces it: while
+one exists, creating another is refused (409 `SINGLE_ORGANIZATION_ONLY`). A suspended
+organization counts, a deleted one does not. The reason is that organizations are not
+yet protected from each other's memory use. Support for several is planned for a later
+release.
+
+`ALLOW_MULTIPLE_ORGANIZATIONS=true` allows more than one. It is off by default, takes effect
+when svc restarts, and is meant for development. If an installation already has several
+organizations and the setting is off, all of them keep working, and svc logs a warning
+when it starts.
+
+Separately from this, the [license](#license) does not allow offering this software to
+third parties as a hosted or managed service. That holds whatever the setting is.
+
 ## Database migrations
 
 svc does not migrate at start-up. Every deployment, self-hosted ones included, has

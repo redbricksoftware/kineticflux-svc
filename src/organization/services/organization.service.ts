@@ -12,6 +12,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { auditActorFields, type AuditActor } from '../../auth/helpers/auditActor.js';
 import type { CreateOrganizationWithOwnerDTO } from '../dto/firstOwner.dto.js';
 import { type FirstOwner, FirstOwnerService } from './firstOwner.service.js';
+import { OrganizationLimitService } from './organizationLimit.service.js';
 
 const PLATFORM_VIEW_PERMS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
 const DEFAULT_ORG_PAGE_SIZE = 20;
@@ -69,6 +70,7 @@ export class OrganizationService {
     private readonly platformAuditLog: PlatformAuditLogService,
     private readonly events: KFEventEmitterV2,
     private readonly firstOwner: FirstOwnerService,
+    private readonly limit: OrganizationLimitService,
   ) {}
 
   /** During an impersonation `user` is the target, and only the organization of the session is listed, as for every other request (svc-085-01, svc-1008-03). */
@@ -165,14 +167,16 @@ export class OrganizationService {
 
   async create(dto: CreateOrganizationWithOwnerDTO, actor: AuditActor): Promise<Organization> {
     const slug = dto.slug ?? deriveSlug(dto.name);
-    const collision = await this.orgReadRepo.findOne({ where: { slug } });
-    if (collision) throw new ConflictException(`Organization slug already taken: ${slug}`);
-    // svc-23-F3: the read-replica check above is best-effort; a concurrent create
+    // svc-23-F3: the read-replica check of the slug is best-effort; a concurrent create
     // with the same slug can still race past it and hit the unique index.  Catch
     // the Postgres 23505 unique-violation and surface it as a clean 409 instead
     // of an opaque 500.
     const { org, owner } = await this.dataSource
       .transaction(async (em): Promise<{ org: Organization; owner?: FirstOwner }> => {
+        // Before the slug: another slug would not help who may not create an organization.
+        await this.limit.assertRoomForOne(em);
+        const collision = await this.orgReadRepo.findOne({ where: { slug } });
+        if (collision) throw new ConflictException(`Organization slug already taken: ${slug}`);
         const created = await em.save(Organization, em.create(Organization, { name: dto.name, slug, isActive: true }));
         // In the same transaction: an owner who cannot be named leaves no organization behind.
         return { org: created, owner: dto.firstOwnerEmail ? await this.firstOwner.nameIn(em, created.organizationId, dto.firstOwnerEmail, actor) : undefined };

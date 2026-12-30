@@ -13,12 +13,13 @@ import { CloseAdministratorService } from './services/closeAdministrator.service
 import { FirstOwnerService } from './services/firstOwner.service.js';
 import { MembershipService } from './services/membership.service.js';
 import { OrganizationService } from './services/organization.service.js';
+import { OrganizationLimitService } from './services/organizationLimit.service.js';
 
 const ENTITIES = [Organization, RoleMembership, Role, User];
 
 @Module({
   imports: [AuthModule, MailModule, TokenSvcModule, PlatformModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  providers: [KFEventEmitterV2, OrganizationService, MembershipService, FirstOwnerService, CloseAdministratorService],
+  providers: [KFEventEmitterV2, OrganizationService, OrganizationLimitService, MembershipService, FirstOwnerService, CloseAdministratorService],
   controllers: [OrganizationController, MembershipController, CloseAdministratorController],
   exports: [MembershipService, OrganizationService],
 })

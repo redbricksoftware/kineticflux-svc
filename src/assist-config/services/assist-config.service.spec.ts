@@ -640,9 +640,9 @@ describe('AssistConfigService.updateOrgConfig', () => {
     existingSecretRef: { secretRefId: string; vaultPath: string } | null;
     currentDisallowUserByoKey?: boolean;
   }) {
-    const organizationRepo: { findOne: jest.Mock; save: jest.Mock } = {
+    const organizationRepo: { findOne: jest.Mock; update: jest.Mock } = {
       findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: currentMode, assistDisallowUserByoKey: currentDisallowUserByoKey }),
-      save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     // orgRepoRead: read replica for AssistOrgConfig pre-write reads (AS1 W10).
     const orgRepoRead: { findOne: jest.Mock } = {
@@ -660,8 +660,9 @@ describe('AssistConfigService.updateOrgConfig', () => {
     // whose save() returns the entity passed (with a synthetic secretRefId when
     // saving a new SecretRef). This covers the AS1 atomicity requirement.
     const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: { secretRefId?: string }) => Promise.resolve({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref' }));
+    const emUpdate = jest.fn().mockResolvedValue({ affected: 1 });
     const dataSource = {
-      transaction: jest.fn().mockImplementation((fn: (em: { findOne: jest.Mock; save: jest.Mock }) => Promise<unknown>) => fn({ findOne: jest.fn().mockResolvedValue(existingOrgConfig), save: emSave })),
+      transaction: jest.fn().mockImplementation((fn: (em: { findOne: jest.Mock; save: jest.Mock; update: jest.Mock }) => Promise<unknown>) => fn({ findOne: jest.fn().mockResolvedValue(existingOrgConfig), save: emSave, update: emUpdate })),
     };
     // W0.12: SecretRefService mocks for Phase-aware create + update paths.
     // create() simulates inserting the row outside the transaction (as the real impl does).
@@ -708,13 +709,13 @@ describe('AssistConfigService.updateOrgConfig', () => {
       modelRegistry as unknown as AssistModelRegistryService,
     );
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
-    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource, secretRefCreateFn, secretRefUpdateFn, secretRefSoftDeleteFn, modelRegistry };
+    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, emUpdate, dataSource, secretRefCreateFn, secretRefUpdateFn, secretRefSoftDeleteFn, modelRegistry };
   }
 
   it('descent transition (PLATFORM_KEY → DISABLED) is allowed for org admin and emits mode.changed', async () => {
     const { svc, events, organizationRepo } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED });
-    expect(organizationRepo.save).toHaveBeenCalled();
+    expect(organizationRepo.update).toHaveBeenCalledWith({ organizationId: orgId }, { assistMode: AssistModeENUM.DISABLED });
     expect(events.emit).toHaveBeenCalledWith('assist.mode.changed', expect.objectContaining({ from: AssistModeENUM.PLATFORM_KEY, to: AssistModeENUM.DISABLED, orgId, actorUserId }));
   });
 
@@ -797,7 +798,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
   });
 
   it('first-time ORG_KEY: Phase-aware create (secretRefService.create) + org mode + AssistOrgConfig in transaction (W0.12)', async () => {
-    const { svc, vault, secretRefCreateFn, emSave, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+    const { svc, vault, secretRefCreateFn, emSave, emUpdate, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
       mode: AssistModeENUM.ORG_KEY,
       provider: AssistProviderENUM.ANTHROPIC,
@@ -809,9 +810,10 @@ describe('AssistConfigService.updateOrgConfig', () => {
     expect(secretRefCreateFn).toHaveBeenCalledWith(orgId, expect.objectContaining({ value: 'sk-ant-1' }), actorUserId);
     // All DB writes happen inside the transaction (AS1 atomicity + Fix 7).
     expect(dataSource.transaction).toHaveBeenCalled();
-    // Organization (mode) + AssistOrgConfig = 2 saves inside the tx.
+    // Organization (mode) + AssistOrgConfig = 2 writes inside the tx.
     // SecretRef row is created OUTSIDE the tx by secretRefService.create() — no em.save for it.
-    expect(emSave).toHaveBeenCalledTimes(2);
+    expect(emUpdate).toHaveBeenCalledWith(Organization, { organizationId: orgId }, { assistMode: AssistModeENUM.ORG_KEY });
+    expect(emSave).toHaveBeenCalledTimes(1);
   });
 
   it('first-time ORG_KEY: pre-write reads use read replicas, not write repos (AS1 W10)', async () => {
@@ -1036,10 +1038,10 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
   it('Fix 7: non-ORG_KEY mode change (PLATFORM_KEY → DISABLED) saves org via organizationRepo, not transaction', async () => {
     // For non-ORG_KEY targets there is no dataSource.transaction block — the
-    // org mode save must still happen via organizationRepo.save (standalone).
+    // org mode save must still happen via organizationRepo.update (standalone).
     const { svc, organizationRepo, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED });
-    expect(organizationRepo.save).toHaveBeenCalled();
+    expect(organizationRepo.update).toHaveBeenCalledWith({ organizationId: orgId }, { assistMode: AssistModeENUM.DISABLED });
     // No ORG_KEY tx for this path.
     expect(dataSource.transaction).not.toHaveBeenCalled();
   });
@@ -1082,13 +1084,13 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
       await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { disallowUserByoKey: true });
 
-      expect(organizationRepo.save).toHaveBeenCalledWith(expect.objectContaining({ assistDisallowUserByoKey: true }));
+      expect(organizationRepo.update).toHaveBeenCalledWith({ organizationId: orgId }, { assistDisallowUserByoKey: true });
       expect(dataSource.transaction).not.toHaveBeenCalled();
       expect(events.emit).toHaveBeenCalledWith('assist.byo_policy.changed', expect.objectContaining({ organizationId: orgId, from: false, to: true, actorUserId }));
     });
 
     it('persists inside the ORG_KEY transaction when the same PATCH also configures an org key', async () => {
-      const { svc, emSave, events } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig: null, existingSecretRef: null });
+      const { svc, emUpdate, events } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig: null, existingSecretRef: null });
 
       await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
         provider: AssistProviderENUM.ANTHROPIC,
@@ -1099,7 +1101,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
       // The org row rides the same transaction as the config write, so a
       // rollback reverts the policy along with everything else.
-      expect(emSave).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ assistDisallowUserByoKey: true }));
+      expect(emUpdate).toHaveBeenCalledWith(Organization, { organizationId: orgId }, { assistDisallowUserByoKey: true });
       expect(events.emit).toHaveBeenCalledWith('assist.byo_policy.changed', expect.objectContaining({ from: false, to: true }));
     });
 
@@ -1116,7 +1118,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
       await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { disallowUserByoKey: true });
 
-      expect(organizationRepo.save).not.toHaveBeenCalled();
+      expect(organizationRepo.update).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalledWith('assist.byo_policy.changed', expect.anything());
     });
 
@@ -1125,7 +1127,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
       await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {});
 
-      expect(organizationRepo.save).not.toHaveBeenCalled();
+      expect(organizationRepo.update).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalledWith('assist.byo_policy.changed', expect.anything());
     });
   });
@@ -1139,9 +1141,9 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
   // existingOrgConfig is what orgRepoRead returns for the pre-write read.
   // orgConfigRepo.update is the write path for the autonomy patch.
   function buildSvc({ existingOrgConfig }: { existingOrgConfig: AssistOrgConfig | null }) {
-    const organizationRepo: { findOne: jest.Mock; save: jest.Mock } = {
+    const organizationRepo: { findOne: jest.Mock; update: jest.Mock } = {
       findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: AssistModeENUM.ORG_KEY }),
-      save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     const orgRepoRead: { findOne: jest.Mock } = {
       findOne: jest.fn().mockResolvedValue(existingOrgConfig),
@@ -1155,8 +1157,9 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
     const events: { emit: jest.Mock } = { emit: jest.fn() };
     const vault: { write: jest.Mock } = { write: jest.fn().mockResolvedValue(undefined) };
     const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: { secretRefId?: string }) => Promise.resolve({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref' }));
+    const emUpdate = jest.fn().mockResolvedValue({ affected: 1 });
     const dataSource = {
-      transaction: jest.fn().mockImplementation((fn: (em: { findOne: jest.Mock; save: jest.Mock }) => Promise<unknown>) => fn({ findOne: jest.fn().mockResolvedValue(existingOrgConfig), save: emSave })),
+      transaction: jest.fn().mockImplementation((fn: (em: { findOne: jest.Mock; save: jest.Mock; update: jest.Mock }) => Promise<unknown>) => fn({ findOne: jest.fn().mockResolvedValue(existingOrgConfig), save: emSave, update: emUpdate })),
     };
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,

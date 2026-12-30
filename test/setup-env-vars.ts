@@ -53,6 +53,9 @@ if (!kfIsIntTier && process.env.KF_E2E_SERIAL !== '1') {
   process.env.BULL_QUEUE_PREFIX = `bull:w${kfWorker ?? '1'}`;
 }
 
+// Most suites make several organizations, and an int or e2e database keeps those of earlier
+// files. Assigned, so that .env has no say. The tests of the limit itself switch it off.
+process.env.ALLOW_MULTIPLE_ORGANIZATIONS = 'true';
 process.env.JWT_ACCESS_SECRET ??= 'e2e-access-secret-with-enough-entropy-for-prod-check';
 process.env.JWT_REFRESH_SECRET ??= 'e2e-refresh-secret-with-enough-entropy-for-prod-check';
 // DB_HOST and DB_PORT have to be given (.env, or the env of CI): global-setup-vault.ts

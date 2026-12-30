@@ -416,10 +416,13 @@ export class AssistConfigService {
     // Track the mode change intent — the actual DB write is deferred into the
     // transaction below so that a tx rollback leaves org.assistMode unchanged.
     let modeChanged = false;
+    // Only these columns are written. Saving the whole row would also write back what it held
+    // when it was read, and so bring back an organization that was deleted in the meantime.
+    const orgPatch: Partial<Pick<Organization, 'assistMode' | 'assistDisallowUserByoKey'>> = {};
     let from: AssistModeENUM | null = null;
     if (body.mode && body.mode !== org.assistMode) {
       from = org.assistMode;
-      org.assistMode = body.mode;
+      orgPatch.assistMode = org.assistMode = body.mode;
       modeChanged = true;
     }
 
@@ -432,7 +435,7 @@ export class AssistConfigService {
     let byoPolicyFrom = false;
     if (body.disallowUserByoKey !== undefined && body.disallowUserByoKey !== org.assistDisallowUserByoKey) {
       byoPolicyFrom = org.assistDisallowUserByoKey;
-      org.assistDisallowUserByoKey = body.disallowUserByoKey;
+      orgPatch.assistDisallowUserByoKey = org.assistDisallowUserByoKey = body.disallowUserByoKey;
       byoPolicyChanged = true;
     }
     // Either staged change means the `organizations` row must be persisted.
@@ -549,14 +552,13 @@ export class AssistConfigService {
       // assistMode=ORG_KEY with no AssistOrgConfig row (Assist silently broken).
       // The Vault write AND the SecretRef row insert both stay OUTSIDE (done by
       // secretRefService above — external service + already-committed row).
-      const pendingOrg = org;
       const pendingModeChanged = orgRowChanged;
       try {
         orgConfig = await this.dataSource.transaction(async (em) => {
           // Save mode change inside the tx so a tx rollback reverts both the mode
           // and the OrgConfig writes atomically.
           if (pendingModeChanged) {
-            await em.save(Organization, pendingOrg);
+            await em.update(Organization, { organizationId }, orgPatch);
           }
           // F5: no config field changed — return the existing row UNCHANGED (so the
           // autonomy path below still sees a row) without re-saving it.
@@ -604,7 +606,7 @@ export class AssistConfigService {
       // For all other mode changes (e.g. PLATFORM_KEY → DISABLED) — and for a
       // standalone SVC-SEC-094 policy flip on any non-ORG_KEY org — there is no
       // OrgConfig transaction, so the org row is saved here standalone.
-      await this.organizationRepo.save(org);
+      await this.organizationRepo.update({ organizationId }, orgPatch);
     }
 
     if (modeChanged) {
