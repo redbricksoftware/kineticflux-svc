@@ -101,6 +101,11 @@ export class AlertService {
     return this.insertFresh(input);
   }
 
+  /** Whether an alert made with `once` is there. */
+  exists({ organizationId, kind, source, sourceId }: { organizationId: string; kind: AlertKindENUM; source: AlertSourceENUM; sourceId: string }): Promise<boolean> {
+    return this.alertsRepo.existsBy({ organizationId, kind, source, sourceId });
+  }
+
   // ─── internals ────────────────────────────────────────────────────────────
 
   /**

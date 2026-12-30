@@ -4,18 +4,21 @@
  * those with which svc and the runner begin and end an attempt.
  */
 import { randomUUID } from 'node:crypto';
+import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { GenericContainer, type StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource, type Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import { AddComputeChargedAtToFlowRuns1780470000000 } from '../../migrations/1780470000000-AddComputeChargedAtToFlowRuns.js';
 import { AddFlowRunsComputeAttempts1781400000000 } from '../../migrations/1781400000000-AddFlowRunsComputeAttempts.js';
 import { AddComputeLossAllowance1781480000000 } from '../../migrations/1781480000000-AddComputeLossAllowance.js';
+import { CreateRefusedFlowComputeAndCreditLimitStates1781540000000 } from '../../migrations/1781540000000-CreateRefusedFlowComputeAndCreditLimitStates.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { FlowComputeRecord, UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
 import { type ComputeAttempt } from '../billableCompute.js';
 import { UNCHARGED_TERMINAL_RUNS_SQL } from '../schedules/flowComputeSweep.schedule.js';
 import { STOPPED_OVER_ALLOWANCE_SQL } from '../schedules/stoppedCompute.schedule.js';
-import { FlowComputeChargeService } from './flowComputeCharge.service.js';
+import type { RefusedFlowCompute } from '../entities/refusedFlowCompute.entity.js';
+import { FlowComputeChargeService, MAX_REFUSALS } from './flowComputeCharge.service.js';
 
 const ORG = randomUUID();
 let container: StartedTestContainer;
@@ -51,6 +54,12 @@ beforeAll(async () => {
     PRIMARY KEY ("flowRunId", "enqueuedAt")) PARTITION BY RANGE ("enqueuedAt")`);
   await ds.query(`CREATE TABLE "flow_runs_default" PARTITION OF "flow_runs" DEFAULT`);
   await ds.transaction((em) => new AddComputeChargedAtToFlowRuns1780470000000().up(em.queryRunner!));
+  // For the migration of the refused runs.
+  await ds.query(`CREATE TABLE "organizations" ("organizationId" uuid PRIMARY KEY)`);
+  await ds.query(`CREATE TABLE "unsent_usage" ("body" jsonb NOT NULL)`);
+  await ds.query(`CREATE TABLE "token_webhook_configs" ("organizationId" uuid PRIMARY KEY, "tokenSvcOrgId" text)`);
+  await ds.query(`INSERT INTO "organizations" VALUES ($1)`, [ORG]);
+  await ds.transaction((em) => new CreateRefusedFlowComputeAndCreditLimitStates1781540000000().up(em.queryRunner!));
   await migrate('up');
 }, 120_000);
 afterAll(async () => {
@@ -108,22 +117,28 @@ class Run {
   attempts = async () => (await ds.query<Array<{ computeAttempts: ComputeAttempt[] | null }>>(`SELECT "computeAttempts" FROM "flow_runs" WHERE "flowRunId" = $1`, [this.id]))[0].computeAttempts;
 }
 
+const refusedRuns = {
+  query: (sql: string, params: unknown[]) => ds.query(sql, params),
+  delete: ({ flowRunId, organizationId }: RefusedFlowCompute) => ds.query(`DELETE FROM "refused_flow_compute" WHERE "flowRunId" = $1 AND "organizationId" = $2`, [flowRunId, organizationId]),
+} as unknown as Repository<RefusedFlowCompute>;
+
 /** Charges a run as token-svc would, which keeps one event per idempotency key. */
 function billing() {
   const debits = new Map<string, number>();
-  const recordFlowComputeAdmin = jest.fn(({ idempotencyKey, durationMs }: { idempotencyKey: string; durationMs: string }) => {
-    const replayed = debits.has(idempotencyKey);
-    if (!replayed) debits.set(idempotencyKey, Math.round(Number(durationMs) / 1000));
-    return Promise.resolve({ id: idempotencyKey, creditsChargedMicro: '1', replayed });
+  const recordFlowCompute = jest.fn(({ flowRunId, durationMs }: FlowComputeRecord) => {
+    const replayed = debits.has(flowRunId);
+    if (!replayed) debits.set(flowRunId, Math.round(durationMs / 1000));
+    return Promise.resolve({ blocks: 1, event: { id: flowRunId, replayed } });
   });
   const update = (_where: unknown, { computeChargedAt }: { computeChargedAt: Date }) => ds.query(`UPDATE "flow_runs" SET "computeChargedAt" = $2 WHERE "flowRunId" = $1`, [(_where as { flowRunId: string }).flowRunId, computeChargedAt]);
   const service = new FlowComputeChargeService(
     { update } as unknown as Repository<FlowRun>,
     { query: (sql: string, params: unknown[]) => ds.query(sql, params) } as unknown as Repository<FlowRun>,
-    { recordFlowComputeAdmin } as unknown as TokenSvcClientService,
+    { recordFlowCompute } as unknown as UsageMetersService,
     { sendMessage: jest.fn() } as unknown as KFEventEmitterV2,
+    refusedRuns,
   );
-  return { charge: (run: Run) => service.chargeForRun(run.id, ORG), debit: (run: Run) => debits.get(run.id), recordFlowComputeAdmin };
+  return { charge: (run: Run) => service.chargeForRun(run.id, ORG), debit: (run: Run) => debits.get(run.id), recordFlowCompute };
 }
 async function chargeOf(run: Run): Promise<number | undefined> {
   const b = billing();
@@ -341,7 +356,7 @@ describe('the compute that a run is charged for', () => {
     await (await run.claimed()).ends(5);
     const b = billing();
     await Promise.all([b.charge(run), b.charge(run), b.charge(run)]);
-    expect(new Set(b.recordFlowComputeAdmin.mock.calls.map(([body]) => body.durationMs)).size).toBe(1);
+    expect(new Set(b.recordFlowCompute.mock.calls.map(([body]) => body.durationMs)).size).toBe(1);
     expect(b.debit(run)).toBe(60);
     expect(await b.charge(run)).toBe('skipped_already_charged');
   });
@@ -357,6 +372,56 @@ describe('the compute that a run is charged for', () => {
     expect(await picked()).toEqual([waiting.id, free.id]);
     const b = billing();
     expect([await b.charge(waiting), await b.charge(free)]).toEqual(['charged', 'free_platform_fault']);
+    expect(await picked()).toEqual([]);
+  });
+});
+
+describe('a run that token-svc refuses', () => {
+  const picked = async () => (await ds.query<Array<{ flowRunId: string }>>(UNCHARGED_TERMINAL_RUNS_SQL, [10, 0, null, null, []])).map((r) => r.flowRunId);
+  /** Seconds until its next turn, null once there is none. */
+  const wait = async (run: Run) => (await ds.query<Array<{ s: number | null }>>(`SELECT EXTRACT(EPOCH FROM "nextAttemptAt" - now())::float AS s FROM "refused_flow_compute" WHERE "flowRunId" = $1`, [run.id]))[0]?.s;
+  const due = (run: Run) => ds.query(`UPDATE "refused_flow_compute" SET "nextAttemptAt" = now() - interval '1 second' WHERE "flowRunId" = $1`, [run.id]);
+  const ended = async () => {
+    const run = await (await Run.queued()).claimed();
+    await run.ends(60);
+    return run;
+  };
+  beforeEach(() => ['warn', 'error'].forEach((level) => jest.spyOn(Logger.prototype, level as 'warn').mockImplementation(() => undefined)));
+  afterEach(() => jest.restoreAllMocks());
+
+  it('waits longer after each refusal, up to a day, and is left alone after the last', async () => {
+    const run = await ended();
+    const b = billing();
+    b.recordFlowCompute.mockRejectedValue(new NotFoundException());
+    const waits: number[] = [];
+    for (let n = 1; n < MAX_REFUSALS; n++) {
+      expect(await picked()).toEqual([run.id]);
+      expect(await b.charge(run)).toBe('refused_organization');
+      waits.push(Math.round((await wait(run))! / 60));
+      expect(await picked()).toEqual([]);
+      await due(run);
+    }
+    expect(waits).toEqual([15, 30, 60, 120, 240, 480, 960, 1440, 1440]);
+
+    await b.charge(run);
+    expect(await wait(run)).toBeNull();
+    expect(await picked()).toEqual([]);
+    expect(b.recordFlowCompute).toHaveBeenCalledTimes(MAX_REFUSALS);
+
+    // Without the row it has its turn again.
+    await ds.query(`DELETE FROM "refused_flow_compute"`);
+    expect(await picked()).toEqual([run.id]);
+  });
+
+  it('is charged at its next turn once token-svc takes it, and nothing of the refusal stays', async () => {
+    const run = await ended();
+    const b = billing();
+    b.recordFlowCompute.mockRejectedValueOnce(new BadRequestException('meter is inactive'));
+    expect(await b.charge(run)).toBe('refused_run');
+    await due(run);
+    expect(await b.charge(run)).toBe('charged');
+    expect(b.debit(run)).toBe(60);
+    expect(await wait(run)).toBeUndefined();
     expect(await picked()).toEqual([]);
   });
 });
@@ -386,8 +451,9 @@ describe('the allowance for what is lost (D117)', () => {
     const service = new FlowComputeChargeService(
       { update: jest.fn() } as unknown as Repository<FlowRun>,
       { query: (sql: string, params: unknown[]) => ds.query(sql, params) } as unknown as Repository<FlowRun>,
-      { recordFlowComputeAdmin: ({ durationMs }: { durationMs: string }) => (debits.push(Number(durationMs)), Promise.resolve({ id: 'x', creditsChargedMicro: '1', replayed: false })) } as unknown as TokenSvcClientService,
+      { recordFlowCompute: ({ durationMs }: FlowComputeRecord) => (debits.push(durationMs), Promise.resolve({ blocks: 1, event: { id: 'x', replayed: false } })) } as unknown as UsageMetersService,
       { sendMessage: jest.fn() } as unknown as KFEventEmitterV2,
+      refusedRuns,
     );
     await service.chargeForRun(run.id, org);
     return debits.length > 0 ? Math.round(debits[0] / 60_000) : 0;

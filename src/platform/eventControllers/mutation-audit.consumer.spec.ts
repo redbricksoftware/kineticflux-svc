@@ -534,12 +534,12 @@ describe('MutationAuditConsumer', () => {
   describe('token_webhook.alert.received', () => {
     it('uses SYSTEM actorUserId + captures threshold fields in metadata', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTokenWebhookAlertReceived({ organizationId: ORG_A, periodKey: '2026-12', thresholdKind: 'PCT_80', spentCredits: '800', allotmentCredits: '1000' });
+      await consumer.onTokenWebhookAlertReceived({ organizationId: ORG_A, eventType: 'credit.threshold', periodKey: '2026-12', thresholdKind: 'PCT_80', spentCredits: '800', allotmentCredits: '1000' });
       const row = saved(auditWrite);
       expect(row.action).toBe('token_webhook.alert.received');
       expect(row.actorUserId).toBe(SYSTEM_USER);
       expect(row.targetOrgId).toBe(ORG_A);
-      expect(row.metadata).toEqual({ periodKey: '2026-12', thresholdKind: 'PCT_80', spentCredits: '800', allotmentCredits: '1000' });
+      expect(row.metadata).toEqual({ eventType: 'credit.threshold', meterSlug: null, periodKey: '2026-12', thresholdKind: 'PCT_80', spentCredits: '800', allotmentCredits: '1000' });
     });
   });
 

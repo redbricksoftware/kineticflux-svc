@@ -2,7 +2,7 @@ import { BadRequestException, Logger } from '@nestjs/common';
 import * as opentelemetry from '@opentelemetry/api';
 import type { Repository } from 'typeorm';
 import type { FlowRunVertexResult } from '@kineticflux/shared-dto';
-import type { PostAdminUsageDTO } from '../../token-svc/dto/index.js';
+import type { UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
 import type { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
@@ -13,7 +13,7 @@ interface RepoMock {
   update: jest.Mock<Promise<{ affected: number }>, [Record<string, unknown>, Record<string, unknown>]>;
 }
 interface TokenSvcMock {
-  recordUsageAdmin: jest.Mock<Promise<{ id: string; replayed: boolean; costCents: string; costUsd: string }>, [PostAdminUsageDTO]>;
+  recordUsageAdmin: jest.Mock<Promise<{ id: string; replayed: boolean; costCents: string; costUsd: string }>, [UsageRecord]>;
 }
 const asRepo = (m: RepoMock): Repository<FlowRunVertexResult> => m as unknown as Repository<FlowRunVertexResult>;
 const asTokenSvc = (m: TokenSvcMock): TokenSvcClientService => m as unknown as TokenSvcClientService;
@@ -194,7 +194,7 @@ describe('UsageEventRetrySchedule', () => {
     expect(sql).toContain('COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)');
   });
 
-  it('reconstructs PostAdminUsageDTO from row + calls recordUsageAdmin per appliedEventSeq', async () => {
+  it('reconstructs the usage from row + calls recordUsageAdmin per appliedEventSeq', async () => {
     const row = makeRow({
       inputTokens: '600',
       outputTokens: '300',
@@ -411,18 +411,14 @@ describe('UsageEventRetrySchedule', () => {
 
   // ─── ROULETTE-2B-FU(e): BYO waiver parity between cron retry and live ingress ──
   //
-  // token-svc waives Flux Credits only when the submission SAYS providerSource=BYO
-  // (UsageService.record: BYO ⇒ billable=false, waivedReason=BYO). The cron used to
-  // omit the field, so token-svc applied its no-context default — billable, no
-  // waiver — and an org running on its OWN API key was re-billed on the retry path
-  // for usage the live path had waived. The stored reject body carried the field
-  // but the live POST did not, so the two disagreed about the same money.
+  // An org on its OWN key must not be charged on the retry path for what the live path
+  // waives, so the row hands on who paid, and the stored reject is what was sent.
 
-  it('BYO waiver parity: the cron live-POST body carries providerSource=BYO, exactly as live ingress does', async () => {
+  it('BYO waiver parity: the cron live-POST says that the own key paid, exactly as live ingress does', async () => {
     const { sched, tokenSvc } = makeSchedule([makeRow({ providerSource: 'BYO' })]);
     await sched.sweep();
     expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
-    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ providerSource: 'BYO' });
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0].payer).toEqual({ source: 'BYO' });
   });
 
   it('BYO waiver parity: the stored reject body is the SAME body that was POSTed (one shape, no drift)', async () => {
@@ -432,13 +428,13 @@ describe('UsageEventRetrySchedule', () => {
     const posted = tokenSvc.recordUsageAdmin.mock.calls[0][0];
     const stored = droppedUsage.insertRejection.mock.calls[0][0].submissionBody as Record<string, unknown>;
     expect(stored).toEqual(posted);
-    expect(stored).toMatchObject({ providerSource: 'BYO' });
+    expect(stored['payer']).toEqual({ source: 'BYO' });
   });
 
-  it('KF_TIER parity: the live POST carries providerSource + tierKey + tierVersion, so the tier credit charge actually lands', async () => {
+  it('KF_TIER parity: the live POST carries source, tier and version, so the tier credit charge actually lands', async () => {
     const { sched, tokenSvc } = makeSchedule([makeRow({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' })]);
     await sched.sweep();
-    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' });
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ payer: { source: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' } });
   });
 
   it('served identity: a row carrying KF_TIER + tierKey/tierVersion stores the FULL identity for faithful replay', async () => {
@@ -446,29 +442,17 @@ describe('UsageEventRetrySchedule', () => {
     tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new (await import('@nestjs/common')).BadRequestException('Unknown model'));
     await sched.sweep();
     const storedBody = droppedUsage.insertRejection.mock.calls[0][0].submissionBody as Record<string, unknown>;
-    expect(storedBody).toMatchObject({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' });
+    expect(storedBody).toMatchObject({ payer: { source: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' } });
   });
 
-  it('a row with NO recorded providerSource omits the field rather than inventing a BYO waiver', async () => {
-    // Null here means "svc never persisted a billing source" (legacy row), which
-    // is NOT the same as live ingress's "the runner did not tier-route ⇒ BYO".
-    // Claiming a waiver we have no record of would be a revenue leak, so the row
-    // falls through to token-svc's billable default instead.
+  it('a row with NO recorded source is not charged: the key may have been the own one of the org', async () => {
     const { sched, tokenSvc } = makeSchedule([makeRow({ providerSource: null })]);
     await sched.sweep();
-    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('providerSource');
-  });
-
-  it('a BYO row with no tier identity does not smuggle empty tierKey/tierVersion into the body', async () => {
-    const { sched, tokenSvc } = makeSchedule([makeRow({ providerSource: 'BYO', tierKey: null, tierVersion: null })]);
-    await sched.sweep();
-    const call = tokenSvc.recordUsageAdmin.mock.calls[0][0];
-    expect(call).not.toHaveProperty('tierKey');
-    expect(call).not.toHaveProperty('tierVersion');
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0].payer).toEqual({ source: 'UNKNOWN' });
   });
 
   // The waiver is scoped to the LLM/agent usage charge ONLY. Flow-run compute
-  // credits (token-svc's flow_compute_events, charged per run from the run's own
+  // credits (a meter of token-svc, counted per run from the run's own
   // duration) are a separate ledger this path must never reach into: a retry or
   // replay of dropped LLM usage must not extend, re-charge, or re-time the run
   // that produced it. Structurally pinned here — the sweep's ONLY outbound call

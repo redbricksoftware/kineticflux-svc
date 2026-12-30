@@ -27,7 +27,8 @@ import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource } from 'typeorm';
 import { AddComputeChargedAtToFlowRuns1780470000000 } from '../../migrations/1780470000000-AddComputeChargedAtToFlowRuns.js';
 import { AddFlowRunsComputeAttempts1781400000000 } from '../../migrations/1781400000000-AddFlowRunsComputeAttempts.js';
-import { SWEEP_BATCH_SIZE, SWEEP_GRACE_SECONDS, UNCHARGED_TERMINAL_RUNS_SQL } from './flowComputeSweep.schedule.js';
+import { CreateRefusedFlowComputeAndCreditLimitStates1781540000000 } from '../../migrations/1781540000000-CreateRefusedFlowComputeAndCreditLimitStates.js';
+import { FORGET_REFUSED_RUNS_SQL, SWEEP_BATCH_SIZE, SWEEP_GRACE_SECONDS, UNCHARGED_TERMINAL_RUNS_SQL } from './flowComputeSweep.schedule.js';
 
 const uuid = (): string => randomUUID();
 
@@ -142,12 +143,17 @@ beforeAll(async () => {
   });
   await ds.initialize();
   await ds.query(CREATE_SCHEMA_SQL);
+  // For the migration of the refused runs.
+  await ds.query(`CREATE TABLE "organizations" ("organizationId" uuid PRIMARY KEY)`);
+  await ds.query(`CREATE TABLE "unsent_usage" ("body" jsonb NOT NULL)`);
+  await ds.query(`CREATE TABLE "token_webhook_configs" ("organizationId" uuid PRIMARY KEY, "tokenSvcOrgId" text)`);
 
   // The REAL migration, against the REAL partitioned shape.
   const qr = ds.createQueryRunner();
   try {
     await new AddComputeChargedAtToFlowRuns1780470000000().up(qr);
     await new AddFlowRunsComputeAttempts1781400000000().up(qr);
+    await new CreateRefusedFlowComputeAndCreditLimitStates1781540000000().up(qr);
   } finally {
     await qr.release();
   }
@@ -292,4 +298,13 @@ describe('UNCHARGED_TERMINAL_RUNS_SQL against real Postgres', () => {
 
     expect(await pickCandidates()).toEqual([dated, defaulted]);
   });
+});
+
+it('forgets refused runs that are gone or charged after all, and keeps those that are still uncharged', async () => {
+  const org = uuid();
+  await ds.query(`INSERT INTO "organizations" VALUES ($1)`, [org]);
+  const [uncharged, charged] = [await insertRun({ status: 'SUCCEEDED' }), await insertRun({ status: 'SUCCEEDED', computeChargedAt: new Date() })];
+  await ds.query(`INSERT INTO "refused_flow_compute" ("flowRunId", "organizationId", "refusals", "lastRefusal") SELECT id, $2, 10, 'x' FROM unnest($1::uuid[]) id`, [[uncharged, charged, uuid()], org]);
+  await ds.query(FORGET_REFUSED_RUNS_SQL);
+  expect(await ds.query(`SELECT "flowRunId" FROM "refused_flow_compute"`)).toEqual([{ flowRunId: uncharged }]);
 });

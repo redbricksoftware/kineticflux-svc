@@ -2,8 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, UpdateResult } from 'typeorm';
 import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun } from '@kineticflux/shared-dto';
-import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
-import type { KeyedUsage } from '../../token-svc/entities/unsent-usage.entity.js';
+import type { UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import { LlmResponseError, type LlmCompleteResult, type LlmProvider, type LlmUsage } from '../../assist/llm/types.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
@@ -318,7 +317,7 @@ export class DiagnosisJobService {
       // BILLING DECISION — meter it anyway. Returning here (the old behaviour) put
       // real platform cash on the wire with no usage_event to charge it against,
       // which is precisely the unbilled-platform-spend class R1 closed by introducing
-      // providerSource=PLATFORM. It is also the same call `liveCreditHoldId` already
+      // payer PLATFORM. It is also the same call `liveCreditHoldId` already
       // makes for a dead credit hold: once the money is spent, "abandon it" would
       // lose the result AND leave the spend unbilled, so we keep the billing half.
       //
@@ -436,7 +435,7 @@ export class DiagnosisJobService {
   /**
    * Meter the diagnosis spend on token-svc.
    *
-   * The `providerSource` is the whole billing decision, and it follows which key
+   * The `payer` is the whole billing decision, and it follows which key
    * actually paid the provider:
    *
    *   - `resolved.source === 'org'` (or `'user'`) → `BYO`. The org's own API key
@@ -448,14 +447,12 @@ export class DiagnosisJobService {
    *     refused to diagnose an org with no credits; this is what finally spends
    *     them, so the gate now guards a real charge rather than a notional one.
    *
-   * `KF_TIER` is deliberately never used. It hard-requires `tierKey`+`tierVersion`
-   * and prices via `tierRates.resolveForCharge`, but `TierKeyENUM` is the
+   * `KF_TIER` is deliberately never used: it needs a tier, and `TierKeyENUM` is the
    * SWIFT/FOCUS/DEEP ROUTING catalog — a tier is a routing decision the run pipeline
    * makes, and auto-diagnosis is not tier-routed (it resolves a direct provider key
    * + modelId from the Assist config). Naming a tier would price the call at a rate
    * it was never served through. `PLATFORM` exists precisely so a tier-less,
-   * platform-funded call can be charged at its true cost — see token-svc
-   * `usage.service.ts`'s PLATFORM arm (R1, closing SVC-DIAG-16).
+   * platform-funded call can be charged at its true cost (SVC-DIAG-16).
    *
    * The charge is derived entirely from the token counts on this body: token-svc
    * prices the event from its OWN catalog, so no cost travels on the wire. `costUsd`
@@ -476,8 +473,8 @@ export class DiagnosisJobService {
    * reserve and `holds.creditReservationId` is correctly absent — the fail-open null
    * is dropped by `liveCreditHoldId` / the conditional spread below.)
    *
-   * The `assistant` flag is NEVER set — auto-diagnosis is a metered feature, not the
-   * bundled (waived) Assistant.
+   * Never `ASSISTANT` either: auto-diagnosis is a metered feature, not the bundled
+   * (waived) assistant.
    */
   private async recordUsage(
     diagnosis: FlowDiagnosis,
@@ -491,7 +488,7 @@ export class DiagnosisJobService {
     const platformKey = resolved.source === 'platform';
     if (platformKey) this.trackBilledPlatformSpend(diagnosis, resolved.modelId, costUsd);
     const creditReservationId = this.liveCreditHoldId(diagnosis, holds, creditHold);
-    const body: KeyedUsage = {
+    const record: UsageRecord = {
       orgId: organizationId,
       name: 'auto_diagnosis',
       occurredAt: new Date().toISOString(),
@@ -502,7 +499,7 @@ export class DiagnosisJobService {
       cacheWriteTokens: String(usage.cacheCreationTokens),
       cacheReadTokens: String(usage.cacheReadTokens),
       idempotencyKey: diagnosisId,
-      providerSource: platformKey ? ProviderSourceENUM.PLATFORM : ProviderSourceENUM.BYO,
+      payer: { source: platformKey ? 'PLATFORM' : 'BYO' },
       // R4 item 3: net this charge against the holds eligibility took for it,
       // inside token-svc's usage transaction. Spread conditionally so a
       // fail-open reserve (null id) sends no key at all — matching how the
@@ -518,12 +515,11 @@ export class DiagnosisJobService {
         // diagnosis, independent of how it was billed. The companion
         // `unbilledPlatformCostUsd` field is GONE — the spend is billed now, and a
         // marker naming an unrecovered amount would be a lie a future true-up
-        // could act on. token-svc persists the authoritative billing source on the
-        // row itself (usage_events.provider_source).
+        // could act on. Who paid is in the metadata as well, see `toAdminUsageBody`.
         ...(platformKey ? { assistPlatformKey: true } : {}),
       },
     };
-    const { settled } = await this.outbox.send(body);
+    const { settled } = await this.outbox.send(record);
     return { posted: settled.then((result) => this.usageSettled(diagnosis, creditReservationId, result)) };
   }
 
@@ -643,7 +639,7 @@ export class DiagnosisJobService {
     if (costUsd !== null) {
       KFMetrics.diagnosisBilledPlatformCostMicroUsd.add(Math.round(Number(costUsd) * 1_000_000), { model: modelId });
     }
-    this.log.debug(`diagnosis ${diagnosisId}: platform-key spend of ${costUsd === null ? 'an unpriced amount' : `$${costUsd}`} charged back to org=${organizationId} as providerSource=PLATFORM`);
+    this.log.debug(`diagnosis ${diagnosisId}: platform-key spend of ${costUsd === null ? 'an unpriced amount' : `$${costUsd}`} charged back to org=${organizationId} with the payer PLATFORM`);
   }
 
   /** Cost via CostCalculatorService; null (not a failure) when the model is uncatalogued. */

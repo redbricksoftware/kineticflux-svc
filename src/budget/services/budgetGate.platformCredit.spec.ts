@@ -2,6 +2,7 @@ import { BudgetGate } from './budgetGate.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import type { TokenSvcClientService, ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { limitsUnknown } from '../../../test-support/creditLimits.js';
 
 /**
  * WS-D/R4b — `reserveCreditsForPlatformCost` is the bridge between what svc can
@@ -36,7 +37,7 @@ describe('BudgetGate.reserveCreditsForPlatformCost', () => {
       consumeCredits: jest.fn(),
       releaseCredits: jest.fn(),
     };
-    return { gate: new BudgetGate(tokenSvc as unknown as TokenSvcClientService), tokenSvc };
+    return { gate: new BudgetGate(tokenSvc as unknown as TokenSvcClientService, limitsUnknown()), tokenSvc };
   }
 
   it('prices the hold with token-svc’s PLATFORM formula and reserves it', async () => {

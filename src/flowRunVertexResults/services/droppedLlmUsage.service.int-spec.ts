@@ -11,6 +11,8 @@ import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEve
 import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
+import type { UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
@@ -56,7 +58,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
     // Single test DB, no separate read replica here — the same repo instance
     // stands in for both the write and 'read' injection points (matches
     // tier-org-config.service.int-spec.ts's identical convention).
-    svc = new DroppedLlmUsageService(repo, repo, flowRunRepo, new KFEventEmitterV2(new EventEmitter2()), { recordUsageAdmin: jest.fn() } as unknown as TokenSvcClientService);
+    svc = new DroppedLlmUsageService(repo, repo, flowRunRepo, new KFEventEmitterV2(new EventEmitter2()), { recordUsageAdmin: jest.fn() } as unknown as TokenSvcClientService, {} as unknown as UsageMetersService);
 
     // Install the dev-only org-filter guard on the (single) DataSource —
     // exactly what app boot does in dev/CI/staging (src/main.ts). This is
@@ -115,7 +117,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
   it('resolveBilled() settles only the open record of that key and organization (svc-090-01)', async () => {
     const body = { orgId, occurredAt: new Date().toISOString() };
     const keys = [`${runId}:v1:1`, `${runId}:v1:2`];
-    for (const idempotencyKey of keys) await svc.insertRejection({ organizationId: orgId, flowRunId: runId, vertexId: 'v1', idempotencyKey, reason: 'retry_exhausted', submissionBody: body });
+    for (const idempotencyKey of keys) await svc.insertRejection({ organizationId: orgId, flowRunId: runId, vertexId: 'v1', idempotencyKey, reason: 'retry_exhausted', submissionBody: body as UsageRecord });
 
     await svc.resolveBilled(randomUUID(), keys[0], 'other-org');
     await svc.resolveBilled(orgId, keys[0], 'event-1');
@@ -216,7 +218,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
         vertexId: 'v1',
         idempotencyKey: `${ids.flowRunId}:v1:reject-0`,
         reason: 'upstream_catalog_miss',
-        submissionBody: { inputTokens: '20', outputTokens: '8', cacheWriteTokens: '0', cacheReadTokens: '0', occurredAt },
+        submissionBody: { inputTokens: '20', outputTokens: '8', cacheWriteTokens: '0', cacheReadTokens: '0', occurredAt } as UsageRecord,
       });
 
       const records = await svc.findByRunId(ids.orgId, ids.flowRunId);
@@ -250,9 +252,9 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
    * submitted twice must resolve to exactly one persisted row.
    */
   it('listUnresolved() pages through what can be replayed, and says why not (svc-053-03)', async () => {
-    const body = { orgId, llm: 'openai', model: 'gpt-x', occurredAt: '2026-07-18T00:00:00.000Z', inputTokens: '3' };
+    const body = { orgId, llm: 'openai', model: 'gpt-x', occurredAt: '2026-07-18T00:00:00.000Z', inputTokens: '3', payer: { source: 'PLATFORM' } };
     const reject = (key: string, submissionBody: Record<string, unknown>, reason = 'upstream_catalog_miss') =>
-      svc.insertRejection({ organizationId: orgId, flowRunId: runId, vertexId: 'v', idempotencyKey: `${runId}:${key}`, reason, submissionBody: { ...submissionBody, idempotencyKey: `${runId}:${key}` } });
+      svc.insertRejection({ organizationId: orgId, flowRunId: runId, vertexId: 'v', idempotencyKey: `${runId}:${key}`, reason, submissionBody: { ...submissionBody, idempotencyKey: `${runId}:${key}` } as UsageRecord });
     for (const key of ['a', 'b', 'c']) await reject(key, body);
     await reject('d', { ...body, model: '' });
     await svc.resolveBilled(orgId, `${runId}:b`, 'evt');
@@ -273,7 +275,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
 
   it('insertRejection is idempotent on redelivery of the same idempotencyKey (real unique index)', async () => {
     const occurredAt = new Date().toISOString();
-    const submissionBody = { inputTokens: '20', outputTokens: '8', cacheWriteTokens: '0', cacheReadTokens: '0', occurredAt };
+    const submissionBody = { inputTokens: '20', outputTokens: '8', cacheWriteTokens: '0', cacheReadTokens: '0', occurredAt } as UsageRecord;
     const rejection = {
       organizationId: orgId,
       flowRunId: runId,

@@ -4,8 +4,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
-import { UnsentUsage, type KeyedUsage } from '../entities/unsent-usage.entity.js';
+import { UnsentUsage } from '../entities/unsent-usage.entity.js';
 import { classifyMeteringError, isPermanentTokenSvcError, tokenSvcStatus } from '../tokenSvcErrorClass.js';
+import type { UsageRecord } from '../usage/usageRecord.js';
 import { TokenSvcClientService } from './token-svc-client.service.js';
 
 type Taken = Awaited<ReturnType<TokenSvcClientService['recordUsageAdmin']>>;
@@ -32,7 +33,7 @@ function failsFor(err: unknown): 'all' | 'organization' | 'row' {
 
 /**
  * Posts usage to token-svc and keeps what it does not take, until it does: the vendor has
- * been paid already. Refused usage, of a model without a price for example, is sent again,
+ * been paid already. Refused usage, of an organization that is suspended for example, is sent again,
  * too, only less often, and is never given up. (D105)
  *
  * An event is known by the key it was made with, so sending one twice charges it once.
@@ -52,7 +53,7 @@ export class UsageOutboxService {
    * Resolves as soon as the usage is kept, or could not be: an answer to a user waits for no
    * more than that. `settled` tells how the post went. Neither ever rejects.
    */
-  async send(body: KeyedUsage): Promise<{ settled: Promise<UsageSettlement> }> {
+  async send(body: UsageRecord): Promise<{ settled: Promise<UsageSettlement> }> {
     let kept = false;
     const keeping = this.keep(body).then(
       () => void (kept = true),
@@ -111,7 +112,7 @@ export class UsageOutboxService {
     return this.rows.query(`/* @cross-org: metric over the unsent usage of every org */ SELECT "vendor", "model", COUNT(*)::int AS "count" FROM "unsent_usage" GROUP BY 1, 2`);
   }
 
-  private async keep(body: KeyedUsage): Promise<void> {
+  private async keep(body: UsageRecord): Promise<void> {
     await this.rows.query(
       `INSERT INTO "unsent_usage" ("organizationId", "idempotencyKey", "vendor", "model", "body", "nextAttemptAt")
        VALUES ($1, $2, $3, $4, $5::jsonb, now() + $6 * interval '1 second') ON CONFLICT ("organizationId", "idempotencyKey") DO NOTHING`,
@@ -131,7 +132,7 @@ export class UsageOutboxService {
   }
 
   /** A row that stays by mistake is sent again, and token-svc says that it has it. */
-  private async forget(body: KeyedUsage): Promise<void> {
+  private async forget(body: UsageRecord): Promise<void> {
     try {
       await this.rows.delete({ organizationId: body.orgId, idempotencyKey: body.idempotencyKey });
     } catch (err) {
@@ -139,7 +140,7 @@ export class UsageOutboxService {
     }
   }
 
-  private async postpone(body: KeyedUsage, err: unknown, since: Date): Promise<void> {
+  private async postpone(body: UsageRecord, err: unknown, since: Date): Promise<void> {
     const refused = isPermanentTokenSvcError(err);
     const [first, most] = refused ? BACK_OFF_SECONDS.refused : BACK_OFF_SECONDS.outage;
     try {
@@ -154,10 +155,10 @@ export class UsageOutboxService {
     if (refused || Date.now() - since.getTime() > ALERT_AFTER_MS) await this.alert(body, err);
   }
 
-  /** One line a model and day, for an alert: staff has to add a price, or to look at token-svc. */
-  private async alert({ llm, model }: KeyedUsage, err: unknown): Promise<void> {
+  /** One line a model and day, for an alert: staff has to look at token-svc. */
+  private async alert({ llm, model }: UsageRecord, err: unknown): Promise<void> {
     const first = await this.redis.set(`usage:unsent:alerted:${llm}:${model}`, '1', 'EX', ALERT_EVERY_SECONDS, 'NX').catch(() => 'OK');
     if (first !== 'OK') return;
-    this.log.error(`usage_not_charged vendor=${llm} model=${model}: token-svc does not take its usage (${classifyMeteringError(err)}: ${(err as Error).message}). It is kept and sent again; if the model has no price, add one.`);
+    this.log.error(`usage_not_charged vendor=${llm} model=${model}: token-svc does not take its usage (${classifyMeteringError(err)}: ${(err as Error).message}). It is kept and sent again.`);
   }
 }

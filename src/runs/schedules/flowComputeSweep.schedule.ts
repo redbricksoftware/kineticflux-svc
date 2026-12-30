@@ -1,5 +1,5 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { SchedulerRegistry } from '@nestjs/schedule';
+import { Cron, CronExpression, SchedulerRegistry } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { metrics } from '@opentelemetry/api';
@@ -33,7 +33,8 @@ const TERMINAL_STATUS_SQL = [...TERMINAL_STATUSES].map((s) => `'${s}'`).join(', 
  * predicate against real Postgres rather than a paraphrase of it (same
  * discipline as `ORPHANED_VERTEX_ID_SUBQUERY`). `$1` is the batch size, `$2` the
  * grace window in seconds. `$3` and `$4` are the last row of the batch before (or
- * NULL), and `$5` the organizations to leave out.
+ * NULL), and `$5` the organizations to leave out. A run that token-svc has refused is left
+ * out until its next attempt is due, and for good after the last one.
  *
  * Finished, terminal, past the grace window, still unmarked, and either started or
  * ended while it waited for its next attempt (`startedAt` is null then, but earlier
@@ -57,6 +58,7 @@ const uncharged = (begun: string) => `(
      AND "status" IN (${TERMINAL_STATUS_SQL})
      AND ($3::timestamptz IS NULL OR ("finishedAt", "flowRunId") > ($3::timestamptz, $4::uuid))
      AND "organizationId"::text <> ALL($5::text[])
+     AND NOT EXISTS (SELECT 1 FROM "refused_flow_compute" r WHERE r."flowRunId" = "flow_runs"."flowRunId" AND (r."nextAttemptAt" IS NULL OR r."nextAttemptAt" > now()))
    ORDER BY "finishedAt" ASC, "flowRunId" ASC
    LIMIT $1)`;
 export const UNCHARGED_TERMINAL_RUNS_SQL = `/* @cross-org: system flow-compute sweep re-drives uncharged terminal runs for every org */
@@ -67,6 +69,14 @@ export const UNCHARGED_TERMINAL_RUNS_SQL = `/* @cross-org: system flow-compute s
   ) runs
    ORDER BY runs."finishedAt" ASC, "flowRunId" ASC
    LIMIT $1`;
+
+/**
+ * Rows of runs that are gone with their month, or charged after all by another server. Nothing
+ * else removes them: `flow_runs` is partitioned, so no foreign key can point to a run.
+ */
+export const FORGET_REFUSED_RUNS_SQL = `/* @cross-org: housekeeping over the refused runs of every org */
+  DELETE FROM "refused_flow_compute" r
+   WHERE NOT EXISTS (SELECT 1 FROM "flow_runs" f WHERE f."flowRunId" = r."flowRunId" AND f."computeChargedAt" IS NULL)`;
 
 interface UnchargedRunRow {
   flowRunId: string;
@@ -91,14 +101,11 @@ interface UnchargedRunRow {
  *
  * The batch stops on the first TRANSIENT failure — token-svc being down means
  * the other 199 rows will fail identically, and they keep until the next tick.
- * A PERMANENT rejection does not stop it: those rows are our own defect and,
- * because the batch is ordered oldest-first, one of them would otherwise sit at
- * the head of every future batch and starve everything behind it. For the same
- * reason rejected rows do not count towards the size of a pass, which goes on
- * behind them, and an organization that token-svc does not know is asked for once
- * in a pass and then left out: it can have more stuck runs than a batch holds.
- * Rejections have a limit of their own (svc-992-05); the next pass goes on where
- * this one stopped, and starts over once it has seen the last row.
+ * A refusal does not stop it, and does not count towards the size of a pass: the runs
+ * behind it can be charged. An organization that token-svc does not know, or that is
+ * inactive, is asked for once in a pass and then left out: it can have more stuck runs than
+ * a batch holds. Refusals have a limit of their own (svc-992-05); the next pass goes on
+ * where this one stopped, and starts over once it has seen the last row.
  */
 @Injectable()
 export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
@@ -113,6 +120,7 @@ export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(FlowRun, 'read') private readonly runsRead: Repository<FlowRun>,
     private readonly charges: FlowComputeChargeService,
     private readonly scheduler: SchedulerRegistry,
+    @InjectRepository(FlowRun) private readonly runs: Repository<FlowRun>,
   ) {
     this.sweptCounter = metrics.getMeter('kf-svc').createCounter('kf.flow_compute_sweep.runs_total', {
       description: 'Runs handled by the flow-compute catch-up sweep, by charge outcome',
@@ -154,15 +162,25 @@ export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** On every server: the second one finds nothing. From the primary, where a new run is never missing. */
+  @Cron(CronExpression.EVERY_DAY_AT_3AM)
+  async forgetRefusedRuns(): Promise<void> {
+    try {
+      await this.runs.query(FORGET_REFUSED_RUNS_SQL);
+    } catch (err) {
+      this.log.warn(`refused runs that are gone could not be removed: ${(err as Error).message}`);
+    }
+  }
+
   private async sweep(): Promise<void> {
-    const unknownOrgs = new Set<string>();
+    const refusedOrgs = new Set<string>();
     let left = SWEEP_BATCH_SIZE;
-    let rejectionsLeft = SWEEP_BATCH_SIZE;
+    let refusalsLeft = SWEEP_BATCH_SIZE;
     for (;;) {
-      const rows = await this.pickUncharged(this.after, [...unknownOrgs]);
+      const rows = await this.pickUncharged(this.after, [...refusedOrgs]);
       if (rows.length > 0) this.log.log(`flow-compute sweep: ${rows.length} uncharged terminal runs`);
       for (const row of rows) {
-        if (unknownOrgs.has(row.organizationId)) {
+        if (refusedOrgs.has(row.organizationId)) {
           this.after = row;
           continue;
         }
@@ -173,9 +191,9 @@ export class FlowComputeSweepSchedule implements OnModuleInit, OnModuleDestroy {
           return;
         }
         this.after = row;
-        if (outcome === 'failed_unknown_org') unknownOrgs.add(row.organizationId);
-        const rejected = outcome === 'failed_unknown_org' || outcome === 'failed_permanent';
-        if (rejected ? --rejectionsLeft === 0 : --left === 0) return;
+        if (outcome === 'refused_organization') refusedOrgs.add(row.organizationId);
+        const refused = outcome === 'refused_organization' || outcome === 'refused_run';
+        if (refused ? --refusalsLeft === 0 : --left === 0) return;
       }
       if (rows.length < SWEEP_BATCH_SIZE) {
         this.after = undefined;

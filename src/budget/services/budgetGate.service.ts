@@ -4,6 +4,7 @@ import { CreditCapWindowENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { TokenSvcClientService, type CreditHoldStatus, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
+import { CreditLimitStateService } from '../../token-svc/services/creditLimitState.service.js';
 import { MICRO_CREDITS_PER_CREDIT, platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
@@ -49,11 +50,10 @@ type CreditRefusal = Pick<ReserveCreditResponse, 'remainingCredits' | 'effective
  * which class their site is in. Do not add one back; a type-level test
  * (`budgetGate.onDegraded.spec.ts`) pins this and will fail if you do.
  *
- * ── Accepted cost, stated at ruling time ─────────────────────────────────────
- * A token-svc outage becomes a run-enqueue and Assist outage. That is the
- * intended trade. Do NOT hedge it with a circuit breaker or a grace window — a
- * bounded circuit breaker was considered and deliberately held as a FUTURE
- * hedge, so adding one here implements the rejected option.
+ * ── What an outage of token-svc costs ─────────────────────────────────────────
+ * `'deny'` refuses, unless the credit limits of the organization are known to be off
+ * (`CreditLimitStateService`): then token-svc could not have refused either. Do NOT add a
+ * circuit breaker or a grace window for the others; that was considered and rejected.
  */
 export type DegradedPosture = 'allow' | 'deny';
 
@@ -126,7 +126,10 @@ export class BudgetGate {
   /** By organization: the verdict that is on its way, or came less than CREDIT_VERDICT_MS ago. */
   private readonly verdicts = new Map<string, Promise<CreditVerdictDTO>>();
 
-  constructor(private readonly tokenSvc: TokenSvcClientService) {}
+  constructor(
+    private readonly tokenSvc: TokenSvcClientService,
+    private readonly creditLimits: CreditLimitStateService,
+  ) {}
 
   /**
    * SVC-SEC-054 — the single place a degradation is recorded, and (ruling #18)
@@ -138,8 +141,9 @@ export class BudgetGate {
    * places that disagree. `orgId` is deliberately in the LOG only, never a
    * metric attribute — it is unbounded cardinality.
    *
-   * Returns on `'allow'` (the caller then substitutes its own allow-verdict);
-   * THROWS {@link BudgetGateUnavailableException} on `'deny'`. The throw is the
+   * Returns on `'allow'` (the caller then substitutes its own allow-verdict), and on
+   * `'deny'` for an organization whose credit limits are known to be off: the outage hides
+   * no limit then. Otherwise `'deny'` THROWS {@link BudgetGateUnavailableException}. The throw is the
    * whole point of routing the posture through here rather than leaving it to
    * each branch: a branch cannot forget to honour it.
    *
@@ -150,18 +154,20 @@ export class BudgetGate {
    * See `KFMetrics.budgetGateFailOpen` / `budgetGateFailClosed` for the alerting
    * contract and for why the two are separate instruments.
    */
-  private recordDegraded(op: FailOpenOp, orgId: string, err: unknown, onDegraded: DegradedPosture, detail = ''): void {
+  private async recordDegraded(op: FailOpenOp, orgId: string, err: unknown, onDegraded: DegradedPosture, detail = ''): Promise<void> {
     const reason = err instanceof BudgetCheckTimeoutError ? 'timeout' : 'error';
-    const gate = ENFORCEMENT_OPS.has(op) ? 'enforcement' : 'settlement';
+    const limitsOff = onDegraded === 'deny' && (await this.creditLimits.areOff(orgId));
+    // `no_limits` does not count as a gate that failed open.
+    const gate = limitsOff ? 'no_limits' : ENFORCEMENT_OPS.has(op) ? 'enforcement' : 'settlement';
 
-    if (onDegraded === 'deny') {
+    if (onDegraded === 'deny' && !limitsOff) {
       KFMetrics.budgetGateFailClosed.add(1, { op, gate, reason });
       this.log.warn(`event=budget_gate_fail_closed op=${op} gate=${gate} reason=${reason} orgId=${orgId}${detail} err=${String(err)} — refusing admission (fail-closed)`);
       throw new BudgetGateUnavailableException(op);
     }
 
     KFMetrics.budgetGateFailOpen.add(1, { op, gate, reason });
-    this.log.warn(`event=budget_gate_fail_open op=${op} gate=${gate} reason=${reason} orgId=${orgId}${detail} err=${String(err)} — allowing (fail-open)`);
+    this.log.warn(`event=budget_gate_fail_open op=${op} gate=${gate} reason=${reason} orgId=${orgId}${detail} err=${String(err)} — allowing (${limitsOff ? 'the credit limits are off' : 'fail-open'})`);
   }
 
   /**
@@ -184,7 +190,7 @@ export class BudgetGate {
     try {
       return await this.recentVerdict(orgId);
     } catch (err) {
-      this.recordDegraded('credit_check', orgId, err, onDegraded);
+      await this.recordDegraded('credit_check', orgId, err, onDegraded);
       return null;
     }
   }
@@ -194,8 +200,14 @@ export class BudgetGate {
     const known = this.verdicts.get(orgId);
     if (known) return known;
     const ac = new AbortController();
+    const askedAt = new Date();
     const verdict = this.race(this.tokenSvc.creditCheck(orgId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/check', ac);
     this.verdicts.set(orgId, verdict);
+    // For the next outage. Beside the caller, who does not wait for it.
+    verdict.then(
+      ({ configured }) => this.creditLimits.remember(orgId, configured, askedAt),
+      () => undefined,
+    );
     const forget = () => void this.verdicts.delete(orgId);
     verdict.then(() => setTimeout(forget, CREDIT_VERDICT_MS).unref(), forget);
     return verdict;
@@ -215,7 +227,8 @@ export class BudgetGate {
    * An UNCONFIGURED org still passes: that is a healthy verdict saying there is
    * no policy to enforce, not a degradation, so `onDegraded` never applies to it.
    *
-   * When token-svc cannot be reached at all, `onDegraded` decides — and note the
+   * When token-svc cannot be reached at all, `onDegraded` decides, and with `'deny'` also
+   * whether the credit limits of the organization are known to be off — and note the
    * two throws are deliberately DIFFERENT types, so no caller can accidentally
    * report a billing outage as the org's own credit exhaustion.
    */
@@ -297,13 +310,16 @@ export class BudgetGate {
    */
   async reserveCredits(orgId: string, amountCreditsMicro: string, onDegraded: DegradedPosture, idempotencyKey?: string): Promise<CreditReservation> {
     const ac = new AbortController();
+    const askedAt = new Date();
     let res: ReserveCreditResponse;
     try {
       res = await this.race(this.tokenSvc.reserveCredits(orgId, amountCreditsMicro, idempotencyKey, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/reserve', ac);
     } catch (err) {
-      this.recordDegraded('credit_reserve', orgId, err, onDegraded);
+      await this.recordDegraded('credit_reserve', orgId, err, onDegraded);
       return { reservationId: null };
     }
+
+    void this.creditLimits.remember(orgId, res.configured, askedAt);
 
     // An unconfigured org has no allotment to hold against; a granted hold
     // carries its id. Both proceed.
@@ -405,7 +421,7 @@ export class BudgetGate {
       const res = await this.race(this.tokenSvc.getCreditPeg(ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/peg', ac);
       peg = this.parseNonNegativeBigInt(res?.creditValueMicroCents);
     } catch (err) {
-      this.recordDegraded('credit_peg', orgId, err, onDegraded);
+      await this.recordDegraded('credit_peg', orgId, err, onDegraded);
       return { reservationId: null };
     }
     if (peg === null || peg === 0n) {
@@ -454,7 +470,7 @@ export class BudgetGate {
       const res = await this.race(this.tokenSvc.extendCredits(orgId, reservationId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/extend', ac);
       return res.status;
     } catch (err) {
-      this.recordDegraded('credit_extend', orgId, err, 'allow', ` reservationId=${reservationId} (hold keeps its current expiry)`);
+      await this.recordDegraded('credit_extend', orgId, err, 'allow', ` reservationId=${reservationId} (hold keeps its current expiry)`);
       return 'unknown';
     }
   }
@@ -484,7 +500,7 @@ export class BudgetGate {
       }
       return res.status;
     } catch (err) {
-      this.recordDegraded('credit_consume', orgId, err, 'allow', ` reservationId=${reservationId}`);
+      await this.recordDegraded('credit_consume', orgId, err, 'allow', ` reservationId=${reservationId}`);
       return 'unknown';
     }
   }
@@ -508,7 +524,7 @@ export class BudgetGate {
     try {
       await this.race(this.tokenSvc.releaseCredits(orgId, reservationId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/release', ac);
     } catch (err) {
-      this.recordDegraded('credit_release', orgId, err, 'allow', ` reservationId=${reservationId} (reservation will expire via TTL)`);
+      await this.recordDegraded('credit_release', orgId, err, 'allow', ` reservationId=${reservationId} (reservation will expire via TTL)`);
     }
   }
 

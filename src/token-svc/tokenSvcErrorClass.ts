@@ -18,8 +18,9 @@ import { HttpException } from '@nestjs/common';
 // on the normal retry lane; if one never recovers, the 24h age-out belt
 // durably parks it with reason 'retry_age_out' instead of retrying forever.
 //
-// 408/429 are the classic transient 4xx (timeout / rate-limit) and always
-// stay retryable.
+// 408/429 are the classic transient 4xx (timeout / rate-limit) and stay retryable. The one
+// exception is a 429 for the hard cap of a meter: the time of the event decides which cap
+// counts, so sending it later changes nothing.
 const PERMANENT_4XX = new Set<number>([400, 422]);
 
 /**
@@ -34,23 +35,35 @@ export function tokenSvcStatus(err: unknown): number | undefined {
   return typeof s === 'number' ? s : undefined;
 }
 
+/** The machine-readable code in the answer of token-svc. */
+function codeOf(err: unknown): unknown {
+  const body = err instanceof HttpException ? err.getResponse() : undefined;
+  return typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
+}
+
 /**
  * True when a token-svc failure is a PERMANENT client error that re-submitting
  * the same body cannot fix (400 malformed, 422 well-formed-but-uncatalogued —
- * e.g. an unrecognized model). Every other status — including 401/403/404/409,
+ * e.g. an unrecognized model, and a hard cap that an event of a meter does not pass). Every other status — including 401/403/404/409,
  * 408/429, 5xx, timeouts, and network errors — is transient/retryable and
  * returns false; see PERMANENT_4XX above for why 401/403/404/409 stay off
  * this list despite being 4xx.
  */
 export function isPermanentTokenSvcError(err: unknown): boolean {
   const s = tokenSvcStatus(err);
-  return s !== undefined && PERMANENT_4XX.has(s);
+  return s !== undefined && (PERMANENT_4XX.has(s) || codeOf(err) === 'METER_HARD_CAP_EXCEEDED');
 }
 
-/** True when token-svc does not know the organization (yet): the same answer for whatever is sent for it. */
-export function isOrgNotProvisioned(err: unknown): boolean {
-  const body = err instanceof HttpException ? err.getResponse() : undefined;
-  return typeof body === 'object' && (body as { code?: unknown }).code === 'ORG_NOT_PROVISIONED';
+export const isConflict = (err: unknown): boolean => tokenSvcStatus(err) === 409;
+
+/**
+ * Why token-svc does not take an event of a meter although it was reached, or null. For the
+ * errors of `UsageMetersService`: there a 404 is an unknown organization, a 403 an inactive one.
+ */
+export function meterRefusalOf(err: unknown): 'organization' | 'event' | null {
+  const status = tokenSvcStatus(err);
+  if (status === 403 || status === 404) return 'organization';
+  return isPermanentTokenSvcError(err) ? 'event' : null;
 }
 
 /** The `reason` of `kf_metering_failures_total` for a failed submission. */

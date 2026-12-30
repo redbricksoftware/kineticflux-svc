@@ -36,7 +36,7 @@ describe('internal controllers skip the global throttler (RES-SVC-12)', () => {
       // Class-level internal auth. AgentBearerGuard is deliberately excluded:
       // on-prem agents are a different trust model with per-agent credentials,
       // and rate-limiting them is a live control, not an accident.
-      if (!/UseGuards\((?:[^)]*\b)?(?:InternalRunnerGuard|NotifyInternalGuard|SseGatewayInternalGuard)\b/.test(src)) continue;
+      if (!/UseGuards\((?:[^)]*\b)?(?:InternalRunnerGuard|SseGatewayInternalGuard)\b/.test(src)) continue;
       guarded += 1;
       if (!src.includes('@SkipThrottle()')) missing.push(file.replace(SRC_ROOT, 'src/'));
     }
@@ -44,6 +44,6 @@ describe('internal controllers skip the global throttler (RES-SVC-12)', () => {
     expect(missing).toEqual([]);
     // Negative control: if the guard-detection regex ever stops matching, the
     // assertion above passes vacuously against an empty set.
-    expect(guarded).toBeGreaterThanOrEqual(12);
+    expect(guarded).toBeGreaterThanOrEqual(11);
   });
 });

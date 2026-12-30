@@ -4,6 +4,9 @@ import { DelayedError, Job } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
+import type { ConnectorCallRecord } from '../../token-svc/usage/connectorCall.js';
+import type { UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { classifyMeteringError, isPermanentTokenSvcError, tokenSvcStatus } from '../../token-svc/tokenSvcErrorClass.js';
 import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
@@ -13,18 +16,25 @@ import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { TOO_MANY_REQUESTS } from '../../shared/http/upstreamRetry.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
-export interface UsageRetryJobData {
-  type: 'llm' | 'connector';
-  body: Record<string, unknown>;
+interface UsageJobTarget {
   orgId: string;
   flowRunId: string;
   vertexId: string;
+}
+interface LlmUsageJobData extends UsageJobTarget {
+  type: 'llm';
+  body: UsageRecord;
   // eventSeq is a Postgres bigint (the folded `ms * 1e5 + seq` stream id, ~1.7e17),
   // carried as a string end-to-end. It exceeds Number.MAX_SAFE_INTEGER, so a
   // Number() round-trip would lose precision and the backfill UPDATE's
   // `:eventSeq::bigint = ANY("appliedEventSeqs")` would match zero rows (P0.3).
   eventSeq?: string;
 }
+interface ConnectorUsageJobData extends UsageJobTarget {
+  type: 'connector';
+  body: ConnectorCallRecord;
+}
+export type UsageRetryJobData = LlmUsageJobData | ConnectorUsageJobData;
 
 /** How many submissions one replica has open: with one, a token-svc that hangs lets six through in a minute. */
 const USAGE_CONCURRENCY = 10;
@@ -55,6 +65,7 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
     private readonly vertexResultSvc: FlowRunVertexResultService,
     private readonly droppedUsage: DroppedLlmUsageService,
     private readonly shutdownCoordinator: ShutdownCoordinator,
+    private readonly meters: UsageMetersService,
   ) {
     super();
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
@@ -69,12 +80,14 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
   }
 
   async process(job: Job<UsageRetryJobData>, token?: string): Promise<void> {
-    const { type, body, orgId, flowRunId, vertexId, eventSeq } = job.data;
+    const { data } = job;
+    const { type, orgId, flowRunId, vertexId } = data;
 
-    if (type === 'llm') {
+    if (data.type === 'llm') {
+      const { body, eventSeq } = data;
       let resp: Awaited<ReturnType<typeof this.tokenSvc.recordUsageAdmin>>;
       try {
-        resp = await this.tokenSvc.recordUsageAdmin(body as never);
+        resp = await this.tokenSvc.recordUsageAdmin(body);
       } catch (err) {
         if (isPermanentTokenSvcError(err)) {
           // Permanent rejection during retry: stop burning attempts, persist a
@@ -144,9 +157,10 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
         this.logger.warn(`usage-retry LLM job missing eventSeq; skipping usageEventId backfill`, { flowRunId, vertexId, orgId });
       }
       this.logger.log(`usage-retry LLM success`, { flowRunId, vertexId, usageEventId: resp.id });
-    } else if (type === 'connector') {
+    } else if (data.type === 'connector') {
+      const { body } = data;
       try {
-        await this.tokenSvc.recordConnectorUsageAdmin(body as never);
+        await this.meters.recordConnectorCall(body);
       } catch (err) {
         if (isPermanentTokenSvcError(err)) {
           // Same reasoning as the LLM arm above. Without this the job would keep retrying a body token-svc will
@@ -226,8 +240,8 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
    * throw rather than silently persist a malformed one (a failed job is
    * recoverable via BullMQ retry; a bad dedup key is not).
    */
-  private resolveRejectIdempotencyKey(body: Record<string, unknown>, flowRunId: string, vertexId: string, eventSeq?: string): string {
-    const carried = body['idempotencyKey'];
+  private resolveRejectIdempotencyKey(body: UsageRecord, flowRunId: string, vertexId: string, eventSeq?: string): string {
+    const carried: unknown = body.idempotencyKey;
     if (typeof carried === 'string' && carried.length > 0) return carried;
     if (eventSeq === undefined) {
       throw new Error(`usage-retry: cannot derive a reject idempotencyKey — job body has no idempotencyKey and no eventSeq (flowRunId=${flowRunId}, vertexId=${vertexId})`);
@@ -246,8 +260,8 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
    * persist a trace under a key token-svc's dedup will never match, which is
    * how the same call gets billed twice on replay.
    */
-  private requireConnectorIdempotencyKey(body: Record<string, unknown>, flowRunId: string, vertexId: string): string {
-    const carried = body['idempotencyKey'];
+  private requireConnectorIdempotencyKey(body: ConnectorCallRecord, flowRunId: string, vertexId: string): string {
+    const carried: unknown = body.idempotencyKey;
     if (typeof carried === 'string' && carried.length > 0) return carried;
     throw new Error(`usage-retry: connector job body has no idempotencyKey; cannot persist a reject trace (flowRunId=${flowRunId}, vertexId=${vertexId})`);
   }

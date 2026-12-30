@@ -38,6 +38,10 @@ describe('TokenSvcProvisioningScheduler', () => {
     jest.useRealTimers();
   });
 
+  it('comes several times before usage gives up on an organization that token-svc does not know yet', () => {
+    expect(Reflect.getMetadata('SCHEDULE_CRON_OPTIONS', TokenSvcProvisioningScheduler.prototype.run)).toMatchObject({ cronTime: '0 */5 * * * *' });
+  });
+
   it('goes on after an org that fails', async () => {
     const { scheduler, provisionOrg, release } = setup({ results: [false, true, false, false, true] });
     await finish(scheduler);

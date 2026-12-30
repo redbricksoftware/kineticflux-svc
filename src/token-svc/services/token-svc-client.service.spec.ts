@@ -231,7 +231,7 @@ describe('TokenSvcClientService', () => {
         .post(/.*/)
         .reply((request: Request) => {
           capturedPath = new URL(request.url).pathname;
-          return [200, { remainingCredits: '0' }];
+          return [200, { configured: true, canProceed: false, remainingCredits: '0' }];
         });
 
       await svc.creditCheck('../../admin/credit/peg');

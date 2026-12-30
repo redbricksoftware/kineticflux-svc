@@ -16,9 +16,15 @@ function harness(rows: Array<{ flowRunId: string; organizationId: string }> = []
   const chargeForRun = jest.fn().mockResolvedValue('charged');
   const addInterval = jest.fn();
   const deleteInterval = jest.fn();
+  const forget = jest.fn().mockResolvedValue([]);
 
-  const sweep = new FlowComputeSweepSchedule({ query } as unknown as Repository<FlowRun>, { chargeForRun } as unknown as FlowComputeChargeService, { addInterval, deleteInterval } as unknown as SchedulerRegistry);
-  return { sweep, query, chargeForRun, addInterval, deleteInterval };
+  const sweep = new FlowComputeSweepSchedule(
+    { query } as unknown as Repository<FlowRun>,
+    { chargeForRun } as unknown as FlowComputeChargeService,
+    { addInterval, deleteInterval } as unknown as SchedulerRegistry,
+    { query: forget } as unknown as Repository<FlowRun>,
+  );
+  return { sweep, forget, query, chargeForRun, addInterval, deleteInterval };
 }
 
 /** `[sql, params]` of the sweep's single SELECT. */
@@ -43,6 +49,16 @@ describe('FlowComputeSweepSchedule', () => {
     expect(h.chargeForRun).toHaveBeenCalledTimes(2);
     expect(h.chargeForRun).toHaveBeenNthCalledWith(1, RUN_1, ORG_A);
     expect(h.chargeForRun).toHaveBeenNthCalledWith(2, RUN_2, ORG_B);
+  });
+
+  it('forgets on the primary, and a failure of that is no unhandled rejection', async () => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const h = harness();
+    h.forget.mockRejectedValueOnce(new Error('db down'));
+    await expect(h.sweep.forgetRefusedRuns()).resolves.toBeUndefined();
+    await h.sweep.forgetRefusedRuns();
+    expect(h.forget).toHaveBeenCalledTimes(2);
+    expect(h.query).not.toHaveBeenCalled();
   });
 
   it('does nothing at all when no run is eligible', async () => {
@@ -124,18 +140,18 @@ describe('FlowComputeSweepSchedule', () => {
   });
 
   /**
-   * The negative control for the break above, and the reason the outcome has two
-   * failure arms at all. A permanently-rejected run can never succeed, and the
+   * The negative control for the break above, and the reason a refusal is
+   * told apart from an outage. A refused run fails again, and the
    * batch is ordered oldest-first — treating it like an outage would park it at
    * the head of every future batch and silently starve every run behind it.
    */
-  it('steps over a permanently-rejected run instead of letting it starve the batch', async () => {
+  it('steps over a refused run instead of letting it starve the batch', async () => {
     const h = harness([
       { flowRunId: RUN_1, organizationId: ORG_A },
       { flowRunId: RUN_2, organizationId: ORG_A },
       { flowRunId: RUN_3, organizationId: ORG_A },
     ]);
-    h.chargeForRun.mockResolvedValueOnce('failed_permanent');
+    h.chargeForRun.mockResolvedValueOnce('refused_run');
 
     await h.sweep.runOnce();
 
@@ -149,7 +165,7 @@ describe('FlowComputeSweepSchedule', () => {
     it('of one unknown organization is asked for once, and the sweep goes on behind it without that organization', async () => {
       const h = harness();
       h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce([{ flowRunId: RUN_1, organizationId: ORG_B, finishedAt: '2026-08-01 00:01:00+00' }]);
-      h.chargeForRun.mockImplementation((_run: string, org: string) => Promise.resolve(org === ORG_A ? 'failed_unknown_org' : 'charged'));
+      h.chargeForRun.mockImplementation((_run: string, org: string) => Promise.resolve(org === ORG_A ? 'refused_organization' : 'charged'));
       await h.sweep.runOnce();
       expect(h.chargeForRun.mock.calls).toEqual([
         [`${ORG_A}-0-0`, ORG_A],
@@ -161,7 +177,7 @@ describe('FlowComputeSweepSchedule', () => {
     it('that are wrong each for itself is passed too', async () => {
       const h = harness();
       h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce([{ flowRunId: RUN_1, organizationId: ORG_A, finishedAt: '2026-08-01 00:01:00+00' }]);
-      h.chargeForRun.mockImplementation((run: string) => Promise.resolve(run === RUN_1 ? 'charged' : 'failed_permanent'));
+      h.chargeForRun.mockImplementation((run: string) => Promise.resolve(run === RUN_1 ? 'charged' : 'refused_run'));
       await h.sweep.runOnce();
       await h.sweep.runOnce(); // one pass takes 200 of them
       expect(h.chargeForRun).toHaveBeenLastCalledWith(RUN_1, ORG_A);
@@ -170,7 +186,7 @@ describe('FlowComputeSweepSchedule', () => {
     it('but a pass still ends after 200 runs that went through', async () => {
       const h = harness();
       h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce(batch(ORG_A, 1));
-      h.chargeForRun.mockResolvedValueOnce('failed_permanent');
+      h.chargeForRun.mockResolvedValueOnce('refused_run');
       await h.sweep.runOnce();
       expect(h.chargeForRun).toHaveBeenCalledTimes(201);
     });
@@ -179,7 +195,7 @@ describe('FlowComputeSweepSchedule', () => {
       const h = harness();
       const last = { flowRunId: RUN_1, organizationId: ORG_A, finishedAt: '2026-08-01 00:02:00+00' };
       h.query.mockResolvedValueOnce(batch(ORG_A, 0)).mockResolvedValueOnce([last]).mockResolvedValueOnce([]);
-      h.chargeForRun.mockResolvedValue('failed_permanent');
+      h.chargeForRun.mockResolvedValue('refused_run');
       const after = (call: number): unknown[] => (h.query.mock.calls[call] as [string, unknown[]])[1].slice(2, 4);
 
       await h.sweep.runOnce();

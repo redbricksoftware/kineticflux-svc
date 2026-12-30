@@ -6,7 +6,6 @@ import { AuthModule } from '../auth/auth.module.js';
 import { MailModule } from '../mail/mail.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { NotificationController } from './controllers/notification.controller.js';
-import { InternalBillingEventController } from './controllers/internal-billing-event.controller.js';
 import { BillingEventDelivery } from './entities/billingEventDelivery.entity.js';
 import { BillingEventDeliveriesPruneScheduler } from './schedulers/billing-event-deliveries-prune.scheduler.js';
 import { NotificationService } from './services/notification.service.js';
@@ -24,7 +23,7 @@ const READ_ONLY_ENTITIES = [RoleMembership, User];
 
 @Module({
   imports: [TypeOrmModule.forFeature(FEATURE_ENTITIES), TypeOrmModule.forFeature([...FEATURE_ENTITIES, ...READ_ONLY_ENTITIES], 'read'), AuthModule, MailModule],
-  controllers: [NotificationController, InternalBillingEventController],
+  controllers: [NotificationController],
   providers: [NotificationService, NotificationSseService, KFEventEmitterV2, BillingEventDeliveriesPruneScheduler],
   exports: [NotificationService, NotificationSseService],
 })

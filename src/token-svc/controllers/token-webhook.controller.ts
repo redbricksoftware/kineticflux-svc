@@ -2,37 +2,14 @@ import { Body, Controller, HttpCode, HttpStatus, Inject, Logger, Param, ParseUUI
 import { ApiExcludeController } from '@nestjs/swagger';
 import type { Redis } from 'ioredis';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import type { BillingExportLateUsageDTO, BillingExportNotBilledDTO } from '@redbricksoftware/token-svc-sdk/types';
+import type { BillingExportLateUsageDTO, BillingExportNotBilledDTO, TokenSvcWebhookEventDTO } from '@redbricksoftware/token-svc-sdk/types';
 import { AlertService } from '../../alerts/services/alerts.service.js';
+import { NotificationService } from '../../notifications-center/services/notification.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { type TokenWebhookRequest, TokenWebhookSignatureGuard, WebhookKindAlert, WebhookKindBilling } from '../guards/token-webhook-signature.guard.js';
+import { tokenAlertText } from '../tokenWebhookAlert.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
-
-/** Inbound alert webhook payload shape emitted by token-svc (CreditAlertDeliveryService). */
-interface AlertWebhookPayload {
-  orgId: string;
-  /** The billing period, e.g. `2026-12`. */
-  periodKey: string;
-  /** `PCT_<n>`, `CUTOFF`, `OVERAGE_STARTED` or `OVERAGE_CAP`. Fires once per org and period. */
-  thresholdKind: string;
-  spentCredits: string;
-  allotmentCredits: string;
-  /** Only with `PCT_<n>`. */
-  percent?: number;
-}
-
-/** Kinds that mean that token-svc refuses further usage; all others only warn. */
-const STOPPED_TITLES: Record<string, string> = {
-  CUTOFF: 'The credit limit of this period is reached, AI usage is stopped',
-  OVERAGE_CAP: 'The overage limit of this period is reached, AI usage is stopped',
-};
-
-function warningTitle({ thresholdKind, percent }: AlertWebhookPayload): string {
-  if (thresholdKind === 'OVERAGE_STARTED') return 'All credits of this period are used, usage continues as overage';
-  if (percent !== undefined) return `${percent}% of the credits of this period are used`;
-  return `Credit threshold ${thresholdKind} of this period is reached`;
-}
 
 /** Well beyond the nine hours in which token-svc repeats a billing request. */
 const KNOWN_BILLING_EVENT_SECONDS = 3 * 24 * 60 * 60;
@@ -77,6 +54,7 @@ export class TokenWebhookController {
 
   constructor(
     private readonly alertService: AlertService,
+    private readonly notifications: NotificationService,
     private readonly events: KFEventEmitterV2,
     @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
@@ -84,38 +62,38 @@ export class TokenWebhookController {
   /**
    * POST /webhooks/token-svc/:orgId/alert
    *
-   * Fires when an org crosses a credit threshold. Creates an `Alert` row via
-   * `AlertService` so the threshold crossing appears in the org's alert feed.
-   * Also emits `token_webhook.alert.received` for any downstream consumers.
+   * A limit or a warning level of credits or of a meter is reached: people are told in the
+   * app and by mail, and the alert appears in the feed of the organization.
+   *
+   * token-svc repeats a request until it is confirmed, and staff can send an old one again.
+   * The alert is written last and kept, so it marks the event as done. After a crash before
+   * that, the claims of the notifications see to it that nobody is told twice.
    */
   @Post(':orgId/alert')
   @HttpCode(HttpStatus.OK)
   @WebhookKindAlert()
   @UseGuards(TokenWebhookSignatureGuard)
-  async receiveAlert(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() payload: AlertWebhookPayload): Promise<{ received: true }> {
-    const { periodKey, thresholdKind, spentCredits, allotmentCredits, percent } = payload;
-    this.log.log(`token-svc alert webhook: org=${orgId} period=${periodKey} kind=${thresholdKind}`);
+  async receiveAlert(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() event: TokenSvcWebhookEventDTO, @Req() req: TokenWebhookRequest): Promise<{ received: true }> {
+    const eventId = req.tokenWebhookEventId!;
+    this.log.log(`token-svc alert webhook: org=${orgId} type=${event.eventType} event=${eventId}`);
+    const text = tokenAlertText(event);
+    if (!text) return { received: true };
 
-    const stoppedTitle = STOPPED_TITLES[thresholdKind];
-    const alert = await this.alertService.create({
+    const about = {
       organizationId: orgId,
-      kind: stoppedTitle ? AlertKindENUM.BUDGET_THRESHOLD_CUTOFF : AlertKindENUM.BUDGET_THRESHOLD_WARNING,
-      severity: stoppedTitle ? AlertSeverityENUM.CRITICAL : AlertSeverityENUM.WARNING,
-      title: stoppedTitle ?? warningTitle(payload),
-      body: `Period ${periodKey}: ${spentCredits} of ${allotmentCredits} credits used.`,
+      kind: text.stopped ? AlertKindENUM.BUDGET_THRESHOLD_CUTOFF : AlertKindENUM.BUDGET_THRESHOLD_WARNING,
       source: AlertSourceENUM.SYSTEM,
-      // token-svc repeats a request whose answer it did not get. A threshold fires once
-      // per period, so this is what its event id is made of; older ones send no id.
-      sourceId: `credit:${periodKey}:${thresholdKind}`,
-      once: true,
-      impact: { periodKey, thresholdKind, spentCredits, allotmentCredits, ...(percent === undefined ? {} : { percent }) },
-    });
-    if (!alert) {
-      this.log.log(`token-svc alert webhook: org=${orgId} period=${periodKey} kind=${thresholdKind} was received before`);
+      sourceId: `token-svc:${eventId}`,
+    };
+    if (await this.alertService.exists(about)) {
+      this.log.log(`token-svc alert webhook: org=${orgId} event=${eventId} was received before`);
       return { received: true };
     }
 
-    this.events.emit('token_webhook.alert.received', { organizationId: orgId, periodKey, thresholdKind, spentCredits, allotmentCredits });
+    const { orgId: _orgId, occurredAt: _occurredAt, ...details } = event;
+    await this.notifications.emitBillingEvent({ organizationId: orgId, eventId, type: text.notification, title: text.title, body: text.body, data: { ...details } });
+    const alert = await this.alertService.create({ ...about, severity: text.stopped ? AlertSeverityENUM.CRITICAL : AlertSeverityENUM.WARNING, title: text.title, body: text.body, once: true, impact: { ...details } });
+    if (alert) this.events.emit('token_webhook.alert.received', { organizationId: orgId, eventId, ...details });
 
     return { received: true };
   }
@@ -126,8 +104,7 @@ export class TokenWebhookController {
    * Fires once a month with the org's billing export. Emits a domain event
    * for downstream consumers (billing UI, finance integrations). No entity
    * stored in svc v1 — token-svc is the source of truth. A request that
-   * token-svc repeats, or someone else, is confirmed and does nothing more; one of the
-   * old form has no event id and adds a second line to the audit log.
+   * token-svc repeats, or someone else, is confirmed and does nothing more.
    */
   @Post(':orgId/billing')
   @HttpCode(HttpStatus.OK)
@@ -136,7 +113,7 @@ export class TokenWebhookController {
   async receiveBilling(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() payload: BillingWebhookPayload, @Req() req: TokenWebhookRequest): Promise<{ received: true }> {
     this.log.log(`token-svc billing webhook: org=${orgId} period=${payload.period.start}→${payload.period.end} totalCents=${payload.totalCents}`);
 
-    if (req.tokenWebhookEventId && (await this.isKnownBillingEvent(orgId, req.tokenWebhookEventId))) {
+    if (await this.isKnownBillingEvent(orgId, req.tokenWebhookEventId!)) {
       this.log.log(`token-svc billing webhook: org=${orgId} event=${req.tokenWebhookEventId} was received before`);
       return { received: true };
     }

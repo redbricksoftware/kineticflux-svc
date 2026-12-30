@@ -10,6 +10,8 @@ import { startControl, startVaultPod, type VaultPod } from '../../../test/helper
 import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
 import type { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
+import type { CreditLimitStateService } from './creditLimitState.service.js';
+import type { UsageMetersService } from './usageMeters.service.js';
 import { TokenSvcProvisioningScheduler } from './token-svc-provisioning.scheduler.js';
 import { TokenSvcProvisioningService, type ProvisionResult } from './token-svc-provisioning.service.js';
 
@@ -43,7 +45,14 @@ describeVault('provisioning of token-svc', () => {
   beforeAll(async () => {
     control = await startControl();
     pod = await startVaultPod();
-    service = new TokenSvcProvisioningService(pod.ds.getRepository(TokenWebhookConfig), pod.ds.getRepository(Organization), config, pod.secrets);
+    service = new TokenSvcProvisioningService(
+      pod.ds.getRepository(TokenWebhookConfig),
+      pod.ds.getRepository(Organization),
+      config,
+      pod.secrets,
+      { ensure: () => Promise.resolve() } as unknown as UsageMetersService,
+      { learn: () => Promise.resolve() } as unknown as CreditLimitStateService,
+    );
   });
   beforeEach(async () => {
     org = await newOrg();
@@ -111,6 +120,8 @@ describeVault('provisioning of token-svc', () => {
       );
       await runner.query(`INSERT INTO "token_webhook_configs" ("organizationId") VALUES ($1)`, [notConfirmed.organizationId]);
       await runner.query(`UPDATE "organizations" SET "createdDate" = now() - interval '1 hour' WHERE "organizationId" = ANY($1)`, [[noRow, notConfirmed, confirmed, off].map((o) => o.organizationId)]);
+      // On a new installation usage waits for its organization for half an hour at most.
+      await runner.query(`UPDATE "organizations" SET "createdDate" = now() - interval '3 minutes' WHERE "organizationId" = $1`, [noRow.organizationId]);
       await runner.query(`UPDATE "organizations" SET "isActive" = false WHERE "organizationId" = $1`, [off.organizationId]);
 
       const provisionOrg = jest.fn<Promise<ProvisionResult>, [Organization]>().mockResolvedValue({ done: true });

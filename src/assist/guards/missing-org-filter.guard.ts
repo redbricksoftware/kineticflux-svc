@@ -44,6 +44,7 @@ export const TENANT_SCOPED_TABLES = [
   // age-based DELETE, which spans orgs by design and carries the @cross-org
   // marker.
   'billing_event_deliveries',
+  'credit_limit_states',
   // ROULETTE-2B: has organizationId + idx_dropped_llm_usage_org_occurred. Cross-org
   // platform reads (aggregate, replay) run under withPlatformContext (exempt);
   // per-run reads carry an organizationId predicate; inserts are exempt.
@@ -62,6 +63,7 @@ export const TENANT_SCOPED_TABLES = [
   // Admin reads (listAll/getAny/patchAdmin) are cross-org by design — they must
   // carry a `/* @cross-org: platform admin surface */` comment marker.
   'pro_service_quotes',
+  'refused_flow_compute',
   'run_artifacts',
   'secret_access_logs',
   'secret_refs',

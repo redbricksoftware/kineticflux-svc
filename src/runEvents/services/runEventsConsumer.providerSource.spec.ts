@@ -17,7 +17,7 @@
  * The runner has no legitimate PLATFORM case: its only producer of this field
  * is `TierLlmClient` (`readonly providerSource = 'KF_TIER'`), BYO clients omit
  * the field entirely, and PLATFORM is svc-originated — flow-diagnosis builds
- * its own PostAdminUsageWithHoldsDTO and POSTs token-svc directly, never
+ * its own usage record and POSTs token-svc directly, never
  * touching this consumer or the vertex-result rows.
  *
  * So the wire is now an explicit allowlist of exactly the value the runner can
@@ -31,6 +31,7 @@ import type { RunEvent } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { fakeUsageQueue } from '../../../test-support/fakeUsageQueue.js';
+import type { UsagePayer } from '../../token-svc/usage/usageRecord.js';
 import { RunEventsConsumerService } from './runEventsConsumer.service.js';
 
 const STREAM_ID = '1716249600123-0';
@@ -63,6 +64,9 @@ function makeConsumer() {
   return { consumer, results, usageQueue };
 }
 
+/** The tier that token-svc would be told. */
+const tierOf = (posted: { payer: UsagePayer } | undefined) => ({ tierKey: undefined, tierVersion: undefined, ...posted?.payer });
+
 /** Drives one vertex-built event carrying a single LLM usage record. */
 async function ingest(usageOverrides: Record<string, unknown>) {
   const { consumer, results, usageQueue } = makeConsumer();
@@ -89,28 +93,28 @@ describe('RunEventsConsumerService — the runner cannot choose its own billing 
   it('degrades a wire-stamped PLATFORM to BYO — a runner must never bill an org at actual cost', async () => {
     const { posted, persisted } = await ingest({ providerSource: 'PLATFORM' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(posted?.payer.source).toBe('BYO');
     expect(persisted?.providerSource).toBe(ProviderSourceENUM.BYO);
   });
 
   it('degrades an unrecognized providerSource to BYO rather than forwarding it', async () => {
     const { posted, persisted } = await ingest({ providerSource: 'NOT_A_SOURCE' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(posted?.payer.source).toBe('BYO');
     expect(persisted?.providerSource).toBe(ProviderSourceENUM.BYO);
   });
 
   it('passes KF_TIER through — the one value TierLlmClient legitimately stamps', async () => {
     const { posted, persisted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.KF_TIER);
+    expect(posted?.payer.source).toBe('KF_TIER');
     expect(persisted?.providerSource).toBe(ProviderSourceENUM.KF_TIER);
   });
 
   it('defaults an absent providerSource to BYO — a BYO client omits the field', async () => {
     const { posted, persisted } = await ingest({});
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(posted?.payer.source).toBe('BYO');
     expect(persisted?.providerSource).toBe(ProviderSourceENUM.BYO);
   });
 
@@ -123,7 +127,7 @@ describe('RunEventsConsumerService — the runner cannot choose its own billing 
   it('does not accept a differently-cased KF_TIER', async () => {
     const { posted } = await ingest({ providerSource: 'kf_tier' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(posted?.payer.source).toBe('BYO');
   });
 
   /**
@@ -134,7 +138,7 @@ describe('RunEventsConsumerService — the runner cannot choose its own billing 
   it('bills and persists the same value for every input', async () => {
     for (const providerSource of ['PLATFORM', 'NOT_A_SOURCE', 'KF_TIER', 'BYO']) {
       const { posted, persisted } = await ingest({ providerSource });
-      expect(persisted?.providerSource).toBe(posted?.['providerSource']);
+      expect(persisted?.providerSource).toBe(posted?.payer.source);
     }
   });
 });
@@ -146,12 +150,8 @@ describe('RunEventsConsumerService — the runner cannot choose its own billing 
  * plain-interface-over-a-Redis-stream, same absence of class-validator on the
  * path — and `tierVersion` was not checked at all.
  *
- * That cast was not merely untidy. token-svc's `PostAdminUsageDTO` declares
- * `@IsEnum(TierKeyENUM)` on tierKey and `@IsString() @MaxLength(16)` on
- * tierVersion, so a malformed value produced a 400 — a PERMANENT rejection.
- * Since ROULETTE-2B that parks a durable reject record instead of retrying, and
- * a replay of that record re-submits the same malformed body and 400s again: the
- * usage becomes unbillable and the record unclearable, by hand, forever.
+ * That cast was not merely untidy: the tier decides whether and what the org pays, and
+ * token-svc takes any text for it.
  *
  * Handling matches what an unrecognized providerSource gets, because it is the
  * same judgement — for a billing identity svc cannot independently verify,
@@ -163,8 +163,8 @@ describe('RunEventsConsumerService — tier identity is validated, not cast (F7)
   it('forwards a valid tierKey/tierVersion pair unchanged', async () => {
     const { posted, persisted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'DEEP', tierVersion: '2.1' });
 
-    expect(posted?.['tierKey']).toBe('DEEP');
-    expect(posted?.['tierVersion']).toBe('2.1');
+    expect(tierOf(posted).tierKey).toBe('DEEP');
+    expect(tierOf(posted).tierVersion).toBe('2.1');
     expect(persisted?.tierKey).toBe('DEEP');
     expect(persisted?.tierVersion).toBe('2.1');
   });
@@ -172,9 +172,9 @@ describe('RunEventsConsumerService — tier identity is validated, not cast (F7)
   it('waives a KF_TIER record whose tierKey is not a TierKeyENUM member', async () => {
     const { posted, persisted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'PLATINUM', tierVersion: '1.0' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
-    expect(posted?.['tierKey']).toBeUndefined();
-    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
+    expect(tierOf(posted).tierKey).toBeUndefined();
+    expect(tierOf(posted).tierVersion).toBeUndefined();
     expect(persisted?.providerSource).toBe(ProviderSourceENUM.BYO);
     expect(persisted?.tierKey).toBeNull();
   });
@@ -182,55 +182,53 @@ describe('RunEventsConsumerService — tier identity is validated, not cast (F7)
   it('does not accept a differently-cased tier key', async () => {
     const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'focus', tierVersion: '1.0' });
 
-    expect(posted?.['tierKey']).toBeUndefined();
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(tierOf(posted).tierKey).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
   });
 
-  it('rejects a tierVersion longer than the 16 chars token-svc accepts', async () => {
+  it('rejects a tierVersion longer than 16 chars', async () => {
     const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1'.repeat(17) });
 
-    expect(posted?.['tierVersion']).toBeUndefined();
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(tierOf(posted).tierVersion).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
   });
 
   it('rejects an empty-string tierVersion', async () => {
     const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '' });
 
-    expect(posted?.['tierVersion']).toBeUndefined();
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(tierOf(posted).tierVersion).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
   });
 
   it('rejects a non-string tierVersion that survived JSON.parse as a number', async () => {
     const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: 1.0 });
 
-    expect(posted?.['tierVersion']).toBeUndefined();
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(tierOf(posted).tierVersion).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
   });
 
   it('rejects a non-string tierKey', async () => {
     const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 7 });
 
-    expect(posted?.['tierKey']).toBeUndefined();
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(tierOf(posted).tierKey).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
   });
 
   /**
    * rec-1: a KF_TIER wire missing its tier pair is WAIVED, not forwarded.
    *
-   * token-svc prices a KF_TIER charge from the pair and hard-400s a KF_TIER usage
-   * record missing either field ("KF_TIER usage requires both tierKey and
-   * tierVersion"). Since ROULETTE-2B a 400 parks a durable reject record whose
-   * replay re-submits the same tier-less body and 400s forever — unbillable AND
-   * unclearable, the exact outcome resolveBillingIdentity exists to prevent. The
+   * A usage record of a tier without its name is refused, and a refused one is kept as a
+   * reject whose replay is refused again: unbillable AND unclearable, the exact outcome
+   * resolveBillingIdentity exists to prevent. The
    * absent-pair allowance is safe only for a NON-KF_TIER source (see the BYO case
    * below), which waives to BYO regardless.
    */
-  it('waives a KF_TIER record that omits BOTH tier fields — token-svc would 400 it into an unclearable reject', async () => {
+  it('waives a KF_TIER record that omits BOTH tier fields — it would become an unclearable reject', async () => {
     const { posted, persisted } = await ingest({ providerSource: 'KF_TIER' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
-    expect(posted?.['tierKey']).toBeUndefined();
-    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
+    expect(tierOf(posted).tierKey).toBeUndefined();
+    expect(tierOf(posted).tierVersion).toBeUndefined();
     expect(persisted?.providerSource).toBe(ProviderSourceENUM.BYO);
     expect(persisted?.tierKey).toBeNull();
   });
@@ -238,17 +236,17 @@ describe('RunEventsConsumerService — tier identity is validated, not cast (F7)
   it('waives a KF_TIER record missing ONLY tierVersion', async () => {
     const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
-    expect(posted?.['tierKey']).toBeUndefined();
-    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
+    expect(tierOf(posted).tierKey).toBeUndefined();
+    expect(tierOf(posted).tierVersion).toBeUndefined();
   });
 
   it('waives a KF_TIER record missing ONLY tierKey', async () => {
     const { posted } = await ingest({ providerSource: 'KF_TIER', tierVersion: '1.0' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
-    expect(posted?.['tierKey']).toBeUndefined();
-    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
+    expect(tierOf(posted).tierKey).toBeUndefined();
+    expect(tierOf(posted).tierVersion).toBeUndefined();
   });
 
   it('leaves an absent tier identity absent for a BYO record — a BYO client omits both', async () => {
@@ -256,8 +254,8 @@ describe('RunEventsConsumerService — tier identity is validated, not cast (F7)
     // legitimately carries neither field and is NOT degraded by their absence.
     const { posted, persisted } = await ingest({ providerSource: 'BYO' });
 
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
-    expect(posted?.['tierKey']).toBeUndefined();
+    expect(posted?.payer.source).toBe('BYO');
+    expect(tierOf(posted).tierKey).toBeUndefined();
     expect(persisted?.tierKey).toBeNull();
   });
 
@@ -269,9 +267,9 @@ describe('RunEventsConsumerService — tier identity is validated, not cast (F7)
       { providerSource: 'BYO' },
     ]) {
       const { posted, persisted } = await ingest(wire);
-      expect(persisted?.tierKey).toBe(posted?.['tierKey'] ?? null);
-      expect(persisted?.tierVersion).toBe(posted?.['tierVersion'] ?? null);
-      expect(persisted?.providerSource).toBe(posted?.['providerSource']);
+      expect(persisted?.tierKey).toBe(tierOf(posted).tierKey ?? null);
+      expect(persisted?.tierVersion).toBe(tierOf(posted).tierVersion ?? null);
+      expect(persisted?.providerSource).toBe(posted?.payer.source);
     }
   });
 });

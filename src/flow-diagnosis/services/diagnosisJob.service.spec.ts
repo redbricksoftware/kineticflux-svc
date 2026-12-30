@@ -1,7 +1,8 @@
 import { jest as jestEsm } from '@jest/globals';
 import { Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
-import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, ProviderSourceENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import type { UsagePayer } from '../../token-svc/usage/usageRecord.js';
 import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRunVertexResult.dto';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
@@ -300,7 +301,7 @@ describe('DiagnosisJobService.run — happy path', () => {
       // the hold. Dropping the id loses only the netting a dead hold no longer
       // needs. Verified against token-svc 4e32e65.
       expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
-      expect(body.providerSource).toBe(ProviderSourceENUM.PLATFORM);
+      expect(body.payer).toEqual({ source: 'PLATFORM' });
     });
 
     /**
@@ -394,20 +395,20 @@ describe('DiagnosisJobService.run — happy path', () => {
   });
 });
 
-describe('DiagnosisJobService.run — providerSource follows which key paid the provider (R1)', () => {
+describe('DiagnosisJobService.run — the payer follows which key paid the provider (R1)', () => {
   it('platform source → PLATFORM, so token-svc charges credits for spend the platform fronted', async () => {
     const { svc, tokenSvc } = build({ source: 'platform' });
     await svc.run(makeDiagnosis());
-    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string; metadata: Record<string, unknown> };
-    expect(body.providerSource).toBe(ProviderSourceENUM.PLATFORM);
+    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { payer: UsagePayer; metadata: Record<string, unknown> };
+    expect(body.payer).toEqual({ source: 'PLATFORM' });
     expect(body.metadata.assistPlatformKey).toBe(true);
   });
 
   it('org/user source → BYO without the assistPlatformKey marker — the org already paid its provider', async () => {
     const { svc, tokenSvc } = build({ source: 'org' });
     await svc.run(makeDiagnosis());
-    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string; metadata: Record<string, unknown> };
-    expect(body.providerSource).toBe(ProviderSourceENUM.BYO);
+    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { payer: UsagePayer; metadata: Record<string, unknown> };
+    expect(body.payer).toEqual({ source: 'BYO' });
     expect('assistPlatformKey' in body.metadata).toBe(false);
   });
 
@@ -415,10 +416,8 @@ describe('DiagnosisJobService.run — providerSource follows which key paid the 
     for (const source of ['platform', 'org'] as const) {
       const { svc, tokenSvc } = build({ source });
       await svc.run(makeDiagnosis());
-      const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string; tierKey?: unknown; tierVersion?: unknown };
-      expect(body.providerSource).not.toBe(ProviderSourceENUM.KF_TIER);
-      expect(body.tierKey).toBeUndefined();
-      expect(body.tierVersion).toBeUndefined();
+      const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { payer: UsagePayer };
+      expect(body.payer).not.toEqual({ source: 'KF_TIER' });
     }
   });
 
@@ -430,7 +429,7 @@ describe('DiagnosisJobService.run — providerSource follows which key paid the 
 });
 
 /**
- * R1 — platform-key spend is now BILLED (providerSource=PLATFORM), and the
+ * R1 — platform-key spend is now BILLED (payer PLATFORM), and the
  * SVC-DIAG-16 counters were renamed to match. What these lock in is that the
  * observability survived the rename intact and that the stale "unbilled" marker
  * is gone: a metadata field naming an unrecovered amount would be a lie a future
@@ -490,7 +489,7 @@ describe('DiagnosisJobService.run — billed platform spend is tracked (R1, ex-S
     expect(costs()).toEqual([]);
     // Still billed: token-svc prices from its OWN catalog, so svc failing to
     // estimate the cost does not make the charge unrecoverable.
-    expect((tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string }).providerSource).toBe(ProviderSourceENUM.PLATFORM);
+    expect((tokenSvc.recordUsageAdmin.mock.calls[0][0] as { payer: UsagePayer }).payer).toEqual({ source: 'PLATFORM' });
   });
 
   it('records NOTHING for an org-key diagnosis — no platform spend happened', async () => {
@@ -527,7 +526,7 @@ describe('DiagnosisJobService.run — the boot sweep took the row mid-flight', (
 
       expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
       const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
-      expect(body).toMatchObject({ orgId: ORG, name: 'auto_diagnosis', providerSource: ProviderSourceENUM.PLATFORM, idempotencyKey: DIAG_ID });
+      expect(body).toMatchObject({ orgId: ORG, name: 'auto_diagnosis', payer: { source: 'PLATFORM' }, idempotencyKey: DIAG_ID });
     });
 
     it('meters an org-key diagnosis too — BYO records the cost the org’s own key really paid', async () => {
@@ -536,7 +535,7 @@ describe('DiagnosisJobService.run — the boot sweep took the row mid-flight', (
 
       await svc.run(makeDiagnosis());
 
-      expect((tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string }).providerSource).toBe(ProviderSourceENUM.BYO);
+      expect((tokenSvc.recordUsageAdmin.mock.calls[0][0] as { payer: UsagePayer }).payer).toEqual({ source: 'BYO' });
     });
 
     it('still names the live credit hold — the lease belongs to THIS process and another pod’s sweep did not release it', async () => {
@@ -654,7 +653,7 @@ describe('DiagnosisJobService.run — a guarded write REJECTS (transient DB faul
       rejectCompletedPersist(diagWrite);
       await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
       expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
-      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ providerSource: ProviderSourceENUM.PLATFORM, idempotencyKey: DIAG_ID });
+      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ payer: { source: 'PLATFORM' }, idempotencyKey: DIAG_ID });
     });
 
     it('force-fails the stuck RUNNING row and emits diagnosis.failed(ORPHANED) so the surfaces do not hang', async () => {
@@ -896,7 +895,7 @@ describe('DiagnosisJobService.run — billing resilience', () => {
         cacheWriteTokens: '0',
         cacheReadTokens: '0',
         idempotencyKey: DIAG_ID,
-        providerSource: ProviderSourceENUM.PLATFORM,
+        payer: { source: 'PLATFORM' },
         creditReservationId: 'cred-1',
         metadata: { flowId: FLOW_ID, flowRunId: RUN_ID, diagnosisId: DIAG_ID, assistPlatformKey: true },
       },
@@ -971,55 +970,5 @@ describe('firstLineSummary — emphasis is stripped in PAIRS so identifiers surv
 
   it('still caps at 500 chars', async () => {
     expect(await summaryOf('x'.repeat(600))).toHaveLength(500);
-  });
-});
-
-/**
- * R1 wire contract. The billing fix only lands if token-svc ACCEPTS the body —
- * and token-svc's global pipe is `{ whitelist: true, forbidNonWhitelisted: true,
- * transform: true }`, so an undeclared property is a 400, not a silent strip.
- *
- * This validates the ACTUAL body the job posts, captured from the mocked client,
- * against `PostAdminUsageWithHoldsDTO` — svc's mirror of the subclass token-svc
- * really validates against — under the same pipe options.
- *
- * Deliberately NOT redundant with `diagnosisUsageBody.contract.spec.ts` (R4).
- * That one pins the DTO mirror's SHAPE against a hand-written body: which fields
- * it accepts, that the two reservation handles are the only widening, that the
- * bare shared DTO rejects them. This one pins that the body `recordUsage`
- * actually PRODUCES conforms — a hand-written echo drifts silently from the
- * producer, and drift is the failure mode that matters here, because an
- * undeclared or mistyped key 400s the whole post and the spend never bills.
- */
-describe('DiagnosisJobService.run — the usage body satisfies token-svc’s real DTO (R1)', () => {
-  const validateBody = async (body: unknown) => {
-    const { plainToInstance } = await import('class-transformer');
-    const { validate } = await import('class-validator');
-    const { PostAdminUsageWithHoldsDTO } = await import('../../token-svc/dto/index.js');
-    // JSON round-trip: nock/axios put a serialized body on the wire, so validate
-    // what token-svc actually parses rather than the in-process object.
-    const instance = plainToInstance(PostAdminUsageWithHoldsDTO, JSON.parse(JSON.stringify(body)) as object);
-    return validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-  };
-
-  it('platform-funded body validates clean, providerSource included', async () => {
-    const { svc, tokenSvc } = build({ source: 'platform' });
-    await svc.run(makeDiagnosis());
-    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string };
-    expect(body.providerSource).toBe(ProviderSourceENUM.PLATFORM);
-    expect(await validateBody(body)).toEqual([]);
-  });
-
-  it('org-funded body validates clean too', async () => {
-    const { svc, tokenSvc } = build({ source: 'org' });
-    await svc.run(makeDiagnosis());
-    expect(await validateBody(tokenSvc.recordUsageAdmin.mock.calls[0][0])).toEqual([]);
-  });
-
-  it('the validator is really enforcing the enum — a bogus source is rejected', async () => {
-    const { svc, tokenSvc } = build({ source: 'platform' });
-    await svc.run(makeDiagnosis());
-    const errors = await validateBody({ ...(tokenSvc.recordUsageAdmin.mock.calls[0][0] as object), providerSource: 'NOT_A_SOURCE' });
-    expect(errors.map((e) => e.property)).toContain('providerSource');
   });
 });

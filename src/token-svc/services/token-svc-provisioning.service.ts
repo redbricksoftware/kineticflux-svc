@@ -11,6 +11,8 @@ import { parseRetryAfterSeconds } from '../../shared/http/upstreamRetry.js';
 import { BILLING_SECRET_PREFIX } from '../../secretRefs/secretRefNames.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
+import { CreditLimitStateService } from './creditLimitState.service.js';
+import { UsageMetersService } from './usageMeters.service.js';
 
 /** How much of an answer of token-svc is logged. */
 const LOGGED_BODY_MAX = 512;
@@ -37,6 +39,8 @@ export type ProvisionByOrgIdResult = 'provisioned' | 'org_not_found';
  *   3. Upserting a `TokenWebhookConfig` row so the secrets survive restarts.
  *   4. Calling token-svc `PUT /v1/admin/organizations/:id/webhooks` so
  *      token-svc knows where to POST and what secret to sign with.
+ *   5. Making sure of the meters that svc counts on, and learning whether the org has
+ *      credit limits (see `CreditLimitStateService`).
  *
  * Called fire-and-forget from `OrganizationService.create`. Failures are
  * logged but do NOT roll back the org row — TokenSvcProvisioningScheduler runs it again.
@@ -56,6 +60,8 @@ export class TokenSvcProvisioningService {
     // svc-20-F3: store webhook signing secrets in Vault via SecretRefService
     // rather than as plaintext text columns.
     private readonly secretRefService: SecretRefService,
+    private readonly meters: UsageMetersService,
+    private readonly creditLimits: CreditLimitStateService,
   ) {}
 
   /**
@@ -114,6 +120,9 @@ export class TokenSvcProvisioningService {
         this.log.log(`provisionOrg: org=${orgId} already exists in token-svc, continuing to webhook update`);
       }
 
+      // Before what can fail for long: token-svc takes no webhook address that is not public.
+      await this.creditLimits.learn(orgId);
+
       // Step 2: register webhook endpoints and signing secrets.
       const webhookRes = await fetch(`${baseUrl}/v1/admin/organizations/${pathSegment('orgId', orgId)}/webhooks`, {
         method: 'PUT',
@@ -132,6 +141,8 @@ export class TokenSvcProvisioningService {
         this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${webhookRes.status} for org=${orgId}: ${cleanAndCut(body, LOGGED_BODY_MAX)}`);
         return { done: false, ...rateLimitOf(webhookRes) };
       }
+      await this.meters.ensure();
+
       // svc-34-F4: provisioning confirmed — write back tokenSvcOrgId so the
       // column reflects "provisioning complete" per the entity doc comment.
       await this.configRepo.update({ organizationId: orgId }, { tokenSvcOrgId: orgId });

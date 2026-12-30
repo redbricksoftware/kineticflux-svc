@@ -804,7 +804,7 @@ describe('ComponentAssistService', () => {
         cacheWriteTokens: '0',
         cacheReadTokens: '0',
         idempotencyKey: done?.['messageId'],
-        providerSource: 'BYO',
+        payer: { source: 'BYO' },
         creditReservationId: 'cr-passing',
         metadata: { flowId: 'flow-1', vertexId: 'v-1', componentId: 'http.request' },
       },

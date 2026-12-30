@@ -1,5 +1,7 @@
 import { jest as jestEsm } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
+import { limitsUnknown } from '../../../test-support/creditLimits.js';
+import { CreditLimitStateService } from '../../token-svc/services/creditLimitState.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 import { BUDGET_CHECK_UNAVAILABLE_CODE, BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';
@@ -69,7 +71,7 @@ type TokenSvcStub = {
 
 const ORG = 'org-1';
 
-async function makeGate(): Promise<{ gate: BudgetGate; tokenSvc: TokenSvcStub; failOpen: Array<Record<string, unknown>>; failClosed: Array<Record<string, unknown>> }> {
+async function makeGate(creditLimits = limitsUnknown()): Promise<{ gate: BudgetGate; tokenSvc: TokenSvcStub; failOpen: Array<Record<string, unknown>>; failClosed: Array<Record<string, unknown>> }> {
   const tokenSvc: TokenSvcStub = {
     creditCheck: jest.fn(),
     reserveCredits: jest.fn(),
@@ -88,7 +90,7 @@ async function makeGate(): Promise<{ gate: BudgetGate; tokenSvc: TokenSvcStub; f
   addClosed.mockImplementation((_v: number, attrs: Record<string, unknown>) => void failClosed.push(attrs ?? {}));
 
   const moduleRef: TestingModule = await Test.createTestingModule({
-    providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }],
+    providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }, { provide: CreditLimitStateService, useValue: creditLimits }],
   }).compile();
   return { gate: moduleRef.get(BudgetGate), tokenSvc, failOpen, failClosed };
 }
@@ -299,6 +301,37 @@ describe('BudgetGate onDegraded posture (SVC-SEC-054 ruling #18)', () => {
       await assertion;
 
       expect(failClosed).toEqual([{ op: row.op, gate: 'enforcement', reason: 'timeout' }]);
+    });
+  });
+
+  describe('without token-svc, what svc last knew of the credit limits decides', () => {
+    const knownOff = () => {
+      const limits = limitsUnknown();
+      jest.mocked(limits).areOff.mockResolvedValue(true);
+      return limits;
+    };
+
+    it.each(CALL_SITES.map((r) => [r.site, r] as const))('%s goes on when they are known to be off, and that is no gate that failed open', async (_site, row) => {
+      const { gate, tokenSvc, failClosed, failOpen } = await makeGate(knownOff());
+      tokenSvc[row.degrades].mockRejectedValue(new Error('ECONNREFUSED'));
+
+      await row.invoke(gate);
+
+      expect(failClosed).toEqual([]);
+      expect(failOpen).toEqual([{ op: row.op, gate: row.klass === 'admission' ? 'no_limits' : 'enforcement', reason: 'error' }]);
+    });
+
+    it('does not ask for them while token-svc answers, and keeps what it says', async () => {
+      const limits = knownOff();
+      const { gate, tokenSvc } = await makeGate(limits);
+      tokenSvc.creditCheck.mockResolvedValue({ configured: true, canProceed: false, blockedBy: 'CREDITS', remainingCredits: '0', effectiveLimitCredits: '100' });
+      await expect(gate.assertCreditsAvailable(ORG, 'deny')).rejects.toBeInstanceOf(BudgetExceededException);
+      expect(jest.mocked(limits).areOff).not.toHaveBeenCalled();
+      expect(jest.mocked(limits).remember).toHaveBeenCalledWith(ORG, true, expect.any(Date));
+
+      tokenSvc.reserveCredits.mockResolvedValue({ configured: false, canProceed: true, reservationId: null });
+      await gate.reserveCredits(ORG, '1', 'deny');
+      expect(jest.mocked(limits).remember).toHaveBeenLastCalledWith(ORG, false, expect.any(Date));
     });
   });
 

@@ -4540,7 +4540,7 @@ describe('AssistService — turn usage metering (site A)', () => {
         cacheWriteTokens: '3',
         cacheReadTokens: '7',
         idempotencyKey: id,
-        providerSource: 'PLATFORM',
+        payer: { source: 'PLATFORM' },
         creditReservationId: 'credit-res-1',
         metadata: { surface: 'flow', conversationId: expect.any(String) as string, assistantMessageId: id, flowId: 'flow-1', assistPlatformKey: true },
       },

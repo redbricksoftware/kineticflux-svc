@@ -27,6 +27,7 @@ import { runSubscribeRedisProvider } from './redis/runSubscribe.provider.js';
 import { FlowComputeSweepSchedule } from './schedules/flowComputeSweep.schedule.js';
 import { StoppedComputeSchedule } from './schedules/stoppedCompute.schedule.js';
 import { FlowComputeChargeService } from './services/flowComputeCharge.service.js';
+import { RefusedFlowCompute } from './entities/refusedFlowCompute.entity.js';
 import { RunInspectorService } from './services/runInspector.service.js';
 import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
 import { RunsBulkRerunService } from './services/runsBulkRerun.service.js';
@@ -51,11 +52,10 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     AuthModule,
     ArtifactsModule,
     BudgetModule,
-    // Flow-compute flux-credit billing: FlowComputeChargeService posts the
-    // time-debit to token-svc at run terminal, and FlowComputeSweepSchedule
-    // re-drives whatever that missed — hence SchedulerRegistry.
+    // FlowComputeChargeService counts the runtime of an ended run at token-svc, and
+    // FlowComputeSweepSchedule repeats whatever that missed — hence SchedulerRegistry.
     TokenSvcModule,
-    TypeOrmModule.forFeature(ENTITIES),
+    TypeOrmModule.forFeature([...ENTITIES, RefusedFlowCompute]),
     TypeOrmModule.forFeature([...ENTITIES, ...READ_ONLY_ENTITIES], 'read'),
     BullModule.registerQueue({ name: RUN_QUEUE_BY_TIER.DEFAULT }, { name: RUN_QUEUE_BY_TIER.HIGH }, { name: RUN_QUEUE_BY_TIER.LOW }),
   ],

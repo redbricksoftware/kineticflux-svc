@@ -226,7 +226,9 @@ export const KFMetrics = {
   //  - `gate`  — `enforcement` (credit_check / credit_reserve / credit_peg: a
   //              spend cutoff, credit-exhaustion block or SUSPENDED-billing
   //              block did NOT run) vs `settlement` (extend/consume/release: a
-  //              hold was mis-accounted, money is not at risk in the same way).
+  //              hold was mis-accounted, money is not at risk in the same way) vs
+  //              `no_limits` (a start that was let through because the last known
+  //              state of the organization has no credit limits: nothing was skipped).
   //  - `reason`— `timeout` (the 2s BUDGET_CHECK_TIMEOUT_MS won the race) vs
   //              `error` (token-svc refused/5xx/network).
   //
@@ -257,6 +259,9 @@ export const KFMetrics = {
   // down" from "denied because the org is genuinely out of credits". The latter
   // is a HEALTHY gate doing its job and is deliberately counted NOWHERE here, so
   // a non-zero rate on this series always means a dependency problem.
+  //
+  // An organization that is known to have no credit limits is not refused; it is
+  // counted on the fail-open counter as `gate="no_limits"`.
   //
   // ALERT on any sustained non-zero rate — it is a direct measure of refused
   // customer work.

@@ -1,7 +1,7 @@
 import { In, Repository } from 'typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
-import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
+import type { BillingEvent } from '../billingEvent.js';
 import type { RoleMembership, User } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { FakeFanoutHub } from '../../../test-support/fakeFanoutBus.js';
@@ -11,7 +11,7 @@ const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER_1 = '11111111-1111-1111-1111-111111111111';
 const USER_2 = '22222222-2222-2222-2222-222222222222';
 
-function makeDto(overrides: Partial<BillingEventDTO> = {}): BillingEventDTO {
+function makeDto(overrides: Partial<BillingEvent> = {}): BillingEvent {
   return {
     organizationId: ORG_A,
     type: NotificationTypeENUM.CREDIT_THRESHOLD,
@@ -368,22 +368,16 @@ describe('deriveBillingEventKey (SVC-BUG-111)', () => {
     expect(deriveBillingEventKey(makeDto())).not.toBe(deriveBillingEventKey(makeDto({ type: NotificationTypeENUM.CREDIT_CUTOFF })));
   });
 
-  it('PREFERS the DECLARED BillingEventDTO.eventId — the cross-repo half that has now landed (roulette 1-8)', () => {
+  it('prefers the id of the event (roulette 1-8)', () => {
     const eventId = '018f1a2b-3c4d-7e5f-8b9c-0d1e2f3a4b5c';
     expect(deriveBillingEventKey(makeDto({ eventId }))).toBe(`id:${eventId}`);
     // Same id, different content -> still ONE event: the declared field is
     // authoritative, which is what makes token-svc retries exact rather than
     // content-hash-approximate.
     expect(deriveBillingEventKey(makeDto({ eventId, body: 'reworded' }))).toBe(`id:${eventId}`);
-    // ...and it outranks the legacy `data` bag when a caller supplies both.
-    expect(deriveBillingEventKey(makeDto({ eventId, data: { eventId: 'legacy-bag-id' } }))).toBe(`id:${eventId}`);
   });
 
-  it('PREFERS a producer-supplied event id over the content hash (the cross-repo half lands here)', () => {
-    const withId = makeDto({ data: { eventId: 'credit-alert-7f3a' } });
-    expect(deriveBillingEventKey(withId)).toBe('id:credit-alert-7f3a');
-    // Same producer id, different body -> still ONE event (the id is authoritative).
-    expect(deriveBillingEventKey(makeDto({ data: { eventId: 'credit-alert-7f3a' }, body: 'reworded' }))).toBe('id:credit-alert-7f3a');
+  it('falls back to a hash of the content without one', () => {
     expect(deriveBillingEventKey(makeDto()).startsWith('sha256:')).toBe(true);
   });
 });

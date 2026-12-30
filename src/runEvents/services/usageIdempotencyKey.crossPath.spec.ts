@@ -18,6 +18,8 @@ import type { Job } from 'bullmq';
 import type { RunEvent, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
+import type { UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { aggregateUsageTraceKey, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
 import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
@@ -87,10 +89,16 @@ async function ingressKeys(records: Array<{ provider: string; model: string }>):
 // Path 2 — BullMQ retry processor (fallback derivation: no key on the body)
 // ---------------------------------------------------------------------------
 async function processorTracedKey(eventSeqTokenValue: string): Promise<string> {
-  const tokenSvc = { recordUsageAdmin: jest.fn().mockRejectedValue(PERMANENT()), recordConnectorUsageAdmin: jest.fn() };
+  const tokenSvc = { recordUsageAdmin: jest.fn().mockRejectedValue(PERMANENT()) };
   const vertexResultSvc = { setUsageEventId: jest.fn().mockResolvedValue(undefined), parkEventSeq: jest.fn().mockResolvedValue(undefined) };
   const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
-  const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService, { register: jest.fn() } as never);
+  const processor = new UsageRetryProcessor(
+    tokenSvc as unknown as TokenSvcClientService,
+    vertexResultSvc as unknown as FlowRunVertexResultService,
+    droppedUsage as unknown as DroppedLlmUsageService,
+    { register: jest.fn() } as never,
+    {} as unknown as UsageMetersService,
+  );
   // A body with NO idempotencyKey forces the fallback derivation — the branch
   // that has to agree with ingress on its own.
   const data: UsageRetryJobData = {
@@ -99,7 +107,7 @@ async function processorTracedKey(eventSeqTokenValue: string): Promise<string> {
     flowRunId: RUN_ID,
     vertexId: VERTEX_ID,
     eventSeq: eventSeqTokenValue,
-    body: { orgId: ORG_ID, llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '100', outputTokens: '200', occurredAt: '2026-05-21T00:00:00Z' },
+    body: { orgId: ORG_ID, llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '100', outputTokens: '200', occurredAt: '2026-05-21T00:00:00Z' } as UsageRecord,
   };
   await processor.process({ data } as unknown as Job<UsageRetryJobData>);
   return tracedArgs(droppedUsage.insertRejection)[0].idempotencyKey;
@@ -210,7 +218,7 @@ describe('idempotency-key equality across every submit/trace path', () => {
         flowRunId: RUN_ID,
         source: 'TOKEN_SVC_REJECT',
         resolvedAt: null,
-        submissionBody: { orgId: ORG_ID, llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '100', outputTokens: '200', occurredAt: '2026-05-21T00:00:00Z', idempotencyKey: appliedKey },
+        submissionBody: { orgId: ORG_ID, llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '100', outputTokens: '200', occurredAt: '2026-05-21T00:00:00Z', idempotencyKey: appliedKey, payer: { source: 'PLATFORM' } },
       };
       const recordUsageAdmin = jest.fn().mockResolvedValue({ id: 'evt-dedup', replayed: true, costCents: '0', costUsd: '$0.00' });
       const repo = { findOne: jest.fn().mockResolvedValue(record), update: jest.fn().mockResolvedValue({ affected: 1 }) };

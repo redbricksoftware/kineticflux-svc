@@ -1,8 +1,8 @@
 import { BadRequestException, Logger } from '@nestjs/common';
-import { AssistProviderENUM, ProviderSourceENUM } from '@kineticflux/shared-dto';
+import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import { outboxOver } from '../../../test/helpers/usageOutboxKit.js';
 import type { UsageOutboxService } from '../../token-svc/services/usageOutbox.service.js';
-import { AssistUsageRecorder, buildAssistUsageBody, type AssistUsageInput } from './assistUsageRecorder.service.js';
+import { AssistUsageRecorder, buildAssistUsage, type AssistUsageInput } from './assistUsageRecorder.service.js';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000000';
 const MESSAGE_ID = '33333333-3333-4333-8333-333333333333';
@@ -27,9 +27,9 @@ function fakeTokenSvc(recordUsageAdmin: jest.Mock, down = false): UsageOutboxSer
   return outboxOver({ recordUsageAdmin }, { down }).outbox;
 }
 
-describe('buildAssistUsageBody', () => {
+describe('buildAssistUsage', () => {
   it('serializes every token counter as a string and maps cacheCreation → cacheWrite (the token-svc field name)', () => {
-    const body = buildAssistUsageBody(input());
+    const body = buildAssistUsage(input());
     expect(body.inputTokens).toBe('1200');
     expect(body.outputTokens).toBe('340');
     expect(body.cacheWriteTokens).toBe('88');
@@ -37,7 +37,7 @@ describe('buildAssistUsageBody', () => {
   });
 
   it('lowercases the provider into `llm` and passes the model id through verbatim', () => {
-    const body = buildAssistUsageBody(input({ provider: AssistProviderENUM.ANTHROPIC }));
+    const body = buildAssistUsage(input({ provider: AssistProviderENUM.ANTHROPIC }));
     expect(body.llm).toBe('anthropic');
     expect(body.model).toBe('claude-sonnet-5-6');
   });
@@ -46,7 +46,7 @@ describe('buildAssistUsageBody', () => {
   // Putting a cost on the wire would either be ignored or (worse) become the
   // billing basis — svc's estimate is not authoritative. Diagnosis parity.
   it('carries NO cost field and NO tierKey — token-svc prices from its own catalog', () => {
-    const body = buildAssistUsageBody(input()) as unknown as Record<string, unknown>;
+    const body = buildAssistUsage(input()) as unknown as Record<string, unknown>;
     expect('costCents' in body).toBe(false);
     expect('costUsd' in body).toBe(false);
     expect('tierKey' in body).toBe(false);
@@ -54,36 +54,36 @@ describe('buildAssistUsageBody', () => {
   });
 
   it('omits the reservation key entirely when there is no hold (not an `undefined` value)', () => {
-    const body = buildAssistUsageBody(input({ source: 'org' })) as unknown as Record<string, unknown>;
+    const body = buildAssistUsage(input({ source: 'org' })) as unknown as Record<string, unknown>;
     expect('creditReservationId' in body).toBe(false);
   });
 
   it('spreads the reservation handle only when it is a non-empty id', () => {
-    const held = buildAssistUsageBody(input({ creditReservationId: CREDIT_RES_ID }));
+    const held = buildAssistUsage(input({ creditReservationId: CREDIT_RES_ID }));
     expect(held.creditReservationId).toBe(CREDIT_RES_ID);
 
-    const nulls = buildAssistUsageBody(input({ creditReservationId: null })) as unknown as Record<string, unknown>;
+    const nulls = buildAssistUsage(input({ creditReservationId: null })) as unknown as Record<string, unknown>;
     expect('creditReservationId' in nulls).toBe(false);
   });
 
   it('uses the caller-supplied idempotency key and event name, and an ISO occurredAt', () => {
-    const body = buildAssistUsageBody(input({ eventName: 'assist_title', idempotencyKey: `assist-title:${MESSAGE_ID}` }));
+    const body = buildAssistUsage(input({ eventName: 'assist_title', idempotencyKey: `assist-title:${MESSAGE_ID}` }));
     expect(body.name).toBe('assist_title');
     expect(body.idempotencyKey).toBe(`assist-title:${MESSAGE_ID}`);
     expect(body.occurredAt).toBe('2026-08-01T12:00:00.000Z');
   });
 
   it('stamps assistPlatformKey in metadata for a platform turn only, and merges caller metadata', () => {
-    const platform = buildAssistUsageBody(input({ metadata: { conversationId: 'conv-1' } }));
+    const platform = buildAssistUsage(input({ metadata: { conversationId: 'conv-1' } }));
     expect(platform.metadata).toEqual({ conversationId: 'conv-1', assistPlatformKey: true });
 
-    const byo = buildAssistUsageBody(input({ source: 'org', metadata: { conversationId: 'conv-1' } }));
+    const byo = buildAssistUsage(input({ source: 'org', metadata: { conversationId: 'conv-1' } }));
     expect(byo.metadata).toEqual({ conversationId: 'conv-1' });
   });
 });
 
 /**
- * ASSIST-PLATFORM-COST-CENTER (ruling #19) — the third providerSource outcome.
+ * ASSIST-PLATFORM-COST-CENTER (ruling #19) — the third payer.
  *
  * `platformBilling` splits what used to be one arm: platform-funded spend the
  * org is charged for (PLATFORM — token-svc consumes credits priced from actual
@@ -91,14 +91,14 @@ describe('buildAssistUsageBody', () => {
  * (PLATFORM_COST_CENTER — cost recorded, zero credits). Two sites need the
  * second: the pro-service quote draft and the community-template screen.
  */
-describe('buildAssistUsageBody — platformBilling', () => {
+describe('buildAssistUsage — platformBilling', () => {
   it('defaults to charging the org, so a site that omits it can never silently start absorbing revenue', () => {
-    expect(buildAssistUsageBody(input()).providerSource).toBe(ProviderSourceENUM.PLATFORM);
-    expect(buildAssistUsageBody(input({ platformBilling: 'CHARGE_ORG' })).providerSource).toBe(ProviderSourceENUM.PLATFORM);
+    expect(buildAssistUsage(input()).payer).toEqual({ source: 'PLATFORM' });
+    expect(buildAssistUsage(input({ platformBilling: 'CHARGE_ORG' })).payer).toEqual({ source: 'PLATFORM' });
   });
 
   it("'COST_CENTER' on a platform-funded call books to the absorbed arm", () => {
-    expect(buildAssistUsageBody(input({ platformBilling: 'COST_CENTER' })).providerSource).toBe(ProviderSourceENUM.PLATFORM_COST_CENTER);
+    expect(buildAssistUsage(input({ platformBilling: 'COST_CENTER' })).payer).toEqual({ source: 'PLATFORM_COST_CENTER' });
   });
 
   // Negative control for the flag itself. Were `absorbed` computed from
@@ -107,16 +107,16 @@ describe('buildAssistUsageBody — platformBilling', () => {
   // absorbed — inventing platform cost out of a call the client paid for.
   it("is inert for a BYO call — the client's own key paid, so there is nothing to absorb", () => {
     for (const source of ['org', 'user'] as const) {
-      expect(buildAssistUsageBody(input({ source, platformBilling: 'COST_CENTER' })).providerSource).toBe(ProviderSourceENUM.BYO);
+      expect(buildAssistUsage(input({ source, platformBilling: 'COST_CENTER' })).payer).toEqual({ source: 'BYO' });
     }
   });
 
   // The two platform arms must stay distinguishable on the wire: one charges the
   // org's flux credits, the other does not. Same body otherwise.
-  it('the two platform arms emit different providerSource values', () => {
-    const charged = buildAssistUsageBody(input({ platformBilling: 'CHARGE_ORG' }));
-    const absorbed = buildAssistUsageBody(input({ platformBilling: 'COST_CENTER' }));
-    expect(charged.providerSource).not.toBe(absorbed.providerSource);
+  it('the two platform arms name different payers', () => {
+    const charged = buildAssistUsage(input({ platformBilling: 'CHARGE_ORG' }));
+    const absorbed = buildAssistUsage(input({ platformBilling: 'COST_CENTER' }));
+    expect(charged.payer).not.toEqual(absorbed.payer);
     // Both were funded by the platform key, so both carry the durable metadata
     // stamp — that fact is independent of how token-svc billed it.
     expect(absorbed.metadata).toMatchObject({ assistPlatformKey: true });
@@ -130,7 +130,7 @@ describe('AssistUsageRecorder.recordAssistUsage', () => {
 
     await expect(recorder.recordAssistUsage(input())).resolves.toBe('posted');
     expect(recordUsageAdmin).toHaveBeenCalledTimes(1);
-    expect(recordUsageAdmin).toHaveBeenCalledWith(buildAssistUsageBody(input()));
+    expect(recordUsageAdmin).toHaveBeenCalledWith(buildAssistUsage(input()));
   });
 
   // TokenSvcClientService's axios instance uses validateStatus 200-499, so a 4xx

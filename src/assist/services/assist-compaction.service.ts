@@ -28,7 +28,7 @@ const SUMMARY_SYSTEM =
  * under-report — cache reads are the bulk of a long conversation's summarizer
  * input, and cache writes carry a price premium over plain input tokens.
  *
- * `reasoningTokens` is deliberately absent: `PostAdminUsageDTO` has no field for
+ * `reasoningTokens` is deliberately absent: token-svc has no field for
  * it, so there is nowhere for it to land on the wire (tracked as a residual).
  */
 export interface CompactionUsage {

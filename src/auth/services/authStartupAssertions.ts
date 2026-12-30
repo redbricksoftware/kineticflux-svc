@@ -104,9 +104,8 @@ export function assertAuthProductionConfig(jwtAccessSecret: string | undefined =
   assertWebOrigin(process.env.WEB_ORIGIN);
   assertSecret('SVC_INTERNAL_TOKEN', process.env.SVC_INTERNAL_TOKEN);
   // The previous ones are only set while a token is being changed; they open the same doors.
-  // Without NOTIFY_INTERNAL_TOKEN svc runs, and takes no notice from token-svc. (006-03)
   // Without SSE_GATEWAY_INTERNAL_TOKEN svc falls back to SVC_INTERNAL_TOKEN with a warning (High #5).
-  for (const name of ['SVC_INTERNAL_TOKEN_PREVIOUS', 'NOTIFY_INTERNAL_TOKEN', 'NOTIFY_INTERNAL_TOKEN_PREVIOUS', 'SSE_GATEWAY_INTERNAL_TOKEN', 'SSE_GATEWAY_INTERNAL_TOKEN_PREVIOUS']) {
+  for (const name of ['SVC_INTERNAL_TOKEN_PREVIOUS', 'SSE_GATEWAY_INTERNAL_TOKEN', 'SSE_GATEWAY_INTERNAL_TOKEN_PREVIOUS']) {
     if (process.env[name]) assertSecret(name, process.env[name]);
   }
 }

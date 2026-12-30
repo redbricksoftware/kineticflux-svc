@@ -1,6 +1,8 @@
 import { HttpException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
+import { limitsUnknown } from '../../../test-support/creditLimits.js';
+import { CreditLimitStateService } from '../../token-svc/services/creditLimitState.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { BudgetGate } from './budgetGate.service.js';
 import { BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';
@@ -36,7 +38,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
     };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }],
+      providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }, { provide: CreditLimitStateService, useValue: limitsUnknown() }],
     }).compile();
 
     gate = moduleRef.get(BudgetGate);

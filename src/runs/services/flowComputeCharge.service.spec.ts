@@ -1,9 +1,10 @@
-import { BadGatewayException, BadRequestException, UnprocessableEntityException, Logger } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ForbiddenException, HttpException, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
+import type { RefusedFlowCompute } from '../entities/refusedFlowCompute.entity.js';
 import type { ComputeAttempt } from '../billableCompute.js';
 import { FlowComputeChargeService } from './flowComputeCharge.service.js';
 
@@ -22,11 +23,19 @@ function makeRun(overrides: Run = {}): Run {
 function harness(run: Run | null) {
   const query = jest.fn().mockResolvedValue(run ? [run] : []);
   const update = jest.fn().mockResolvedValue({ affected: 1 });
-  const recordFlowComputeAdmin = jest.fn().mockResolvedValue({ id: 'fc-1', creditsChargedMicro: '3000000', replayed: false });
+  const recordFlowCompute = jest.fn().mockResolvedValue({ blocks: 3, event: { id: 'fc-1', replayed: false } });
+  const noteRefusal = jest.fn().mockResolvedValue([{ refusals: 1, nextAttemptAt: new Date() }]);
+  const forgetRefusal = jest.fn().mockResolvedValue({ affected: 0 });
   const sendMessage = jest.fn().mockResolvedValue(undefined);
 
-  const svc = new FlowComputeChargeService({ update } as unknown as Repository<FlowRun>, { query } as unknown as Repository<FlowRun>, { recordFlowComputeAdmin } as unknown as TokenSvcClientService, { sendMessage } as unknown as KFEventEmitterV2);
-  return { svc, query, update, recordFlowComputeAdmin, sendMessage };
+  const svc = new FlowComputeChargeService(
+    { update } as unknown as Repository<FlowRun>,
+    { query } as unknown as Repository<FlowRun>,
+    { recordFlowCompute } as unknown as UsageMetersService,
+    { sendMessage } as unknown as KFEventEmitterV2,
+    { query: noteRefusal, delete: forgetRefusal } as unknown as Repository<RefusedFlowCompute>,
+  );
+  return { svc, noteRefusal, forgetRefusal, query, update, recordFlowCompute, sendMessage };
 }
 
 /** First argument of a mock's first call, typed at the call site. */
@@ -40,19 +49,11 @@ describe('FlowComputeChargeService.chargeForRun', () => {
 
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
 
-    expect(h.recordFlowComputeAdmin).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orgId: ORG_ID,
-        flowRunId: RUN_ID,
-        durationMs: '900000',
-        occurredAt: FINISHED.toISOString(),
-        // The flowRunId IS the idempotency key — that is what lets the listener
-        // and the sweep both post the same run without double charging.
-        idempotencyKey: RUN_ID,
-      }),
-    );
+    // The key of the event is the flowRunId (`UsageMetersService`), so the listener and the
+    // sweep can both send the same run.
+    expect(h.recordFlowCompute).toHaveBeenCalledWith({ orgId: ORG_ID, flowRunId: RUN_ID, durationMs: 900_000, occurredAt: FINISHED.toISOString(), dimensions: { flowId: 'flow-1', status: RunStatusENUM.SUCCEEDED, attempts: 1 } });
     expect(h.update).toHaveBeenCalledWith({ flowRunId: RUN_ID, organizationId: ORG_ID }, expect.objectContaining({ computeChargedAt: expect.any(Date) as Date }));
-    expect(h.sendMessage).toHaveBeenCalledWith('run.compute_charged', expect.objectContaining({ flowRunId: RUN_ID, organizationId: ORG_ID, creditsChargedMicro: '3000000' }));
+    expect(h.sendMessage).toHaveBeenCalledWith('run.compute_charged', { flowRunId: RUN_ID, organizationId: ORG_ID, meterEventId: 'fc-1', blocks: 3, durationMs: '900000', replayed: false });
   });
 
   /**
@@ -75,47 +76,47 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   it('skips a run that never started — a queued-then-cancelled run is free', async () => {
     const h = harness(makeRun({ status: RunStatusENUM.CANCELLED, startedAt: null }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('skipped_not_started');
-    expect(h.recordFlowComputeAdmin).not.toHaveBeenCalled();
+    expect(h.recordFlowCompute).not.toHaveBeenCalled();
     expect(h.update).not.toHaveBeenCalled();
   });
 
-  it('charges one amount for all attempts, and tells token-svc of each (svc-986-03)', async () => {
+  it('charges one amount for all attempts, and says how many there were (svc-986-03)', async () => {
     const computeAttempts = [10_000, 60_000, 5_000].map((ms, i) => ({ attempt: i + 1, ms }));
     const h = harness(makeRun({ status: RunStatusENUM.FAILED, computeAttempts }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
-    expect(h.recordFlowComputeAdmin).toHaveBeenCalledTimes(1);
-    expect(firstArg(h.recordFlowComputeAdmin)).toMatchObject({ durationMs: '60000', idempotencyKey: RUN_ID, metadata: { attempts: computeAttempts } });
+    expect(h.recordFlowCompute).toHaveBeenCalledTimes(1);
+    expect(firstArg(h.recordFlowCompute)).toMatchObject({ durationMs: 60_000, dimensions: { attempts: 3 } });
   });
 
   it('charges a run that was cancelled while it waited for its second attempt', async () => {
     const h = harness(makeRun({ status: RunStatusENUM.CANCELLED, startedAt: null, computeAttempts: [{ attempt: 1, ms: 10_000 }] }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
-    expect(firstArg(h.recordFlowComputeAdmin)).toMatchObject({ durationMs: '10000' });
+    expect(firstArg(h.recordFlowCompute)).toMatchObject({ durationMs: 10_000 });
   });
 
   it('charges nothing when the platform lost every attempt, not even the smallest amount, and is done with the run', async () => {
     const h = harness(makeRun({ status: RunStatusENUM.FAILED, computeAttempts: [{ attempt: 1, ms: 10_000, lost: true, free: true }] }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('free_platform_fault');
-    expect(h.recordFlowComputeAdmin).not.toHaveBeenCalled();
+    expect(h.recordFlowCompute).not.toHaveBeenCalled();
     expect(h.update).toHaveBeenCalledWith({ flowRunId: RUN_ID, organizationId: ORG_ID }, { computeChargedAt: expect.any(Date) as Date });
   });
 
   it('skips a run already marked charged', async () => {
     const h = harness(makeRun({ computeChargedAt: new Date() }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('skipped_already_charged');
-    expect(h.recordFlowComputeAdmin).not.toHaveBeenCalled();
+    expect(h.recordFlowCompute).not.toHaveBeenCalled();
   });
 
   it.each([RunStatusENUM.QUEUED, RunStatusENUM.RUNNING])('skips a non-terminal run (%s)', async (status) => {
     const h = harness(makeRun({ status }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('skipped_not_terminal');
-    expect(h.recordFlowComputeAdmin).not.toHaveBeenCalled();
+    expect(h.recordFlowCompute).not.toHaveBeenCalled();
   });
 
   it('skips (without throwing) when the run is not visible to this org', async () => {
     const h = harness(null);
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('skipped_not_found');
-    expect(h.recordFlowComputeAdmin).not.toHaveBeenCalled();
+    expect(h.recordFlowCompute).not.toHaveBeenCalled();
   });
 
   // Ruling #2: failed / timed-out / cancelled-mid-run runs consumed compute and ARE charged.
@@ -127,66 +128,62 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   it('falls back to now() for a terminal run with a null finishedAt, and never posts a negative duration', async () => {
     const h = harness(makeRun({ finishedAt: null, startedAt: new Date(Date.now() - 60_000) }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
-    const body = firstArg<{ durationMs: string }>(h.recordFlowComputeAdmin);
-    expect(Number(body.durationMs)).toBeGreaterThanOrEqual(60_000);
-    expect(body.durationMs).not.toMatch(/-/);
+    expect(firstArg<{ durationMs: number }>(h.recordFlowCompute).durationMs).toBeGreaterThanOrEqual(60_000);
   });
 
   it('clamps a clock-skewed finishedAt < startedAt to zero rather than posting a negative duration', async () => {
     const h = harness(makeRun({ startedAt: FINISHED, finishedAt: STARTED }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
-    expect(firstArg(h.recordFlowComputeAdmin)).toMatchObject({ durationMs: '0' });
+    expect(firstArg(h.recordFlowCompute)).toMatchObject({ durationMs: 0 });
   });
 
   it('reports replayed charges as charged and still stamps the marker (the crash-between-POST-and-stamp heal)', async () => {
     const h = harness(makeRun());
-    h.recordFlowComputeAdmin.mockResolvedValue({ id: 'fc-1', creditsChargedMicro: '3000000', replayed: true });
+    h.recordFlowCompute.mockResolvedValue({ blocks: 3, event: { id: 'fc-1', replayed: true } });
 
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
     expect(h.update).toHaveBeenCalled();
   });
 
-  /**
-   * A 4xx is our own defect (malformed body, bad uuid). Retrying it forever
-   * would burn a sweep slot every 5 minutes for a POST that can never succeed —
-   * so it must NOT stamp the marker (the run stays visibly uncharged) and must
-   * log loudly enough to be found.
-   *
-   * It reports `failed_permanent` rather than a bare `failed` so the sweep can
-   * step over it: batches are ordered oldest-first, so a poison run treated as
-   * "token-svc is down" would sit at the head of every future batch and starve
-   * every run behind it.
-   */
-  it('says when token-svc does not know the organization, which goes for all its runs', async () => {
+  // An answer, so the sweep goes on with other runs and comes back to this one ever later. How
+  // often and how late is tested with a database.
+  it.each([
+    ['an unknown organization', new NotFoundException(), 'refused_organization'],
+    ['an inactive organization', new ForbiddenException(), 'refused_organization'],
+    ['a meter that is switched off', new BadRequestException(), 'refused_run'],
+    ['a hard cap', new HttpException({ code: 'METER_HARD_CAP_EXCEEDED' }, 429), 'refused_run'],
+  ])('notes the refusal for %s and leaves the run uncharged', async (_why, error, outcome) => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const h = harness(makeRun());
-    h.recordFlowComputeAdmin.mockRejectedValue(new UnprocessableEntityException({ code: 'ORG_NOT_PROVISIONED', message: 'x', upstreamStatus: 422 }));
-    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_unknown_org');
-    errorSpy.mockRestore();
+    h.recordFlowCompute.mockRejectedValue(error);
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe(outcome);
+    expect(h.noteRefusal).toHaveBeenCalledWith(expect.stringContaining('refused_flow_compute'), expect.arrayContaining([RUN_ID, ORG_ID]));
     expect(h.update).not.toHaveBeenCalled();
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(1 of 10)'));
+    warn.mockRestore();
   });
 
-  it('leaves the run uncharged and logs at ERROR on a permanent 4xx', async () => {
+  it('says at ERROR that a run was refused for the last time', async () => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     const h = harness(makeRun());
-    h.recordFlowComputeAdmin.mockRejectedValue(new BadRequestException({ message: 'durationMs must be a number string' }));
-    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    h.recordFlowCompute.mockRejectedValue(new BadRequestException());
+    h.noteRefusal.mockResolvedValue([{ refusals: 10, nextAttemptAt: null }]);
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('refused_run');
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('stays uncharged'));
+    error.mockRestore();
+  });
 
-    try {
-      await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_permanent');
-      expect(h.update).not.toHaveBeenCalled();
-      expect(h.sendMessage).not.toHaveBeenCalled();
-      expect(errorSpy).toHaveBeenCalled();
-      expect(warnSpy).not.toHaveBeenCalled();
-    } finally {
-      errorSpy.mockRestore();
-      warnSpy.mockRestore();
-    }
+  it.each([new HttpException({ code: 'TOO_MANY_REQUESTS' }, 429), new UnauthorizedException()])('takes %s for no refusal of the run', async (error) => {
+    const h = harness(makeRun());
+    h.recordFlowCompute.mockRejectedValue(error);
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_transient');
+    expect(h.noteRefusal).not.toHaveBeenCalled();
   });
 
   it('leaves the run uncharged on a 5xx and logs at WARN, not ERROR — the sweep will retry it', async () => {
     const h = harness(makeRun());
-    h.recordFlowComputeAdmin.mockRejectedValue(new BadGatewayException('token-svc down'));
+    h.recordFlowCompute.mockRejectedValue(new BadGatewayException('token-svc down'));
     const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
@@ -203,7 +200,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
 
   it('never throws out of chargeForRun — callers are fire-and-forget', async () => {
     const h = harness(makeRun());
-    h.recordFlowComputeAdmin.mockRejectedValue(new Error('socket hang up'));
+    h.recordFlowCompute.mockRejectedValue(new Error('socket hang up'));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_transient');
   });
 

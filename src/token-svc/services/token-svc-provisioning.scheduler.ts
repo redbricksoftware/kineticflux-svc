@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Cron } from '@nestjs/schedule';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Organization } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
@@ -11,7 +11,7 @@ import { TokenSvcProvisioningService } from './token-svc-provisioning.service.js
 const LOCK = 'cron:token-svc-provisioning';
 const LOCK_TTL_MS = 30 * 60_000;
 /** An org younger than this may still be on its first try. */
-const MIN_AGE_MS = 10 * 60_000;
+const MIN_AGE_MS = 2 * 60_000;
 const MAX_ORGS_PER_RUN = 50;
 /** So many in a row mean that token-svc or Vault is down, not that these orgs are special. */
 const MAX_FAILURES_IN_A_ROW = 3;
@@ -45,7 +45,11 @@ export class TokenSvcProvisioningScheduler {
     private readonly leaderLock: RedisLeaderLockService,
   ) {}
 
-  @Cron('17 * * * *', { name: 'token-svc-provisioning' })
+  /**
+   * Often, because token-svc may start after svc: usage waits half an hour in its queue for the
+   * organization to be known there, and is a rejected record after that.
+   */
+  @Cron(CronExpression.EVERY_5_MINUTES, { name: 'token-svc-provisioning' })
   async run(): Promise<void> {
     if (!this.config.get<string>('TOKEN_SVC_ADMIN_KEY')) return;
     if (!(await this.leaderLock.acquire(LOCK, LOCK_TTL_MS).catch(() => false))) return;

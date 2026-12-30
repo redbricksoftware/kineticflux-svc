@@ -20,19 +20,17 @@ import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
-import { catalogProviderOf } from '../catalogProvider.js';
 import { pathSegment } from '../../shared/http/pathSegment.js';
 import { gatewayDetail, parseRetryAfterSeconds, TOO_MANY_REQUESTS } from '../../shared/http/upstreamRetry.js';
 import type { CreditCapWindowENUM } from '@redbricksoftware/token-svc-sdk/types';
-import type { CreditPegCurrentDTO, PostAdminUsageWithHoldsDTO } from '../dto/index.js';
-import type { FlowComputeEventDTO, PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/flowCompute.dto';
-import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
-import type { CreditVerdictDTO } from '@redbricksoftware/token-svc-sdk/types';
+import type { CreditPegCurrentDTO } from '../dto/index.js';
+import type { CreditVerdictDTO, MeterEventResponseDTO, PostAdminMeterEventDTO } from '@redbricksoftware/token-svc-sdk/types';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
 import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
 import type { ServedModelDTO } from '@kineticflux/shared-dto/tiers/servedModel.dto';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
+import { toAdminUsageBody, type UsageRecord } from '../usage/usageRecord.js';
 
 /**
  * What became of a credit hold that was named for settlement — the verdict
@@ -62,14 +60,9 @@ const CREDIT_HOLD_STATUSES: readonly string[] = ['consumed', 'expired', 'noop'];
  *    is token-svc-owned and may grow; the declared type here is closed, so a
  *    value svc does not know must not be smuggled through it.
  *
- * It takes the whole BODY rather than the field so that a null/undefined body
- * lands on "no verdict" too, instead of throwing on the property read. The only
- * caller that acts on this value is a metering write, and a metering write must
- * degrade rather than fail: a throw here would be caught upstream and reported
- * as a lost charge for a charge that actually landed.
+ * It never throws: the charge has landed, and only the verdict is missing.
  */
-function creditHoldStatusOf(body: unknown): CreditHoldStatus | null {
-  const raw = (body as { creditHoldStatus?: unknown } | null | undefined)?.creditHoldStatus;
+function creditHoldStatusOf({ creditHoldStatus: raw }: { creditHoldStatus?: unknown }): CreditHoldStatus | null {
   return typeof raw === 'string' && CREDIT_HOLD_STATUSES.includes(raw) ? (raw as CreditHoldStatus) : null;
 }
 
@@ -247,10 +240,16 @@ function isNodeReadable(value: unknown): value is Readable {
  * producing a detail nobody can serialize (a live IncomingMessage) or a
  * char-indexed object (a string).
  */
-function plainBody(data: unknown): { code?: string; message?: string } {
+function plainBody(data: unknown): Record<string, unknown> & { code?: string; message?: string } {
   if (data === null || typeof data !== 'object' || Array.isArray(data) || Buffer.isBuffer(data) || isNodeReadable(data)) return {};
-  return data;
+  return data as Record<string, unknown>;
 }
+
+const isId = (value: unknown): boolean => typeof value === 'string' && value !== '';
+const isVerdict = ({ configured, canProceed }: Record<string, unknown>): boolean => typeof configured === 'boolean' && typeof canProceed === 'boolean';
+
+/** A wrong key fails every request, so it is said once in this time. */
+const KEY_REFUSED_EVERY_MS = 60_000;
 
 @Injectable()
 export class TokenSvcClientService implements OnModuleDestroy {
@@ -264,6 +263,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * escape run()'s try/catch as an unmapped 500.
    */
   private readonly adminKey: string;
+  private keyRefusedAt = -Infinity;
 
   constructor(private readonly config: ConfigService) {
     const baseURL = this.config.get<string>('TOKEN_SVC_BASE_URL');
@@ -312,38 +312,18 @@ export class TokenSvcClientService implements OnModuleDestroy {
   }
 
   /**
-   * WS-D/R4: the body type is `PostAdminUsageWithHoldsDTO` (a superset of
-   * shared-dto's `PostAdminUsageDTO` — both handle fields are optional, so every
-   * existing caller still type-checks). A caller that holds a budget and/or
-   * credit reservation for the spend being recorded SHOULD name it here: doing
-   * so nets the hold against the charge inside token-svc's own usage
-   * transaction, instead of leaving both counted against the cap until a
-   * separate release lands.
-   *
-   * The response reports what became of that hold in `creditHoldStatus`
-   * (token-svc `4b3e49f`), which is why naming it here is now strictly better
-   * than settling separately: one round-trip, no double-count window, AND the
-   * verdict. It is normalized rather than trusted — see
-   * {@link creditHoldStatusOf}.
+   * Records one LLM call. A caller that holds credits for it names the hold here: token-svc
+   * settles it together with the charge, and says in `creditHoldStatus` what became of it.
+   * See {@link creditHoldStatusOf} for why that is not taken as it comes.
    */
-  async recordUsageAdmin(body: PostAdminUsageWithHoldsDTO): Promise<RecordUsageAdminResponse> {
-    const raw = await this.adminPost<Omit<RecordUsageAdminResponse, 'creditHoldStatus'> & { creditHoldStatus?: unknown }>('/v1/admin/usage', { ...body, llm: catalogProviderOf(body.llm) });
+  async recordUsageAdmin(record: UsageRecord): Promise<RecordUsageAdminResponse> {
+    const raw = await this.answered<Omit<RecordUsageAdminResponse, 'creditHoldStatus'> & { creditHoldStatus?: unknown }>('/v1/admin/usage', toAdminUsageBody(record), ({ id }) => id === null || isId(id));
     return { ...raw, creditHoldStatus: creditHoldStatusOf(raw) };
   }
 
-  /**
-   * Flow-compute time debit for a finished run. Idempotent on
-   * (orgId, body.idempotencyKey) — svc passes the flowRunId, so the terminal
-   * listener and the catch-up sweep can both post the same run without double
-   * charging; `replayed` says which one got there first.
-   *
-   * Like every other method here, a 4xx comes back as the matching typed
-   * HttpException (BadRequest/Unauthorized/...) and a 5xx as BadGatewayException —
-   * see `run()`/`fromUpstream`. Callers classify with `isPermanentTokenSvcError`
-   * rather than reading a status off the resolved value.
-   */
-  recordFlowComputeAdmin(body: PostAdminFlowComputeDTO): Promise<FlowComputeEventDTO> {
-    return this.adminPost('/v1/admin/flow-compute', body);
+  /** Counts something that is not an LLM call. Repeating a key adds nothing. Use `UsageMetersService`. */
+  recordMeterEventAdmin(event: PostAdminMeterEventDTO): Promise<MeterEventResponseDTO> {
+    return this.answered<MeterEventResponseDTO>('/v1/admin/meter-events', event, ({ id }) => isId(id));
   }
 
   /**
@@ -353,7 +333,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * postpaid overage — that is expected, not an error.
    */
   async creditCheck(orgId: string, signal?: AbortSignal): Promise<CreditVerdictDTO> {
-    return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/check`, {}, undefined, signal);
+    return this.answered<CreditVerdictDTO>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/check`, {}, isVerdict, signal);
   }
 
   /**
@@ -386,7 +366,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * key must be unique per logical unit of work, not per process attempt.
    */
   async reserveCredits(orgId: string, amountCreditsMicro: string, idempotencyKey?: string, signal?: AbortSignal): Promise<ReserveCreditResponse> {
-    return this.adminPost<ReserveCreditResponse>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/reserve`, { amountCreditsMicro, ...(idempotencyKey ? { idempotencyKey } : {}) }, undefined, signal);
+    return this.answered<ReserveCreditResponse>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/reserve`, { amountCreditsMicro, ...(idempotencyKey ? { idempotencyKey } : {}) }, isVerdict, signal);
   }
 
   /**
@@ -429,10 +409,6 @@ export class TokenSvcClientService implements OnModuleDestroy {
    */
   async releaseCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditReleaseResponse> {
     return this.adminPost<CreditReleaseResponse>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/release`, { reservationId }, undefined, signal);
-  }
-
-  recordConnectorUsageAdmin(body: PostConnectorUsageDTO): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {
-    return this.adminPost('/v1/admin/connector-usage', body);
   }
 
   /**
@@ -639,6 +615,18 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return { message: cleanAndCut(text, 512) };
   }
 
+  /**
+   * A POST whose answer decides over money. A proxy that answers 200 with a page of its own has
+   * not recorded anything, and has not said that an organization has no limits: such an answer
+   * counts as an outage, so that usage is sent again and the credit gate does not open.
+   */
+  private async answered<T>(path: string, body: unknown, isAnswer: (answer: Record<string, unknown>) => boolean, signal?: AbortSignal): Promise<T> {
+    const answer = await this.adminPost<unknown>(path, body, undefined, signal);
+    if (isAnswer(plainBody(answer))) return answer as T;
+    this.logger.error(`the answer to POST ${path} is not one of token-svc: does TOKEN_SVC_BASE_URL lead to it?`);
+    throw new BadGatewayException(gatewayDetail('token-svc gave an answer that cannot be read'), 'token-svc gave an answer that cannot be read');
+  }
+
   private adminHeaders(extra?: Record<string, string>): Record<string, string> {
     // Key is validated (and its presence guaranteed) in the constructor, so this
     // never throws — see the `adminKey` field (roulette 1-3).
@@ -696,6 +684,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
       return new BadGatewayException({ ...gatewayDetail(message), upstreamStatus: res.status }, message);
     }
 
+    if (res.status === 401 || (res.status === 403 && /permission/i.test(message))) this.sayKeyIsRefused(res.status, path, message);
+
     // 4xx: surface full body — these are legitimate validation errors the caller needs.
     const detail = { ...body, upstreamStatus: res.status };
     switch (res.status) {
@@ -729,6 +719,14 @@ export class TokenSvcClientService implements OnModuleDestroy {
       default:
         return new BadGatewayException({ ...gatewayDetail(message), upstreamStatus: res.status }, message);
     }
+  }
+
+  /** Whoever runs svc has to change a setting, which no other line names. Not for the key of an organization. */
+  private sayKeyIsRefused(status: number, path: string, message: string): void {
+    if (!path.startsWith('/v1/admin/') || Date.now() - this.keyRefusedAt < KEY_REFUSED_EVERY_MS) return;
+    this.keyRefusedAt = Date.now();
+    const what = status === 401 ? 'does not know this key' : 'does not give this key the right';
+    this.logger.error(`TOKEN_SVC_ADMIN_KEY is refused: token-svc ${what} (${status} on ${path}: ${cleanAndCut(String(message), 200)}). Usage is kept and sent again until the key is right.`);
   }
 
   private toHttp(err: unknown, path: string): HttpException {

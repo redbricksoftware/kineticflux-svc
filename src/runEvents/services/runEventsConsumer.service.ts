@@ -17,6 +17,7 @@ import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/drop
 import type { UsageRetryJobData } from '../processors/usage-retry.processor.js';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { connectorUsageIdempotencyKey, eventSeqToken, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
+import { payerOfRow, type UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
@@ -84,7 +85,7 @@ type EntryOutcome = 'ok' | 'dropped' | 'failed';
 
 const TIER_KEY_VALUES: ReadonlySet<string> = new Set<string>(Object.values(TierKeyENUM));
 
-/** Mirrors `PostAdminUsageDTO.tierVersion`'s `@MaxLength(16)`. */
+/** A version of a tier is short; anything longer is not one. */
 const MAX_TIER_VERSION_LENGTH = 16;
 
 /** The billing identity svc is willing to assert for one usage record. */
@@ -107,25 +108,20 @@ export interface BillingIdentity {
  * the comment explaining why that was unacceptable, and `tierVersion` was not
  * checked at all.
  *
- * The cast had a concrete cost, not just an untidy one. token-svc's
- * `PostAdminUsageDTO` declares `@IsEnum(TierKeyENUM)` on tierKey and
- * `@IsString() @MaxLength(16)` on tierVersion, so a malformed value came back as
- * a 400 — a PERMANENT rejection, which since ROULETTE-2B parks a durable reject
- * record rather than retrying. Replaying that record re-submits the same
- * malformed body and 400s again, so the usage was unbillable AND the record
- * unclearable.
+ * token-svc takes the pair as metadata and does not check it, so a malformed value
+ * would be stored and charged there without a word: svc is the only one to check it.
  *
  * An unusable tier identity degrades the WHOLE identity to the waived default
  * rather than only dropping the bad field: `tierKey`/`tierVersion` are what
- * token-svc prices a KF_TIER charge from, so forwarding KF_TIER without them
- * asks it to charge an amount svc cannot name. Same judgement as an
+ * say which tier a KF_TIER charge is for, so forwarding KF_TIER without them
+ * asks token-svc to charge an amount svc cannot name. Same judgement as an
  * unrecognized providerSource — for a billing identity svc cannot independently
  * verify, failing toward "we don't charge" is the only safe direction.
  *
  * An ABSENT pair is left absent for a NON-KF_TIER source (a BYO client legally
- * omits both). A KF_TIER source is different: token-svc prices the charge from
- * the pair and hard-400s a KF_TIER record missing either field, so a KF_TIER
- * wire without BOTH is waived to BYO rather than forwarded (see below).
+ * omits both). A KF_TIER source is different: it is charged, and without the pair
+ * nobody could tell for what, so a KF_TIER wire without BOTH is waived to BYO
+ * rather than forwarded (see below).
  */
 export function resolveBillingIdentity(wire: { providerSource?: string; tierKey?: string; tierVersion?: string }): BillingIdentity {
   const waived: BillingIdentity = { providerSource: ProviderSourceENUM.BYO, tierKey: null, tierVersion: null, degraded: true };
@@ -144,14 +140,9 @@ export function resolveBillingIdentity(wire: { providerSource?: string; tierKey?
   // runner bug bill an org for spend its own BYO key already paid for.
   const isKfTier = wire.providerSource === ProviderSourceENUM.KF_TIER;
 
-  // KF_TIER is the ONLY source token-svc prices from the tier pair, and it
-  // hard-400s a KF_TIER usage record missing either field ("KF_TIER usage
-  // requires both tierKey and tierVersion" — token-svc usage.service.ts). Since
-  // ROULETTE-2B a 400 parks a durable reject record whose replay re-submits the
-  // same tier-less body and 400s forever — the usage unbillable AND the record
-  // unclearable, the exact outcome this function exists to prevent. So a KF_TIER
-  // wire missing EITHER field is waived to BYO, not forwarded. The `=== undefined`
-  // allowance is safe only for non-KF_TIER sources, which waive to BYO regardless.
+  // KF_TIER is charged, so a wire that does not name the tier completely is waived.
+  // The `=== undefined` allowance is safe only for the other sources, which are the
+  // own key of the organization anyway.
   if (isKfTier && (wire.tierKey === undefined || wire.tierVersion === undefined)) return waived;
 
   const providerSource = isKfTier ? ProviderSourceENUM.KF_TIER : ProviderSourceENUM.BYO;
@@ -744,7 +735,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       });
     }
 
-    const usageBody = {
+    const usageBody: UsageRecord = {
       orgId,
       name: `flow-run:${vertexId}`,
       occurredAt: eventTs,
@@ -757,16 +748,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       // Non-token billable units (STT per audio-second, TTS per character).
       ...(wire.durationSec !== undefined ? { durationSec: String(wire.durationSec) } : {}),
       ...(wire.characterCount !== undefined ? { characterCount: String(wire.characterCount) } : {}),
-      // Actual-served billing identity (Task 15, spec §9) — the runner stamps
-      // these from the TierLlmClient candidate that actually served the request
-      // after failover. A record with no providerSource is a BYO
-      // (client-supplied key) call; `resolveBillingIdentity` defaults it
-      // explicitly so token-svc always sees a billing source rather than
-      // inferring one, and validates the tier pair instead of casting it. See
-      // that function for why an unverifiable identity is waived outright.
-      providerSource: billing.providerSource,
-      ...(billing.tierKey !== null ? { tierKey: billing.tierKey } : {}),
-      ...(billing.tierVersion !== null ? { tierVersion: billing.tierVersion } : {}),
+      // Who served the request after any failover, as far as svc can verify it: see
+      // `resolveBillingIdentity`. No source on the wire means the own key of the organization.
+      payer: payerOfRow(billing),
       idempotencyKey,
       metadata: { flowRunId: runId, ...(flowId ? { flowId } : {}), vertexId },
     };

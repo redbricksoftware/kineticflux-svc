@@ -3,20 +3,23 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
-import type { PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/flowCompute.dto';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
-import { isOrgNotProvisioned, isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
+import { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
+import { meterRefusalOf } from '../../token-svc/tokenSvcErrorClass.js';
 import { billableCompute, allFree, type ComputeAttempt } from '../billableCompute.js';
+import { RefusedFlowCompute } from '../entities/refusedFlowCompute.entity.js';
 
 /**
- * The two failure arms are distinct because the sweep batches oldest-first: a
- * permanently-rejected run sits at the head of every future batch forever, so
- * breaking the batch on it would starve every run behind it. Only a transient
- * failure means "token-svc is down, stop trying this tick". `failed_unknown_org`
- * is permanent for every run of the organization until it is provisioned.
+ * `failed_transient`: token-svc or the database is away, so the sweep stops for now. The two
+ * `refused_*` are answers about this run, or about every run of its organization: the sweep
+ * goes on with the others.
  */
-export type FlowComputeChargeOutcome = 'charged' | 'free_platform_fault' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'failed_permanent' | 'failed_unknown_org' | 'failed_transient';
+export type FlowComputeChargeOutcome = 'charged' | 'free_platform_fault' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'refused_run' | 'refused_organization' | 'failed_transient';
+
+/** After the first refusal, doubled with each one up to the second number: ten take about four and a half days. */
+const REFUSED_WAIT_SECONDS = [900, 86_400] as const;
+export const MAX_REFUSALS = 10;
 
 /**
  * The statuses a run can be charged in. Exported because the catch-up sweep
@@ -36,11 +39,11 @@ interface EndedRun {
 }
 
 /**
- * Charges a finished flow run's compute time in flux credits.
+ * Counts a finished flow run's compute time on the `flow-compute` meter of token-svc.
  *
  * Called from two places that deliberately race: the terminal-run event
  * listener (the common case) and the catch-up sweep (the durability net). Both
- * are safe because token-svc keys the debit on the flowRunId, so the second one
+ * are safe because token-svc knows the event by the flowRunId, so the second one
  * to arrive is a no-op that returns the first one's event.
  *
  * Charge scope (bryced ruling 2026-08-01 #2): every terminal run that actually
@@ -61,8 +64,9 @@ export class FlowComputeChargeService {
   constructor(
     @InjectRepository(FlowRun) private readonly runWrite: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly runRead: Repository<FlowRun>,
-    private readonly tokenSvc: TokenSvcClientService,
+    private readonly meters: UsageMetersService,
     private readonly events: KFEventEmitterV2,
+    @InjectRepository(RefusedFlowCompute) private readonly refusedRuns: Repository<RefusedFlowCompute>,
   ) {}
 
   /**
@@ -99,16 +103,13 @@ export class FlowComputeChargeService {
       const finishedAt = run.finishedAt ?? new Date();
       const durationMs = billable ?? Math.max(0, finishedAt.getTime() - run.startedAt!.getTime());
 
-      const body: PostAdminFlowComputeDTO = {
+      const { blocks, event } = await this.meters.recordFlowCompute({
         orgId: organizationId,
         flowRunId,
-        durationMs: String(durationMs),
+        durationMs,
         occurredAt: finishedAt.toISOString(),
-        idempotencyKey: flowRunId,
-        metadata: { status: run.status, flowId: run.flowId, ...(attempts.length > 0 && { attempts }) },
-      };
-
-      const result = await this.tokenSvc.recordFlowComputeAdmin(body);
+        dimensions: { flowId: run.flowId, status: run.status, attempts: Math.max(1, attempts.length) },
+      });
 
       // Stamp AFTER the accepted POST. A crash in between leaves the marker NULL,
       // which is exactly what the sweep re-drives; its replay no-ops on token-svc
@@ -118,29 +119,47 @@ export class FlowComputeChargeService {
       await this.events.sendMessage('run.compute_charged', {
         flowRunId,
         organizationId,
-        flowComputeEventId: result.id,
-        creditsChargedMicro: result.creditsChargedMicro,
-        durationMs: body.durationMs,
-        replayed: result.replayed,
+        meterEventId: event.id,
+        blocks,
+        durationMs: String(durationMs),
+        replayed: event.replayed,
       });
 
       return 'charged';
     } catch (err) {
       const detail = `run=${flowRunId} org=${organizationId}: ${err instanceof Error ? err.message : String(err)}`;
-      if (isPermanentTokenSvcError(err)) {
-        // Our defect — a malformed body cannot be fixed by resending it. Leave
-        // the marker NULL so the run stays visibly uncharged rather than being
-        // written off silently, and log loudly enough to be found.
-        this.log.error(`flow-compute charge REJECTED by token-svc (permanent — run stays uncharged) ${detail}`);
-        return isOrgNotProvisioned(err) ? 'failed_unknown_org' : 'failed_permanent';
+      const refusal = meterRefusalOf(err);
+      if (refusal === null) {
+        this.log.warn(`flow-compute charge failed (transient — sweep will retry) ${detail}`);
+        return 'failed_transient';
       }
-      this.log.warn(`flow-compute charge failed (transient — sweep will retry) ${detail}`);
-      return 'failed_transient';
+      await this.refused(flowRunId, organizationId, err, detail);
+      return refusal === 'organization' ? 'refused_organization' : 'refused_run';
+    }
+  }
+
+  /** The run keeps its empty marker, so it stays visible as not charged. */
+  private async refused(flowRunId: string, organizationId: string, err: unknown, detail: string): Promise<void> {
+    try {
+      const [first, most] = REFUSED_WAIT_SECONDS;
+      const [{ refusals, nextAttemptAt }] = await this.refusedRuns.query<RefusedFlowCompute[]>(
+        `INSERT INTO "refused_flow_compute" AS r ("flowRunId", "organizationId", "refusals", "lastRefusal", "nextAttemptAt")
+         VALUES ($1, $2, 1, $3, now() + $4 * interval '1 second')
+         ON CONFLICT ("flowRunId") DO UPDATE SET "refusals" = r."refusals" + 1, "lastRefusal" = EXCLUDED."lastRefusal",
+           "nextAttemptAt" = CASE WHEN r."refusals" + 1 < $6 THEN now() + LEAST($4 * 2 ^ r."refusals", $5) * interval '1 second' END
+         RETURNING "refusals", "nextAttemptAt"`,
+        [flowRunId, organizationId, cleanAndCut((err as Error).message, 500), first, most, MAX_REFUSALS],
+      );
+      if (nextAttemptAt) this.log.warn(`flow-compute charge refused by token-svc (${refusals} of ${MAX_REFUSALS}) ${detail}`);
+      else this.log.error(`flow-compute charge refused by token-svc for the last time, the run stays uncharged ${detail}`);
+    } catch (e) {
+      this.log.error(`flow-compute charge refused by token-svc, and that could not be noted: ${(e as Error).message} ${detail}`);
     }
   }
 
   /** The sweep leaves the run alone from now on. */
   private async settled(flowRunId: string, organizationId: string): Promise<void> {
     await this.runWrite.update({ flowRunId, organizationId }, { computeChargedAt: new Date() });
+    await this.refusedRuns.delete({ flowRunId, organizationId });
   }
 }

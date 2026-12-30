@@ -207,7 +207,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
         cacheWriteTokens: '32',
         cacheReadTokens: '64',
         idempotencyKey: expect.stringMatching(/^pro-service-quote:/) as string,
-        providerSource: 'PLATFORM_COST_CENTER',
+        payer: { source: 'PLATFORM_COST_CENTER' },
         metadata: { flowId: FLOW_ID, assistPlatformKey: true },
       },
     ]);

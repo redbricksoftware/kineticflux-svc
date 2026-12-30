@@ -4,24 +4,14 @@ import { PrimaryUuidV7Column } from '@kineticflux/shared-dto';
 /**
  * SVC-BUG-111: the delivery CLAIM that makes billing-event fan-out idempotent.
  *
- * `POST /internal/notifications/billing-event` (token-svc → svc) is retried:
- * token-svc's `CreditAlertDeliveryService` runs with `attempts: 6` and stamps
- * `delivered_at` only AFTER the call returns, and the Task-16 reconcile sweep
- * re-enqueues any row still carrying a NULL `delivered_at`. Each retry is re-signed
- * with a fresh HMAC nonce, so the nonce replay guard (which only blocks
- * byte-identical requests) never fires. Every retry therefore created a second
- * in-app row and sent a second SES email for the same logical event.
+ * token-svc repeats a webhook until it is confirmed, each time with a new signature, and
+ * svc can stop between telling people and writing the alert that marks the event as done.
  *
  * One row is claimed per (organizationId, eventKey, recipientKey) — the unique
  * constraint IS the arbiter, so two concurrent deliveries cannot both win. See
  * `NotificationService.claimBillingEventDelivery` for the ON CONFLICT semantics
  * and the staleness window that keeps a legitimately-repeated alert deliverable.
- *
- * This table is svc-local on purpose: the ideal fix is a producer-supplied
- * `eventId` on `BillingEventDTO` (shared-dto) stamped by token-svc, which would
- * make `eventKey` an exact identity instead of a content hash. `deriveEventKey`
- * already prefers such an id when the producer supplies one through `data`, so
- * that cross-repo half can land later without touching this schema.
+ * `eventKey` is the id of the event, or a hash of its content (`deriveBillingEventKey`).
  */
 @Entity('billing_event_deliveries')
 @Unique('uq_billing_event_delivery', ['organizationId', 'eventKey', 'recipientKey'])

@@ -1,7 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { ServiceUnavailableException } from '@nestjs/common';
 import nock from 'nock';
-import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { TokenSvcClientService, type RecordUsageAdminResponse } from './token-svc-client.service.js';
 
 describe('TokenSvcClientService.recordUsageAdmin', () => {
@@ -43,6 +42,8 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
       model: 'claude-sonnet-4-6',
       inputTokens: '100',
       outputTokens: '200',
+      idempotencyKey: 'key',
+      payer: { source: 'BYO' },
     });
     expect(result.id).toBe('evt-1');
     expect(result.replayed).toBe(false);
@@ -77,7 +78,7 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
         return true;
       })
       .reply(201, { id: 'evt-1', replayed: false, costCents: '0', costUsd: '$0.00' });
-    await svc.recordUsageAdmin({ orgId: 'org-1', name: 'flow-run:v', occurredAt: '2026-05-21T00:00:00.000Z', llm, model: 'm', inputTokens: '1', outputTokens: '2' });
+    await svc.recordUsageAdmin({ orgId: 'org-1', name: 'flow-run:v', occurredAt: '2026-05-21T00:00:00.000Z', llm, model: 'm', inputTokens: '1', outputTokens: '2', idempotencyKey: 'key', payer: { source: 'BYO' } });
     expect(sent).toMatchObject({ llm: expected, model: 'm', inputTokens: '1' });
   });
 
@@ -97,6 +98,8 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
       outputTokens: '200',
       cacheWriteTokens: '50',
       cacheReadTokens: '75',
+      idempotencyKey: 'key',
+      payer: { source: 'BYO' },
     });
     expect(result.id).toBe('evt-2');
     expect(scope.isDone()).toBe(true);
@@ -113,31 +116,27 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
         model: 'b',
         inputTokens: '1',
         outputTokens: '1',
+        idempotencyKey: 'key',
+        payer: { source: 'BYO' },
       }),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
-  // R1: the billing decision only takes effect if it survives serialization. The
-  // service-level spec proves the job CHOOSES PLATFORM; this proves the client
-  // puts it on the wire rather than dropping an unknown field.
-  it('forwards providerSource=PLATFORM in the serialized body', async () => {
-    const scope = nock(baseUrl)
-      .post('/v1/admin/usage', (body: Record<string, unknown>) => body.providerSource === 'PLATFORM')
-      .matchHeader('x-admin-key', adminKey)
-      .reply(201, { id: 'evt-platform', replayed: false, costCents: '5', costUsd: '$0.05' });
-
-    const result = await svc.recordUsageAdmin({
-      orgId: 'org-4',
-      name: 'auto_diagnosis',
-      occurredAt: '2026-07-26T00:00:00.000Z',
-      llm: 'anthropic',
-      model: 'claude-sonnet-4-6',
-      inputTokens: '100',
-      outputTokens: '50',
-      providerSource: ProviderSourceENUM.PLATFORM,
-    });
-    expect(result.id).toBe('evt-platform');
-    expect(scope.isDone()).toBe(true);
+  // What each payer means is tested with `toAdminUsageBody`; here, that it reaches the wire.
+  it.each([
+    ['PLATFORM', { billable: true }],
+    ['BYO', { billable: false, waivedReason: 'BYO' }],
+  ] as const)('says whether the usage of the payer %s is charged', async (source, charge) => {
+    let sent: Record<string, unknown> = {};
+    nock(baseUrl)
+      .post('/v1/admin/usage', (body: Record<string, unknown>) => {
+        sent = body;
+        return true;
+      })
+      .reply(201, { id: 'evt', replayed: false, costCents: '5', costUsd: '$0.05' });
+    const usage = { orgId: 'org-4', name: 'auto_diagnosis', occurredAt: '2026-07-26T00:00:00.000Z', llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '100', outputTokens: '50', idempotencyKey: 'key' };
+    await svc.recordUsageAdmin({ ...usage, payer: { source } });
+    expect(sent).toEqual({ ...usage, ...charge, metadata: { providerSource: source } });
   });
 
   it('includes idempotencyKey and metadata when provided', async () => {
@@ -156,6 +155,7 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
       outputTokens: '50',
       idempotencyKey: 'idem-123',
       metadata: { flowRunId: 'run-abc' },
+      payer: { source: 'BYO' },
     });
     expect(result.replayed).toBe(true);
     expect(scope.isDone()).toBe(true);
@@ -190,6 +190,8 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
         inputTokens: '100',
         outputTokens: '200',
         creditReservationId: '22222222-2222-4222-8222-222222222222',
+        idempotencyKey: 'key',
+        payer: { source: 'BYO' },
       });
     }
 
@@ -228,28 +230,11 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
       await expect(recordWithVerdict({ creditHoldStatus: 'reaped' })).resolves.toMatchObject({ creditHoldStatus: null });
     });
 
-    /**
-     * A body that is not an object at all. The only thing acting on this value
-     * is a metering write, which must degrade rather than fail — a throw on the
-     * property read would be caught upstream and reported as a lost charge for
-     * a charge that actually landed. `recordUsageAdmin` used to discard the body
-     * entirely for that caller, so reading a field out of it must not introduce
-     * a way to break on garbage.
-     */
-    it('reports null without throwing when the body is not an object', async () => {
-      await expect(recordWithVerdict({})).resolves.toBeDefined();
-
+    /** Nothing says that the usage is recorded. It is sent again, which adds nothing if it is. */
+    it('is an outage when the body is not an object', async () => {
       nock(baseUrl).post('/v1/admin/usage').reply(201, 'null', { 'content-type': 'application/json' });
-      const result = await svc.recordUsageAdmin({
-        orgId: 'org-1',
-        name: 'assist_turn',
-        occurredAt: '2026-05-21T00:00:00.000Z',
-        llm: 'anthropic',
-        model: 'claude-sonnet-4-6',
-        inputTokens: '100',
-        outputTokens: '200',
-      });
-      expect(result.creditHoldStatus).toBeNull();
+      const record = { orgId: 'org-1', name: 'assist_turn', occurredAt: '2026-05-21T00:00:00.000Z', llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '100', outputTokens: '200', idempotencyKey: 'key' };
+      await expect(svc.recordUsageAdmin({ ...record, payer: { source: 'BYO' } })).rejects.toMatchObject({ status: 502 });
     });
 
     it('leaves the rest of the response untouched while normalizing the verdict', async () => {
@@ -301,6 +286,8 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
         model: 'claude-sonnet-4-6',
         inputTokens: '100',
         outputTokens: '200',
+        idempotencyKey: 'key',
+        payer: { source: 'BYO' },
       });
 
       expect(result.id).toBeNull();

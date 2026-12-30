@@ -132,7 +132,7 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
         cacheWriteTokens: '0',
         cacheReadTokens: '0',
         idempotencyKey: `assist-title:${CONV}`,
-        providerSource: 'PLATFORM',
+        payer: { source: 'PLATFORM' },
         metadata: { conversationId: CONV, assistPlatformKey: true },
       },
     ]);

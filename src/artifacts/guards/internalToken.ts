@@ -13,7 +13,7 @@ export class InternalToken {
   private warnedAt = 0;
 
   constructor(
-    private readonly name: 'SVC_INTERNAL_TOKEN' | 'NOTIFY_INTERNAL_TOKEN' | 'SSE_GATEWAY_INTERNAL_TOKEN',
+    private readonly name: 'SVC_INTERNAL_TOKEN' | 'SSE_GATEWAY_INTERNAL_TOKEN',
     private readonly logger: Logger,
   ) {}
 

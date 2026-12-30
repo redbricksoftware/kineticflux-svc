@@ -11,6 +11,9 @@ import { DroppedUsageSourceENUM } from '../enums/droppedUsageSource.enum.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { withPlatformContext } from '../../platform/helpers/withPlatformContext.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
+import type { ConnectorCallRecord } from '../../token-svc/usage/connectorCall.js';
+import { isUsagePayer, type UsageRecord } from '../../token-svc/usage/usageRecord.js';
 
 /**
  * Reasons a TOKEN_SVC_REJECT trace row exists. Free-form `text` on the entity —
@@ -57,7 +60,7 @@ export const DROPPED_USAGE_REASON = {
 const REPLAY_REQUIRED_BODY_FIELDS = ['orgId', 'llm', 'model', 'occurredAt', 'idempotencyKey'] as const;
 
 /**
- * The same contract for `/v1/admin/connector-usage`. `statusCode` is deliberately
+ * The same for a call of a connector. `statusCode` is deliberately
  * absent: it is a number, not a string, so it cannot be checked by the shared
  * non-empty-string test below, and unlike the fields listed here token-svc does
  * not need it to route or dedup the submission.
@@ -85,10 +88,13 @@ function isConnectorSubmissionBody(body: Record<string, unknown>): boolean {
  */
 const isReplayable = (reason: string, body: Record<string, unknown> | null): boolean => reason !== DROPPED_USAGE_REASON.RETRY_AGE_OUT_UNREPLAYABLE && body !== null && missingForReplay(body).length === 0;
 
-/** The fields without which token-svc cannot take the body again. */
+/** The fields without which the body cannot be sent again. */
 function missingForReplay(body: Record<string, unknown>): string[] {
-  const required = isConnectorSubmissionBody(body) ? CONNECTOR_REPLAY_REQUIRED_BODY_FIELDS : REPLAY_REQUIRED_BODY_FIELDS;
-  return required.filter((f) => typeof body[f] !== 'string' || body[f].length === 0);
+  const connector = isConnectorSubmissionBody(body);
+  const required = connector ? CONNECTOR_REPLAY_REQUIRED_BODY_FIELDS : REPLAY_REQUIRED_BODY_FIELDS;
+  const missing: string[] = required.filter((f) => typeof body[f] !== 'string' || body[f].length === 0);
+  // Without it nobody can say whether the call is to be charged.
+  return connector || isUsagePayer(body.payer) ? missing : [...missing, 'payer'];
 }
 
 export interface DroppedUsageRejectionInput {
@@ -99,8 +105,8 @@ export interface DroppedUsageRejectionInput {
   idempotencyKey: string;
   /** One of DROPPED_USAGE_REASON. */
   reason: string;
-  /** The exact token-svc admin-usage body that was rejected (replay source of truth). */
-  submissionBody: Record<string, unknown>;
+  /** The record that was refused; the replay sends it again. */
+  submissionBody: UsageRecord | ConnectorCallRecord;
 }
 
 function toInt(v: unknown): number {
@@ -118,6 +124,7 @@ export class DroppedLlmUsageService {
     @InjectRepository(FlowRun, 'read') private readonly readRuns: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
     private readonly tokenSvc: TokenSvcClientService,
+    private readonly meters: UsageMetersService,
   ) {}
 
   /** Idempotent bulk insert. Returns the number of rows actually inserted. */
@@ -168,7 +175,7 @@ export class DroppedLlmUsageService {
    * `connectorSlug` are what distinguish the lanes; see `replayRejection`.
    */
   async insertRejection(input: DroppedUsageRejectionInput): Promise<boolean> {
-    const b = input.submissionBody;
+    const b: Record<string, unknown> = { ...input.submissionBody };
     // Narrowed to the primitives a usage submission actually carries, so the
     // String() below stringifies a scalar rather than Object's default form.
     const durationSecRaw = b['durationSec'] as string | number | null | undefined;
@@ -263,17 +270,8 @@ export class DroppedLlmUsageService {
    * id and emit metering.record_replayed. Reads/writes run under withPlatformContext
    * (cross-org platform surface — the record is looked up by PK, no org predicate).
    *
-   * Handles both reject lanes. An LLM body goes back to `/v1/admin/usage`; a
-   * connector body (see `isConnectorSubmissionBody`) goes back to
-   * `/v1/admin/connector-usage`, which is why each has its own required-field
-   * list — a connector body has no `llm`/`model` and would fail the LLM contract
-   * on every field it does not carry.
-   *
-   * `usageEventId` is nullable because EITHER lane may accept the submission
-   * without minting an event: the connector lane answers `{ skipped: true }`
-   * with no id, and the LLM lane answers an explicit `id: null` — both when
-   * metering is off. That still resolves the record: the submission was
-   * accepted and there is nothing left to replay.
+   * Handles both reject lanes: LLM usage, and a call of a connector (see
+   * `isConnectorSubmissionBody`). Each has its own list of required fields.
    */
   async replayRejection(id: string): Promise<{ resolved: true; usageEventId: string | null }> {
     const record = await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.findOne({ where: { id } }));
@@ -300,11 +298,8 @@ export class DroppedLlmUsageService {
       );
     }
 
-    // Only the connector arm coalesces: its `id` is OPTIONAL (absent on
-    // `{ skipped: true }`), while the LLM arm's is already `string | null`
-    // because token-svc sends an explicit null there. Same outcome, different
-    // wire spelling — not an oversight in either arm.
-    const usageEventId = isConnector ? ((await this.tokenSvc.recordConnectorUsageAdmin(body as never)).id ?? null) : (await this.tokenSvc.recordUsageAdmin(body as never)).id;
+    // Checked above, as far as it matters: what is wrong beyond that, token-svc refuses.
+    const { id: usageEventId } = isConnector ? await this.meters.recordConnectorCall(body as unknown as ConnectorCallRecord) : await this.tokenSvc.recordUsageAdmin(body as unknown as UsageRecord);
 
     await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.update({ id }, { resolvedAt: new Date(), resolvedUsageEventId: usageEventId }));
     this.events.emit('metering.record_replayed', { id, organizationId: record.organizationId, usageEventId });

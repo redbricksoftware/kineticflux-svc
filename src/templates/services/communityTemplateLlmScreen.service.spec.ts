@@ -350,7 +350,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
         cacheWriteTokens: '0',
         cacheReadTokens: '900',
         idempotencyKey: expect.stringMatching(/^community-template-screen:/) as string,
-        providerSource: 'PLATFORM_COST_CENTER',
+        payer: { source: 'PLATFORM_COST_CENTER' },
         metadata: { assistPlatformKey: true },
       },
     ]);

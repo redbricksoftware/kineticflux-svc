@@ -5,6 +5,8 @@ import { Repository } from 'typeorm';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { Organization } from '@kineticflux/shared-dto';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import type { CreditLimitStateService } from './creditLimitState.service.js';
+import type { UsageMetersService } from './usageMeters.service.js';
 
 jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
 jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -61,9 +63,14 @@ describe('TokenSvcProvisioningService', () => {
   let secretRefSvc: ReturnType<typeof makeSecretRefSvc>;
   let fetchMock: jest.SpyInstance;
 
+  const meters = { ensure: jest.fn() };
+  const creditLimits = { learn: jest.fn() };
+
   let configSvc: ConfigService;
 
   beforeEach(() => {
+    meters.ensure.mockReset().mockResolvedValue(undefined);
+    creditLimits.learn.mockReset().mockResolvedValue(undefined);
     configRepo = {
       findOneBy: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
@@ -80,7 +87,14 @@ describe('TokenSvcProvisioningService', () => {
       }),
     } as unknown as ConfigService;
     secretRefSvc = makeSecretRefSvc();
-    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>, configSvc, secretRefSvc as unknown as SecretRefService);
+    service = new TokenSvcProvisioningService(
+      configRepo as unknown as Repository<TokenWebhookConfig>,
+      orgReadRepo as unknown as Repository<Organization>,
+      configSvc,
+      secretRefSvc as unknown as SecretRefService,
+      meters as unknown as UsageMetersService,
+      creditLimits as unknown as CreditLimitStateService,
+    );
     fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
   });
 
@@ -128,7 +142,14 @@ describe('TokenSvcProvisioningService', () => {
     };
     (configRepo.findOneBy as jest.Mock).mockResolvedValue(existing);
     secretRefSvc = makeSecretRefSvc('resolved-alert', 'resolved-billing');
-    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>, configSvc, secretRefSvc as unknown as SecretRefService);
+    service = new TokenSvcProvisioningService(
+      configRepo as unknown as Repository<TokenWebhookConfig>,
+      orgReadRepo as unknown as Repository<Organization>,
+      configSvc,
+      secretRefSvc as unknown as SecretRefService,
+      meters as unknown as UsageMetersService,
+      creditLimits as unknown as CreditLimitStateService,
+    );
     await service.provisionOrg(makeOrg());
     expect(secretRefSvc.saved).toHaveLength(0);
     const [, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];
@@ -168,6 +189,28 @@ describe('TokenSvcProvisioningService', () => {
     expect(typeof webhookBody.alertWebhookSecret).toBe('string');
     expect(typeof webhookBody.billingWebhookSecret).toBe('string');
     expect((webhookInit.headers as Record<string, string>)['X-Admin-Key']).toBe('tok_admin_testkey');
+  });
+
+  it('knows the credit limits also when token-svc takes no webhook address of svc', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 201 })).mockResolvedValueOnce(new Response('{"message":"alertWebhookUrl is not public"}', { status: 400 }));
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false });
+    expect(creditLimits.learn).toHaveBeenCalledWith(ORG_ID);
+  });
+
+  it('makes sure of the meters and learns the credit limits, once token-svc knows the organization', async () => {
+    creditLimits.learn.mockImplementation(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      return Promise.resolve();
+    });
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: true });
+    expect(meters.ensure).toHaveBeenCalledTimes(1);
+    expect(creditLimits.learn).toHaveBeenCalledWith(ORG_ID);
+  });
+
+  it('is not done while the meters are missing, so the scheduler comes again', async () => {
+    meters.ensure.mockRejectedValue(new Error('token-svc 503'));
+    await expect(service.provisionOrg(makeOrg())).resolves.toEqual({ done: false });
+    expect(configRepo.update).not.toHaveBeenCalled();
   });
 
   it('treats a 409 on POST /organizations as already-exists and continues to PUT /webhooks', async () => {

@@ -508,6 +508,8 @@ export class MutationAuditConsumer {
   @OnEvent('token_webhook.alert.received')
   async onTokenWebhookAlertReceived(p: Record<string, unknown>): Promise<void> {
     return this.record({ actorUserId: SYSTEM_ACTOR_USER_ID, actorRole: SYSTEM_ACTOR_ROLE }, 'token_webhook.alert.received', asStringOrNull(p['organizationId']), 'token_budget', null, {
+      eventType: p['eventType'] ?? null,
+      meterSlug: p['meterSlug'] ?? null,
       periodKey: p['periodKey'] ?? null,
       thresholdKind: p['thresholdKind'] ?? null,
       spentCredits: p['spentCredits'] ?? null,

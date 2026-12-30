@@ -13,8 +13,9 @@ const BILLING_REF_ID = 'bbbb0000-0000-0000-0000-000000000002';
 const ORG_UUID = '11111111-1111-1111-1111-111111111111';
 const BODY = `{"orgId":"${ORG_UUID}"}`;
 
-function sign(secret: string, body: string): string {
-  return 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
+function signedHeaders(secret: string): Record<string, string> {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  return { 'x-tokensvc-timestamp': timestamp, 'x-tokensvc-event-id': 'event', 'x-tokensvc-signature-v2': 'sha256=' + createHmac('sha256', secret).update(`v2.${timestamp}.event.${BODY}`).digest('hex') };
 }
 
 /** Config row with vault-backed secretRefIds (the only valid shape post-1780235888000). */
@@ -56,10 +57,10 @@ function makeSecretRefSvc(): jest.Mocked<Pick<SecretRefService, 'resolve'>> {
   };
 }
 
-function makeContext(orgId: string, signature: string, _kind: WebhookKind): ExecutionContext {
+function makeContext(orgId: string, headers: Record<string, string>, _kind: WebhookKind): ExecutionContext {
   const req = {
     params: { orgId },
-    headers: { 'x-kf-signature': signature },
+    headers,
     rawBody: Buffer.from(BODY, 'utf8'),
   };
   return {
@@ -87,15 +88,17 @@ describe('TokenWebhookSignatureGuard', () => {
   it('passes for a valid alert signature resolved from vault', async () => {
     reflector.get.mockReturnValue('alert');
     readRepo.findOne.mockResolvedValue(makeVaultConfig());
-    const ctx = makeContext(ORG_UUID, sign(ALERT_SECRET, BODY), 'alert');
+    const ctx = makeContext(ORG_UUID, signedHeaders(ALERT_SECRET), 'alert');
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(secretRefSvc.resolve).toHaveBeenCalledWith(ORG_UUID, ALERT_REF_ID, 'token-webhook-guard');
+    // Taken from what was signed, for the controller.
+    expect(ctx.switchToHttp().getRequest<{ tokenWebhookEventId?: string }>().tokenWebhookEventId).toBe('event');
   });
 
   it('passes for a valid billing signature resolved from vault', async () => {
     reflector.get.mockReturnValue('billing');
     readRepo.findOne.mockResolvedValue(makeVaultConfig());
-    const ctx = makeContext(ORG_UUID, sign(BILLING_SECRET, BODY), 'billing');
+    const ctx = makeContext(ORG_UUID, signedHeaders(BILLING_SECRET), 'billing');
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(secretRefSvc.resolve).toHaveBeenCalledWith(ORG_UUID, BILLING_REF_ID, 'token-webhook-guard');
   });
@@ -107,7 +110,7 @@ describe('TokenWebhookSignatureGuard', () => {
     // reject immediately when the secretRefId is absent — no fallback exists.
     reflector.get.mockReturnValue('alert');
     readRepo.findOne.mockResolvedValue(makeMissingRefConfig());
-    const ctx = makeContext(ORG_UUID, sign(ALERT_SECRET, BODY), 'alert');
+    const ctx = makeContext(ORG_UUID, signedHeaders(ALERT_SECRET), 'alert');
     await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
     expect(secretRefSvc.resolve).not.toHaveBeenCalled();
   });
@@ -115,7 +118,7 @@ describe('TokenWebhookSignatureGuard', () => {
   it('throws UnauthorizedException when billing secretRefId is null (fail-closed)', async () => {
     reflector.get.mockReturnValue('billing');
     readRepo.findOne.mockResolvedValue(makeMissingRefConfig());
-    const ctx = makeContext(ORG_UUID, sign(BILLING_SECRET, BODY), 'billing');
+    const ctx = makeContext(ORG_UUID, signedHeaders(BILLING_SECRET), 'billing');
     await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
     expect(secretRefSvc.resolve).not.toHaveBeenCalled();
   });
@@ -125,14 +128,14 @@ describe('TokenWebhookSignatureGuard', () => {
   it('throws UnauthorizedException when no config row exists', async () => {
     reflector.get.mockReturnValue('alert');
     readRepo.findOne.mockResolvedValue(null);
-    const ctx = makeContext(ORG_UUID, sign(ALERT_SECRET, BODY), 'alert');
+    const ctx = makeContext(ORG_UUID, signedHeaders(ALERT_SECRET), 'alert');
     await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
   });
 
   it('throws UnauthorizedException when the signature is wrong', async () => {
     reflector.get.mockReturnValue('alert');
     readRepo.findOne.mockResolvedValue(makeVaultConfig());
-    const ctx = makeContext(ORG_UUID, 'sha256=badbadbadhex', 'alert');
+    const ctx = makeContext(ORG_UUID, { ...signedHeaders(ALERT_SECRET), 'x-tokensvc-signature-v2': 'sha256=badbadbadhex' }, 'alert');
     await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
   });
 
@@ -141,7 +144,7 @@ describe('TokenWebhookSignatureGuard', () => {
     readRepo.findOne.mockResolvedValue(makeVaultConfig());
     const req = {
       params: { orgId: ORG_UUID },
-      headers: { 'x-kf-signature': sign(ALERT_SECRET, BODY) },
+      headers: signedHeaders(ALERT_SECRET),
       // rawBody intentionally omitted
     };
     const ctx = {
@@ -158,7 +161,7 @@ describe('TokenWebhookSignatureGuard', () => {
     reflector.get.mockReturnValue('alert');
     const req = {
       params: { orgId: 'not-a-uuid' },
-      headers: { 'x-kf-signature': sign(ALERT_SECRET, BODY) },
+      headers: signedHeaders(ALERT_SECRET),
       rawBody: Buffer.from(BODY, 'utf8'),
     };
     const ctx = {
@@ -175,7 +178,7 @@ describe('TokenWebhookSignatureGuard', () => {
     reflector.get.mockReturnValue('billing');
     const req = {
       params: { orgId: undefined as unknown as string },
-      headers: { 'x-kf-signature': sign(BILLING_SECRET, BODY) },
+      headers: signedHeaders(BILLING_SECRET),
       rawBody: Buffer.from(BODY, 'utf8'),
     };
     const ctx = {

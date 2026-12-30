@@ -39,7 +39,7 @@ import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
-import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
+import type { BillingEvent } from '../billingEvent.js';
 import { Organization, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard, MissingOrgFilterError } from '../../assist/guards/missing-org-filter.guard.js';
@@ -66,7 +66,7 @@ let events: { sendMessage: jest.Mock; emit: jest.Mock };
 let hub: FakeFanoutHub;
 let mailer: { send: jest.Mock; sendTemplate: jest.Mock };
 
-function makeDto(overrides: Partial<BillingEventDTO> = {}): BillingEventDTO {
+function makeDto(overrides: Partial<BillingEvent> = {}): BillingEvent {
   return {
     organizationId: orgId,
     type: NotificationTypeENUM.CREDIT_THRESHOLD,

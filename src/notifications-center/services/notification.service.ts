@@ -3,10 +3,10 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import type { NotificationDTO, NotificationListDTO } from '@kineticflux/shared-dto/notification/notification.dto';
 import type { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
-import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
 import { PermissionENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
 import { EntityManager, In, IsNull, Repository } from 'typeorm';
+import type { BillingEvent } from '../billingEvent.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { MailService } from '../../mail/mail.service.js';
 import { RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
@@ -103,8 +103,8 @@ export interface EmitBillingEventResult {
  * fallback key: two genuinely different events whose org/type/title/body/data are
  * byte-identical within the window collapse into one delivery. For billing
  * threshold alerts that is the desired behavior anyway ("don't tell me the same
- * thing twice today"), and it disappears entirely once the producer stamps a real
- * event id (see `deriveBillingEventKey`).
+ * thing twice today"), and it does not concern token-svc, whose events have an id
+ * (see `deriveBillingEventKey`).
  *
  * Exported because it is also a FLOOR on claim retention:
  * `BillingEventDeliveriesPruneScheduler` must never delete a claim younger than
@@ -128,13 +128,7 @@ function canonicalJson(value: unknown): string {
 /**
  * The identity of one logical billing event, used as the dedupe key.
  *
- * PREFERRED: the producer-supplied `BillingEventDTO.eventId` — the cross-repo
- * half of SVC-BUG-111, now landed (declared `@IsOptional() @IsUUID()` in
- * shared-dto and stamped by token-svc on send). When it is present the dedupe
- * key is exact and the content hash below is never reached. The two `data` bag
- * lookups remain for legacy/ad-hoc callers that predate the declared field;
- * that bag is free-form and survives the global ValidationPipe's whitelist
- * as-is, so it stays a valid way to supply an id.
+ * PREFERRED: the `eventId` of the event, for token-svc the one that its signature covers.
  *
  * FALLBACK: a hash of everything that makes the event what it is. A token-svc
  * retry re-sends a byte-identical body (only the HMAC nonce in the header is
@@ -147,9 +141,8 @@ function canonicalJson(value: unknown): string {
  * slightly different recipient set still dedupes per-recipient — and a recipient
  * added between attempts correctly gets a first delivery.
  */
-export function deriveBillingEventKey(dto: BillingEventDTO): string {
-  const producerId: unknown = dto.eventId ?? dto.data?.['eventId'] ?? dto.data?.['billingEventId'];
-  if (typeof producerId === 'string' && producerId.length > 0) return `id:${producerId}`;
+export function deriveBillingEventKey(dto: BillingEvent): string {
+  if (dto.eventId) return `id:${dto.eventId}`;
 
   const hash = createHash('sha256')
     .update(canonicalJson({ organizationId: dto.organizationId, type: dto.type, title: dto.title, body: dto.body, data: dto.data ?? {} }))
@@ -221,8 +214,8 @@ export function toNotificationDTO(row: Notification): NotificationDTO {
 
 /**
  * In-app notification center — the svc-hosted general notification
- * subsystem (Flux D Phase 4, Task 18). Fed by `BillingEventDTO` (token-svc →
- * svc bridge, Task 20) plus direct svc-side producers.
+ * subsystem (Flux D Phase 4, Task 18). Fed by the webhooks of token-svc
+ * plus direct svc-side producers.
  *
  * Write repo for mutations (`create`, `markRead`, `markAllRead`); `'read'`
  * repo for queries (`listForUser`, `unreadCount`) per the read-replica
@@ -264,7 +257,7 @@ export class NotificationService {
 
     // Live bell update, published cluster-wide: this pod is almost never the
     // one holding the recipient's `EventSource` (the only producer today is the
-    // token-svc billing bridge, which lands on an arbitrary pod). Whichever pod
+    // webhook of token-svc, which lands on an arbitrary pod). Whichever pod
     // holds that stream is subscribed to `kf:notify:<userId>` and fans the frame
     // into its local Subject; a pod with no stream for this user simply isn't
     // subscribed. Best-effort by contract — `publish` never throws, so a Redis
@@ -349,8 +342,8 @@ export class NotificationService {
   }
 
   /**
-   * General billing-event fan-out (Flux D Task 20) — the target of
-   * `POST /internal/notifications/billing-event` (token-svc → svc bridge).
+   * Tells the people of an organization about its credits, for example when token-svc
+   * reports a limit (`TokenWebhookController`).
    *
    * In-app rows are created unconditionally for every resolved recipient
    * (in-app is always on). Email is prefs-gated per §"Channel selection" of
@@ -362,8 +355,8 @@ export class NotificationService {
    * in-app recipients"). The webhook channel is token-svc-side (Task 22).
    *
    * DEFENSE-IN-DEPTH (review follow-up): an explicit `dto.recipientUserIds`
-   * is NEVER trusted at face value — `NotifyInternalGuard` authenticates the
-   * *caller* (token-svc), not the org-membership of the userIds it supplies.
+   * is NEVER trusted at face value: nothing before this has checked that those
+   * users belong to the organization.
    * A misbehaving/compromised caller or a multi-org mixup upstream could
    * otherwise route another org's billing event to an unrelated user's
    * on-file email. `filterToOrgMembers` drops any supplied id that isn't an
@@ -372,7 +365,7 @@ export class NotificationService {
    * count only, no userIds/PII), the remaining valid recipients are still
    * served in full.
    */
-  async emitBillingEvent(dto: BillingEventDTO): Promise<EmitBillingEventResult> {
+  async emitBillingEvent(dto: BillingEvent): Promise<EmitBillingEventResult> {
     const recipientUserIds = dto.recipientUserIds && dto.recipientUserIds.length > 0 ? await this.filterToOrgMembers(dto.organizationId, dto.recipientUserIds) : await this.resolveDefaultBillingEventRecipients(dto.organizationId);
 
     const eventKey = deriveBillingEventKey(dto);
@@ -469,7 +462,7 @@ export class NotificationService {
   }
 
   /**
-   * Default recipient set when `BillingEventDTO.recipientUserIds` is omitted:
+   * Default recipient set when `BillingEvent.recipientUserIds` is omitted:
    * the org's active `ORG_BUDGET_MANAGE` holders. Direct DB join rather than
    * importing auth infrastructure — mirrors `FlowLockService.actorHasPermission`
    * (`src/flows/services/flowLock.service.ts`), extended here to return the
@@ -491,7 +484,7 @@ export class NotificationService {
   }
 
   /**
-   * Defense-in-depth org-scoping for `BillingEventDTO.recipientUserIds`
+   * Defense-in-depth org-scoping for `BillingEvent.recipientUserIds`
    * (review follow-up on Task 20): validates that every explicitly-supplied
    * userId actually holds an active `RoleMembership` in `organizationId`
    * before it's allowed to receive an in-app row or email. Non-members are
@@ -526,7 +519,7 @@ export class NotificationService {
    * for the rest of the dedupe window. That is the deliberate trade — in-app is
    * the always-on primary channel and it did land.
    */
-  private async sendBillingEventEmails(dto: BillingEventDTO, recipientUserIds: string[], explicitAddresses: string[]): Promise<void> {
+  private async sendBillingEventEmails(dto: BillingEvent, recipientUserIds: string[], explicitAddresses: string[]): Promise<void> {
     const addresses = new Set<string>();
 
     if (recipientUserIds.length > 0) {
@@ -549,8 +542,7 @@ export class NotificationService {
       } catch (err) {
         // Best-effort: in-app delivery (the always-on primary channel) has
         // already been persisted above; a transient mail-provider failure
-        // must not fail the whole bridge request. Mirrors SvcNotifyClient's
-        // (token-svc-side) warn-and-swallow posture for this same channel.
+        // must not fail the whole request.
         this.logger.warn(`emitBillingEvent: email send failed for org ${dto.organizationId}: ${(err as Error).message}`);
       }
     }

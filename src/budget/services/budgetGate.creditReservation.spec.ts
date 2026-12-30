@@ -4,6 +4,7 @@ import { BudgetGate } from './budgetGate.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import type { TokenSvcClientService, ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { limitsUnknown } from '../../../test-support/creditLimits.js';
 
 /**
  * WS-D/R4 — the credit reservation lifecycle on BudgetGate.
@@ -44,7 +45,7 @@ describe('BudgetGate credit reservation lifecycle', () => {
       releaseCredits: jest.fn(),
       ...overrides,
     } as unknown as jest.Mocked<Pick<TokenSvcClientService, 'reserveCredits' | 'extendCredits' | 'consumeCredits' | 'releaseCredits'>>;
-    return { gate: new BudgetGate(tokenSvc as unknown as TokenSvcClientService), tokenSvc };
+    return { gate: new BudgetGate(tokenSvc as unknown as TokenSvcClientService, limitsUnknown()), tokenSvc };
   }
 
   describe('reserveCredits — granted / not-applicable paths', () => {

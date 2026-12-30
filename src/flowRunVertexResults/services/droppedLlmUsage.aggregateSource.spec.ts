@@ -2,6 +2,7 @@ import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
 import type { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 import { DroppedUsageSourceENUM } from '../enums/droppedUsageSource.enum.js';
 import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
@@ -17,7 +18,7 @@ function makeSvc(raw: Array<Record<string, string>>) {
   const qb = makeQb(raw);
   const readRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) } as unknown as Repository<DroppedLlmUsageRecord>;
   const tokenSvc = { recordUsageAdmin: jest.fn() } as unknown as TokenSvcClientService;
-  const svc = new DroppedLlmUsageService({} as unknown as Repository<DroppedLlmUsageRecord>, readRepo, {} as unknown as Repository<FlowRun>, { emit: jest.fn() } as unknown as KFEventEmitterV2, tokenSvc);
+  const svc = new DroppedLlmUsageService({} as unknown as Repository<DroppedLlmUsageRecord>, readRepo, {} as unknown as Repository<FlowRun>, { emit: jest.fn() } as unknown as KFEventEmitterV2, tokenSvc, {} as unknown as UsageMetersService);
   return { svc, qb };
 }
 

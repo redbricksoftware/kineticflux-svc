@@ -3,23 +3,23 @@ import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { RecordUsageAdminResponse, TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
 import type { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
 
 const LLM_REPLAY_OK: RecordUsageAdminResponse = { id: 'evt-replayed', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null };
 
-function makeSvc(record: Partial<DroppedLlmUsageRecord> | null, connectorResp: { id?: string; skipped?: boolean } = { id: 'connector-evt-replayed' }, llmResp: RecordUsageAdminResponse = LLM_REPLAY_OK) {
+function makeSvc(record: Partial<DroppedLlmUsageRecord> | null, connectorResp: { id: string | null } = { id: 'connector-evt-replayed' }, llmResp: RecordUsageAdminResponse = LLM_REPLAY_OK) {
   const findOne = jest.fn().mockResolvedValue(record);
   const update = jest.fn().mockResolvedValue({ affected: 1 });
   const repo = { findOne, update } as unknown as Repository<DroppedLlmUsageRecord>;
   const emit = jest.fn();
   const events = { emit } as unknown as KFEventEmitterV2;
   const recordUsageAdmin = jest.fn().mockResolvedValue(llmResp);
-  const recordConnectorUsageAdmin = jest.fn().mockResolvedValue(connectorResp);
-  const tokenSvc = { recordUsageAdmin, recordConnectorUsageAdmin } as unknown as TokenSvcClientService;
-  // ctor: (repo, readRepo, readRuns, events, tokenSvc) — tokenSvc is the NEW 5th arg.
-  const svc = new DroppedLlmUsageService(repo, {} as unknown as Repository<DroppedLlmUsageRecord>, {} as unknown as Repository<FlowRun>, events, tokenSvc);
-  return { svc, findOne, update, emit, recordUsageAdmin, recordConnectorUsageAdmin };
+  const recordConnectorCall = jest.fn().mockResolvedValue(connectorResp);
+  const tokenSvc = { recordUsageAdmin } as unknown as TokenSvcClientService;
+  const svc = new DroppedLlmUsageService(repo, {} as unknown as Repository<DroppedLlmUsageRecord>, {} as unknown as Repository<FlowRun>, events, tokenSvc, { recordConnectorCall } as unknown as UsageMetersService);
+  return { svc, findOne, update, emit, recordUsageAdmin, recordConnectorCall };
 }
 
 const REJECT = {
@@ -28,7 +28,7 @@ const REJECT = {
   flowRunId: 'run-1',
   source: 'TOKEN_SVC_REJECT',
   resolvedAt: null,
-  submissionBody: { orgId: 'org-1', llm: 'openai', model: 'gpt-nowcatalogued', inputTokens: '100', outputTokens: '50', occurredAt: '2026-07-18T00:00:00.000Z', idempotencyKey: 'run-1:v-1:1' },
+  submissionBody: { orgId: 'org-1', llm: 'openai', model: 'gpt-nowcatalogued', inputTokens: '100', outputTokens: '50', occurredAt: '2026-07-18T00:00:00.000Z', idempotencyKey: 'run-1:v-1:1', payer: { source: 'BYO' } },
 } as unknown as DroppedLlmUsageRecord;
 
 describe('DroppedLlmUsageService.replayRejection', () => {
@@ -129,43 +129,30 @@ describe('DroppedLlmUsageService.replayRejection', () => {
     });
   });
 
-  // ROULETTE-2B-FU(e), admin half: a delivery failure must never change what an
-  // org owes. token-svc waives Flux Credits only when the submission SAYS
-  // providerSource=BYO, so the billable/waived classification lives entirely in
-  // the stored body — and this endpoint's only job is to hand that body back
-  // unchanged. The cron half is pinned in usage-event-retry.schedule.spec.ts
-  // ('the stored reject body is the SAME body that was POSTed'); together the
-  // two cover parked → replayed for both replay drivers.
+  // ROULETTE-2B-FU(e), admin half: a delivery failure must never change what an org owes.
+  // Who paid is on the stored record, and this endpoint hands it on unchanged. The cron half
+  // is pinned in usage-event-retry.schedule.spec.ts.
   describe('billable/waived classification survives an admin replay', () => {
     const withBody = (submissionBody: Record<string, unknown>) => ({ ...REJECT, reason: 'upstream_catalog_miss', submissionBody }) as unknown as DroppedLlmUsageRecord;
     const base = REJECT.submissionBody as Record<string, unknown>;
 
-    it('a parked BYO row replays as BYO — it lands waived, not re-billed', async () => {
-      const { svc, recordUsageAdmin } = makeSvc(withBody({ ...base, providerSource: 'BYO' }));
+    it('forwards the stored record as it is, so that no field of the classification can be recomputed', async () => {
+      const { svc, recordUsageAdmin } = makeSvc(withBody(base));
       await svc.replayRejection('drop-1');
-      expect(recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ providerSource: 'BYO' }));
+      expect((recordUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0]).toEqual(base);
     });
 
-    it('forwards the stored body byte-for-byte, so no field of the classification can be recomputed', async () => {
-      const stored = { ...base, providerSource: 'BYO' };
-      const { svc, recordUsageAdmin } = makeSvc(withBody(stored));
-      await svc.replayRejection('drop-1');
-      expect((recordUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0]).toEqual(stored);
-    });
-
-    // Mirror leak, and the negative control for the pair above: pass-through has
-    // to be faithful in BOTH directions, or "providerSource survived" would just
-    // mean "we stamp BYO on everything".
     it('a parked KF_TIER row replays as KF_TIER with its tier identity — the tier charge still lands', async () => {
-      const { svc, recordUsageAdmin } = makeSvc(withBody({ ...base, providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }));
+      const { svc, recordUsageAdmin } = makeSvc(withBody({ ...base, payer: { source: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' } }));
       await svc.replayRejection('drop-1');
-      expect(recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }));
+      expect(recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ payer: { source: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' } }));
     });
 
-    it('a row whose body records no providerSource is not handed an invented BYO waiver', async () => {
-      const { svc, recordUsageAdmin } = makeSvc(withBody({ ...base }));
-      await svc.replayRejection('drop-1');
-      expect((recordUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0]).not.toHaveProperty('providerSource');
+    it('422s on a record that does not say who paid, instead of charging for it', async () => {
+      const { payer: _payer, ...body } = base;
+      const { svc, recordUsageAdmin } = makeSvc(withBody(body));
+      await expect(svc.replayRejection('drop-1')).rejects.toThrow(/missing payer/);
+      expect(recordUsageAdmin).not.toHaveBeenCalled();
     });
   });
 
@@ -193,20 +180,20 @@ describe('DroppedLlmUsageService.replayRejection', () => {
       },
     } as unknown as DroppedLlmUsageRecord;
 
-    it('re-POSTs to the connector endpoint, not the LLM one', async () => {
-      const { svc, recordUsageAdmin, recordConnectorUsageAdmin } = makeSvc(CONNECTOR_REJECT);
+    it('counts it on the meter, not as LLM usage', async () => {
+      const { svc, recordUsageAdmin, recordConnectorCall } = makeSvc(CONNECTOR_REJECT);
 
       const result = await svc.replayRejection('drop-1');
 
       expect(recordUsageAdmin).not.toHaveBeenCalled();
-      expect(recordConnectorUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ connectorSlug: 'github', idempotencyKey: 'run-1:v1:3' }));
+      expect(recordConnectorCall).toHaveBeenCalledWith(expect.objectContaining({ connectorSlug: 'github', idempotencyKey: 'run-1:v1:3' }));
       expect(result).toEqual({ resolved: true, usageEventId: 'connector-evt-replayed' });
     });
 
     it('forwards the stored body byte-for-byte', async () => {
-      const { svc, recordConnectorUsageAdmin } = makeSvc(CONNECTOR_REJECT);
+      const { svc, recordConnectorCall } = makeSvc(CONNECTOR_REJECT);
       await svc.replayRejection('drop-1');
-      expect((recordConnectorUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0]).toEqual(CONNECTOR_REJECT.submissionBody);
+      expect((recordConnectorCall.mock.calls[0] as [Record<string, unknown>])[0]).toEqual(CONNECTOR_REJECT.submissionBody);
     });
 
     it('stamps resolvedAt and emits metering.record_replayed like the LLM lane', async () => {
@@ -219,9 +206,9 @@ describe('DroppedLlmUsageService.replayRejection', () => {
     });
 
     it('resolves with a null usageEventId when token-svc accepted but minted no event', async () => {
-      // token-svc answers { skipped: true } when connector metering is off for
-      // the org. The submission landed, so there is nothing left to replay.
-      const { svc, update } = makeSvc(CONNECTOR_REJECT, { skipped: true });
+      // token-svc answers without an event while its metering is off. The
+      // submission landed, so there is nothing left to replay.
+      const { svc, update } = makeSvc(CONNECTOR_REJECT, { id: null });
 
       await expect(svc.replayRejection('drop-1')).resolves.toEqual({ resolved: true, usageEventId: null });
       expect(update).toHaveBeenCalledWith({ id: 'drop-1' }, expect.objectContaining({ resolvedUsageEventId: null }));
@@ -230,33 +217,33 @@ describe('DroppedLlmUsageService.replayRejection', () => {
     it('does NOT hold a connector body to the LLM contract — no llm/model required', async () => {
       // The whole point of the discriminator: this body has neither field, and
       // under the single shared list it would have 422'd on both, forever.
-      const { svc, recordConnectorUsageAdmin } = makeSvc(CONNECTOR_REJECT);
+      const { svc, recordConnectorCall } = makeSvc(CONNECTOR_REJECT);
       await expect(svc.replayRejection('drop-1')).resolves.toMatchObject({ resolved: true });
-      expect(recordConnectorUsageAdmin).toHaveBeenCalled();
+      expect(recordConnectorCall).toHaveBeenCalled();
     });
 
     it('422s a connector body missing its idempotencyKey — replaying it would bypass dedup', async () => {
       const body = { ...(CONNECTOR_REJECT.submissionBody as Record<string, unknown>) };
       delete body.idempotencyKey;
-      const { svc, recordConnectorUsageAdmin } = makeSvc({ ...CONNECTOR_REJECT, submissionBody: body });
+      const { svc, recordConnectorCall } = makeSvc({ ...CONNECTOR_REJECT, submissionBody: body });
 
       await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(UnprocessableEntityException);
-      expect(recordConnectorUsageAdmin).not.toHaveBeenCalled();
+      expect(recordConnectorCall).not.toHaveBeenCalled();
     });
 
     it('422s a connector body missing endpoint/method', async () => {
       const body = { ...(CONNECTOR_REJECT.submissionBody as Record<string, unknown>), endpoint: '', method: '' };
-      const { svc, recordConnectorUsageAdmin } = makeSvc({ ...CONNECTOR_REJECT, submissionBody: body });
+      const { svc, recordConnectorCall } = makeSvc({ ...CONNECTOR_REJECT, submissionBody: body });
 
       await expect(svc.replayRejection('drop-1')).rejects.toThrow(/missing method, endpoint/);
-      expect(recordConnectorUsageAdmin).not.toHaveBeenCalled();
+      expect(recordConnectorCall).not.toHaveBeenCalled();
     });
 
-    it('an LLM body still routes to the LLM endpoint — the discriminator cuts both ways', async () => {
-      const { svc, recordUsageAdmin, recordConnectorUsageAdmin } = makeSvc(REJECT);
+    it('an LLM body still becomes LLM usage — the discriminator cuts both ways', async () => {
+      const { svc, recordUsageAdmin, recordConnectorCall } = makeSvc(REJECT);
       await svc.replayRejection('drop-1');
       expect(recordUsageAdmin).toHaveBeenCalled();
-      expect(recordConnectorUsageAdmin).not.toHaveBeenCalled();
+      expect(recordConnectorCall).not.toHaveBeenCalled();
     });
   });
 });

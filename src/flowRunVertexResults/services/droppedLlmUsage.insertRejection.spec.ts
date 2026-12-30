@@ -2,6 +2,8 @@ import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { UsageMetersService } from '../../token-svc/services/usageMeters.service.js';
+import type { UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
 import type { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 
@@ -25,11 +27,11 @@ function makeService(rawRows: Array<{ id: string }>) {
   const emit = jest.fn().mockReturnValue(true);
   const events = { emit } as unknown as KFEventEmitterV2;
   const tokenSvc = { recordUsageAdmin: jest.fn() } as unknown as TokenSvcClientService;
-  const svc = new DroppedLlmUsageService(repo, readRepo, readRuns, events, tokenSvc);
+  const svc = new DroppedLlmUsageService(repo, readRepo, readRuns, events, tokenSvc, {} as unknown as UsageMetersService);
   return { svc, qb, emit };
 }
 
-const BODY = {
+const BODY: UsageRecord = {
   orgId: 'org-1',
   name: 'flow-run:v-1',
   occurredAt: '2026-07-18T00:00:00.000Z',
@@ -41,6 +43,7 @@ const BODY = {
   cacheReadTokens: '0',
   idempotencyKey: 'run-1:v-1:170000000000000001',
   metadata: { flowRunId: 'run-1', vertexId: 'v-1' },
+  payer: { source: 'BYO' },
 };
 
 describe('DroppedLlmUsageService.insertRejection', () => {

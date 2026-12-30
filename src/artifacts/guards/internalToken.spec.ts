@@ -1,6 +1,6 @@
 import { type ExecutionContext, Logger, UnauthorizedException } from '@nestjs/common';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { NotifyInternalGuard } from '../../notifications-center/guards/notify-internal.guard.js';
+import { SseGatewayInternalGuard } from './sse-gateway-internal.guard.js';
 import { InternalRunnerGuard } from './internal-runner.guard.js';
 
 const CURRENT = 'the-token-of-today';
@@ -20,9 +20,9 @@ function request(bearer: string, signedWith = bearer): ExecutionContext {
 
 describe.each([
   ['SVC_INTERNAL_TOKEN', InternalRunnerGuard],
-  ['NOTIFY_INTERNAL_TOKEN', NotifyInternalGuard],
+  ['SSE_GATEWAY_INTERNAL_TOKEN', SseGatewayInternalGuard],
 ])('%s while it is being changed (006-03)', (name, Guard) => {
-  let guard: InternalRunnerGuard | NotifyInternalGuard;
+  let guard: InternalRunnerGuard | SseGatewayInternalGuard;
   let warn: jest.SpyInstance;
 
   beforeEach(() => {

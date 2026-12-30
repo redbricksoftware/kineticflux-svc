@@ -140,7 +140,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     expect(results.upsertFromEvent.mock.calls.map(([, order]) => order)).toEqual(['1716249600123-0', '1716249600125-0', '1716249600127-0'].map(parseEventSeqFromStreamId));
     expect(results.upsertFromEvent.mock.calls[0][2]).toMatchObject({ billingSeq: seq });
     // The job finds the row and the key by the same number.
-    expect(usageQueue.addBulk.mock.calls[0][0].map(({ data }) => data.eventSeq)).toEqual([seq, `${seq}:1`]);
+    expect(usageQueue.addBulk.mock.calls[0][0].map(({ data }) => data.type === 'llm' && data.eventSeq)).toEqual([seq, `${seq}:1`]);
   });
 
   it('on event.usage present, computes costMicros locally AND queues the body for token-svc', async () => {
@@ -454,7 +454,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);
 
-    expect(usageQueue.llm).toHaveBeenCalledWith(expect.objectContaining({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0', llm: 'openai', model: 'gpt5' }));
+    expect(usageQueue.llm).toHaveBeenCalledWith(expect.objectContaining({ payer: { source: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }, llm: 'openai', model: 'gpt5' }));
     // SEC-B-01 (security review, Flux B Task 21): providerSource is ALSO
     // persisted alongside modelSlug/providerSlug — the read-side masking
     // signal — using the exact same value already computed for the
@@ -480,9 +480,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     await consumer.processEntry(id, fields);
 
     const body = usageQueue.llm.mock.calls[0][0];
-    expect(body.providerSource).toBe('BYO');
-    expect('tierKey' in body).toBe(false);
-    expect('tierVersion' in body).toBe(false);
+    expect(body.payer).toEqual({ source: 'BYO' });
     // SEC-B-01: the defaulted 'BYO' is ALSO persisted (never masked on read).
     expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ providerSource: 'BYO' }));
   });

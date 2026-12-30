@@ -8,6 +8,7 @@ import { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 import { aggregateUsageTraceKey, isUsageRecordUnreplayable, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
+import { payerOfRow, type UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { DroppedLlmUsageService, DROPPED_USAGE_REASON } from './droppedLlmUsage.service.js';
 import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 
@@ -101,13 +102,12 @@ export class UsageEventRetrySchedule {
     return isUsageRecordUnreplayable(row.recordCount, row.appliedEventSeqs.length);
   }
 
-  /** Per-seq token-svc admin-usage bodies for a row, splitting aggregate tokens
+  /** The usage of a row by event, splitting aggregate tokens
    *  exactly (remainder to the first seqs) so totals are preserved.
    *
-   *  The body is BOTH what gets POSTed live and what gets stored on a reject
-   *  trace for later replay — one shape, so "what we stored" is by construction
-   *  "what we sent". */
-  private perSeqBodies(row: RetryRow): Array<{ seq: string; idempotencyKey: string; body: Record<string, unknown> }> {
+   *  The record is BOTH what is sent and what is stored on a reject trace for later
+   *  replay — one shape, so the replay sends the same. */
+  private perSeqBodies(row: RetryRow): Array<{ seq: string; idempotencyKey: string; body: UsageRecord }> {
     const seqs = row.appliedEventSeqs;
     const n = seqs.length;
     if (n === 0) return [];
@@ -145,27 +145,9 @@ export class UsageEventRetrySchedule {
           outputTokens: outS[i],
           cacheWriteTokens: cwS[i],
           cacheReadTokens: crS[i],
-          // ROULETTE-2B-FU(e): the served billing identity travels with the
-          // retry, at full parity with live ingress (runEventsConsumer's
-          // resolveUsage). Without it token-svc applied its no-context default
-          // — billable, no waiver — so a BYO row (the org's own API key) got
-          // re-POSTed as a chargeable line item on the retry path while the
-          // live path correctly waived it, and a KF_TIER row silently recorded
-          // zero credits instead of its tier charge.
-          //
-          // A NULL column is NOT defaulted to BYO here. On the live path a
-          // missing providerSource means "the runner did not route through the
-          // tier client", i.e. genuinely BYO; on this path it means "we never
-          // persisted it" (legacy row / multi-record aggregate). Claiming a
-          // waiver we have no record of would be a revenue leak, so an unknown
-          // row falls through to token-svc's billable default instead.
-          ...(row.providerSource ? { providerSource: row.providerSource } : {}),
-          // token-svc REQUIRES both alongside providerSource=KF_TIER and 400s
-          // (permanently → traced + parked, with this same body stored for
-          // replay) if either is missing. That loud failure is the intended
-          // outcome: better a durable trace than a silent zero-credit charge.
-          ...(row.tierKey ? { tierKey: row.tierKey } : {}),
-          ...(row.tierVersion ? { tierVersion: row.tierVersion } : {}),
+          // What the row says, and never a guess: without a payer token-svc would charge a call
+          // that the organization has already paid on its own key.
+          payer: payerOfRow(row),
           idempotencyKey,
           metadata: { flowRunId: row.flowRunId, ...(row.flowId ? { flowId: row.flowId } : {}), vertexId: row.vertexId, retried: true },
         },
@@ -231,7 +213,7 @@ export class UsageEventRetrySchedule {
 
         for (const { seq, idempotencyKey, body } of bodies) {
           try {
-            const resp = await this.tokenSvc.recordUsageAdmin(body as never);
+            const resp = await this.tokenSvc.recordUsageAdmin(body);
             if (resp.id) lastEventId = resp.id;
             // Metering is off in token-svc: accepted, and there is no event to name. Parking ends it (svc-055-03).
             else await this.park(row, seq, 'park');

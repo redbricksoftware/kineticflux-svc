@@ -36,5 +36,5 @@ export function disableUpstreamNet(): void {
  */
 export function tokenSvcMeteringCatchAll(): void {
   nock(BASE).persist().post('/v1/admin/usage').reply(200, { id: 'e2e-stray-usage', replayed: false, costCents: '0', costUsd: '$0.00' });
-  nock(BASE).persist().post('/v1/admin/connector-usage').reply(200, { id: 'e2e-stray-connector-usage', replayed: false, skipped: true });
+  nock(BASE).persist().post('/v1/admin/meter-events').reply(200, { id: 'e2e-stray-meter-event', replayed: false });
 }

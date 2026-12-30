@@ -1,8 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { ProviderSourceENUM } from '@kineticflux/shared-dto';
 import type { AssistProviderENUM } from '@kineticflux/shared-dto';
-import type { KeyedUsage } from '../../token-svc/entities/unsent-usage.entity.js';
 import { UsageOutboxService } from '../../token-svc/services/usageOutbox.service.js';
+import type { UsagePayer, UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 /**
@@ -38,11 +37,11 @@ export type AssistUsageEventName =
  * For platform-funded calls only (`source === 'platform'`): whether the org on
  * the row is charged for it.
  *
- * - `'CHARGE_ORG'` (default) — `ProviderSourceENUM.PLATFORM`. We fronted the
+ * - `'CHARGE_ORG'` (default) — payer `PLATFORM`. We fronted the
  *   provider cost on our key and recover it in flux credits, priced from the
  *   actual cost at the credit peg. This is what an Assist turn does: the org
  *   asked for the work and got the product.
- * - `'COST_CENTER'` — `ProviderSourceENUM.PLATFORM_COST_CENTER`. We fronted the
+ * - `'COST_CENTER'` — payer `PLATFORM_COST_CENTER`. We fronted the
  *   cost and ABSORB it. Reserved for work the org did not ask for, or asked for
  *   in the course of trying to pay us (ASSIST-PLATFORM-COST-CENTER, ruling #19).
  *
@@ -80,56 +79,20 @@ export interface AssistUsageInput {
   metadata?: Record<string, unknown>;
 }
 
+/** A call on the key of the organization or of a user is never charged, whatever the site asked for. */
+function payerOf({ source, platformBilling }: AssistUsageInput): UsagePayer {
+  if (source !== 'platform') return { source: 'BYO' };
+  return { source: platformBilling === 'COST_CENTER' ? 'PLATFORM_COST_CENTER' : 'PLATFORM' };
+}
+
 /**
- * Build the `POST /v1/admin/usage` body for one Assist LLM call.
+ * The usage of one Assist call. Exported for its contract tests.
  *
- * Exported (and pure) so `assistUsageBody.contract.spec.ts` can validate the
- * REAL producer's output against the DTO token-svc whitelists, rather than a
- * hand-copied fixture that can drift away from it silently.
- *
- * ── providerSource is the billing decision ────────────────────────────────
- *   - `source === 'platform'`, `platformBilling` default → `PLATFORM`. The
- *     platform's key funded the call, so token-svc records the cost AND consumes
- *     flux credits for it, priced from that actual cost at the credit peg.
- *   - `source === 'platform'`, `platformBilling === 'COST_CENTER'` →
- *     `PLATFORM_COST_CENTER`. Same key, same recorded cost, but the platform
- *     absorbs it and no credits are consumed. See `AssistPlatformBilling`.
- *   - `source === 'org' | 'user'` → `BYO`. The org's (or the user's) own API key
- *     paid the provider directly; credits are waived and only the cost is
- *     recorded. There is nothing to charge back — but a `creditReservationId`
- *     MAY still ride along (bryced ruling 2026-08-06): BYO turns now take a
- *     pre-flight hold against the org's allotment too, so the caller settles
- *     it here the same way a PLATFORM turn does, and it nets to zero because
- *     the BYO charge itself is zero. `platformBilling` is ignored on this arm
- *     by design: a BYO call is already free to the org, so a cost-center site
- *     that happens to resolve an org key needs no special handling and must not
- *     be relabelled as platform spend we absorbed.
- *
- * ── Why `assistant` is deliberately NEVER set ─────────────────────────────
- * shared-dto's `PostAdminUsageDTO.assistant` means "this is the bundled
- * Assistant — waive credits, still record cost", and token-svc checks it FIRST
- * (`usage.service.ts`: `if (creditCtx?.assistant)` → `CreditWaiverReasonENUM.ASSISTANT`),
- * ahead of the providerSource arms and ahead of any tier intent. Setting it
- * would waive exactly the credits the PLATFORM arm exists to consume, silently
- * reverting platform-funded Assist to the unbilled state this work closes.
- * Verified against token-svc `4e32e65`: the field is optional and, when absent,
- * control falls straight through to the BYO/PLATFORM arms. It is not a field we
- * "forgot" — leave it off.
- *
- * ── Why no cost travels on the wire ───────────────────────────────────────
- * token-svc prices the event from its OWN catalog off these token counts; svc's
- * `CostCalculatorService` figure is an independent estimate used for the
- * assist_messages row and for metrics, never as the billing basis. Diagnosis
- * parity (`diagnosisJob.service.ts`).
- *
- * `tierKey` is likewise never set: `TierKeyENUM` is the SWIFT/FOCUS/DEEP routing
- * catalog, and Assist resolves a direct provider key + modelId from its config
- * rather than being tier-routed. Naming a tier would price the call at a rate it
- * was never served through.
+ * No cost and no tier: token-svc prices the tokens from its own catalog, and Assist takes a
+ * model from its configuration, not from a tier. Nor does it use the payer `ASSISTANT`,
+ * which would waive what the platform key is charged for.
  */
-export function buildAssistUsageBody(input: AssistUsageInput): KeyedUsage {
-  const platformFunded = input.source === 'platform';
-  const absorbed = platformFunded && input.platformBilling === 'COST_CENTER';
+export function buildAssistUsage(input: AssistUsageInput): UsageRecord {
   const { usage } = input;
   return {
     orgId: input.organizationId,
@@ -139,22 +102,12 @@ export function buildAssistUsageBody(input: AssistUsageInput): KeyedUsage {
     model: input.modelId,
     inputTokens: String(usage.inputTokens),
     outputTokens: String(usage.outputTokens),
-    // token-svc calls the cache-creation counter `cacheWriteTokens` on the wire.
     cacheWriteTokens: String(usage.cacheCreationTokens),
     cacheReadTokens: String(usage.cacheReadTokens),
     idempotencyKey: input.idempotencyKey,
-    providerSource: absorbed ? ProviderSourceENUM.PLATFORM_COST_CENTER : platformFunded ? ProviderSourceENUM.PLATFORM : ProviderSourceENUM.BYO,
-    // Spread conditionally so a fail-open reserve (null id) sends no key at all
-    // rather than an explicit `undefined` — the body must be byte-identical to
-    // the hold-less shape whenever there is no hold to name.
+    payer: payerOf(input),
     ...(input.creditReservationId ? { creditReservationId: input.creditReservationId } : {}),
-    metadata: {
-      ...input.metadata,
-      // Which key funded the call is a durable fact about the turn, independent
-      // of how token-svc billed it (which it records authoritatively on
-      // usage_events.provider_source).
-      ...(platformFunded ? { assistPlatformKey: true } : {}),
-    },
+    metadata: { ...input.metadata, ...(input.source === 'platform' ? { assistPlatformKey: true } : {}) },
   };
 }
 
@@ -162,7 +115,7 @@ export function buildAssistUsageBody(input: AssistUsageInput): KeyedUsage {
  * Meters Assist LLM spend on token-svc.
  *
  * Every Assist call site funnels through here so the billing decision
- * (`providerSource`), the wire shape, and the failure posture live in exactly
+ * (who paid), the wire shape, and the failure posture live in exactly
  * one place rather than being re-derived at four sites.
  *
  * ── Failure posture: never throw, never lose ──────────────────────────────
@@ -194,7 +147,7 @@ export class AssistUsageRecorder {
   }
 
   private async start(input: AssistUsageInput): Promise<{ settled: Promise<'posted' | 'waiting' | 'failed'> }> {
-    const { settled } = await this.outbox.send(buildAssistUsageBody(input));
+    const { settled } = await this.outbox.send(buildAssistUsage(input));
     return {
       settled: settled.then((result) => {
         if (result.outcome !== 'posted') {

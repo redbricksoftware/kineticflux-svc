@@ -101,7 +101,7 @@ describe('assertAuthProductionConfig', () => {
     }
   });
 
-  it.each(['NOTIFY_INTERNAL_TOKEN', 'NOTIFY_INTERNAL_TOKEN_PREVIOUS', 'SSE_GATEWAY_INTERNAL_TOKEN', 'SSE_GATEWAY_INTERNAL_TOKEN_PREVIOUS'])('production + short %s throws; without one svc starts (006-03)', (name) => {
+  it.each(['SSE_GATEWAY_INTERNAL_TOKEN', 'SSE_GATEWAY_INTERNAL_TOKEN_PREVIOUS'])('production + short %s throws; without one svc starts (006-03)', (name) => {
     prodEnv({ [name]: 'short' });
     expect(() => assertAuthProductionConfig()).toThrow(`${name} must be at least 32`);
     prodEnv({ [name]: '' });

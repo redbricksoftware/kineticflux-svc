@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { BadGatewayException, BadRequestException, ForbiddenException, HttpException, Logger, NotFoundException } from '@nestjs/common';
-import { ProviderSourceENUM } from '@kineticflux/shared-dto';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
 import { CreateUnsentUsage1781440000000 } from '../../migrations/1781440000000-CreateUnsentUsage.js';
-import { UnsentUsage, type KeyedUsage } from '../entities/unsent-usage.entity.js';
+import { UnsentUsage } from '../entities/unsent-usage.entity.js';
+import type { UsageRecord } from '../usage/usageRecord.js';
 import type { TokenSvcClientService } from './token-svc-client.service.js';
 import { UsageOutboxService } from './usageOutbox.service.js';
 
@@ -24,7 +24,7 @@ const onServer = async (sql: string) => {
 
 describe('UsageOutboxService (int, D105)', () => {
   let ds: DataSource;
-  let post: jest.Mock<Promise<unknown>, [KeyedUsage]>;
+  let post: jest.Mock<Promise<unknown>, [UsageRecord]>;
   let redis: { set: jest.Mock };
   let error: jest.SpyInstance;
 
@@ -39,7 +39,7 @@ describe('UsageOutboxService (int, D105)', () => {
   });
   beforeEach(async () => {
     await ds.query(`TRUNCATE "unsent_usage"`);
-    post = jest.fn<Promise<unknown>, [KeyedUsage]>().mockResolvedValue({ creditHoldStatus: null });
+    post = jest.fn<Promise<unknown>, [UsageRecord]>().mockResolvedValue({ creditHoldStatus: null });
     const seen = new Set<string>();
     redis = { set: jest.fn((key: string) => Promise.resolve(seen.has(key) ? null : (seen.add(key), 'OK'))) };
     error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
@@ -48,7 +48,7 @@ describe('UsageOutboxService (int, D105)', () => {
   afterEach(() => jest.restoreAllMocks());
 
   const outbox = (repo = ds.getRepository(UnsentUsage)) => new UsageOutboxService(repo, { recordUsageAdmin: post } as unknown as TokenSvcClientService, redis as unknown as Redis);
-  const usage = (over: Partial<KeyedUsage> = {}): KeyedUsage => ({
+  const usage = (over: Partial<UsageRecord> = {}): UsageRecord => ({
     orgId: randomUUID(),
     name: 'assist_turn',
     occurredAt: '2026-08-01T12:00:00.000Z',
@@ -57,12 +57,12 @@ describe('UsageOutboxService (int, D105)', () => {
     inputTokens: '1200',
     outputTokens: '340',
     idempotencyKey: randomUUID(),
-    providerSource: ProviderSourceENUM.PLATFORM,
+    payer: { source: 'PLATFORM' },
     metadata: { conversationId: 'c' },
     ...over,
   });
   const rows = () => ds.getRepository(UnsentUsage).find({ order: { createdAt: 'ASC' } });
-  const settle = async (service: UsageOutboxService, body: KeyedUsage) => {
+  const settle = async (service: UsageOutboxService, body: UsageRecord) => {
     const result = await (await service.send(body)).settled;
     // The row is brought up to date behind the answer.
     await new Promise((r) => setTimeout(r, 100));

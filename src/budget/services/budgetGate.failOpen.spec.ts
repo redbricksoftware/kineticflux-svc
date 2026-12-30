@@ -1,4 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { limitsUnknown } from '../../../test-support/creditLimits.js';
+import { CreditLimitStateService } from '../../token-svc/services/creditLimitState.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { BudgetGate } from './budgetGate.service.js';
@@ -48,7 +50,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
     });
 
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }],
+      providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }, { provide: CreditLimitStateService, useValue: limitsUnknown() }],
     }).compile();
     gate = moduleRef.get(BudgetGate);
   });

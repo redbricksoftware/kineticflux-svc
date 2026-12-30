@@ -1,8 +1,5 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryColumn } from 'typeorm';
-import type { PostAdminUsageWithHoldsDTO } from '../dto/index.js';
-
-/** What a usage event needs for token-svc to know it again. */
-export type KeyedUsage = PostAdminUsageWithHoldsDTO & { idempotencyKey: string };
+import type { UsageRecord } from '../usage/usageRecord.js';
 
 /**
  * Usage of the assistant and of the diagnosis that token-svc has not taken yet. The row is
@@ -16,8 +13,8 @@ export class UnsentUsage {
   @PrimaryColumn({ type: 'text' }) idempotencyKey!: string;
   @Column({ type: 'text' }) vendor!: string;
   @Column({ type: 'text' }) model!: string;
-  /** The body of the post: numbers and ids, never text of a conversation. */
-  @Column({ type: 'jsonb' }) body!: KeyedUsage;
+  /** What is sent, before `toAdminUsageBody`: numbers and ids, never text of a conversation. */
+  @Column({ type: 'jsonb' }) body!: UsageRecord;
   @Column({ type: 'int', default: 0 }) attempts!: number;
   /** While somebody is sending it, the time at which another may. */
   @Column({ type: 'timestamp with time zone' }) nextAttemptAt!: Date;
