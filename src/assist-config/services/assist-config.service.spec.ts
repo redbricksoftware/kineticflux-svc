@@ -1576,6 +1576,20 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     expect(fetchPinnedMock).toHaveBeenCalledTimes(1);
   });
 
+  it('asks for a limited answer, and takes only names from it', async () => {
+    const names = Array.from({ length: 1_500 }, (_, i) => ({ name: `m${i}` }));
+    for (const [answer, models] of [
+      [{ models: [{ name: 'a' }, null, { name: 5 }, { name: 'x'.repeat(300) }, 'b', { name: { toString: 'c' } }] }, ['a']],
+      [{ models: { length: 1e9 } }, []],
+      [null, []],
+      [{ models: names }, names.slice(0, 1_000).map(({ name }) => name)],
+    ]) {
+      fetchPinnedMock.mockImplementationOnce(async (_url, _init, consume) => consume(new Response(JSON.stringify(answer), { status: 200 })));
+      expect(await buildSvc().listOllamaModels('https://ollama.example.com')).toEqual({ models });
+    }
+    expect(fetchPinnedMock).toHaveBeenCalledWith(expect.any(String), expect.any(Object), expect.any(Function), expect.objectContaining({ maxResponseBytes: 1024 * 1024 }));
+  });
+
   // AS1 Step 3: empty/blank baseUrl must return silently without fetchPinned call.
   it('returns { models: [] } immediately when baseUrl is empty string (no guard, no fetch)', async () => {
     const svc = buildSvc();

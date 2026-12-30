@@ -21,6 +21,9 @@ import type { IncomingMessage } from 'node:http';
 import { evalSvcConfig } from './eval-svc.config.js';
 import { gatewayDetail, parseRetryAfterSeconds } from '../shared/http/upstreamRetry.js';
 
+/** For answers that are held in memory. Far more than a page of results has. */
+const MAX_ANSWER_BYTES = 20 * 1024 * 1024;
+
 @Injectable()
 export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(EvalSvcProxyService.name);
@@ -78,6 +81,8 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
         data: body,
         headers: this.internalHeaders(userId),
         timeout: this.timeoutMs,
+        // Not for forwardStream(), which passes the answer on without keeping it.
+        maxContentLength: MAX_ANSWER_BYTES,
       });
       return { status: res.status, data: res.data, headers: res.headers as Record<string, string> };
     } catch (err) {

@@ -23,7 +23,7 @@ class FakeAgent {
     agentInstances.push(this);
   }
 }
-const undiciFetch = jest.fn((_input?: unknown, _init?: { redirect?: string; dispatcher?: unknown }) => Promise.resolve({ ok: true } as unknown as Response));
+const undiciFetch = jest.fn((_input?: unknown, _init?: { redirect?: string; dispatcher?: unknown }) => Promise.resolve(new Response('{}')));
 jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent, fetch: undiciFetch }));
 
 // Capture the ClientOptions each SDK client is constructed with.
@@ -80,10 +80,11 @@ describe('ProviderFactory', () => {
     const f = new ProviderFactory();
     const p = await f.forResolvedConfig({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred() });
     expect(p).toBeInstanceOf(AnthropicProvider);
-    // First-party host: no baseUrl → the SDK gets NO custom fetch and NO baseURL, and
-    // we never resolve/pin anything.
+    // First-party host: no baseUrl → the SDK gets NO baseURL, and we never resolve/pin anything.
+    // Its fetch is the ordinary one, only with a limit for the answer.
     expect(dns.lookup).not.toHaveBeenCalled();
-    expect(lastAnthropicOpts().fetch).toBeUndefined();
+    expect(typeof lastAnthropicOpts().fetch).toBe('function');
+    expect(agentInstances).toHaveLength(0);
     expect(lastAnthropicOpts().baseURL).toBeUndefined();
   });
 
@@ -91,7 +92,8 @@ describe('ProviderFactory', () => {
     const f = new ProviderFactory();
     const p = await f.forResolvedConfig({ provider: AssistProviderENUM.OPENAI, credential: apiKeyCred() });
     expect(p).toBeInstanceOf(OpenAiProvider);
-    expect(lastOpenAiOpts().fetch).toBeUndefined();
+    expect(typeof lastOpenAiOpts().fetch).toBe('function');
+    expect(agentInstances).toHaveLength(0);
   });
 
   it('throws BadRequestException for a not-yet-supported provider (BEDROCK, Phase 3)', async () => {
@@ -105,6 +107,30 @@ describe('ProviderFactory', () => {
     f.setOverrideForTest(fake);
     const p = await f.forResolvedConfig({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred() });
     expect(p).toBe(fake);
+  });
+});
+
+describe('buildLlmProvider: the size of an answer', () => {
+  const tooLarge = () => Promise.resolve(new Response(new Uint8Array(9 * 1024 * 1024)));
+
+  it.each([
+    [AssistProviderENUM.ANTHROPIC, null, lastAnthropicOpts],
+    [AssistProviderENUM.OPENAI, null, lastOpenAiOpts],
+    [AssistProviderENUM.OLLAMA, 'https://93.184.216.34', lastAnthropicOpts],
+    [AssistProviderENUM.OPENAI, 'https://93.184.216.34', lastOpenAiOpts],
+  ])('has a limit for %s at %s', async (provider, baseUrl, lastOpts) => {
+    const ordinary = jest.spyOn(globalThis, 'fetch').mockImplementation(tooLarge);
+    undiciFetch.mockImplementationOnce(tooLarge);
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    try {
+      await buildLlmProvider({ provider, credential: apiKeyCred(baseUrl) });
+      const answer = await lastOpts().fetch!('https://93.184.216.34/v1');
+      await expect(answer.arrayBuffer()).rejects.toThrow('more than 8 MB');
+    } finally {
+      ordinary.mockRestore();
+      undiciFetch.mockReset().mockImplementation(() => Promise.resolve(new Response('{}')));
+      dns.lookup.mockReset();
+    }
   });
 });
 

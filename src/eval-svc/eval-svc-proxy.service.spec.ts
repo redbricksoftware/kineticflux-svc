@@ -367,6 +367,19 @@ describe('EvalSvcProxyService — forwardStream connect-phase timeout (RES-SVC-1
     }
   });
 
+  it('does not keep an answer that is far too large', async () => {
+    const svc = new EvalSvcProxyService();
+    nock(baseUrl)
+      .get('/runs')
+      .reply(200, Buffer.alloc(21 * 1024 * 1024, ' '));
+    // Without the answer itself, which would take minutes to print.
+    const outcome: unknown = await svc.forward({ method: 'GET', path: '/runs' }).then(
+      () => 'was kept',
+      (err: unknown) => err,
+    );
+    expect(outcome).toBeInstanceOf(BadGatewayException);
+  });
+
   it.each([404, 409, 429, 500, 503])('throws a refusal with %i as `forward` does, so that the browser does not take it for a stream (svc-050-03)', async (status) => {
     const svc = new EvalSvcProxyService();
     nock(baseUrl).get('/runs/abc/events').reply(status, { message: 'no' }).get('/runs/abc').reply(status, { message: 'no' });

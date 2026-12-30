@@ -41,6 +41,20 @@ export type ResolvedAssistConfig =
  * and the request is held open by a PLATFORM_ADMIN's browser while it runs.
  */
 export const OLLAMA_PROBE_TIMEOUT_MS = 5_000;
+/** An installed model takes some 400 bytes in the list. */
+const MAX_MODEL_LIST_BYTES = 1024 * 1024;
+const MAX_MODELS = 1_000;
+const MAX_MODEL_NAME_CHARS = 256;
+
+/** Whoever answers at that address decides what is in here. */
+function modelNamesIn(answer: unknown): string[] {
+  const models = (answer as { models?: unknown } | null)?.models;
+  if (!Array.isArray(models)) return [];
+  return (models as unknown[])
+    .slice(0, MAX_MODELS)
+    .map((model) => (model as { name?: unknown } | null)?.name)
+    .filter((name): name is string => typeof name === 'string' && name.length > 0 && name.length <= MAX_MODEL_NAME_CHARS);
+}
 
 /**
  * Host (and port) of an admin-supplied URL, for log lines that must not echo a
@@ -680,7 +694,7 @@ export class AssistConfigService {
         async (res) => {
           if (!res.ok) return null;
           try {
-            return (await res.json()) as { models?: Array<{ name: string }> };
+            return (await res.json()) as unknown;
           } catch {
             return null;
           }
@@ -690,10 +704,9 @@ export class AssistConfigService {
         // Ollama (default http://localhost:11434). The flag is inert in
         // production/staging (fetchPinned's isDeployedEnv gate), where the strict
         // public-only SSRF policy still applies.
-        { field: 'baseUrl', allowPrivateTargets: true },
+        { field: 'baseUrl', allowPrivateTargets: true, maxResponseBytes: MAX_MODEL_LIST_BYTES },
       );
-      if (data === null) return { models: [] };
-      return { models: (data.models ?? []).map((m) => m.name) };
+      return { models: modelNamesIn(data) };
     } catch (err) {
       // Degrade to an empty model list so the admin UI stays functional — but
       // SAY SO. This catch used to be a bare `catch {}`, which made an SSRF

@@ -8,6 +8,7 @@ import { hideKeyInErrors } from './hideKey.js';
 import { withoutVendorEnv } from './vendorEnv.js';
 import { AnthropicProvider } from './anthropic.provider.js';
 import { OpenAiProvider } from './openai.provider.js';
+import { withLimitedAnswers } from './limitedAnswer.js';
 import { resolveAndValidatePinnedTarget, buildPinnedAgent, pinnedFetch } from '../../shared/network/fetchPinned.js';
 
 export interface ResolvedProviderConfig {
@@ -113,7 +114,8 @@ function pinnedEgressFetch(agent: Agent): typeof fetch {
  * request the SDK makes connects to the validated address — the SDK can no longer
  * re-resolve the hostname at connect time (the DNS-rebinding SSRF hole, reachable by
  * a non-admin FLOW_EDIT user via their per-user Assist Ollama baseUrl). Skipped when
- * there is no baseUrl (first-party provider host, e.g. the Anthropic API).
+ * there is no baseUrl (first-party provider host, e.g. the Anthropic API). The answers have the same limits either
+ * way, see limitedAnswer.ts.
  *
  * Dev carve-out (ASSIST-OLLAMA-LOCAL): `allowPrivateTargets` is honored ONLY when
  * `isDeployedEnv()` is false, so a developer's `http://localhost:11434` still resolves
@@ -121,13 +123,13 @@ function pinnedEgressFetch(agent: Agent): typeof fetch {
  * `resolveAndValidatePinnedTarget` still resolves exactly once and pins even under the
  * carve-out, so DNS-rebinding is never reintroduced — dev only skips the blocklist.
  */
-async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, maxRetries: number, make: (opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch; maxRetries: number }) => T): Promise<T> {
+async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, maxRetries: number, make: (opts: { apiKey: string; baseURL?: string; fetch: typeof fetch; maxRetries: number }) => T): Promise<T> {
   if (!cred.baseUrl) {
-    return make({ apiKey: cred.apiKey, maxRetries });
+    return make({ apiKey: cred.apiKey, fetch: withLimitedAnswers(fetch), maxRetries });
   }
   const { url, addresses } = await resolveAndValidatePinnedTarget(cred.baseUrl, 'baseUrl', true);
   const agent = buildPinnedAgent(addresses);
-  return make({ apiKey: cred.apiKey, baseURL: url, fetch: pinnedEgressFetch(agent), maxRetries });
+  return make({ apiKey: cred.apiKey, baseURL: url, fetch: withLimitedAnswers(pinnedEgressFetch(agent)), maxRetries });
 }
 
 /**
