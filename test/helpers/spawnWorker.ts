@@ -8,19 +8,6 @@ export interface SpawnedWorker {
 
 const DEFAULT_RUNNER_IMAGE = 'kineticflux-runner:local';
 
-function toContainerHostUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1' || parsed.hostname === '[::1]') {
-      parsed.hostname = 'host.docker.internal';
-      return parsed.toString();
-    }
-    return rawUrl;
-  } catch {
-    return rawUrl;
-  }
-}
-
 export interface SpawnWorkerOpts {
   databaseUrl?: string;
   redisUrl?: string;
@@ -34,23 +21,25 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
   const image = opts.image ?? process.env.RUNNER_IMAGE ?? DEFAULT_RUNNER_IMAGE;
   const containerName = `kf-e2e-worker-${randomUUID().slice(0, 8)}`;
 
-  // Build URLs reachable from inside the worker container via host.docker.internal.
-  const rawDbUrl = opts.databaseUrl ?? `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'kineticflux'}`;
-  const rawRedisUrl = opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
-  const rawSvcUrl = process.env.SVC_INTERNAL_URL ?? 'http://localhost:3000';
+  const databaseUrl = opts.databaseUrl ?? `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'kineticflux'}`;
+  const redisUrl = opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
+  const svcUrl = process.env.SVC_INTERNAL_URL ?? 'http://localhost:3000';
 
   const dockerArgs: string[] = [
     'run',
     '--rm',
     '--name',
     containerName,
-    '--add-host=host.docker.internal:host-gateway',
+    // The worker sends its secret over plain http to its own machine only, and the svc of a test
+    // listens on 127.0.0.1. So it shares the network of the host. (Docker Desktop: Settings,
+    // Resources, Network, Enable host networking.)
+    '--network=host',
     '-e',
-    `DATABASE_URL=${toContainerHostUrl(rawDbUrl)}`,
+    `DATABASE_URL=${databaseUrl}`,
     '-e',
-    `REDIS_URL=${toContainerHostUrl(rawRedisUrl)}`,
+    `REDIS_URL=${redisUrl}`,
     '-e',
-    `SVC_INTERNAL_URL=${toContainerHostUrl(rawSvcUrl)}`,
+    `SVC_INTERNAL_URL=${svcUrl}`,
     '-e',
     `WORKER_QUEUE=${opts.queue}`,
     '-e',
