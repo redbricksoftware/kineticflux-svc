@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { CredentialTestResponseDTO, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { internalHmacCanonicalStringV2 } from '@kineticflux/shared-dto/network';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 
 export const PROBE_PATH = '/probe/credential-test';
 export const PROBE_URL_ENV = 'RUNNER_PROBE_URL';
@@ -70,7 +71,7 @@ export class ProbeClientService {
 
     let res: Response;
     try {
-      res = await fetch(endpoint, {
+      res = await fetchNoRedirect(endpoint, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,

@@ -11,7 +11,7 @@ import { updateConnectorInstanceTool } from '../../src/assist/tools/mutation/upd
 import { ConnectorInstanceInternalService } from '../../src/connectors/internal/connectorInstanceInternal.service.js';
 import { ConnectorsModule } from '../../src/connectors/connectors.module.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
-import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service.js';
+import { ProbeClientService } from '../../src/connectors/services/probeClient.service.js';
 import { connectorRefreshLeaseKey } from '../../src/connectors/internal/credentials/refreshLease.constants.js';
 import { ConnectorRefreshLeaseService } from '../../src/connectors/internal/credentials/refreshLease.service.js';
 import { SignInRenewalSchedule } from '../../src/connectors/internal/credentials/signInRenewal.schedule.js';
@@ -95,12 +95,10 @@ describe('connector instance lifecycle (e2e)', () => {
       expect((await resolver.resolveCredentialsEnvelope(connectorInstanceId, orgId)).creds).toMatchObject({ accessToken: 'access-1' });
       expect((await reload(connectorInstanceId)).stored).toHaveProperty('accessTokenExpiresAt');
 
-      // Only the vendor probe is replaced: the shape check in front of it is the real one.
-      const probe = jest.fn().mockResolvedValue({ ok: true });
-      const registry: { getTestAdapter: unknown } = app.get(ConnectorRegistryService);
-      jest.spyOn(registry as { getTestAdapter: () => unknown }, 'getTestAdapter').mockReturnValue(probe);
+      // Only the call to the runner's probe mode is replaced: the shape check in front of it is the real one.
+      const probe = jest.spyOn(app.get(ProbeClientService), 'runTest').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
       await expect(service.testInstance(orgId, connectorInstanceId, {})).resolves.toMatchObject({ status: CredentialTestStatusENUM.VERIFIED });
-      expect(probe).toHaveBeenCalledWith({ tenantId, clientId, clientSecret: 'secret-1', accessToken: 'access-1', refreshToken: 'refresh-1' });
+      expect(probe).toHaveBeenCalledWith('m365', { tenantId, clientId, clientSecret: 'secret-1', accessToken: 'access-1', refreshToken: 'refresh-1' }, orgId);
       await expect(service.testInstance(orgId, connectorInstanceId, { nonsense: 'x' })).rejects.toMatchObject({ status: 400 });
 
       for (const [change, secret, token] of [

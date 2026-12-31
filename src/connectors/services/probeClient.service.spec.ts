@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { PROBE_BUSY_REASON, PROBE_TOKEN_ENV, PROBE_UNAVAILABLE_REASON, PROBE_URL_ENV, ProbeClientService } from './probeClient.service.js';
@@ -64,5 +66,27 @@ describe('ProbeClientService', () => {
 
     globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify({ ok: false, durationMs: 17, reason: 'Invalid API key' }), { status: 200 }));
     expect(await svc.runTest('stripe', {})).toEqual({ status: CredentialTestStatusENUM.FAILED, durationMs: 17, reason: 'Invalid API key' });
+  });
+
+  it('sends the credentials to no other address when the answer is a redirect', async () => {
+    const asked: string[] = [];
+    const other = createServer((req, res) => {
+      asked.push(req.url ?? '');
+      res.end('{"ok":true}');
+    });
+    await new Promise<void>((done) => other.listen(0, '127.0.0.1', done));
+    const first = createServer((_req, res) => {
+      res.writeHead(307, { location: `http://127.0.0.1:${(other.address() as AddressInfo).port}/elsewhere` }).end();
+    });
+    await new Promise<void>((done) => first.listen(0, '127.0.0.1', done));
+    try {
+      process.env[PROBE_URL_ENV] = `http://127.0.0.1:${(first.address() as AddressInfo).port}`;
+      process.env[PROBE_TOKEN_ENV] = 'probe-secret';
+      expect(await new ProbeClientService().runTest('stripe', { apiKey: 'k' })).toMatchObject({ status: CredentialTestStatusENUM.FAILED, reason: PROBE_UNAVAILABLE_REASON });
+      expect(asked).toEqual([]);
+    } finally {
+      first.close();
+      other.close();
+    }
   });
 });
