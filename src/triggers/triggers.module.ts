@@ -4,7 +4,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../shared/shared.constants.js';
 import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
-import { Flow, FlowRun, FlowVersion, Organization, RUN_QUEUE_BY_TIER, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, Organization, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AlertsModule } from '../alerts/alerts.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
@@ -56,16 +56,7 @@ import { SchedulePollerService } from './services/schedulePoller.service.js';
 const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef, Organization];
 
 @Module({
-  imports: [
-    AlertsModule,
-    AuthModule,
-    ConnectorsModule,
-    RunsModule,
-    SecretRefsModule,
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-    BullModule.registerQueue({ name: RUN_QUEUE_BY_TIER.DEFAULT }, { name: RUN_QUEUE_BY_TIER.HIGH }, { name: RUN_QUEUE_BY_TIER.LOW }, { name: TRIGGER_POLL_QUEUE }),
-  ],
+  imports: [AlertsModule, AuthModule, ConnectorsModule, RunsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: TRIGGER_POLL_QUEUE })],
   controllers: [TriggersAdminController, WebhooksController, WebhookRunsController],
   providers: [
     ApiKeyStrategy,
@@ -123,7 +114,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
         }),
     },
     // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
-    bullmqQueueShutdownGuardProvider([RUN_QUEUE_BY_TIER.DEFAULT, RUN_QUEUE_BY_TIER.HIGH, RUN_QUEUE_BY_TIER.LOW, TRIGGER_POLL_QUEUE]),
+    bullmqQueueShutdownGuardProvider([TRIGGER_POLL_QUEUE]),
   ],
   exports: [TriggerCrudService, TriggerPollScheduler, TriggerMessageIngest, TriggerStreamRuntime, RemoteTriggersClientService, TriggerSyncService, WebhookIngressService],
 })

@@ -10,7 +10,6 @@ import { ZendeskEventsTriggerController } from './zendesk-events-trigger.control
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerMessageIngest } from '../../triggers/services/triggerMessageIngest.service.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
@@ -156,19 +155,16 @@ describe('ZendeskEventsTriggerController', () => {
   // -------------------------------------------------------------------------
 
   describe('valid delivery — matching event type', () => {
-    it.each([
-      ['accepts a delivery whose run was committed but not queued — a redelivery would run it twice', new PostCommitEnqueueError('run-002', new Error('redis down')), undefined],
-      ['fails a delivery that created no run, so Zendesk redelivers it', new Error('db down'), 'db down'],
-    ])('%s', async (_name, error, rejection) => {
+    it('fails a delivery that created no run, so Zendesk redelivers it', async () => {
       const body = ticketEventBody();
       const timestamp = new Date().toISOString();
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
-      runs.enqueue.mockRejectedValue(error);
+      runs.enqueue.mockRejectedValue(new Error('db down'));
 
       const outcome = await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(timestamp, body), timestamp).catch((e: Error) => e.message);
 
-      expect(outcome).toBe(rejection);
+      expect(outcome).toBe('db down');
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
     });
 

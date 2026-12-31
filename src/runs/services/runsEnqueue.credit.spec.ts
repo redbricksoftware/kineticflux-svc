@@ -11,13 +11,13 @@
  * resolveScheduledKickoffInput mirrors runsEnqueue.scheduled.spec.ts (it reads via
  * em.getRepository(...), not the injected read repos).
  */
-import { getQueueToken } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import { DataSource, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -118,11 +118,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
     let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
     let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
 
-    const queues = {
-      'runs-default': { add: jest.fn().mockResolvedValue(undefined) },
-      'runs-high': { add: jest.fn().mockResolvedValue(undefined) },
-      'runs-low': { add: jest.fn().mockResolvedValue(undefined) },
-    };
+    const redis = { publish: jest.fn().mockResolvedValue(1) };
     const events = { sendMessage: jest.fn() };
     const budgetGateMock = { assertCreditsAvailable: jest.fn() };
 
@@ -133,12 +129,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
     };
 
     beforeEach(async () => {
-      queues['runs-default'].add.mockReset();
-      queues['runs-default'].add.mockResolvedValue(undefined);
-      queues['runs-high'].add.mockReset();
-      queues['runs-high'].add.mockResolvedValue(undefined);
-      queues['runs-low'].add.mockReset();
-      queues['runs-low'].add.mockResolvedValue(undefined);
+      redis.publish.mockReset().mockResolvedValue(1);
       events.sendMessage.mockReset();
       mockDataSource.transaction.mockReset();
       budgetGateMock.assertCreditsAvailable.mockReset();
@@ -174,9 +165,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
           { provide: getRepositoryToken(Organization, 'read'), useValue: orgReadRepo },
           { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo },
           { provide: getRepositoryToken(FlowVersion, 'read'), useValue: flowVersionReadRepo },
-          { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
-          { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
-          { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
+          { provide: SHARED_REDIS_CLIENT, useValue: redis },
           { provide: KFEventEmitterV2, useValue: events },
           { provide: BudgetGate, useValue: budgetGateMock },
           {
@@ -353,11 +342,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
   describe('creditBlockReason', () => {
     let service: RunsEnqueueService;
     const budgetGateMock = { assertCreditsAvailable: jest.fn() };
-    const queues = {
-      'runs-default': { add: jest.fn().mockResolvedValue(undefined) },
-      'runs-high': { add: jest.fn().mockResolvedValue(undefined) },
-      'runs-low': { add: jest.fn().mockResolvedValue(undefined) },
-    };
+    const redis = { publish: jest.fn().mockResolvedValue(1) };
     const events = { sendMessage: jest.fn() };
     const mockDataSource = { transaction: jest.fn(), query: jest.fn() };
     const stubRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
@@ -373,9 +358,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
           { provide: getRepositoryToken(Organization, 'read'), useValue: stubRepo },
           { provide: getRepositoryToken(Flow, 'read'), useValue: stubRepo },
           { provide: getRepositoryToken(FlowVersion, 'read'), useValue: stubRepo },
-          { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
-          { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
-          { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
+          { provide: SHARED_REDIS_CLIENT, useValue: redis },
           { provide: KFEventEmitterV2, useValue: events },
           { provide: BudgetGate, useValue: budgetGateMock },
           {

@@ -31,6 +31,7 @@ import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffl
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { SchedulePollerService } from './schedulePoller.service.js';
 
@@ -100,7 +101,6 @@ describe('SchedulePollerService — exactly-once integration', () => {
             connection: { url: process.env.REDIS_URL ?? 'redis://localhost:6379', maxRetriesPerRequest: null },
           }),
         }),
-        BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
       ],
       providers: [
         KFEventEmitterV2,
@@ -108,6 +108,7 @@ describe('SchedulePollerService — exactly-once integration', () => {
         PayloadOffloadService,
         { provide: BudgetGate, useValue: budgetGateStub },
         RunsEnqueueService,
+        { provide: SHARED_REDIS_CLIENT, useValue: { publish: () => Promise.resolve(0) } },
         // Constructor index [3] — the poller's onModuleInit registers its setInterval
         // handle here. This lean TestingModule doesn't import ScheduleModule.forRoot,
         // so it needs its own stub (mirrors schedulePoller.service.spec.ts).

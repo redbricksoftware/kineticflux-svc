@@ -17,8 +17,8 @@ export const FLOW_NOT_DELETED = `NOT EXISTS (SELECT 1 FROM "flows" f WHERE f."fl
  *
  * A run can still become QUEUED after that: one that was being created meanwhile,
  * or one that had begun and is to be repeated. No executor may claim it
- * (`FLOW_NOT_DELETED`; the runner has the same condition in markRunning), and the
- * QUEUED sweep of RunsReconcilerService comes back here for it.
+ * (`FLOW_NOT_DELETED`; `runner_v1.claim_next_run` has the same condition), and the
+ * sweep of RunsReconcilerService comes back here for it.
  *
  * The same statement notes in `pending_run_cancel_events` that their end has to be told.
  * After its commit the caller calls RunsCancelService.announceCancelled, and if it does

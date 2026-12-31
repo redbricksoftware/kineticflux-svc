@@ -1,8 +1,6 @@
-import { InjectQueue } from '@nestjs/bullmq';
 import { ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FlowRun, RUN_QUEUE_BY_TIER, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
-import { Queue } from 'bullmq';
+import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -16,16 +14,10 @@ import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
 /**
- * Bound on each BullMQ command of a cancel. BullMQ's connection has no
- * `commandTimeout` (its blocking reads forbid one), so with Redis down a command
- * waits for the reconnect instead of failing.
- *
- * A command that ran out of time may still take effect then, and that is harmless:
- * a late publish stops the run the user asked to stop, and a late removal takes the
- * job of a run that is CANCELLED, or whose job the QUEUED sweep of
- * RunsReconcilerService puts back.
+ * Bound on telling the worker. A command that ran out of time may still take effect then, and that is harmless: a late
+ * publish stops the run the user asked to stop.
  */
-const QUEUE_COMMAND_TIMEOUT_MS = 1_000;
+const TELL_TIMEOUT_MS = 1_000;
 
 const ANNOUNCE_BATCH = 20;
 /** Each event costs several database writes, and a pod has 10 connections by default. */
@@ -43,9 +35,6 @@ export class RunsCancelService {
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
-    @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
-    @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
-    @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
     @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
     shutdown: ShutdownCoordinator,
@@ -66,7 +55,7 @@ export class RunsCancelService {
     // The previous read-replica read widened the replication-lag window: a run
     // that was already terminal on the writer but still QUEUED on the replica
     // would pass the terminal-guard check, trigger a spurious cancel-channel
-    // publish + queue.remove, and return an inaccurate status to the caller.
+    // publish, and return an inaccurate status to the caller.
     // The guarded write (status=QUEUED predicate) still prevents clobbers, but
     // reading from the writer ensures the cancel decision is made against
     // authoritative state.
@@ -95,30 +84,34 @@ export class RunsCancelService {
     let tellError: Error | null = null;
     try {
       if (onAgent) await requestRunCancel(this.sharedRedis, flowRunId, actorUserId);
-      else await withDeadline(this.tellWorker(run, actorUserId), QUEUE_COMMAND_TIMEOUT_MS, 'cancel request');
+      else await withDeadline(this.tellWorker(run, actorUserId), TELL_TIMEOUT_MS, 'cancel request');
     } catch (err) {
       tellError = err as Error;
       this.log.error(`failed to pass on the cancel request for run=${flowRunId}: ${tellError.message}`);
     }
 
-    // Cover the QUEUED case: drop the job from BullMQ. Job id == flowRunId by
-    // convention (set in RunsEnqueueService). remove() is a no-op for jobs
-    // that don't exist or are already active. An agent run never has a job.
-    if (!onAgent) await this.removeJob(flowRunId);
-
     let nextStatus: RunStatusENUM;
     let transitioned = false;
-    // Whatever we read above: a RUNNING run goes back to QUEUED when its attempt
-    // failed and is repeated. The worker looks for our message a last time after
-    // that, so it is only safe to look here after the message was sent. The job of
-    // the next attempt stays, and the worker drops it because the row is terminal.
+    // Whatever we read above: a RUNNING run goes back to QUEUED when its attempt failed and is repeated. So one statement
+    // decides, for the row as it is now. Waiting: it is over. Running: the request is noted in the row, and the attempt that
+    // has it cannot put it back any more (`runner_v1.reset_for_retry`, `give_back_run`), but has to end it. The claim of a
+    // worker takes the same row, so it comes before or after this, and never in between.
     //
-    // Guard on status=QUEUED so we never clobber a row the worker advanced to
-    // RUNNING between our read and this write (H2 TOCTOU). affected===0 means the
-    // run is RUNNING (or already terminal). Don't write, don't emit — the worker
-    // + terminal bridge own the outcome.
-    const res = await this.runsRepo.update({ flowRunId, organizationId, status: RunStatusENUM.QUEUED }, { status: RunStatusENUM.CANCELLED, finishedAt: new Date() });
-    if (res.affected && res.affected > 0) {
+    // It never touches a row that is over, and does not write the end of one that runs (H2 TOCTOU): then the worker + terminal
+    // bridge own the outcome. An agent hears of it from the record, and has no such note.
+    const rows = await this.runsRepo.query<Array<{ status: RunStatusENUM }>>(
+      `WITH asked AS (
+         UPDATE "flow_runs" r
+            SET "status" = CASE WHEN r."status" = 'QUEUED' THEN 'CANCELLED'::run_status_enum ELSE r."status" END,
+                "finishedAt" = CASE WHEN r."status" = 'QUEUED' THEN now() END,
+                "cancelRequestedAt" = CASE WHEN r."status" = 'RUNNING' THEN COALESCE(r."cancelRequestedAt", now()) END,
+                "updatedDate" = now()
+          WHERE r."flowRunId" = $1 AND r."organizationId" = $2 AND (r."status" = 'QUEUED' OR (r."status" = 'RUNNING' AND r."executionTargetAgentId" IS NULL))
+         RETURNING r."status")
+       SELECT "status" FROM asked`,
+      [flowRunId, organizationId],
+    );
+    if (rows[0]?.status === RunStatusENUM.CANCELLED) {
       nextStatus = RunStatusENUM.CANCELLED;
       transitioned = true;
     } else {
@@ -144,9 +137,9 @@ export class RunsCancelService {
 
   /**
    * What follows when `cancelWaitingRunsOfDeletedFlows` has cancelled runs, here or on
-   * another server: their jobs go, and the platform learns of the end of each. Which runs
-   * these are is in the database only, so nothing is lost when a server stops. Nothing
-   * here is needed for the runs not to start: a worker drops the job of a cancelled run.
+   * another server: the platform learns of the end of each. Which runs these are is in the
+   * database only, so nothing is lost when a server stops. Nothing here is needed for the
+   * runs not to start: a cancelled run waits no more.
    *
    * A flow can have thousands of them. So this goes in small batches, one after the other,
    * and waits for the listeners of each (svc-929-02). Does not throw: what fails is left
@@ -162,7 +155,7 @@ export class RunsCancelService {
     while (!this.stopping) {
       const batch = await claimAnnouncements(em, ANNOUNCE_BATCH);
       if (batch.length === 0) return;
-      await Promise.all(batch.map((run) => (run.agentId ? this.tellServers(run.agentId, run.flowRunId) : this.removeJob(run.flowRunId))));
+      await Promise.all(batch.flatMap((run) => (run.agentId ? [this.tellServers(run.agentId, run.flowRunId)] : [])));
       while (batch.length > 0 && !this.stopping) {
         const group = batch.splice(0, EVENTS_AT_ONCE);
         await Promise.all(
@@ -179,53 +172,13 @@ export class RunsCancelService {
     return announceAgentChange(this.runsRepo.manager.connection, { kind: 'run_ended', agentId, flowRunId });
   }
 
-  private async removeJob(flowRunId: string): Promise<void> {
-    await Promise.all(
-      [this.defaultQueue, this.highQueue, this.lowQueue].map(async (queue) => {
-        try {
-          await withDeadline(queue.remove(flowRunId), QUEUE_COMMAND_TIMEOUT_MS, 'job removal');
-        } catch (err) {
-          this.log.warn(`failed to remove job ${flowRunId} from queue ${queue.name}: ${(err as Error).message}`);
-        }
-      }),
-    );
-  }
-
   /** Both are needed for certainty, and one is better than none: a failure is thrown at the end. */
   private async tellWorker(run: FlowRun, actorUserId: string): Promise<void> {
     const recorded = await requestRunCancel(this.sharedRedis, run.flowRunId, actorUserId).then(
       () => null,
       (err: Error) => err,
     );
-    await this.publishCancel(run);
+    await this.sharedRedis.publish(`run:${run.flowRunId}:cancel`, '1');
     if (recorded) throw recorded;
-  }
-
-  /**
-   * Publish on the queue that owns the run's priority tier so the correct Redis
-   * connection receives the message (future-proofs per-tier Redis splits; today
-   * all tiers share one instance but the semantics are correct either way).
-   */
-  private async publishCancel(run: FlowRun): Promise<void> {
-    // the client of BullMQ's backend resolves to bullmq's own IRedisClient,
-    // not the ioredis Redis it is at runtime, so a plain `: Redis`
-    // annotation fails to compile (IRedisClient is the narrower type).
-    // Assert through unknown so `.publish` is typed (not unsafe-call).
-    const deadline = Date.now() + QUEUE_COMMAND_TIMEOUT_MS;
-    const client = (await this.queueForTier(run.priorityTier).getBackend().client) as unknown as Redis;
-    if (Date.now() >= deadline) return; // reported as failed already
-    await client.publish(`run:${run.flowRunId}:cancel`, '1');
-  }
-
-  private queueForTier(tier: RunPriorityTierENUM): Queue {
-    switch (tier) {
-      case RunPriorityTierENUM.HIGH:
-        return this.highQueue;
-      case RunPriorityTierENUM.LOW:
-        return this.lowQueue;
-      case RunPriorityTierENUM.DEFAULT:
-      default:
-        return this.defaultQueue;
-    }
   }
 }

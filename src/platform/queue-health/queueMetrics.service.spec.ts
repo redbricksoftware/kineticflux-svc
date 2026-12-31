@@ -1,65 +1,31 @@
-// svc/src/platform/queue-health/queueMetrics.service.spec.ts
-import { QueueMetricsService } from './queueMetrics.service.js';
 import type { Queue } from 'bullmq';
+import type { QueueCounts, QueueDepthProbe } from './probes/queueDepth.probe.js';
+import { QueueMetricsService } from './queueMetrics.service.js';
 
-function makeMockQueue(counts: Record<string, number>): { queue: Queue; getJobCounts: jest.Mock } {
-  const getJobCounts = jest.fn().mockResolvedValue(counts);
-  return { queue: { getJobCounts } as unknown as Queue, getJobCounts };
-}
+const RUNS: QueueCounts[] = [
+  { name: 'runs-default', wait: 5, active: 2, delayed: 1, failed: 0 },
+  { name: 'runs-high', wait: 10, active: 3, delayed: 0, failed: 1 },
+  { name: 'runs-low', wait: 0, active: 0, delayed: 4, failed: 2 },
+];
+const service = (counts: Promise<QueueCounts[]>, usageRetry: Promise<object>) => new QueueMetricsService({ counts: () => counts } as QueueDepthProbe, { getJobCounts: () => usageRetry } as unknown as Queue);
 
 describe('QueueMetricsService', () => {
-  let service: QueueMetricsService;
-  let defaultQ: ReturnType<typeof makeMockQueue>;
-  let highQ: ReturnType<typeof makeMockQueue>;
-  let lowQ: ReturnType<typeof makeMockQueue>;
-  let usageRetryQ: ReturnType<typeof makeMockQueue>;
-
-  beforeEach(() => {
-    defaultQ = makeMockQueue({ wait: 5, active: 2, delayed: 1, failed: 0 });
-    highQ = makeMockQueue({ wait: 10, active: 3, delayed: 0, failed: 1 });
-    lowQ = makeMockQueue({ wait: 0, active: 0, delayed: 4, failed: 2 });
-    usageRetryQ = makeMockQueue({ wait: 3, active: 0, delayed: 0, failed: 7 });
-
-    service = new QueueMetricsService(defaultQ.queue, highQ.queue, lowQ.queue, usageRetryQ.queue);
-  });
-
-  it('returns metrics for all four queues', async () => {
-    const result = await service.getMetrics();
-    expect(result).toHaveLength(4);
-    const names = result.map((r) => r.queue);
-    expect(names).toEqual(['runs-default', 'runs-high', 'runs-low', 'usage-retry']);
-  });
-
-  it('maps wait → waiting and forwards counts correctly for runs-default', async () => {
-    const result = await service.getMetrics();
-    expect(result[0]).toEqual({ queue: 'runs-default', waiting: 5, active: 2, delayed: 1, failed: 0 });
-  });
-
-  it('maps counts correctly for usage-retry', async () => {
-    const result = await service.getMetrics();
-    const metric = result.find((r) => r.queue === 'usage-retry');
-    expect(metric).toEqual({ queue: 'usage-retry', waiting: 3, active: 0, delayed: 0, failed: 7 });
-  });
-
-  it('calls getJobCounts with wait, active, delayed, failed on each queue', async () => {
-    await service.getMetrics();
-    for (const q of [defaultQ, highQ, lowQ, usageRetryQ]) {
-      expect(q.getJobCounts).toHaveBeenCalledWith('wait', 'active', 'delayed', 'failed');
-    }
+  it('returns the runs of each tier and the jobs of usage-retry', async () => {
+    await expect(service(Promise.resolve(RUNS), Promise.resolve({ wait: 3, active: 0, delayed: 0, failed: 7 })).getMetrics()).resolves.toEqual([
+      { queue: 'runs-default', waiting: 5, active: 2, delayed: 1, failed: 0 },
+      { queue: 'runs-high', waiting: 10, active: 3, delayed: 0, failed: 1 },
+      { queue: 'runs-low', waiting: 0, active: 0, delayed: 4, failed: 2 },
+      { queue: 'usage-retry', waiting: 3, active: 0, delayed: 0, failed: 7 },
+    ]);
   });
 
   it('treats missing count fields as 0', async () => {
-    const sparseQ = { getJobCounts: jest.fn().mockResolvedValue({}) } as unknown as Queue;
-    const sparseService = new QueueMetricsService(sparseQ, sparseQ, sparseQ, sparseQ);
-    const result = await sparseService.getMetrics();
-    expect(result[0]).toEqual({ queue: 'runs-default', waiting: 0, active: 0, delayed: 0, failed: 0 });
+    const result = await service(Promise.resolve(RUNS), Promise.resolve({})).getMetrics();
+    expect(result[3]).toEqual({ queue: 'usage-retry', waiting: 0, active: 0, delayed: 0, failed: 0 });
   });
 
-  it('propagates errors from a failing queue', async () => {
-    const failingQ = {
-      getJobCounts: jest.fn().mockRejectedValue(new Error('Redis connection refused')),
-    } as unknown as Queue;
-    const errorService = new QueueMetricsService(failingQ, highQ.queue, lowQ.queue, usageRetryQ.queue);
-    await expect(errorService.getMetrics()).rejects.toThrow('Redis connection refused');
+  it('propagates errors', async () => {
+    await expect(service(Promise.resolve(RUNS), Promise.reject(new Error('Redis connection refused'))).getMetrics()).rejects.toThrow('Redis connection refused');
+    await expect(service(Promise.reject(new Error('db away')), Promise.resolve({})).getMetrics()).rejects.toThrow('db away');
   });
 });

@@ -1,31 +1,37 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
+import { createHash } from 'node:crypto';
+import { Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import type { Queue } from 'bullmq';
-import { FlowRun, FlowRunVertexResult, RUN_QUEUE_BY_TIER, RunStatusENUM, RunPriorityTierENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
+import type { Redis } from 'ioredis';
+import { FlowRun, FlowRunVertexResult, RunStatusENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
 import { RunsCancelService } from './runsCancel.service.js';
 import { cancelWaitingRunsOfDeletedFlows } from './runsOfDeletedFlows.js';
-import { JOB_OPTS, QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
+import { prepareWaitingRuns } from './prepareWaitingRuns.js';
+import { stepKey } from './preparedRun.js';
+import { wakeWorkers } from './wakeWorkers.js';
+import { MANIFEST_BY_ID } from '../../flows/liveGraph.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
-import { DeadlineExceededError, withDeadline } from '../../shared/withDeadline.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
-
-/**
- * How long a QUEUED run must sit without a worker picking it up before we
- * treat it as stuck and attempt to re-enqueue it. Default 10 minutes —
- * enqueue → first-dequeue latency under normal load is < 1s; 10 min is
- * generous even under a depleted worker pool. Override via
- * `RUNS_RECONCILER_QUEUED_MS`.
- */
-const STALE_QUEUED_THRESHOLD_MS = requirePosIntEnv('RUNS_RECONCILER_QUEUED_MS', process.env.RUNS_RECONCILER_QUEUED_MS, 10 * 60 * 1000);
-
-/** Stale QUEUED runs loaded per page, so a large backlog is never held in memory at once. */
-const QUEUED_SWEEP_PAGE_SIZE = 500;
 
 /** Longer than a sweep takes, shorter than the interval between sweeps. */
 const QUEUED_SWEEP_LOCK = { key: 'cron:runs-queued-sweep', ttlMs: 4 * 60 * 1000 } as const;
+
+/** One pass over the waiting runs takes at most this long. The next one goes on from there. */
+const PREPARE_FOR_MS = 40_000;
+/**
+ * For servers with the same catalog only: during a release those of the new version must not be kept from it by those of the
+ * old one, which leave alone what they do not know.
+ */
+const PREPARE_LOCK = {
+  key: `cron:runs-prepare-waiting:${createHash('sha256')
+    .update([...MANIFEST_BY_ID.values()].map(({ componentId, version }) => stepKey({ componentId, version })).join())
+    .digest('hex')
+    .slice(0, 16)}`,
+  ttlMs: 55_000,
+} as const;
 
 /**
  * How many orphaned vertex rows the sweep flips to CANCELLED per UPDATE.
@@ -100,8 +106,10 @@ export const ORPHANED_VERTEX_ID_SUBQUERY = `
   )`;
 
 /**
- * Puts QUEUED runs without a job back on their queue and cancels those of deleted flows,
- * at boot and on a timer, and closes the steps that lost workers left open.
+ * Cancels the waiting runs of deleted flows and prepares the waiting ones again whose components have got a new version, at
+ * boot and on a timer, and closes the steps that lost workers left open.
+ *
+ * It does not start runs again that nobody took: a waiting run cannot lose its place, for the row itself is the place.
  *
  * It does not end RUNNING runs. For a run of the cloud that is the runner's reaper alone:
  * it knows whether the run may be repeated, and it writes only to the attempt it has seen
@@ -111,23 +119,36 @@ export const ORPHANED_VERTEX_ID_SUBQUERY = `
 @Injectable()
 export class RunsReconcilerService implements OnApplicationBootstrap {
   private readonly logger = new Logger(RunsReconcilerService.name);
+  /** The pass that is under way. */
+  private preparing: Promise<void> | null = null;
+  private prepareUntil = 0;
 
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
-    @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
     @InjectRepository(FlowRunVertexResult) private readonly vertexResultsRepo: Repository<FlowRunVertexResult>,
-    @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
-    @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
-    @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly leaderLock: RedisLeaderLockService,
     private readonly runsCancel: RunsCancelService,
-  ) {}
+    @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
+    shutdown: ShutdownCoordinator,
+  ) {
+    shutdown.register({
+      label: 'preparation of waiting runs',
+      phase: 'consumer',
+      close: async () => {
+        this.prepareUntil = 0;
+        await this.preparing;
+      },
+      force: () => undefined, // each run is changed by one statement, or not at all
+    });
+  }
 
   async onApplicationBootstrap(): Promise<void> {
+    // So that a release leaves no run waiting. Not awaited: the HTTP port opens after this method, and there may be many.
+    void this.prepareWaiting();
     try {
-      await this.reconcileStaleQueuedRuns();
+      await this.cancelRunsOfDeletedFlows();
     } catch (err) {
-      this.logger.error('Startup reconciler (QUEUED) failed — svc continuing without QUEUED run reconciliation', { err });
+      this.logger.error('Startup reconciler (QUEUED) failed — svc continuing, the next sweep does it', { err });
     }
     try {
       await this.reconcileOrphanedVertexRows();
@@ -137,17 +158,40 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
   }
 
   /**
-   * The QUEUED sweep again, on a timer. Boot alone is not enough: a run whose
-   * queue hand-off failed is younger than the threshold when the pod restarts
-   * right after the outage, and its trigger has already been acknowledged, so
-   * nothing else in svc would pick it up until some later boot.
+   * Prepares waiting runs again after a new version of a component, see `prepareWaitingRuns`. Every minute, and not only at
+   * boot: servers of the old version may still write runs while the new ones start. Does not throw.
    */
+  @Cron(CronExpression.EVERY_MINUTE)
+  prepareWaiting(): Promise<void> {
+    this.preparing ??= this.prepareOnce().finally(() => (this.preparing = null));
+    return this.preparing;
+  }
+
+  private async prepareOnce(): Promise<void> {
+    this.prepareUntil = Date.now() + PREPARE_FOR_MS;
+    // The lock only spares work: two servers at once do no harm. So without Redis it goes on all the same.
+    const won = await this.leaderLock.acquire(PREPARE_LOCK.key, PREPARE_LOCK.ttlMs).catch(() => true);
+    if (!won) return;
+    try {
+      const { prepared, tiers } = await prepareWaitingRuns(this.runsRepo.manager, () => this.prepareUntil);
+      if (prepared > 0) {
+        this.logger.log(`Prepared ${prepared} waiting run(s) again for the live versions of their components`);
+        wakeWorkers(this.redis, tiers);
+      }
+    } catch (err) {
+      this.logger.error('Waiting runs could not be prepared again — the next pass goes on', { err });
+    } finally {
+      await this.leaderLock.release(PREPARE_LOCK.key).catch(() => undefined);
+    }
+  }
+
+  /** The waiting runs of deleted flows again, on a timer: some become QUEUED only after the deletion. */
   @Cron(CronExpression.EVERY_5_MINUTES)
-  async sweepStaleQueuedRuns(): Promise<void> {
+  async sweepRunsOfDeletedFlows(): Promise<void> {
     const won = await this.leaderLock.acquire(QUEUED_SWEEP_LOCK.key, QUEUED_SWEEP_LOCK.ttlMs).catch(() => false);
     if (!won) return;
     try {
-      await this.reconcileStaleQueuedRuns();
+      await this.cancelRunsOfDeletedFlows();
     } catch (err) {
       this.logger.error('Periodic QUEUED sweep failed — retrying at the next tick', { err });
     } finally {
@@ -200,87 +244,12 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     await this.vertexResultsRepo.createQueryBuilder().update(FlowRunVertexResult).set(INTERRUPTED_VERTEX).where({ organizationId, flowRunId, status: VertexResultStatusENUM.BUILDING }).execute();
   }
 
-  /**
-   * Exposed for testing. Re-enqueues every QUEUED run older than the threshold.
-   *
-   * Root cause: `RunsEnqueueService.enqueue` commits the FlowRun row as QUEUED,
-   * then calls `queue.add` post-commit. If that fails (Redis outage, restart
-   * race), the row has no job. Runs at boot and from `sweepStaleQueuedRuns`.
-   *
-   * A run whose queue cannot be reached stays QUEUED for the next sweep. Failing
-   * it would destroy work that is about to recover: during an outage that is
-   * every waiting run at once.
-   *
-   * Each add is bounded, and the first one to time out ends the sweep. On a queue
-   * that has never connected `add` does not settle at all, and boot awaits this
-   * before the HTTP port opens.
-   *
-   * A run that is merely waiting is safe to re-add: while its original job exists
-   * the add is ignored (the job id is the run id), and otherwise the extra job can
-   * at most start it early, because the runner claims a run only while it is
-   * QUEUED with the matching nonce.
-   *
-   * Before that it cancels the waiting runs of deleted flows, whatever their age.
-   */
-  async reconcileStaleQueuedRuns(): Promise<{ sweptCount: number }> {
+  /** Exposed for testing. Cancels the waiting runs of deleted flows, whatever their age. */
+  async cancelRunsOfDeletedFlows(): Promise<{ cancelledCount: number }> {
     const cancelled = await cancelWaitingRunsOfDeletedFlows(this.runsRepo.manager);
     if (cancelled.length > 0) {
       this.logger.log(`Reconciler (QUEUED): cancelled ${cancelled.length} waiting run(s) of deleted flows`, { flowRunIds: cancelled.slice(0, 100).map((r) => r.flowRunId) });
     }
-
-    const threshold = new Date(Date.now() - STALE_QUEUED_THRESHOLD_MS);
-    let sweptCount = 0;
-    let rejectedCount = 0;
-    let after: string | undefined;
-
-    for (;;) {
-      const query = this.runsReadRepo
-        .createQueryBuilder('run')
-        .comment('@cross-org: system reconciler re-enqueues stale QUEUED runs across all orgs')
-        .select(['run.flowRunId', 'run.organizationId', 'run.priorityTier', 'run.enqueueNonce'])
-        .where('run.status = :status', { status: RunStatusENUM.QUEUED })
-        .andWhere('run."enqueuedAt" < :threshold', { threshold })
-        // The runner plans when a retry is due. Without a job it would start at once (svc-923-01).
-        .andWhere('(run."retryAvailableAt" IS NULL OR run."retryAvailableAt" < :threshold)', { threshold })
-        // agent-dispatched QUEUED runs are owned by agentDispatcher.sweep, not BullMQ.
-        .andWhere('run."executionTargetAgentId" IS NULL')
-        .orderBy('run.flowRunId', 'ASC')
-        .limit(QUEUED_SWEEP_PAGE_SIZE);
-      if (after) query.andWhere('run."flowRunId" > :after', { after });
-      const page = await query.getMany();
-
-      for (const run of page) {
-        try {
-          const added = this.queueForTier(run.priorityTier).add('run', { flowRunId: run.flowRunId, enqueueNonce: run.enqueueNonce }, { ...JOB_OPTS, jobId: run.flowRunId });
-          await withDeadline(added, QUEUE_ADD_TIMEOUT_MS, `queue.add(${run.flowRunId})`);
-          sweptCount++;
-        } catch (err) {
-          if (err instanceof DeadlineExceededError) {
-            this.logger.error(`Reconciler (QUEUED): the queue is not answering; stopped after ${sweptCount} run(s), the rest stay QUEUED for the next sweep`, { err });
-            return { sweptCount };
-          }
-          rejectedCount++;
-          this.logger.warn(`Reconciler (QUEUED): could not re-enqueue run ${run.flowRunId}; leaving it QUEUED for the next sweep: ${(err as Error).message}`, { flowRunId: run.flowRunId, org_id: run.organizationId });
-        }
-      }
-
-      if (page.length < QUEUED_SWEEP_PAGE_SIZE) break;
-      after = page[page.length - 1].flowRunId;
-    }
-
-    if (sweptCount + rejectedCount > 0) this.logger.warn(`Reconciler (QUEUED): ${sweptCount} stale run(s) offered to their queue again, ${rejectedCount} rejected`);
-    return { sweptCount };
-  }
-
-  private queueForTier(tier: RunPriorityTierENUM): Queue {
-    switch (tier) {
-      case RunPriorityTierENUM.HIGH:
-        return this.highQueue;
-      case RunPriorityTierENUM.LOW:
-        return this.lowQueue;
-      case RunPriorityTierENUM.DEFAULT:
-      default:
-        return this.defaultQueue;
-    }
+    return { cancelledCount: cancelled.length };
   }
 }

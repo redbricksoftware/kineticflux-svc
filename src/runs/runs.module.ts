@@ -1,10 +1,8 @@
-import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../shared/shared.constants.js';
-import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
-import { Flow, FlowDiagnosis, FlowRun, FlowRunVertexResult, FlowVersion, Organization, RUN_QUEUE_BY_TIER } from '@kineticflux/shared-dto';
+import { Flow, FlowDiagnosis, FlowRun, FlowRunVertexResult, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
@@ -57,7 +55,6 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     TokenSvcModule,
     TypeOrmModule.forFeature([...ENTITIES, RefusedFlowCompute]),
     TypeOrmModule.forFeature([...ENTITIES, ...READ_ONLY_ENTITIES], 'read'),
-    BullModule.registerQueue({ name: RUN_QUEUE_BY_TIER.DEFAULT }, { name: RUN_QUEUE_BY_TIER.HIGH }, { name: RUN_QUEUE_BY_TIER.LOW }),
   ],
   providers: [
     KFEventEmitterV2,
@@ -94,8 +91,6 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
           commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
         }),
     },
-    // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
-    bullmqQueueShutdownGuardProvider([RUN_QUEUE_BY_TIER.DEFAULT, RUN_QUEUE_BY_TIER.HIGH, RUN_QUEUE_BY_TIER.LOW]),
   ],
   exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService, RunTerminalWaiter],
   controllers: [FlowExecutionController, FlowPartialRunController, InternalRunOwnerController, InternalRunTerminalController, RunsController, RunInspectorController, FlowLatestVertexOutputController],

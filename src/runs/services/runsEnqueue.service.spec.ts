@@ -1,20 +1,19 @@
-import { getQueueToken } from '@nestjs/bullmq';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RunAlreadyRerunError } from './rerunOnce.js';
-import { QUEUE_ADD_TIMEOUT_MS, RunsEnqueueService } from './runsEnqueue.service.js';
-import { DeadlineExceededError } from '../../shared/withDeadline.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
-import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
@@ -190,11 +189,7 @@ describe('RunsEnqueueService', () => {
   let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
   let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
 
-  const queues = {
-    'runs-default': { add: jest.fn().mockResolvedValue(undefined) },
-    'runs-high': { add: jest.fn().mockResolvedValue(undefined) },
-    'runs-low': { add: jest.fn().mockResolvedValue(undefined) },
-  };
+  const redis = { publish: jest.fn().mockResolvedValue(1) };
   const events = { sendMessage: jest.fn() };
   const budgetGateMock = { assertCreditsAvailable: jest.fn() };
   // Hoisted (not inline in the provider) so tests can drive validateForEnqueue
@@ -211,7 +206,7 @@ describe('RunsEnqueueService', () => {
   const mockDataSource = {
     transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm)),
     // enqueueRun's on-prem-agent branch calls dataSource.query() directly (pg_notify)
-    // instead of adding to a BullMQ queue — needed by the KF-tier-guardrail happy-path
+    // instead of waking the workers — needed by the KF-tier-guardrail happy-path
     // tests, which exercise a flow with executionTargetAgentId set.
     query: jest.fn().mockResolvedValue(undefined),
   };
@@ -224,12 +219,7 @@ describe('RunsEnqueueService', () => {
   }
 
   beforeEach(async () => {
-    queues['runs-default'].add.mockReset();
-    queues['runs-default'].add.mockResolvedValue(undefined);
-    queues['runs-high'].add.mockReset();
-    queues['runs-high'].add.mockResolvedValue(undefined);
-    queues['runs-low'].add.mockReset();
-    queues['runs-low'].add.mockResolvedValue(undefined);
+    redis.publish.mockReset().mockResolvedValue(1);
     events.sendMessage.mockReset();
     mockDataSource.transaction.mockReset();
     budgetGateMock.assertCreditsAvailable.mockReset();
@@ -294,9 +284,7 @@ describe('RunsEnqueueService', () => {
         { provide: getRepositoryToken(Organization, 'read'), useValue: orgReadRepo },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo },
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: flowVersionReadRepo },
-        { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
-        { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
-        { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
+        { provide: SHARED_REDIS_CLIENT, useValue: redis },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: BudgetGate, useValue: budgetGateMock },
         { provide: ArtifactValidationService, useValue: artifactValidationMock },
@@ -590,7 +578,7 @@ describe('RunsEnqueueService', () => {
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
 
-  it('snapshots org priority tier onto the FlowRun and adds to runs-default', async () => {
+  it('snapshots org priority tier onto the FlowRun and wakes the workers of that tier', async () => {
     const run = await service.enqueue({
       organizationId: 'org-1',
       flowId: 'flow-1',
@@ -604,12 +592,10 @@ describe('RunsEnqueueService', () => {
     expect(saved.triggeredBy).toBe(RunTriggerENUM.API);
     expect(run.flowRunId).toBe('fr-1');
 
-    expect(queues['runs-default'].add).toHaveBeenCalledTimes(1);
-    expect(queues['runs-high'].add).not.toHaveBeenCalled();
-    expect(queues['runs-low'].add).not.toHaveBeenCalled();
+    expect(redis.publish.mock.calls).toEqual([['kf:run-wake', 'DEFAULT']]);
   });
 
-  it('routes HIGH-tier orgs to runs-high', async () => {
+  it('wakes the workers of the HIGH tier for its orgs', async () => {
     orgReadRepo.findOne.mockResolvedValueOnce({
       organizationId: 'org-2',
       runsPriorityTier: RunPriorityTierENUM.HIGH,
@@ -622,8 +608,7 @@ describe('RunsEnqueueService', () => {
       triggeredBy: RunTriggerENUM.MANUAL_UI,
     });
 
-    expect(queues['runs-high'].add).toHaveBeenCalledTimes(1);
-    expect(queues['runs-default'].add).not.toHaveBeenCalled();
+    expect(redis.publish.mock.calls).toEqual([['kf:run-wake', 'HIGH']]);
   });
 
   it('respects an explicit priorityTier override', async () => {
@@ -633,7 +618,7 @@ describe('RunsEnqueueService', () => {
       triggeredBy: RunTriggerENUM.API,
       priorityTier: RunPriorityTierENUM.LOW,
     });
-    expect(queues['runs-low'].add).toHaveBeenCalledTimes(1);
+    expect(redis.publish.mock.calls).toEqual([['kf:run-wake', 'LOW']]);
   });
 
   it('throws NotFoundException when the org does not exist', async () => {
@@ -894,65 +879,48 @@ describe('RunsEnqueueService', () => {
     });
   });
 
-  // slack-1: a POST-commit enqueueRun failure (Redis blip / restart race after the
-  // FlowRun row committed) must be surfaced as a PostCommitEnqueueError carrying the
-  // committed flowRunId — NOT the raw error, and NOT swallowed into a success. The
-  // typed error is what lets a webhook ingress holding a dedup claim distinguish
-  // "run committed, don't release the claim" from a pre-commit failure. Non-vacuous:
-  // dropping the try/catch wrap lets the raw queue error escape, so the instanceof
-  // assertion goes red.
-  describe('post-commit enqueueRun failure surfaces PostCommitEnqueueError (slack-1)', () => {
-    it('throws PostCommitEnqueueError carrying the committed flowRunId when queue.add rejects post-commit', async () => {
-      queues['runs-default'].add.mockRejectedValueOnce(new Error('redis down'));
-
-      const err = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK }).then(
-        () => null,
-        (e: unknown) => e,
-      );
-
-      expect(err).toBeInstanceOf(PostCommitEnqueueError);
-      expect((err as PostCommitEnqueueError).flowRunId).toBe('fr-1');
-      // The run WAS committed, so the post-commit event emit must not have masked it.
-      expect((err as PostCommitEnqueueError).cause).toBeInstanceOf(Error);
+  // slack-1: once the run is committed, enqueue() says so, whatever happens to the wake-up. A webhook ingress gives its claim
+  // back when enqueue() throws, and the redelivery would then make a second run.
+  describe('a wake-up that fails after the commit (slack-1)', () => {
+    it.each([
+      ['fails', () => Promise.reject(new Error('Connection is closed.'))],
+      ['never answers', () => new Promise<never>(() => undefined)],
+    ])('returns the committed run at once when Redis %s', async (_how, publish) => {
+      redis.publish.mockImplementationOnce(publish);
+      await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK })).resolves.toMatchObject({ flowRunId: 'fr-1' });
+      expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowRunId: 'fr-1' }));
     });
 
-    // RES-SVC-3: BullMQ's addJob awaits `waitUntilReady()`, which resolves only on
-    // ioredis' 'ready'/'end' — and the default retryStrategy reconnects forever, so
-    // during a Redis outage `queue.add` HANGS rather than rejecting. Unbounded, the
-    // catch above never ran: the request blocked holding a committed QUEUED row and
-    // the whole PostCommitEnqueueError recovery design was unreachable.
-    it('converts a HANGING queue.add into PostCommitEnqueueError once the deadline elapses', async () => {
-      jest.useFakeTimers();
-      try {
-        queues['runs-default'].add.mockReturnValueOnce(new Promise<never>(() => {}));
-
-        const pending = service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK }).then(
-          () => null,
-          (e: unknown) => e,
-        );
-        await jest.advanceTimersByTimeAsync(QUEUE_ADD_TIMEOUT_MS + 50);
-        const err = await pending;
-
-        expect(err).toBeInstanceOf(PostCommitEnqueueError);
-        expect((err as PostCommitEnqueueError).flowRunId).toBe('fr-1');
-        expect((err as PostCommitEnqueueError).cause).toBeInstanceOf(DeadlineExceededError);
-      } finally {
-        jest.useRealTimers();
-      }
+    it('returns the committed run of an agent when its notification fails', async () => {
+      mockDataSource.query.mockRejectedValueOnce(new Error('connection lost'));
+      await expect(service.enqueueRun({ flowRunId: 'fr-1', tier: RunPriorityTierENUM.DEFAULT, executionTargetAgentId: 'agent-1' })).resolves.toBeUndefined();
     });
 
-    it('does NOT throw PostCommitEnqueueError for a PRE-commit failure (org not found, before any row is created)', async () => {
+    it('throws when no run was created', async () => {
       orgReadRepo.findOne.mockResolvedValueOnce(null);
+      await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK })).rejects.toBeInstanceOf(NotFoundException);
+      expect(redis.publish).not.toHaveBeenCalled();
+    });
+  });
 
-      const err = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+  describe('what a worker has to know for the run', () => {
+    const http = ALL_MANIFESTS.find((m) => m.componentId === 'kineticflux.http_request')!;
+    const graph = { ...makeGraphWithVertex('n1'), nodes: [{ id: 'n1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: http.componentId, componentVersion: http.version } }] };
+    const stepSets = () => (mockTransactionEm.query as jest.Mock).mock.calls.filter(([sql]) => (sql as string).includes('"step_set"')).map(([, params]) => params as unknown);
 
-      expect(err).toBeInstanceOf(NotFoundException);
-      expect(err).not.toBeInstanceOf(PostCommitEnqueueError);
-      // No row committed → queue.add never reached.
-      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+    it('is written with the run, in its transaction', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graph }));
+      (mockTransactionEm.query as jest.Mock).mockImplementation((sql: string) => Promise.resolve(sql.includes('"step_set"') ? [{ id: 'set-1' }] : [{}]));
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
+      expect(stepSets()).toEqual([[[`${http.componentId}@${http.version}`]]]);
+      expect(savedFlowRun()).toMatchObject({ stepSetId: 'set-1', preparedGraph: null, flowSnapshot: graph });
+    });
+
+    it('is not written for a run on an agent, which moves the steps itself', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
+      expect(stepSets()).toEqual([]);
+      expect(savedFlowRun()).toMatchObject({ stepSetId: null, preparedGraph: null });
     });
   });
 
@@ -1511,7 +1479,7 @@ describe('RunsEnqueueService', () => {
       (mockTransactionEm.query as jest.Mock).mockImplementation((sql: string) => Promise.resolve(sql.includes('"rerunFlowRunId"') ? [{ flowRunId: 'run-0', rerunFlowRunId: 'run-1' }] : [{}]));
       await expect(service.enqueue({ ...rerun, rerunOnce: true })).rejects.toBeInstanceOf(RunAlreadyRerunError);
       expect(mockTransactionEm.save).not.toHaveBeenCalled();
-      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+      expect(redis.publish).not.toHaveBeenCalled();
       const lock = () => (mockTransactionEm.query as jest.Mock).mock.calls.filter(([, params]) => (params as unknown[] | undefined)?.[0] === 'rerun:run-0').length;
       expect(lock()).toBe(1);
       await service.enqueue(rerun);
@@ -1577,10 +1545,8 @@ describe('RunsEnqueueService', () => {
         tier: RunPriorityTierENUM.DEFAULT,
       });
 
-      // Assert: no queue.add was called (that's post-commit concern)
-      expect(queues['runs-default'].add).not.toHaveBeenCalled();
-      expect(queues['runs-high'].add).not.toHaveBeenCalled();
-      expect(queues['runs-low'].add).not.toHaveBeenCalled();
+      // Assert: nobody was told of it yet (that's post-commit concern)
+      expect(redis.publish).not.toHaveBeenCalled();
 
       // Assert: no event was emitted yet (also post-commit)
       expect(events.sendMessage).not.toHaveBeenCalled();
@@ -1664,49 +1630,27 @@ describe('RunsEnqueueService', () => {
       expect(persisted.autoRetry).toBe(true);
     });
 
-    it('enqueueRun calls queue.add with correct jobId', async () => {
-      await service.enqueueRun({
-        flowRunId: 'fr-enqueue-1',
-        tier: RunPriorityTierENUM.DEFAULT,
-        enqueueNonce: 'nonce-enqueue-1',
-      });
-
-      // The job payload threads the replay-defense enqueueNonce alongside the
-      // flowRunId (see QueueDescriptor / b683afd); assert both reach the queue.
-      expect(queues['runs-default'].add).toHaveBeenCalledWith('run', { flowRunId: 'fr-enqueue-1', enqueueNonce: 'nonce-enqueue-1' }, expect.objectContaining({ jobId: 'fr-enqueue-1' }));
+    it.each(Object.values(RunPriorityTierENUM))('enqueueRun wakes the workers of tier %s', async (tier) => {
+      await service.enqueueRun({ flowRunId: 'fr-1', tier });
+      expect(redis.publish.mock.calls).toEqual([['kf:run-wake', tier]]);
     });
 
-    it('enqueueRun routes HIGH tier to runs-high queue', async () => {
-      await service.enqueueRun({
-        flowRunId: 'fr-high-1',
-        tier: RunPriorityTierENUM.HIGH,
-        enqueueNonce: 'nonce-high-1',
-      });
-
-      expect(queues['runs-high'].add).toHaveBeenCalledTimes(1);
-      expect(queues['runs-default'].add).not.toHaveBeenCalled();
-    });
-
-    it('enqueueRun dispatches an on-prem-agent run via pg_notify and NOT BullMQ (roulette F3)', async () => {
+    it('enqueueRun dispatches an on-prem-agent run via pg_notify and NOT to the workers of the cloud (roulette F3)', async () => {
       // Security-relevant path: a run pinned to a specific on-prem agent is
       // routed by NOTIFY on the `agent_run_pending` channel that the agent's SSE
-      // listener consumes, never added to a BullMQ queue a cloud worker would
-      // pick up. Pin (a) the exact payload the listener parses — `${agentId}:${flowRunId}`
-      // — and (b) that every queue is bypassed on this branch.
+      // listener consumes; no worker of the cloud hears of it. Pin (a) the exact payload the listener parses — `${agentId}:${flowRunId}`
+      // — and (b) that no wake-up goes out on this branch.
       mockDataSource.query.mockClear();
 
       await service.enqueueRun({
         flowRunId: 'fr-agent-1',
         tier: RunPriorityTierENUM.DEFAULT,
-        enqueueNonce: 'nonce-agent-1',
         executionTargetAgentId: 'agent-42',
       });
 
       expect(mockDataSource.query).toHaveBeenCalledTimes(1);
       expect(mockDataSource.query).toHaveBeenCalledWith(expect.stringContaining('agent_run_pending'), ['agent-42:fr-agent-1']);
-      expect(queues['runs-default'].add).not.toHaveBeenCalled();
-      expect(queues['runs-high'].add).not.toHaveBeenCalled();
-      expect(queues['runs-low'].add).not.toHaveBeenCalled();
+      expect(redis.publish).not.toHaveBeenCalled();
     });
 
     it('existing enqueue() still saves run and enqueues (regression)', async () => {
@@ -1717,7 +1661,7 @@ describe('RunsEnqueueService', () => {
       });
 
       expect(run.flowRunId).toBe('fr-1');
-      expect(queues['runs-default'].add).toHaveBeenCalledTimes(1);
+      expect(redis.publish).toHaveBeenCalledTimes(1);
       expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowRunId: 'fr-1', actorUserId: null }));
     });
   });

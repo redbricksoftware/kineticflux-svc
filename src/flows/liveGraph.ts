@@ -9,10 +9,10 @@ export const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map
  * agent use. The stored graph stays as it was saved. Who checks a graph, or reads what a run will use, takes this
  * one, or a step that runs well is refused (D122). A step that needs a person is in it as it was: `openUpgrades`.
  */
-export function liveGraph(graph: FlowGraph, options?: UpgradeOptions): GraphUpgrade<FlowGraph> {
+export function liveGraph(graph: FlowGraph, options?: UpgradeOptions, manifests: ReadonlyMap<string, ComponentManifestDTO> = MANIFEST_BY_ID): GraphUpgrade<FlowGraph> {
   // Such a graph is refused by those who check it.
   if (!Array.isArray(graph?.nodes) || !Array.isArray(graph.edges)) return { graph, steps: [] };
-  return upgradeGraph(graph, MANIFEST_BY_ID, options);
+  return upgradeGraph(graph, manifests, options);
 }
 
 /** A step that stops a run before it begins. Not one of the ValidationErrors of shared-dto: it comes from svc only. */

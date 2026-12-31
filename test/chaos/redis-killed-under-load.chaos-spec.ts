@@ -15,11 +15,8 @@
  *  - **the throttled path degrades instead of hanging** — a route that DOES go
  *    through the Redis-backed `ThrottlerRedisStorage` still produces a response,
  *    bounded by RES-SVC-1's `commandTimeout: 2000` on `SHARED_REDIS_CLIENT`.
- *  - **run enqueue throws instead of blocking** — RES-SVC-3's 5s `withDeadline`
- *    around `queue.add`, without which BullMQ's `waitUntilReady()` waited on an
- *    ioredis `'end'` event that an infinite `retryStrategy` never emits. The
- *    committed-row recovery (`PostCommitEnqueueError` → dedup-claim confirm →
- *    boot reconciler) is unreachable unless that add actually throws.
+ *  - **a run is accepted all the same** — it is a row in Postgres, and Redis only
+ *    wakes a worker sooner. So `enqueue()` answers at once, with the run.
  *  - **recovery needs no restart** — readiness reports Redis as up once it is back.
  *  - **SHUTDOWN-DRAIN-HANG: `app.close()` itself completes, bounded** — a
  *    SEPARATE app instance (its own module graph, so closing it cannot disturb
@@ -62,11 +59,8 @@ const LIVENESS_BUDGET_MS = 500;
  */
 const THROTTLED_ROUTE_BUDGET_MS = 5_000;
 
-/**
- * `QUEUE_ADD_TIMEOUT_MS` is 5s (RES-SVC-3). 8s leaves room for the surrounding
- * transaction without being loose enough to pass if the bound disappeared.
- */
-const ENQUEUE_BUDGET_MS = 8_000;
+/** Nothing waits for Redis here, not even for its `commandTimeout` of 2 s. */
+const ENQUEUE_BUDGET_MS = 1_500;
 
 describe('chaos: Redis dies under a running svc', () => {
   let pg: ChaosContainer;
@@ -206,28 +200,9 @@ describe('chaos: Redis dies under a running svc', () => {
       }
     });
 
-    it('fails the queue hand-off with a bounded deadline error instead of blocking', async () => {
-      const { RunsEnqueueService } = await import('../../src/runs/services/runsEnqueue.service.js');
-      const { DeadlineExceededError } = await import('../../src/shared/withDeadline.js');
-      const { RunPriorityTierENUM } = await import('@kineticflux/shared-dto');
-      const enqueueSvc = app.get(RunsEnqueueService);
-
-      const startedAt = Date.now();
-      await expect(
-        enqueueSvc.enqueueRun({
-          flowRunId: randomUUID(),
-          tier: RunPriorityTierENUM.DEFAULT,
-          enqueueNonce: randomUUID(),
-          executionTargetAgentId: null,
-        }),
-      ).rejects.toBeInstanceOf(DeadlineExceededError);
-      expect(Date.now() - startedAt).toBeLessThan(ENQUEUE_BUDGET_MS);
-    });
-
-    it('maps a post-commit enqueue failure to PostCommitEnqueueError, bounded', async () => {
+    it('accepts a run at once, and has written it with what a worker needs', async () => {
       const { DataSource } = await import('typeorm');
       const { RunsEnqueueService } = await import('../../src/runs/services/runsEnqueue.service.js');
-      const { PostCommitEnqueueError } = await import('../../src/runs/exceptions/postCommitEnqueue.exception.js');
       const { RunTriggerENUM } = await import('@kineticflux/shared-dto');
       const { seedOrgAndFlow, deleteSeededOrg } = await import('../helpers/seedFixtures.js');
 
@@ -235,20 +210,10 @@ describe('chaos: Redis dies under a running svc', () => {
       const { org, flow } = await seedOrgAndFlow(ds);
       try {
         const startedAt = Date.now();
-        // The FlowRun row commits, then the post-commit `queue.add` hits the dead
-        // Redis. The distinct error type is what lets a webhook ingress CONFIRM
-        // its dedup claim (the run exists; the reconciler will re-enqueue it)
-        // rather than release it and double-run the flow.
-        const err = await enqueueAndCapture(app.get(RunsEnqueueService), {
-          organizationId: org.organizationId,
-          flowId: flow.flowId,
-          triggeredBy: RunTriggerENUM.API,
-        });
-        const elapsedMs = Date.now() - startedAt;
-
-        expect(err).toBeInstanceOf(PostCommitEnqueueError);
-        expect((err as InstanceType<typeof PostCommitEnqueueError>).flowRunId).toEqual(expect.any(String));
-        expect(elapsedMs).toBeLessThan(ENQUEUE_BUDGET_MS);
+        const { flowRunId } = await app.get(RunsEnqueueService).enqueue({ organizationId: org.organizationId, flowId: flow.flowId, triggeredBy: RunTriggerENUM.API });
+        expect(Date.now() - startedAt).toBeLessThan(ENQUEUE_BUDGET_MS);
+        const [run] = await ds.query<Array<{ status: string; stepSetId: string | null }>>(`SELECT status, "stepSetId" FROM flow_runs WHERE "flowRunId" = $1`, [flowRunId]);
+        expect(run).toEqual({ status: 'QUEUED', stepSetId: expect.any(String) as unknown });
       } finally {
         await deleteSeededOrg(ds, org.organizationId).catch(() => undefined);
       }
@@ -295,17 +260,3 @@ describe('chaos: Redis dies under a running svc', () => {
     expect(lastStatus).toBe('up');
   });
 });
-
-/**
- * Runs `enqueue` and returns whatever it threw. `expect(...).rejects` cannot be
- * used directly because the assertion needs the concrete instance to read
- * `flowRunId` off it.
- */
-async function enqueueAndCapture(svc: { enqueue: (input: never) => Promise<unknown> }, input: unknown): Promise<unknown> {
-  try {
-    await svc.enqueue(input as never);
-    return undefined;
-  } catch (err) {
-    return err;
-  }
-}

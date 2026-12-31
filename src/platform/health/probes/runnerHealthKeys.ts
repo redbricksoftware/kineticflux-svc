@@ -1,17 +1,12 @@
 import type { Redis } from 'ioredis';
-import { REAPER_HEALTH_KEY_PREFIX, REAPER_HEALTH_SCAN_PATTERN, WORKER_HEALTH_KEY_PREFIX, WORKER_HEALTH_SCAN_PATTERN } from '@kineticflux/shared-dto/runner-contracts/health-keys';
+import { REAPER_HEALTH_KEY_PREFIX, REAPER_HEALTH_SCAN_PATTERN } from '@kineticflux/shared-dto/runner-contracts/health-keys';
 
-export { REAPER_HEALTH_KEY_PREFIX, REAPER_HEALTH_SCAN_PATTERN, WORKER_HEALTH_KEY_PREFIX, WORKER_HEALTH_SCAN_PATTERN };
+export { REAPER_HEALTH_KEY_PREFIX, REAPER_HEALTH_SCAN_PATTERN };
 
 /**
- * Shared process-liveness key prefixes live in
- * `@kineticflux/shared-dto/runner-contracts/health-keys` so `runner` and `svc`
- * read the exact same env vars and defaults.
- *
- * The prefixes are deliberately SEPARATE, not one prefix with a role suffix:
- * {@link RunnerPoolProbe} counts everything matching the worker pattern as the
- * worker pool, so a reaper sharing that prefix would inflate the pool size by
- * one per reaper and make the queue-health board lie.
+ * The key prefix lives in `@kineticflux/shared-dto/runner-contracts/health-keys` so `runner` and `svc`
+ * read the exact same env var and default. Only the reaper has such keys: workers register in the
+ * database, see `liveWorkers`.
  */
 
 /**

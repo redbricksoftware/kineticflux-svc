@@ -29,6 +29,7 @@ import { ConnectorInstanceInternalService } from '../../connectors/internal/conn
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { POLL_DEDUP_KEY_PREFIX, TriggerMessageIngest } from './triggerMessageIngest.service.js';
 import { TriggerPollGate } from './triggerPollGate.service.js';
@@ -96,13 +97,13 @@ describe('queue trigger delivery — integration', () => {
         TypeOrmModule.forFeature(ENTITIES, 'read'),
         EventEmitterModule.forRoot(),
         BullModule.forRoot({ connection: { url: process.env.REDIS_URL, maxRetriesPerRequest: null } }),
-        BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
       ],
       providers: [
         KFEventEmitterV2,
         ArtifactValidationService,
         PayloadOffloadService,
         RunsEnqueueService,
+        { provide: SHARED_REDIS_CLIENT, useValue: { publish: () => Promise.resolve(0) } },
         TriggerMessageIngest,
         TriggerPollGate,
         TriggerPollScheduler,

@@ -78,25 +78,25 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     });
     this.waitingGauge = new Gauge({
       name: 'kf_queue_waiting',
-      help: 'Jobs waiting in queue',
+      help: 'Runs of the tier that could start now, and jobs that wait in usage-retry',
       labelNames: ['queue'],
       registers: [this.registry],
     });
     this.activeGauge = new Gauge({
       name: 'kf_queue_active',
-      help: 'Jobs actively processing',
+      help: 'Runs that a worker has, and jobs in work',
       labelNames: ['queue'],
       registers: [this.registry],
     });
     this.delayedGauge = new Gauge({
       name: 'kf_queue_delayed',
-      help: 'Jobs in delayed state',
+      help: 'Runs that wait for the time of their next attempt, and delayed jobs',
       labelNames: ['queue'],
       registers: [this.registry],
     });
     this.failedGauge = new Gauge({
       name: 'kf_queue_failed',
-      help: 'Jobs in failed state',
+      help: 'Runs of the last 24 hours that failed or ran out of time, and failed jobs',
       labelNames: ['queue'],
       registers: [this.registry],
     });

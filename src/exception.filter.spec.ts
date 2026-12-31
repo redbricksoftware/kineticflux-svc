@@ -4,7 +4,6 @@ import request from 'supertest';
 import { QueryFailedError } from 'typeorm';
 import { KFHttpError } from '@kineticflux/shared-dto/errors/http-error';
 import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/enums/httpErrorCode.enum';
-import { PostCommitEnqueueError } from './runs/exceptions/postCommitEnqueue.exception.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
 import { requestBodies } from './requestBodies/requestBodies.js';
 
@@ -470,13 +469,6 @@ describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
     expect(status).toHaveBeenCalledWith(503);
     expect(setHeader).not.toHaveBeenCalled();
     expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 503, code: 'REDIS_UNAVAILABLE' });
-  });
-
-  it('says that the run exists when it was saved but could not be queued', () => {
-    const { status, json, setHeader } = run(new PostCommitEnqueueError('run-1', new Error('queue.add timed out')));
-    expect(status).toHaveBeenCalledWith(503);
-    expect(setHeader).not.toHaveBeenCalled();
-    expect(json.mock.calls[0][0].message).toMatch(/^The run was saved and starts by itself/);
   });
 
   // ?search=%00, or a NUL in a body: Postgres stores and compares no such text.

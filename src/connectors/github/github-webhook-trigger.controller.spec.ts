@@ -9,7 +9,6 @@ import type { Relation } from 'typeorm';
 import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
@@ -665,13 +664,6 @@ describe('GitHubWebhookTriggerController', () => {
       runs.enqueue.mockRejectedValue(error);
       await expect(deliver()).rejects.toThrow('db down');
       expect(deliveries.failed).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'push', error, 'claim-1');
-    });
-
-    it('keeps the claim and accepts the delivery when the run was committed but not queued', async () => {
-      runs.enqueue.mockRejectedValue(new PostCommitEnqueueError('run-004', new Error('redis down')));
-      await expect(deliver()).resolves.toBeUndefined();
-      expect(deliveries.failed).not.toHaveBeenCalled();
-      expect(deliveries.started).toHaveBeenCalledWith('claim-1', expect.anything(), 'run-004');
     });
 
     it('a run that a server made before it stopped is the run of the redelivery (svc-1007-01)', async () => {

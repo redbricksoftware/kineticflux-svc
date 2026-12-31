@@ -1,6 +1,5 @@
 // svc/src/platform/queue-health/services/queueHealthSnapshot.service.ts
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import type { Queue } from 'bullmq';
+import { Injectable, Logger } from '@nestjs/common';
 import { RUN_QUEUE_NAMES } from '@kineticflux/shared-dto';
 import type { QueueHealthSnapshotDTO, QueueHealthUnavailableDTO, QueueDepthDTO, WorkerRowDTO, RecentFailureRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { withTimeout } from '../../../shared/withTimeout.js';
@@ -11,10 +10,8 @@ import { RecentFailuresProbe } from '../probes/recentFailures.probe.js';
 
 export const QUEUE_NAMES: ReadonlyArray<QueueDepthDTO['name']> = RUN_QUEUE_NAMES;
 
-export const QUEUE_MAP_TOKEN = Symbol('QUEUE_MAP');
-
 // Per-probe bound. Each probe is raced independently so one wedged backing
-// store (BullMQ / HEALTH_REDIS / Postgres) empties only its own section
+// query empties only its own section
 // instead of hanging the whole snapshot (SVC-BUG-228).
 const PROBE_TIMEOUT_MS = 3_000;
 
@@ -29,7 +26,6 @@ export class QueueHealthSnapshotService {
     private readonly liveWorkers: LiveWorkersProbe,
     private readonly wedgedWorkers: WedgedWorkersProbe,
     private readonly recentFailures: RecentFailuresProbe,
-    @Inject(QUEUE_MAP_TOKEN) private readonly queueMap: Record<QueueDepthDTO['name'], Queue>,
   ) {}
 
   async build(): Promise<QueueHealthSnapshotDTO> {
@@ -37,15 +33,12 @@ export class QueueHealthSnapshotService {
 
     // Fan the three independent probes out concurrently (as before), but wrap
     // each in a per-probe timeout + reject-catch so a wedged backing store
-    // degrades ONLY its own section. The BullMQ (queues) and Postgres
-    // (recentFailures) probes ride SHARED clients we must not reconfigure, so
-    // this per-call race is their only bound (R1/R3); the HEALTH_REDIS workers
-    // probe also carries a client-level commandTimeout (R2), and this race
-    // shapes that rejection into the degraded snapshot within a code-owned bound.
+    // degrades ONLY its own section. They ride the SHARED connection pool we must not
+    // reconfigure, so this per-call race is their only bound (R1/R3).
     // Pre-aborted-signal note: withTimeout is setTimeout-based (no AbortSignal),
     // so no synchronous abort check is needed at any of these sites.
     const [queues, workers, failures] = await Promise.all([
-      this.guard('queues', unavailable, Promise.all(QUEUE_NAMES.map((name) => this.queueDepth.probe(name, this.queueMap[name]))), () => this.emptyQueues()),
+      this.guard('queues', unavailable, this.queueDepth.probe(), () => this.emptyQueues()),
       this.guard('workers', unavailable, this.liveWorkers.probe(), () => [] as WorkerRowDTO[]),
       this.guard('recentFailures', unavailable, this.recentFailures.probe(), () => [] as RecentFailureRowDTO[]),
     ]);

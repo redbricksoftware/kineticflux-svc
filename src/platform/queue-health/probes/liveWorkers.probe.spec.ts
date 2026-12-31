@@ -1,31 +1,15 @@
 // svc/src/platform/queue-health/probes/liveWorkers.probe.spec.ts
 import { LiveWorkersProbe } from './liveWorkers.probe.js';
-import type { Redis } from 'ioredis';
 import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 
-function makeRedis(payloads: Record<string, string>): Redis {
-  const keys = Object.keys(payloads);
-  return {
-    scan: jest.fn().mockImplementation((cursor: string) => {
-      if (cursor === '0') return Promise.resolve(['0', keys]);
-      return Promise.resolve(['0', []]);
-    }),
-    mget: jest.fn().mockImplementation((...ks: string[]) => Promise.resolve(ks.map((k) => payloads[k] ?? null))),
-  } as unknown as Redis;
-}
+type Worker = { workerId: string; tiers: string[]; version: string | null; startedAt: Date };
 
-function makeFlowRunRepo(rows: Array<Partial<FlowRun>>): Repository<FlowRun> {
-  return {
-    createQueryBuilder: jest.fn().mockReturnValue({
-      innerJoin: jest.fn().mockReturnThis(),
-      select: jest.fn().mockReturnThis(),
-      addSelect: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn().mockReturnThis(),
-      getRawMany: jest.fn().mockResolvedValue(rows),
-    }),
-  } as unknown as Repository<FlowRun>;
+/** The registered workers, and the runs that they have. */
+function makeFlowRunRepo(workers: Worker[], rows: Array<Partial<FlowRun>>): Repository<FlowRun> {
+  const chain = { getRawMany: jest.fn().mockResolvedValue(rows) } as Record<string, jest.Mock>;
+  for (const method of ['innerJoin', 'select', 'addSelect', 'where', 'andWhere']) chain[method] = jest.fn().mockReturnThis();
+  return { createQueryBuilder: jest.fn().mockReturnValue(chain), manager: { query: jest.fn().mockResolvedValue(workers) } } as unknown as Repository<FlowRun>;
 }
 
 describe('LiveWorkersProbe', () => {
@@ -33,79 +17,23 @@ describe('LiveWorkersProbe', () => {
   beforeAll(() => jest.useFakeTimers().setSystemTime(now));
   afterAll(() => jest.useRealTimers());
 
-  it('joins heartbeats with currently-RUNNING flow_runs and tags each worker state', async () => {
-    const redis = makeRedis({
-      'kf:health:worker:abc-12-1700000000000': JSON.stringify({
-        startedAt: '2026-05-23T11:30:00.000Z',
-        version: '0.42.1',
-        pid: 12,
-        queue: 'runs-default',
-      }),
-      'kf:health:worker:def-13-1700000000001': JSON.stringify({
-        startedAt: '2026-05-23T11:31:00.000Z',
-        version: '0.42.1',
-        pid: 13,
-        queue: 'runs-high',
-      }),
-    });
-    const flowRuns = makeFlowRunRepo([
-      {
-        workerId: 'abc-12-1700000000000',
-        flowRunId: 'fr-1',
-        flowName: 'Lead sync',
-        startedAt: new Date(now - 15_000),
-        heartbeatAt: new Date(now - 5_000),
-      } as Partial<FlowRun>,
+  const worker = (workerId: string, tiers = ['DEFAULT'], version: string | null = '0.42.1'): Worker => ({ workerId, tiers, version, startedAt: new Date('2026-05-23T11:30:00.000Z') });
+
+  it('joins the registered workers with currently-RUNNING flow_runs and tags each worker state', async () => {
+    const flowRuns = makeFlowRunRepo(
+      [worker('abc'), worker('def', ['HIGH', 'DEFAULT', 'LOW'], null)],
+      [{ workerId: 'abc', flowRunId: 'fr-1', flowName: 'Lead sync', startedAt: new Date(now - 15_000), heartbeatAt: new Date(now - 5_000) } as Partial<FlowRun>],
+    );
+    await expect(new LiveWorkersProbe(flowRuns, 120).probe()).resolves.toEqual([
+      { workerId: 'abc', queue: 'runs-default', version: '0.42.1', startedAt: '2026-05-23T11:30:00.000Z', state: 'online', currentJob: { flowRunId: 'fr-1', flowName: 'Lead sync', runningForMs: 15_000 } },
+      { workerId: 'def', queue: 'runs-high, runs-default, runs-low', version: 'unknown', startedAt: '2026-05-23T11:30:00.000Z', state: 'idle', currentJob: null },
     ]);
-
-    const probe = new LiveWorkersProbe(redis, flowRuns, 120);
-    const rows = await probe.probe();
-
-    expect(rows).toHaveLength(2);
-    const abc = rows.find((r) => r.workerId === 'abc-12-1700000000000')!;
-    expect(abc.queue).toBe('runs-default');
-    expect(abc.state).toBe('online');
-    expect(abc.currentJob).toEqual({ flowRunId: 'fr-1', flowName: 'Lead sync', runningForMs: 15_000 });
-
-    const def = rows.find((r) => r.workerId === 'def-13-1700000000001')!;
-    expect(def.state).toBe('idle');
-    expect(def.currentJob).toBeNull();
-  });
-
-  it('renders queue=null for legacy heartbeats missing the queue field', async () => {
-    const redis = makeRedis({
-      'kf:health:worker:legacy-1': JSON.stringify({ startedAt: '2026-05-23T11:30:00.000Z', version: '0.41.0', pid: 99 }),
-    });
-    const probe = new LiveWorkersProbe(redis, makeFlowRunRepo([]), 120);
-    const rows = await probe.probe();
-
-    expect(rows[0].queue).toBeNull();
-    expect(rows[0].state).toBe('idle');
   });
 
   it('marks state=wedged when the matched run has stale heartbeatAt', async () => {
-    const redis = makeRedis({
-      'kf:health:worker:ghi-14-1700000000002': JSON.stringify({
-        startedAt: '2026-05-23T11:00:00.000Z',
-        version: '0.42.0',
-        pid: 14,
-        queue: 'runs-default',
-      }),
-    });
-    const flowRuns = makeFlowRunRepo([
-      {
-        workerId: 'ghi-14-1700000000002',
-        flowRunId: 'fr-stuck',
-        flowName: 'Order import',
-        startedAt: new Date(now - 600_000),
-        heartbeatAt: new Date(now - 240_000),
-      } as Partial<FlowRun>,
-    ]);
-
-    const probe = new LiveWorkersProbe(redis, flowRuns, 120);
-    const rows = await probe.probe();
-
-    expect(rows[0].state).toBe('wedged');
-    expect(rows[0].currentJob?.flowRunId).toBe('fr-stuck');
+    const flowRuns = makeFlowRunRepo([worker('ghi')], [{ workerId: 'ghi', flowRunId: 'fr-stuck', flowName: 'Order import', startedAt: new Date(now - 600_000), heartbeatAt: new Date(now - 240_000) } as Partial<FlowRun>]);
+    const [row] = await new LiveWorkersProbe(flowRuns, 120).probe();
+    expect(row.state).toBe('wedged');
+    expect(row.currentJob?.flowRunId).toBe('fr-stuck');
   });
 });

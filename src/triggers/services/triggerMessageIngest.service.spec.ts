@@ -1,5 +1,4 @@
 import { TriggerMessageIngest } from './triggerMessageIngest.service.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
 
@@ -116,12 +115,6 @@ describe('TriggerMessageIngest', () => {
     const { enqueue, svc } = makeDeps();
     enqueue.enqueue.mockRejectedValueOnce(new Error('db down'));
     await expect(svc.ingest(TRIGGER, MESSAGE, RunTriggerENUM.STREAMING)).rejects.toThrow('db down');
-    await expect(svc.ingest(TRIGGER, MESSAGE, RunTriggerENUM.STREAMING)).resolves.toBe('ENQUEUED');
-  });
-
-  it('does not throw when the run was committed but not queued — a redelivery would run it twice', async () => {
-    const { enqueue, svc } = makeDeps();
-    enqueue.enqueue.mockRejectedValue(new PostCommitEnqueueError('run-1', new Error('Connection is closed.')));
     await expect(svc.ingest(TRIGGER, MESSAGE, RunTriggerENUM.STREAMING)).resolves.toBe('ENQUEUED');
   });
 

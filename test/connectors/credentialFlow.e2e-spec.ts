@@ -138,7 +138,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     adpConnectorId = adp.connectorId;
 
     worker = await spawnWorker({
-      queue: 'runs-default',
+      ds,
       concurrency: 1,
       componentBootstrap: resolve(__dirname, '../helpers/adpStubComponent.mjs'),
     });

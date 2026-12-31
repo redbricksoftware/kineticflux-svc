@@ -6,7 +6,7 @@
  *  1. 401 with no auth header.
  *  2. 200 with valid platform-admin JWT — asserts:
  *       - queues array contains 'runs-default' with wait >= 3
- *       - workers array contains both seeded heartbeat IDs
+ *       - workers array contains both registered workers
  *       - host-A worker (with stale heartbeatAt) has state 'wedged'
  *       - wedgedCount === 1
  *       - recentFailures contains the seeded FAILED run
@@ -17,9 +17,8 @@
  *  - seedMultiOrg provides org + flow rows needed for FlowRun FKs.
  *
  * State setup:
- *  - Redis: flushdb() at start to avoid cross-test pollution.
- *  - BullMQ: drain 'runs-default', then enqueue 3 jobs.
- *  - Two heartbeat keys written directly to Redis.
+ *  - Three waiting FlowRuns of tier DEFAULT.
+ *  - Two workers, registered as a worker does it.
  *  - One RUNNING FlowRun with stale heartbeatAt (owned by worker host-A).
  *  - One FAILED FlowRun with error.class set.
  *
@@ -36,8 +35,6 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { getQueueToken } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
 import { Redis } from 'ioredis';
@@ -57,12 +54,8 @@ import type { QueueHealthSnapshotDTO } from '@kineticflux/shared-dto/health/queu
 
 const EMPTY_GRAPH: FlowGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
 
-// Worker IDs injected as heartbeat keys.
-// The probe strips 'kf:health:worker:' prefix to get workerId.
 const WORKER_A_ID = 'host-A-100-1700000000000';
 const WORKER_B_ID = 'host-B-200-1700000000001';
-const HB_KEY_A = `kf:health:worker:${WORKER_A_ID}`;
-const HB_KEY_B = `kf:health:worker:${WORKER_B_ID}`;
 
 // ---------------------------------------------------------------------------
 // Suite
@@ -74,7 +67,6 @@ describe('GET /platform/queue-health (e2e)', () => {
   let ds: DataSource;
   let jwt: JwtService;
   let redis: Redis;
-  let queue: Queue;
   let runsRepo: Repository<FlowRun>;
 
   let seeded: SeededMultiOrg;
@@ -94,7 +86,6 @@ describe('GET /platform/queue-health (e2e)', () => {
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
     redis = module.get<Redis>(HEALTH_REDIS_TOKEN);
-    queue = module.get<Queue>(getQueueToken('runs-default'));
     runsRepo = module.get<Repository<FlowRun>>(getRepositoryToken(FlowRun));
 
     // Seed standard multi-org fixture — provides org + flow FKs for FlowRuns.
@@ -117,39 +108,25 @@ describe('GET /platform/queue-health (e2e)', () => {
     // State setup
     // -----------------------------------------------------------------------
 
-    // svc-39-F1: delete only this suite's known keys (NOT flushdb — that wipes
-    // the entire shared Redis logical DB, destroying BullMQ queues, cron-leader
-    // locks, and run-event streams owned by other suites running concurrently).
-    await redis.del(HB_KEY_A, HB_KEY_B);
-
-    // Drain any leftover jobs from prior runs.
-    await queue.drain();
-
-    // 1. Enqueue 3 jobs into runs-default.
-    await queue.add('run-execution', { flowRunId: 'fr-e2e-1' });
-    await queue.add('run-execution', { flowRunId: 'fr-e2e-2' });
-    await queue.add('run-execution', { flowRunId: 'fr-e2e-3' });
-
-    // 2. Write two worker heartbeats.
-    //
-    // SVC-TEST-001 (2026-07-02): the real worker heartbeats every 15s and
-    // refreshes a 30s TTL key (runner worker-cli.js ttlSeconds:30), so 'EX 30'
-    // mirrors production for realism — but this test writes the key ONCE,
-    // nothing refreshes it, and the rest of beforeAll (seedMultiOrg,
-    // bootstrapPlatformUser, RoleMembership, queue drain/add, FlowRun seeds)
-    // plus the it() blocks all run before the key is read. That easily exceeds
-    // 30s under CI load (this suite only ever ran on workflow_dispatch before
-    // e2e was gated onto every push — the flake was never exposed until then),
-    // expiring the key before the assertions read it. A generous TTL here only
-    // needs to survive test setup + assertions, not match the production
-    // constant — the suite tests the wedge-detection/aggregation logic, not
-    // the TTL value itself.
-    const HEARTBEAT_TEST_TTL_SECONDS = 300;
+    // The waiting run of another suite on this database, if there is one, counts too: hence "at least three" below.
     const now = Date.now();
-    const hbA = JSON.stringify({ startedAt: new Date(now - 60_000).toISOString(), version: '1.0.0', pid: 100, queue: 'runs-default' });
-    const hbB = JSON.stringify({ startedAt: new Date(now - 30_000).toISOString(), version: '1.0.0', pid: 200, queue: 'runs-high' });
-    await redis.set(HB_KEY_A, hbA, 'EX', HEARTBEAT_TEST_TTL_SECONDS);
-    await redis.set(HB_KEY_B, hbB, 'EX', HEARTBEAT_TEST_TTL_SECONDS);
+    const waiting = {
+      organizationId: seeded.orgs[0].organizationId,
+      flowId: seeded.flowsByOrg[seeded.orgs[0].organizationId][0],
+      status: RunStatusENUM.QUEUED,
+      triggeredBy: RunTriggerENUM.API,
+      priorityTier: RunPriorityTierENUM.DEFAULT,
+      inputs: {},
+      flowSnapshot: EMPTY_GRAPH,
+    };
+    await runsRepo.save([1, 2, 3].map(() => runsRepo.create(waiting)));
+    for (const [id, tier] of [
+      [WORKER_A_ID, 'DEFAULT'],
+      [WORKER_B_ID, 'HIGH'],
+    ])
+      await ds.query(`SELECT runner_v1.register_worker($1, $2, '{a@1}', '1.0.0', 'brave-otter')`, [id, [tier]]);
+    // They give no further sign of life, and the boot of the app and the tests can take longer than one counts for.
+    await ds.query(`UPDATE runner_v1.workers SET "heartbeatAt" = now() + interval '5 minutes' WHERE "workerId" = ANY($1)`, [[WORKER_A_ID, WORKER_B_ID]]);
 
     // 3. Seed a RUNNING FlowRun owned by worker A with a stale heartbeatAt
     //    (5 minutes old → well past the 120 s wedge threshold).
@@ -233,12 +210,7 @@ describe('GET /platform/queue-health (e2e)', () => {
     // corrupts the reused jest worker and cascades a load-failure into the NEXT
     // suite. Guard each step and ALWAYS close the app so the pool is released.
     try {
-      await redis?.del(HB_KEY_A, HB_KEY_B);
-    } catch {
-      /* best-effort */
-    }
-    try {
-      await queue?.drain();
+      await ds?.query(`DELETE FROM runner_v1.workers WHERE "workerId" = ANY($1)`, [[WORKER_A_ID, WORKER_B_ID]]);
     } catch {
       /* best-effort */
     }
@@ -287,7 +259,7 @@ describe('GET /platform/queue-health (e2e)', () => {
       expect(body).toHaveProperty('generatedAt');
     });
 
-    it('runs-default queue has wait >= 3 after enqueueing 3 jobs', async () => {
+    it('runs-default queue has wait >= 3 with 3 waiting runs', async () => {
       const res = await request(httpServer(app)).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       const defaultQueue = jsonBody<QueueHealthSnapshotDTO>(res).queues.find((q) => q.name === 'runs-default');
@@ -295,7 +267,7 @@ describe('GET /platform/queue-health (e2e)', () => {
       expect(defaultQueue?.wait).toBeGreaterThanOrEqual(3);
     });
 
-    it('workers array contains both seeded heartbeat IDs', async () => {
+    it('workers array contains both registered workers', async () => {
       const res = await request(httpServer(app)).get('/platform/queue-health').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
 
       const workerIds: string[] = jsonBody<QueueHealthSnapshotDTO>(res)

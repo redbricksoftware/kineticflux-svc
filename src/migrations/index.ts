@@ -121,6 +121,7 @@ import { KeepFlowWebhookSecret1781530000000 } from './1781530000000-KeepFlowWebh
 import { CreateRefusedFlowComputeAndCreditLimitStates1781540000000 } from './1781540000000-CreateRefusedFlowComputeAndCreditLimitStates.js';
 import { CreateTierRoutings1781560000000 } from './1781560000000-CreateTierRoutings.js';
 import { CreateRunnerV1Functions1781570000000 } from './1781570000000-CreateRunnerV1Functions.js';
+import { PrepareRunsForWorkers1781580000000 } from './1781580000000-PrepareRunsForWorkers.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -252,4 +253,5 @@ export const MIGRATIONS = [
   CreateRefusedFlowComputeAndCreditLimitStates1781540000000,
   CreateTierRoutings1781560000000,
   CreateRunnerV1Functions1781570000000,
+  PrepareRunsForWorkers1781580000000,
 ];

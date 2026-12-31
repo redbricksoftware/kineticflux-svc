@@ -12,7 +12,6 @@ import { evaluateUserPermissions } from '../../auth/services/permission-evaluato
 import { UserService } from '../../auth/services/user.service.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
 import { hideInMessage } from '../../shared/hideInError.js';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
@@ -158,12 +157,6 @@ export class McpServerDispatchService {
           autoRetry: false, // the caller waits for the result
         });
       } catch (err) {
-        if (err instanceof PostCommitEnqueueError) {
-          // The run exists and the reconciler starts it in some minutes. Without its id
-          // the caller would call again, and the flow would run twice (svc-063-01).
-          this.logger.warn(`mcp-server run ${err.flowRunId} is saved but not in the queue yet. errorId=${ctx.errorId}`);
-          return this.stillRunning(ctx, err.flowRunId);
-        }
         const classified = classifyEnqueueError(err);
         if (classified?.kind === 'input_validation') {
           ctx.outcome = 'invalid_params';

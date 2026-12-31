@@ -1,12 +1,10 @@
 // svc/src/platform/queue-health/probes/liveWorkers.probe.ts
-import { Inject, Injectable } from '@nestjs/common';
-import type { Redis } from 'ioredis';
+import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Flow, FlowRun } from '@kineticflux/shared-dto';
-import type { ProcessHeartbeatPayload } from '@kineticflux/shared-dto/health/processHeartbeat.dto';
+import { Flow, FlowRun, RUN_QUEUE_BY_TIER } from '@kineticflux/shared-dto';
 import type { WorkerRowDTO, WorkerLivenessStateValue } from '@kineticflux/shared-dto/health/queueHealth.dto';
-import { HEALTH_REDIS_TOKEN } from '../../health/healthRedis.provider.js';
+import { liveWorkers } from '../../health/liveWorkers.js';
 import { withPlatformContext } from '../../helpers/withPlatformContext.js';
 
 type CurrentJobRow = {
@@ -20,27 +18,17 @@ type CurrentJobRow = {
 @Injectable()
 export class LiveWorkersProbe {
   constructor(
-    @Inject(HEALTH_REDIS_TOKEN) private readonly redis: Redis,
     @InjectRepository(FlowRun, 'read') private readonly runs: Repository<FlowRun>,
     private readonly wedgeThresholdSeconds: number,
   ) {}
 
   async probe(): Promise<WorkerRowDTO[]> {
-    const keys = await this.scanKeys();
-    if (keys.length === 0) return [];
-
-    const payloads = await this.redis.mget(...keys);
-    const workers = keys.map((key, i) => {
-      const workerId = key.replace('kf:health:worker:', '');
-      const raw = payloads[i];
-      const parsed: Partial<ProcessHeartbeatPayload> = raw ? safeJson(raw) : {};
-      return {
-        workerId,
-        queue: parsed.queue ?? null,
-        version: parsed.version ?? 'unknown',
-        startedAt: parsed.startedAt ?? new Date(0).toISOString(),
-      };
-    });
+    const workers = (await liveWorkers(this.runs.manager)).map(({ workerId, tiers, version, startedAt }) => ({
+      workerId,
+      queue: tiers.map((tier) => RUN_QUEUE_BY_TIER[tier]).join(', '),
+      version: version ?? 'unknown',
+      startedAt: startedAt.toISOString(),
+    }));
 
     const workerIds = workers.map((w) => w.workerId);
     const currentJobs = await this.fetchCurrentJobs(workerIds);
@@ -61,17 +49,6 @@ export class LiveWorkersProbe {
     });
   }
 
-  private async scanKeys(): Promise<string[]> {
-    const out: string[] = [];
-    let cursor = '0';
-    do {
-      const [next, keys] = await this.redis.scan(cursor, 'MATCH', 'kf:health:worker:*', 'COUNT', 100);
-      cursor = next;
-      out.push(...keys);
-    } while (cursor !== '0');
-    return out;
-  }
-
   private async fetchCurrentJobs(workerIds: string[]): Promise<CurrentJobRow[]> {
     if (workerIds.length === 0) return [];
     return withPlatformContext({ actorUserId: '__queue_health__', actorRole: 'PLATFORM_ADMIN' }, async () => {
@@ -87,13 +64,5 @@ export class LiveWorkersProbe {
         .andWhere('r.workerId IN (:...workerIds)', { workerIds })
         .getRawMany<CurrentJobRow>();
     });
-  }
-}
-
-function safeJson(s: string): Partial<ProcessHeartbeatPayload> {
-  try {
-    return JSON.parse(s) as Partial<ProcessHeartbeatPayload>;
-  } catch {
-    return {};
   }
 }

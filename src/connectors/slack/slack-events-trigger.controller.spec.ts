@@ -10,7 +10,6 @@ import { SlackEventsTriggerController } from './slack-events-trigger.controller.
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { VendorWebhookDeliveries } from '../../triggers/services/vendorWebhookDeliveries.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
@@ -1610,60 +1609,6 @@ describe('SlackEventsTriggerController', () => {
         // One takeover → exactly one additional enqueue (the parked first
         // delivery never got past its own).
         expect(runs.enqueue).toHaveBeenCalledTimes(2);
-      });
-    });
-
-    // -----------------------------------------------------------------------
-    // slack-1 — a POST-commit enqueue failure must NOT release the claim
-    // -----------------------------------------------------------------------
-    describe('post-commit enqueue failure confirms rather than releases the claim (slack-1)', () => {
-      // The failure mode this closes: RunsEnqueueService.enqueue commits the
-      // FlowRun row, THEN calls queue.add post-commit; a Redis blip there rethrows
-      // as PostCommitEnqueueError with the run already durably committed. Releasing
-      // the claim + 5xx-ing (the correct move for a PRE-commit throw — see the
-      // "releases the claim when enqueue FAILS" tests above) then let Slack's retry
-      // re-claim and create a SECOND run, while the boot reconciler independently
-      // re-enqueued the first — the exact duplicate the claim machinery prevents.
-      // Non-vacuous: reverting the catch to always release+rethrow makes deliver()
-      // reject instead of resolving, so the resolves.toBeUndefined() assertions go
-      // red. Contrast the pre-commit tests above (retry re-enqueues → 2 calls).
-      it('chat branch: a Slack RETRY after a post-commit failure does NOT create a second run', async () => {
-        triggersRead.findOne.mockResolvedValue(chatTriggerRow());
-        const body = chatBody();
-
-        runs.enqueue.mockRejectedValueOnce(new PostCommitEnqueueError('run-committed', new Error('redis down')));
-        // Run is durably committed → the delivery is answered 200 (not 5xx).
-        await expect(deliver(body)).resolves.toBeUndefined();
-
-        // The claim was CONFIRMED, not released: the row survives with enqueuedAt set.
-        const claim = table.rows.get(`${TRIGGER_ID}|${CHAT_CLAIM}`);
-        expect(claim).toBeDefined();
-        expect(claim?.enqueuedAt).toEqual(expect.any(Number));
-
-        // Slack's retry now dedups to a genuine duplicate (200) and does NOT call
-        // enqueue again — enqueue was invoked exactly once across both deliveries.
-        await expect(deliver(body)).resolves.toBeUndefined();
-        expect(runs.enqueue).toHaveBeenCalledTimes(1);
-      });
-
-      it('event branch: a Slack RETRY after a post-commit failure does NOT create a second run', async () => {
-        triggersRead.findOne.mockResolvedValue(makeTriggerRow());
-        const body = JSON.stringify({
-          type: 'event_callback',
-          team_id: 'T001',
-          event_id: 'Ev_PC_001',
-          event: { type: 'message', user: 'U001', channel: 'C001', ts: '1234567890.000001', text: 'hello' },
-        });
-
-        runs.enqueue.mockRejectedValueOnce(new PostCommitEnqueueError('run-committed', new Error('redis down')));
-        await expect(deliver(body)).resolves.toBeUndefined();
-
-        const claim = table.rows.get(`${TRIGGER_ID}|Ev_PC_001`);
-        expect(claim).toBeDefined();
-        expect(claim?.enqueuedAt).toEqual(expect.any(Number));
-
-        await expect(deliver(body)).resolves.toBeUndefined();
-        expect(runs.enqueue).toHaveBeenCalledTimes(1);
       });
     });
   });

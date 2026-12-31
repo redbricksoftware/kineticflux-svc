@@ -13,7 +13,6 @@ describe('sweep of queued runs (real Postgres)', () => {
   let ds: DataSource;
   let organizationId: string;
   let flowId: string;
-  const add = jest.fn<Promise<void>, [string, { flowRunId: string }]>().mockResolvedValue(undefined);
 
   beforeAll(async () => {
     ds = await new DataSource({
@@ -71,7 +70,7 @@ describe('sweep of queued runs (real Postgres)', () => {
     open = most = 0;
     onTold = () => undefined;
   });
-  const queue = { add, remove: jest.fn().mockResolvedValue(0), name: 'q' } as never;
+  const redis = { publish: jest.fn().mockResolvedValue(0) } as never;
   /** One svc pod, with a listener that writes to Postgres as the audit does. */
   const pod = () => {
     const emitter = new EventEmitter2({ wildcard: true });
@@ -85,9 +84,9 @@ describe('sweep of queued runs (real Postgres)', () => {
     emitter.on('run.cancelled', listener as (event: { flowRunId: string }) => void);
     const shutdown = new ShutdownCoordinator();
     const runs = ds.getRepository(FlowRun);
-    const canceller = new RunsCancelService(runs, runs, queue, queue, queue, new KFEventEmitterV2(emitter), {} as never, shutdown);
+    const canceller = new RunsCancelService(runs, runs, new KFEventEmitterV2(emitter), redis, shutdown);
     const lock = { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as never;
-    const sweeper = new RunsReconcilerService(runs, runs, ds.getRepository(FlowRunVertexResult), queue, queue, queue, lock, canceller);
+    const sweeper = new RunsReconcilerService(runs, ds.getRepository(FlowRunVertexResult), lock, canceller, redis, shutdown);
     return { canceller, sweeper, shutdown };
   };
   const ids = (): string[] => told.map((event) => event.flowRunId).sort();
@@ -108,10 +107,10 @@ describe('sweep of queued runs (real Postgres)', () => {
 
   it('tells of each cancelled run once, although the server that deleted the flow has died (svc-927-02)', () =>
     deletedWith(30, async (runs) => {
-      await Promise.all([pod().sweeper.sweepStaleQueuedRuns(), pod().sweeper.sweepStaleQueuedRuns(), pod().canceller.announceCancelled()]);
+      await Promise.all([pod().sweeper.sweepRunsOfDeletedFlows(), pod().sweeper.sweepRunsOfDeletedFlows(), pod().canceller.announceCancelled()]);
       expect(ids()).toEqual(runs);
       expect(told).toContainEqual({ organizationId, flowId, flowName: 'Nightly', flowRunId: runs[0], errorType: null, errorMessage: null, actorUserId: null });
-      await pod().sweeper.sweepStaleQueuedRuns();
+      await pod().sweeper.sweepRunsOfDeletedFlows();
       expect(told).toHaveLength(30);
     }));
 
@@ -149,28 +148,17 @@ describe('sweep of queued runs (real Postgres)', () => {
       await announcing;
       expect(before).toBeLessThan(100);
       expect(told).toHaveLength(before);
-      await pod().sweeper.sweepStaleQueuedRuns();
+      await pod().sweeper.sweepRunsOfDeletedFlows();
       expect(ids()).toEqual(runs);
     }));
 
   it('tells again what a killed server had begun, once its claim is old', () =>
     deletedWith(1, async (runs) => {
       await ds.query(`UPDATE pending_run_cancel_events SET "claimedAt" = now() - interval '1 minute'`);
-      await pod().sweeper.sweepStaleQueuedRuns();
+      await pod().sweeper.sweepRunsOfDeletedFlows();
       expect(told).toEqual([]);
       await ds.query(`UPDATE pending_run_cancel_events SET "claimedAt" = now() - interval '6 minutes'`);
-      await pod().sweeper.sweepStaleQueuedRuns();
+      await pod().sweeper.sweepRunsOfDeletedFlows();
       expect(ids()).toEqual(runs);
     }));
-
-  it('puts a retry back when it is due, not before (svc-923-01)', async () => {
-    const first = await queued(null);
-    const waiting = await queued(minutes(60));
-    const due = await queued(minutes(-30));
-    await pod().sweeper.reconcileStaleQueuedRuns();
-
-    const offered = add.mock.calls.map(([, job]) => job.flowRunId);
-    expect(offered).toEqual(expect.arrayContaining([first, due]));
-    expect(offered).not.toContain(waiting);
-  });
 });

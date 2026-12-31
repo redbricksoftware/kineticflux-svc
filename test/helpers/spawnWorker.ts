@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import type { DataSource } from 'typeorm';
 
 export interface SpawnedWorker {
   proc: ChildProcess;
@@ -9,19 +10,32 @@ export interface SpawnedWorker {
 const DEFAULT_RUNNER_IMAGE = 'kineticflux-runner:local';
 
 export interface SpawnWorkerOpts {
-  databaseUrl?: string;
+  /** Of the app, to make the database user of the worker. */
+  ds: DataSource;
   redisUrl?: string;
-  queue: string;
   concurrency?: number;
   componentBootstrap?: string; // host path to a .mjs file that registers components into defaultRegistry
   image?: string;
+}
+
+/**
+ * A login that is in `kf_runner` and has no other right, as the README asks for: so these tests also show that a worker gets
+ * along with it.
+ */
+async function workerDatabaseUrl(ds: DataSource): Promise<string> {
+  const user = 'kf_e2e_worker';
+  const password = randomUUID();
+  await ds.query(`DO $$ BEGIN CREATE ROLE ${user} LOGIN IN ROLE kf_runner; EXCEPTION WHEN duplicate_object THEN NULL; END $$`);
+  await ds.query(`ALTER ROLE ${user} PASSWORD '${password}'`);
+  const { host, port, database } = ds.options as { host: string; port: number; database: string };
+  return `postgres://${user}:${password}@${host}:${port}/${database}`;
 }
 
 export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker> {
   const image = opts.image ?? process.env.RUNNER_IMAGE ?? DEFAULT_RUNNER_IMAGE;
   const containerName = `kf-e2e-worker-${randomUUID().slice(0, 8)}`;
 
-  const databaseUrl = opts.databaseUrl ?? `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'kineticflux'}`;
+  const databaseUrl = await workerDatabaseUrl(opts.ds);
   const redisUrl = opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
   const svcUrl = process.env.SVC_INTERNAL_URL ?? 'http://localhost:3000';
 
@@ -41,8 +55,6 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
     '-e',
     `SVC_INTERNAL_URL=${svcUrl}`,
     '-e',
-    `WORKER_QUEUE=${opts.queue}`,
-    '-e',
     `WORKER_CONCURRENCY=${String(opts.concurrency ?? 1)}`,
     '-e',
     'WORKER_HEARTBEAT_INTERVAL_S=1',
@@ -58,17 +70,17 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
   if (opts.componentBootstrap) {
     // Mount inside /app so Node ESM resolves `zod` from /app/node_modules.
     dockerArgs.push('-v', `${opts.componentBootstrap}:/app/.e2e-bootstrap.mjs:ro`);
-    dockerArgs.push('--entrypoint', 'node', image, '--enable-source-maps', '--import', '/app/.e2e-bootstrap.mjs', '/app/dist/cli.js', 'worker', '--queue', opts.queue, '--concurrency', String(opts.concurrency ?? 1));
+    dockerArgs.push('--entrypoint', 'node', image, '--enable-source-maps', '--import', '/app/.e2e-bootstrap.mjs', '/app/dist/cli.js', 'worker', '--concurrency', String(opts.concurrency ?? 1));
   } else {
-    dockerArgs.push(image, 'worker', '--queue', opts.queue, '--concurrency', String(opts.concurrency ?? 1));
+    dockerArgs.push(image, 'worker', '--concurrency', String(opts.concurrency ?? 1));
   }
 
   const proc = spawn('docker', dockerArgs, {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-  // Wait for the worker_started log line so callers can queue.add() with
-  // confidence the consumer is wired up.
+  // Wait for the worker_started log line so callers know that
+  // the worker is registered.
   await new Promise<void>((resolveStart, reject) => {
     const timer = setTimeout(() => reject(new Error('timed out waiting for worker_started')), 30_000);
     const onErr = (chunk: Buffer): void => {

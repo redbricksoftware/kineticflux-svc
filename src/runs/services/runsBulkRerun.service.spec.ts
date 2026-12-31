@@ -4,7 +4,6 @@ import { ConflictException, HttpStatus } from '@nestjs/common';
 import { FlowRun, FlowRunKindENUM, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 
 import { rerunsPerRequest, RunsBulkRerunService } from './runsBulkRerun.service.js';
-import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { RunAlreadyRerunError } from './rerunOnce.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
@@ -413,12 +412,6 @@ describe('RunsBulkRerunService', () => {
       expect.objectContaining({ flowRunId: 'good', code: 'RUN_SUCCEEDED' }),
       expect.objectContaining({ flowRunId: 'busy', code: 'RUN_NOT_TERMINAL' }),
     ]);
-  });
-
-  it('counts a run that is created but not in the queue yet as accepted: it will run', async () => {
-    mockRepo.find.mockResolvedValue([{ flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, organizationId: 'org-1', kind: FlowRunKindENUM.FULL, status: RunStatusENUM.FAILED }]);
-    mockEnqueue.enqueue.mockRejectedValue(new PostCommitEnqueueError('new-1', new Error('redis')));
-    expect(await service.rerunBulk('org-1', ['run-1'], 'user-1')).toEqual({ accepted: ['new-1'], rejected: [], deferred: [] });
   });
 
   it('handles a mix of valid and invalid runs', async () => {

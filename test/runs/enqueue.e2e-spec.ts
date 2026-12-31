@@ -37,7 +37,7 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
     ds = app.get(DataSource);
 
     worker = await spawnWorker({
-      queue: 'runs-default',
+      ds,
       concurrency: 1,
       componentBootstrap: resolve(__dirname, '../helpers/echoComponent.mjs'),
     });

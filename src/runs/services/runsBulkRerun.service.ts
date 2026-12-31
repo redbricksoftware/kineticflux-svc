@@ -5,7 +5,6 @@ import { FlowRun, FlowRunKindENUM, RunStatusENUM, RunTriggerENUM } from '@kineti
 import { isUUID } from 'class-validator';
 import { In, Repository } from 'typeorm';
 import type { BulkRerunResponseDTO } from '../dto/bulkRerun.dto.js';
-import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { failedRunsToRerun, type RunPosition, RunAlreadyRerunError, STATUSES_FOR_BULK_RERUN } from './rerunOnce.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { isCursorTime } from '../../shared/cursorTime.js';
@@ -128,9 +127,7 @@ export class RunsBulkRerunService {
         });
         accepted.push(newRun.flowRunId);
       } catch (err) {
-        // The run exists, and the reconciler puts it into the queue.
-        if (err instanceof PostCommitEnqueueError) accepted.push(err.flowRunId);
-        else rejected.push({ flowRunId: run.flowRunId, reason: (err as Error).message, code: codeOf(err), ...(err instanceof RunAlreadyRerunError && { rerunFlowRunId: err.rerunFlowRunId }) });
+        rejected.push({ flowRunId: run.flowRunId, reason: (err as Error).message, code: codeOf(err), ...(err instanceof RunAlreadyRerunError && { rerunFlowRunId: err.rerunFlowRunId }) });
       }
     }
 

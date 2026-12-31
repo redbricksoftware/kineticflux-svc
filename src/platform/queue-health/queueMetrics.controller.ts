@@ -36,8 +36,8 @@ export class QueueMetricsController {
   @ApiBearerAuth()
   @UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
-  @ApiOperation({ summary: 'Current job counts per queue (waiting/active/delayed/failed). Used for dashboarding and KEDA autoscaling.' })
-  @ApiOkResponse({ description: 'Job counts for all registered queues.' })
+  @ApiOperation({ summary: 'Current counts per queue (waiting/active/delayed/failed): the runs of each priority tier, and the jobs of usage-retry. Used for dashboarding and KEDA autoscaling.' })
+  @ApiOkResponse({ description: 'Counts for the tiers and for usage-retry.' })
   async getMetrics(): Promise<QueueMetricsResponse> {
     return { queues: await this.queueMetrics.getMetrics() };
   }

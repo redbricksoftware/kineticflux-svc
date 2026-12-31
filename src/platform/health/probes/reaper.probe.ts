@@ -16,9 +16,7 @@ import { cleanAndCut } from '../../../shared/cleanAndCut.js';
  *
  * The reaper writes `<REAPER_HEALTH_KEY_PREFIX>:<reaperId>` every 10s with a 30s
  * TTL, so a live reaper always has a key and a dead one disappears within 30s.
- * Deliberately a SEPARATE probe from {@link RunnerPoolProbe} rather than a
- * broader scan: that probe COUNTS what it finds as the worker pool, so folding
- * reaper keys in would inflate the pool by one per reaper.
+ * A probe of its own beside {@link RunnerPoolProbe}, which counts the workers.
  */
 @Injectable()
 export class ReaperProbe implements HealthProbe {

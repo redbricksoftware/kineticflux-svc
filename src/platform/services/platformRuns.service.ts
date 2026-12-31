@@ -91,10 +91,8 @@ export class PlatformRunsService {
     // SVC-PERF-057: flow_runs is PARTITION BY RANGE(enqueuedAt); a COALESCE
     // expression is opaque to Postgres's partition pruning, so the extra
     // `r.enqueuedAt >= NOW() - INTERVAL` predicate restores it. Safe to reuse
-    // the same interval — runsReconciler auto-fails any run stuck QUEUED past
-    // STALE_QUEUED_THRESHOLD_MS (10 minutes), so enqueuedAt and the COALESCE
-    // value are never more than ~10 minutes apart, negligible against the
-    // smallest window (24h).
+    // the same interval: what it leaves out are runs that waited for so long that
+    // they were queued before the window and started within it.
     const qb = this.runs
       .createQueryBuilder('r')
       .withDeleted() // before the joins: a run outlives its flow and its organization (svc-088-02)

@@ -44,11 +44,9 @@ if (!kfIsIntTier && kfWorker) {
 // BullMQ queue prefix: env-gated + prod-inert. app.module.ts only sets a BullMQ
 // `prefix` when BULL_QUEUE_PREFIX is present, so dev/prod (env absent) keep
 // BullMQ's default `bull` and runtime behavior is byte-identical. SUPPRESSED
-// under KF_E2E_SERIAL=1 (the serial residual pass in test/jest-e2e-serial.json):
-// those two suites spawn a REAL runner CLI worker, which uses BullMQ's default
-// `bull` prefix (runner/src/worker/worker-cli.ts registers Queue/Worker with no
-// prefix) — svc must match it, so serial keeps the default. Also suppressed for
-// the int tier (keeps default `bull`, matching pre-parallelization behavior).
+// under KF_E2E_SERIAL=1 (the serial residual pass in test/jest-e2e-serial.json,
+// for the suites that spawn a REAL runner worker) and for the int tier: both run
+// one file at a time, so the default does.
 if (!kfIsIntTier && process.env.KF_E2E_SERIAL !== '1') {
   process.env.BULL_QUEUE_PREFIX = `bull:w${kfWorker ?? '1'}`;
 }

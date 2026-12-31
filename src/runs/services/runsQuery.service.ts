@@ -11,6 +11,7 @@ import { rerunsInPlaceOf, STATUSES_FOR_BULK_RERUN } from './rerunOnce.js';
 import { LIST_ERRORS_SQL, type ListedError, shortErrorOf } from './listErrors.js';
 import { hasRequiredInterfaceInputs, hasStoredInputs } from './rerunGates.js';
 import { TERMINAL_STATUSES_ALL } from './runsRerun.service.js';
+import { waitingForSteps } from './waitingForSteps.js';
 
 /** `wasRerun` is there for failed, timed-out and cancelled runs. */
 export type ListedRun = FlowRun & { wasRerun?: boolean };
@@ -67,6 +68,7 @@ export class RunsQueryService {
     if (opts?.includeRerunOptions) {
       row.rerunOptions = await this.computeRerunOptions(organizationId, row);
       Object.assign(row, await this.computeOf(organizationId, flowRunId));
+      row.waitingForSteps = await waitingForSteps(this.runsReadRepo, row);
     }
 
     return row;

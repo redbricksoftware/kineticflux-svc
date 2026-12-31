@@ -1,32 +1,16 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import type { Repository } from 'typeorm';
-import { getQueueToken } from '@nestjs/bullmq';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
+import { FlowRun, FlowRunVertexResult, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { RunsCancelService } from './runsCancel.service.js';
 import { ORPHANED_VERTEX_ID_SUBQUERY, RunsReconcilerService, WORKER_INTERRUPTED_VERTEX_ERROR } from './runsReconciler.service.js';
 
-function makeQueuedRun(overrides: Partial<FlowRun> = {}): FlowRun {
-  return {
-    flowRunId: 'fr-queued-1',
-    organizationId: 'org-1',
-    flowId: 'flow-1',
-    actorUserId: 'user-1',
-    status: RunStatusENUM.QUEUED,
-    triggeredBy: RunTriggerENUM.API,
-    priorityTier: RunPriorityTierENUM.DEFAULT,
-    enqueueNonce: 'nonce-abc',
-    enqueuedAt: new Date(Date.now() - 15 * 60 * 1000), // 15 minutes ago — stale QUEUED
-    ...overrides,
-  } as FlowRun;
-}
-
 describe('RunsReconcilerService', () => {
   let service: RunsReconcilerService;
-  let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update'>> & { manager: { query: jest.Mock } };
+  let runsRepo: { update: jest.Mock; manager: { query: jest.Mock<Promise<unknown[]>, [string, unknown[]?]> } };
+  const redis = { publish: jest.fn() };
   const runsCancel = { announceCancelled: jest.fn() };
   let vertexResultsRepo: { createQueryBuilder: jest.Mock };
   // Chainable UPDATE builder the vertex sweep drives.
@@ -39,46 +23,10 @@ describe('RunsReconcilerService', () => {
     comment: jest.Mock<unknown, [unknown]>;
     execute: jest.Mock;
   };
-  let queryBuilder: {
-    comment: jest.Mock;
-    select: jest.Mock;
-    where: jest.Mock;
-    andWhere: jest.Mock;
-    orderBy: jest.Mock;
-    limit: jest.Mock<unknown, [number]>;
-    getMany: jest.Mock;
-  };
-  let defaultQueue: { add: jest.Mock };
-  let highQueue: { add: jest.Mock };
-  let lowQueue: { add: jest.Mock };
   let leaderLock: { acquire: jest.Mock; release: jest.Mock };
-  const events = { emit: jest.fn(), sendMessage: jest.fn() };
 
   function buildModule() {
-    // Build a chainable query builder mock that always returns `this` for
-    // the builder methods and resolves `getMany`.
-    queryBuilder = {
-      comment: jest.fn(),
-      select: jest.fn(),
-      where: jest.fn(),
-      andWhere: jest.fn(),
-      orderBy: jest.fn(),
-      limit: jest.fn<unknown, [number]>(),
-      getMany: jest.fn(),
-    };
-    // Every builder method returns `this` so chaining works.
-    queryBuilder.comment.mockReturnValue(queryBuilder);
-    queryBuilder.select.mockReturnValue(queryBuilder);
-    queryBuilder.where.mockReturnValue(queryBuilder);
-    queryBuilder.andWhere.mockReturnValue(queryBuilder);
-    queryBuilder.orderBy.mockReturnValue(queryBuilder);
-    queryBuilder.limit.mockReturnValue(queryBuilder);
-
-    const runsReadRepo = {
-      createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
-    };
-
-    runsRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }), manager: { query: jest.fn().mockResolvedValue([]) } };
+    runsRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }), manager: { query: jest.fn<Promise<unknown[]>, [string, unknown[]?]>().mockResolvedValue([]) } };
     runsCancel.announceCancelled.mockReset().mockResolvedValue(undefined);
     // Vertex sweep drives a chainable QueryBuilder UPDATE; every builder method
     // returns `this`, and `execute()` resolves an UpdateResult. Default to
@@ -96,22 +44,15 @@ describe('RunsReconcilerService', () => {
     vertexUpdateBuilder.where.mockReturnValue(vertexUpdateBuilder);
     vertexUpdateBuilder.comment.mockReturnValue(vertexUpdateBuilder);
     vertexResultsRepo = { createQueryBuilder: jest.fn().mockReturnValue(vertexUpdateBuilder) };
-    defaultQueue = { add: jest.fn().mockResolvedValue(undefined) };
-    highQueue = { add: jest.fn().mockResolvedValue(undefined) };
-    lowQueue = { add: jest.fn().mockResolvedValue(undefined) };
-
     leaderLock = { acquire: jest.fn().mockResolvedValue(true), release: jest.fn().mockResolvedValue(undefined) };
 
     return Test.createTestingModule({
       providers: [
         RunsReconcilerService,
         { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
         { provide: getRepositoryToken(FlowRunVertexResult), useValue: vertexResultsRepo },
-        { provide: KFEventEmitterV2, useValue: events },
-        { provide: getQueueToken('runs-default'), useValue: defaultQueue },
-        { provide: getQueueToken('runs-high'), useValue: highQueue },
-        { provide: getQueueToken('runs-low'), useValue: lowQueue },
+        { provide: SHARED_REDIS_CLIENT, useValue: redis },
+        ShutdownCoordinator,
         { provide: RedisLeaderLockService, useValue: leaderLock },
         { provide: RunsCancelService, useValue: runsCancel },
       ],
@@ -119,22 +60,19 @@ describe('RunsReconcilerService', () => {
   }
 
   beforeEach(async () => {
-    events.emit.mockReset();
-    events.sendMessage.mockReset();
-
+    redis.publish.mockReset().mockResolvedValue(0);
     const moduleRef: TestingModule = await buildModule();
     service = moduleRef.get(RunsReconcilerService);
   });
 
   /** svc-920-02: only the runner's reaper knows whether a lost run may be repeated, and which attempt it is. */
-  it('never ends a RUNNING run at boot: it neither looks for one nor writes to flow_runs', async () => {
-    queryBuilder.getMany.mockResolvedValue([]);
-
+  it('never ends a RUNNING run at boot: every write to flow_runs is for those that wait', async () => {
     await service.onApplicationBootstrap();
-
-    expect(queryBuilder.where.mock.calls).toEqual([['run.status = :status', { status: RunStatusENUM.QUEUED }]]);
+    await service.prepareWaiting();
+    const statements = runsRepo.manager.query.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes('flow_runs'));
+    expect(statements.length).toBeGreaterThan(1);
+    for (const sql of statements) expect(sql).toContain(`r."status" = 'QUEUED'`);
     expect(runsRepo.update).not.toHaveBeenCalled();
-    expect(events.emit).not.toHaveBeenCalled();
   });
 
   describe('cancelOpenVertexRows (a run whose worker was lost)', () => {
@@ -150,18 +88,13 @@ describe('RunsReconcilerService', () => {
   });
 
   it('onApplicationBootstrap runs the QUEUED and vertex sweeps without throwing', async () => {
-    // reconcileStaleQueuedRuns call
-    queryBuilder.getMany.mockResolvedValueOnce([]);
-    // reconcileOrphanedVertexRows — execute() defaults to { affected: 0 }
-
     await expect(service.onApplicationBootstrap()).resolves.not.toThrow();
 
     expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(1);
   });
 
   it('vertex sweep still runs even when a run-level sweep throws (independent try/catch)', async () => {
-    // QUEUED discovery throws — must not prevent the vertex sweep from running.
-    queryBuilder.getMany.mockRejectedValueOnce(new Error('read replica down'));
+    runsRepo.manager.query.mockRejectedValue(new Error('db away'));
 
     await expect(service.onApplicationBootstrap()).resolves.not.toThrow();
 
@@ -242,34 +175,22 @@ describe('RunsReconcilerService', () => {
       expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(1);
       expect(result).toEqual({ cancelledCount: 0 });
     });
-
-    it('emits no per-row domain events (vertex rows have no lifecycle event)', async () => {
-      vertexUpdateBuilder.execute.mockResolvedValueOnce({ affected: 1 });
-
-      await service.reconcileOrphanedVertexRows();
-
-      expect(events.emit).not.toHaveBeenCalled();
-    });
   });
 
-  // ---------------------------------------------------------------------------
-  // reconcileStaleQueuedRuns
-  // ---------------------------------------------------------------------------
-
-  describe('sweepStaleQueuedRuns (periodic)', () => {
-    it('re-enqueues stale QUEUED runs', async () => {
-      queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun()]);
-      await service.sweepStaleQueuedRuns();
-      expect(defaultQueue.add).toHaveBeenCalledTimes(1);
-      expect(leaderLock.release).toHaveBeenCalledTimes(1);
+  describe('sweepRunsOfDeletedFlows (periodic)', () => {
+    it('cancels the waiting runs of deleted flows, on the primary (svc-924-01)', async () => {
+      runsRepo.manager.query.mockResolvedValueOnce([{ flowRunId: 'fr-1', organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone' }]);
+      await expect(service.cancelRunsOfDeletedFlows()).resolves.toEqual({ cancelledCount: 1 });
+      expect(runsRepo.manager.query).toHaveBeenCalledWith(expect.stringContaining(`f."deletedDate" IS NOT NULL AND r."status" = 'QUEUED'`), []);
     });
 
     it('then tells of the cancelled runs of deleted flows, also when the sweep failed, but not at boot', async () => {
       await service.onApplicationBootstrap();
       expect(runsCancel.announceCancelled).not.toHaveBeenCalled();
       runsRepo.manager.query.mockRejectedValueOnce(new Error('db away'));
-      await service.sweepStaleQueuedRuns();
+      await service.sweepRunsOfDeletedFlows();
       expect(runsCancel.announceCancelled).toHaveBeenCalledTimes(1);
+      expect(leaderLock.release).toHaveBeenCalled();
     });
 
     it.each([
@@ -277,138 +198,47 @@ describe('RunsReconcilerService', () => {
       ['Redis is down', () => Promise.reject(new Error('ECONNREFUSED'))],
     ])('does nothing when %s', async (_why, acquire) => {
       leaderLock.acquire.mockImplementation(acquire);
-      await service.sweepStaleQueuedRuns();
-      expect(queryBuilder.getMany).not.toHaveBeenCalled();
+      await service.sweepRunsOfDeletedFlows();
+      expect(runsRepo.manager.query).not.toHaveBeenCalled();
     });
   });
 
-  describe('reconcileStaleQueuedRuns', () => {
-    it('first cancels the waiting runs of deleted flows, on the primary, so that none is put back (svc-924-01)', async () => {
-      const cancelled = [{ flowRunId: 'fr-1', organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone' }];
-      runsRepo.manager.query.mockResolvedValueOnce(cancelled);
-      queryBuilder.getMany.mockResolvedValueOnce([]);
-      await service.reconcileStaleQueuedRuns();
-      expect(runsRepo.manager.query).toHaveBeenCalledWith(expect.stringContaining(`f."deletedDate" IS NOT NULL AND r."status" = 'QUEUED'`), []);
-      expect(runsRepo.manager.query.mock.invocationCallOrder[0]).toBeLessThan(queryBuilder.getMany.mock.invocationCallOrder[0]);
+  // What it does to the runs: waitingRuns.int-spec.ts, with a real Postgres.
+  describe('prepareWaiting', () => {
+    it('does not hold up the boot, not even when the database does not answer', async () => {
+      let answer: (rows: unknown[]) => void = () => undefined;
+      runsRepo.manager.query.mockImplementation((sql) => (sql.includes('step_sets') ? new Promise((resolve) => (answer = resolve)) : Promise.resolve([])));
+      await service.onApplicationBootstrap();
+      const pass = service.prepareWaiting();
+      expect(runsRepo.manager.query.mock.calls.filter(([sql]) => sql.includes('step_sets'))).toHaveLength(1); // the one of the boot goes on
+      answer([]);
+      await pass;
     });
 
-    it('re-enqueues stale QUEUED runs on the default queue and returns the count', async () => {
-      const staleRun = makeQueuedRun();
-      queryBuilder.getMany.mockResolvedValueOnce([staleRun]);
-
-      const result = await service.reconcileStaleQueuedRuns();
-
-      expect(defaultQueue.add).toHaveBeenCalledWith('run', { flowRunId: staleRun.flowRunId, enqueueNonce: staleRun.enqueueNonce }, expect.objectContaining({ jobId: staleRun.flowRunId }));
-      expect(runsRepo.update).not.toHaveBeenCalled();
-      expect(events.emit).not.toHaveBeenCalled();
-      expect(result).toEqual({ sweptCount: 1 });
+    it('wakes the workers of the tiers it has changed, and says nothing when there is no run to prepare', async () => {
+      await service.prepareWaiting();
+      expect(redis.publish).not.toHaveBeenCalled();
+      const run = { flowRunId: 'fr-1', organizationId: 'org-1', priorityTier: 'LOW', targetVertexId: null, enqueueNonce: null, stepSetId: null, flowSnapshot: { nodes: [], edges: [] } };
+      runsRepo.manager.query.mockImplementation((sql) => Promise.resolve(sql.includes('"step_set"') ? [{ id: 'set-1' }] : sql.includes('LIMIT') ? [run] : sql.includes('WITH changed') ? [{}] : []));
+      await service.prepareWaiting();
+      expect(redis.publish.mock.calls).toEqual([['kf:run-wake', 'LOW']]);
     });
 
-    it('routes HIGH-priority runs to the high queue', async () => {
-      const highRun = makeQueuedRun({ flowRunId: 'fr-high-1', priorityTier: RunPriorityTierENUM.HIGH });
-      queryBuilder.getMany.mockResolvedValueOnce([highRun]);
-
-      await service.reconcileStaleQueuedRuns();
-
-      expect(highQueue.add).toHaveBeenCalledWith('run', expect.any(Object), expect.any(Object));
-      expect(defaultQueue.add).not.toHaveBeenCalled();
+    it('leaves it to another pod that has the lock, and goes on when Redis is down', async () => {
+      leaderLock.acquire.mockResolvedValueOnce(false);
+      await service.prepareWaiting();
+      expect(runsRepo.manager.query).not.toHaveBeenCalled();
+      leaderLock.acquire.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      leaderLock.release.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      await service.prepareWaiting();
+      expect(runsRepo.manager.query).toHaveBeenCalled();
     });
 
-    it('routes LOW-priority runs to the low queue', async () => {
-      const lowRun = makeQueuedRun({ flowRunId: 'fr-low-1', priorityTier: RunPriorityTierENUM.LOW });
-      queryBuilder.getMany.mockResolvedValueOnce([lowRun]);
-
-      await service.reconcileStaleQueuedRuns();
-
-      expect(lowQueue.add).toHaveBeenCalledWith('run', expect.any(Object), expect.any(Object));
-      expect(defaultQueue.add).not.toHaveBeenCalled();
-    });
-
-    it('leaves a rejected run QUEUED and carries on — failing it would destroy work the next sweep recovers', async () => {
-      queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun({ flowRunId: 'fr-q-1' }), makeQueuedRun({ flowRunId: 'fr-q-2' })]);
-      defaultQueue.add.mockRejectedValueOnce(new Error('Connection is closed.'));
-
-      const result = await service.reconcileStaleQueuedRuns();
-
-      expect(runsRepo.update).not.toHaveBeenCalled();
-      expect(events.emit).not.toHaveBeenCalled();
-      expect(result).toEqual({ sweptCount: 1 });
-    });
-
-    it('boot finishes when the queue never answers, after waiting for one add only', async () => {
-      jest.useFakeTimers();
-      try {
-        queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun({ flowRunId: 'fr-q-1' }), makeQueuedRun({ flowRunId: 'fr-q-2' })]);
-        defaultQueue.add.mockReturnValue(new Promise(() => undefined));
-        let booted = false;
-        const boot = service.onApplicationBootstrap().then(() => (booted = true));
-
-        await jest.advanceTimersByTimeAsync(QUEUE_ADD_TIMEOUT_MS + 1);
-
-        expect(booted).toBe(true);
-        await boot;
-        expect(defaultQueue.add).toHaveBeenCalledTimes(1);
-        expect(runsRepo.update).not.toHaveBeenCalled();
-      } finally {
-        jest.useRealTimers();
-      }
-    });
-
-    it('pages through a backlog larger than one page', async () => {
-      const id = (n: number): string => `fr-${String(n).padStart(6, '0')}`;
-      queryBuilder.getMany.mockImplementationOnce(() => Promise.resolve(Array.from({ length: queryBuilder.limit.mock.calls[0][0] }, (_, n) => makeQueuedRun({ flowRunId: id(n) }))));
-      queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun({ flowRunId: 'fr-last' })]);
-
-      const { sweptCount } = await service.reconcileStaleQueuedRuns();
-
-      const pageSize = queryBuilder.limit.mock.calls[0][0];
-      expect(sweptCount).toBe(pageSize + 1);
-      expect(queryBuilder.andWhere).toHaveBeenCalledWith('run."flowRunId" > :after', { after: id(pageSize - 1) });
-    });
-
-    it('returns zero counts and skips all work when no stale QUEUED runs found', async () => {
-      queryBuilder.getMany.mockResolvedValueOnce([]);
-
-      const result = await service.reconcileStaleQueuedRuns();
-
-      expect(defaultQueue.add).not.toHaveBeenCalled();
-      expect(runsRepo.update).not.toHaveBeenCalled();
-      expect(result).toEqual({ sweptCount: 0 });
-    });
-
-    it('query uses cross-org WHERE status=QUEUED AND enqueuedAt < threshold AND executionTargetAgentId IS NULL', async () => {
-      const beforeCall = Date.now();
-      queryBuilder.getMany.mockResolvedValueOnce([]);
-
-      await service.reconcileStaleQueuedRuns();
-
-      const afterCall = Date.now();
-
-      expect(queryBuilder.where).toHaveBeenCalledWith('run.status = :status', { status: RunStatusENUM.QUEUED });
-      // andWhere calls: [0]=enqueuedAt threshold, [1]=executionTargetAgentId IS NULL
-      const andWhereCalls = queryBuilder.andWhere.mock.calls as [string, unknown?][];
-      const enqueuedAtCall = andWhereCalls.find(([sql]) => sql.includes('enqueuedAt'));
-      expect(enqueuedAtCall).toBeDefined();
-      const enqueuedThreshold = (enqueuedAtCall as [string, { threshold: unknown }])[1].threshold;
-      expect(enqueuedThreshold).toBeInstanceOf(Date);
-      // svc-32-F6: direction check — threshold must be in the past. An inverted sign
-      // would pass future timestamps, reconciling nothing.
-      expect((enqueuedThreshold as Date).getTime()).toBeLessThan(beforeCall);
-      expect((enqueuedThreshold as Date).getTime()).toBeLessThan(afterCall - 60_000); // > 1 min in past
-      // agent-dispatched runs are excluded — owned by agentDispatcher.sweep
-      const agentExcludeCall = andWhereCalls.find(([sql]) => sql.includes('executionTargetAgentId') && sql.includes('IS NULL'));
-      expect(agentExcludeCall).toBeDefined();
-    });
-
-    it('processes multiple stale QUEUED runs, re-enqueueing each', async () => {
-      const run1 = makeQueuedRun({ flowRunId: 'fr-q-1' });
-      const run2 = makeQueuedRun({ flowRunId: 'fr-q-2' });
-      queryBuilder.getMany.mockResolvedValueOnce([run1, run2]);
-
-      const result = await service.reconcileStaleQueuedRuns();
-
-      expect(defaultQueue.add).toHaveBeenCalledTimes(2);
-      expect(result).toEqual({ sweptCount: 2 });
+    it('does not throw when the database is away, and goes on at the next call', async () => {
+      runsRepo.manager.query.mockRejectedValueOnce(new Error('connection lost'));
+      await service.prepareWaiting();
+      await service.prepareWaiting();
+      expect(leaderLock.acquire).toHaveBeenCalledTimes(2);
     });
   });
 });

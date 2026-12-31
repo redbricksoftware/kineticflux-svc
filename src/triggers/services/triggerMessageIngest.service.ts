@@ -1,7 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { RunPriorityTierENUM, RunTriggerENUM, uuidv7 } from '@kineticflux/shared-dto';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
@@ -107,12 +106,6 @@ export class TriggerMessageIngest {
     } catch (err) {
       // Another delivery of this message committed the run while we were at it.
       if (err instanceof RunAlreadyExistsError) return { outcome: 'DUPLICATE' };
-      // The run IS committed; only its queue hand-off failed, and the runs
-      // reconciler re-enqueues it.
-      if (err instanceof PostCommitEnqueueError) {
-        this.logger.warn(`Run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`, { triggerId: trigger.triggerId, messageId: message.id });
-        return { outcome: 'ENQUEUED', flowRunId: reservation.flowRunId };
-      }
       throw err;
     }
   }

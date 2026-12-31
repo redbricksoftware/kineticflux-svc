@@ -2,7 +2,6 @@ import type { Redis } from 'ioredis';
 import type { WebhookHandshakeService } from './webhookHandshake.service.js';
 import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { createHmac } from 'node:crypto';
 import { type HttpException, ConflictException, InternalServerErrorException, Logger, UnauthorizedException } from '@nestjs/common';
 import { Flow, FlowRun, FlowVersion, RunStatusENUM, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
@@ -1187,24 +1186,6 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
     const result = await ingressRun(svc, baseArgs);
     expect(result.flowRunId).toBe('run-2');
     expect(enqueueMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps the claim and answers with the run when it was committed but not queued — a retry would run it twice', async () => {
-    const enqueueMock = jest.fn().mockRejectedValueOnce(new PostCommitEnqueueError('run-1', new Error('queue.add timed out')));
-    const { delivery } = makeClaimTable();
-    const { svc } = makeSvc({
-      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
-      enqueue: { enqueue: enqueueMock },
-      delivery,
-    });
-
-    const first = await ingressRun(svc, baseArgs);
-    const retry = await ingressRun(svc, baseArgs);
-
-    expect(first).toMatchObject({ flowRunId: 'run-1', status: 'QUEUED' });
-    expect(retry.flowRunId).toBe('run-1');
-    expect(delivery.releaseClaim).not.toHaveBeenCalled();
-    expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
 
   it('records the failed enqueue on the claimed row (ERROR) rather than appending a second row', async () => {

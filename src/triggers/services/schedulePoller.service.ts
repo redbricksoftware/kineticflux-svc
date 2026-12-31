@@ -92,7 +92,7 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Read due candidates unlocked, then claim+fire each in its own
-   * transaction, then enqueue the resulting BullMQ job POST-commit. A claim/fire
+   * transaction, then tell the workers of the run POST-commit. A claim/fire
    * failure for one trigger is logged and retried on the next tick — it never
    * aborts the whole cycle.
    */

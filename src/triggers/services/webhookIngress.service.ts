@@ -9,7 +9,6 @@ import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, unsignedEventTypeOf, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
 import { adpEventCount, isUnreadableEvent, vendorAnswerOf } from './vendorAnswer.js';
@@ -976,11 +975,10 @@ export class WebhookIngressService {
       enqueuedRun = run;
     } catch (err) {
       // With RunAlreadyExistsError a server made it for this event, and stopped before it could say so.
-      if (err instanceof PostCommitEnqueueError || err instanceof RunAlreadyExistsError) {
-        // The run exists; only its queue hand-off failed, and the runs reconciler
-        // re-enqueues it. Releasing the claims (or answering 5xx) would let the
-        // sender's retry create a second run, so finish as an accepted delivery.
-        this.logger.warn(`${err.message}; keeping the delivery claims, the reconciler sees to a run that is not in the queue`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
+      if (err instanceof RunAlreadyExistsError) {
+        // The run exists and starts by itself. Releasing the claims (or answering 5xx)
+        // would only bring the sender's retry, so finish as an accepted delivery.
+        this.logger.warn(`${err.message}; keeping the delivery claims`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
         runId = err.flowRunId;
         enqueuedRun = { flowRunId: err.flowRunId, status: RunStatusENUM.QUEUED, enqueuedAt: new Date(startedAt) };
       } else {

@@ -165,7 +165,7 @@ export class TemplateTestRunService {
       };
     });
 
-    // 7. Post-commit: enqueue the BullMQ job (must be after the transaction commits).
+    // 7. Post-commit: tell the workers of the run (they would not see it before the commit).
     await this.runsEnqueue.enqueueRun(queueDescriptor);
 
     // svc-34-F6: register the ephemeral flowId so onRunTerminal can skip the

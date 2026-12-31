@@ -7,7 +7,6 @@ import type { Request } from 'express';
 import { DataSource, Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { timingSafeEqual, createHmac } from 'node:crypto';
 import { deriveSlackChatSession, normalizeSessionKeyStrategy, shouldDropSlackEvent } from './slack-chat-session.js';
@@ -557,22 +556,7 @@ export class SlackEventsTriggerController {
           },
         }));
       } catch (err) {
-        // slack-1: WHERE the enqueue failed decides whether to release the claim.
-        if (err instanceof PostCommitEnqueueError) {
-          // The FlowRun IS durably committed — only the post-commit queue hand-off
-          // failed, and the reconciler (reconcileStaleQueuedRuns) is the
-          // guaranteed backstop that re-enqueues it. Releasing the claim here would
-          // let Slack's retry create a SECOND run for the same event_id (double
-          // LLM/credit spend) while the reconciler independently re-runs the first.
-          // So CONFIRM the claim instead (a run exists) and answer 200; Slack's
-          // retry then dedups to DUPLICATE_ENQUEUED rather than re-claiming.
-          if (eventId) await this.confirmSlackEventEnqueued(triggerId, eventId);
-          await this.deliveries.accepted(trigger, request, payloadEventType, err.flowRunId);
-          await this.stampLastTriggeredAt(trigger);
-          this.logger.warn(`Slack trigger ${triggerId}: run ${err.flowRunId} committed but post-commit enqueue failed — claim confirmed, boot reconciler will re-enqueue; NOT releasing (a release would let a retry duplicate the run)`);
-          return undefined;
-        }
-        // PRE-commit failure: a claim we hold for a run that was NEVER created would
+        // slack-1: enqueue throws only when it created no run. A claim we hold for a run that was NEVER created would
         // strand the message (SVC-BUG-302's failure mode). Release it so Slack's
         // retry can re-claim and create the run.
         if (eventId) await this.releaseSlackEvent(triggerId, eventId);
@@ -637,18 +621,7 @@ export class SlackEventsTriggerController {
         },
       }));
     } catch (err) {
-      // slack-1: same pre-commit / post-commit split as the chat branch above.
-      if (err instanceof PostCommitEnqueueError) {
-        // Run committed; only the post-commit queue hand-off failed. Confirm the
-        // claim (not release) so a Slack retry dedups instead of creating a second
-        // run, and let the boot reconciler re-enqueue the committed run.
-        if (eventBranchEventId) await this.confirmSlackEventEnqueued(triggerId, eventBranchEventId);
-        await this.deliveries.accepted(trigger, request, payloadEventType, err.flowRunId);
-        await this.stampLastTriggeredAt(trigger);
-        this.logger.warn(`Slack trigger ${triggerId}: run ${err.flowRunId} committed but post-commit enqueue failed — claim confirmed, boot reconciler will re-enqueue; NOT releasing (a release would let a retry duplicate the run)`);
-        return undefined;
-      }
-      // PRE-commit failure: the run was never created. Release so Slack's retry can.
+      // slack-1: as above, the run was never created. Release so Slack's retry can.
       if (eventBranchEventId) await this.releaseSlackEvent(triggerId, eventBranchEventId);
       await this.deliveries.failed(trigger, request, payloadEventType, err);
       throw err;
@@ -717,12 +690,10 @@ export class SlackEventsTriggerController {
    *
    * The ordering this replaces was deliberate (svc-15-F1: insert-first risked
    * losing the message when `enqueue()` threw) — that property is preserved by
-   * {@link releaseSlackEvent}, which compensates the claim on the PRE-commit
-   * failure path (the run was never created) instead of never taking it. A
-   * POST-commit failure ({@link PostCommitEnqueueError}) does the opposite —
-   * slack-1: the run IS committed, so the claim is CONFIRMED, not released, and
-   * the boot reconciler re-enqueues it; releasing there would let a retry create
-   * a duplicate run.
+   * {@link releaseSlackEvent}, which compensates the claim when `enqueue()` threw
+   * (the run was never created) instead of never taking it. Once the run is
+   * committed `enqueue()` does not throw any more (slack-1): releasing then
+   * would let a retry create a duplicate run.
    *
    * The PK is (triggerId, eventId) so each trigger dedupes its own deliveries
    * independently — two triggers in the same workspace receiving the same Slack
@@ -823,10 +794,8 @@ export class SlackEventsTriggerController {
    * was committed (slack-1: a PRE-commit failure — the run was never created), so
    * Slack's retry re-claims and creates it rather than being silently swallowed.
    *
-   * A POST-commit failure ({@link PostCommitEnqueueError}) deliberately does NOT
-   * reach here: the run IS durably committed and the boot reconciler is its
-   * backstop, so the caller CONFIRMS the claim ({@link confirmSlackEventEnqueued})
-   * instead — releasing there would let Slack's retry create a duplicate run.
+   * There is no failure after the commit that could reach here: a committed run
+   * starts by itself, and `enqueue()` returns it whatever else goes wrong.
    *
    * Best-effort: a failed DELETE is logged, not thrown — the caller is already
    * unwinding with the enqueue's own error, which is the more useful one to

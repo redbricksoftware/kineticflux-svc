@@ -8,7 +8,6 @@ import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.ent
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { McpActor } from '../../oauth/oauth.types.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { MCP_OUTPUT_REDACTION_MARKER } from '../../mcp/shared/outputSecretScan.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
@@ -296,11 +295,8 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'running', flowRunId: RUN_ID }));
   });
 
-  it.each([
-    ['the queue could not be reached after the run was saved', () => enqueue.enqueue.mockRejectedValue(new PostCommitEnqueueError(RUN_ID, new Error('redis down')))],
-    ['the wait for its end failed', () => waiter.waitForTerminal.mockRejectedValue(new Error('db down'))],
-  ])('gives the id of the run when %s, so that the caller does not start a second one (svc-063-01)', async (_when, fail) => {
-    fail();
+  it('gives the id of the run when the wait for its end failed, so that the caller does not start a second one (svc-063-01)', async () => {
+    waiter.waitForTerminal.mockRejectedValue(new Error('db down'));
     const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
     expect(res.isError).toBe(false);
     expect(JSON.parse(res.content![0].text)).toEqual({ runId: RUN_ID, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` });

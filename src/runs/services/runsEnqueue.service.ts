@@ -1,30 +1,14 @@
 import { MAX_RUN_ATTEMPTS } from '../dto/enqueueRun.dto.js';
 import { randomUUID } from 'node:crypto';
-import { InjectQueue } from '@nestjs/bullmq';
 import { MASKED_SEED, type MaskedOutput } from '@kineticflux/shared-dto/runs/maskedOutputs';
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import {
-  COMPONENT_NODE_TYPE,
-  ComponentKindENUM,
-  ERROR_OUTPUT_HANDLE,
-  Flow,
-  FlowRun,
-  FlowRunKindENUM,
-  FlowVersion,
-  ModelSourceENUM,
-  Organization,
-  RUN_QUEUE_BY_TIER,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  computeVertexConfigHash,
-} from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, ComponentKindENUM, ERROR_OUTPUT_HANDLE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { mapFlowDataToEngineGraph, mayMakeAgain, savedOutputsToMakeAgain } from '@kineticflux/shared-dto/engine-helpers';
 import { ALL_MANIFESTS } from '../../catalog/catalog.js';
-import { Queue } from 'bullmq';
+import type { Redis } from 'ioredis';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { memoryOnAgent } from './memoryOnAgent.js';
@@ -34,15 +18,16 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { inputsKeyOf, PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
-import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { assertNotRerun, lockForRerun } from './rerunOnce.js';
 import { RunAlreadyExistsError } from '../exceptions/runAlreadyExists.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import { withDeadline } from '../../shared/withDeadline.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { liveGraph } from '../../flows/liveGraph.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 import { deriveFlowInputSchema } from '../../flows/services/flowInterfaceSchema.util.js';
 import { sliceToUpstreamCone } from '../upstreamCone.util.js';
+import { prepareRun, stepSetIdOf } from './preparedRun.js';
+import { wakeWorkers } from './wakeWorkers.js';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 
@@ -251,39 +236,12 @@ export interface EnqueueRunInput {
 }
 
 /**
- * Deadline for the post-commit `queue.add()` (RES-SVC-3).
- *
- * BullMQ's `Job.addJob` awaits `queue.waitUntilReady()`, which resolves only on
- * ioredis' `'ready'` or `'end'` — and the default `retryStrategy` reconnects
- * forever, so `'end'` never arrives. Without this bound a Redis outage made the
- * add hang, which meant the `PostCommitEnqueueError` recovery below (dedup-claim
- * confirmation + boot reconciler re-enqueue) could never engage: the HTTP
- * request simply blocked, holding a committed QUEUED row.
- */
-export const QUEUE_ADD_TIMEOUT_MS = 5_000;
-
-/** Shared BullMQ job options. Exported so runsReconciler can reuse them without drift. */
-export const JOB_OPTS = {
-  removeOnComplete: { age: 3600 },
-  removeOnFail: { age: 86400 },
-  attempts: 1,
-} as const;
-
-/**
- * Minimal descriptor returned by kickoffWithinTransaction so callers can
- * enqueue the Bull job post-commit (after the outer transaction has committed)
- * without risking a queued job that points at a non-existent FlowRun row.
+ * What `kickoffWithinTransaction` returns for `enqueueRun`: whom to tell of the run once the transaction is committed. Told
+ * earlier, a worker or an agent would look and find nothing.
  */
 export interface QueueDescriptor {
   flowRunId: string;
   tier: RunPriorityTierENUM;
-  /**
-   * SECURITY (audit runner-M2): per-enqueue opaque nonce echoed in the
-   * BullMQ job payload. The runner verifies it against the row's
-   * `enqueueNonce` before processing — replay-style attacks against Redis
-   * cannot forge a valid nonce.
-   */
-  enqueueNonce: string;
   executionTargetAgentId?: string | null;
 }
 
@@ -354,14 +312,12 @@ export class RunsEnqueueService {
     private readonly flowReadRepo: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read')
     private readonly flowVersionReadRepo: Repository<FlowVersion>,
-    @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
-    @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
-    @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
     private readonly artifactValidation: ArtifactValidationService,
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly budgetGate: BudgetGate,
     private readonly payloadOffload: PayloadOffloadService,
+    @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   /**
@@ -582,8 +538,8 @@ export class RunsEnqueueService {
     // we intend to persist.
     const prepared = await this.prepareRunPayload(input.organizationId, inputsForRun, flow.executionTargetAgentId);
 
-    // Persist inside a transaction, then enqueue + emit post-commit so a
-    // rollback never leaks a queued job pointing at a non-existent run row.
+    // Persist inside a transaction, then tell the workers + emit post-commit, so that nobody hears of a run that is
+    // rolled back or not there yet.
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
       this.kickoffWithinTransaction(
         em,
@@ -613,26 +569,15 @@ export class RunsEnqueueService {
       ),
     );
 
-    // slack-1: the FlowRun row committed above; the queue hand-off is post-commit.
-    // If it fails (Redis blip / restart race) the row is durable and the
-    // reconciler (RunsReconcilerService.reconcileStaleQueuedRuns) is the guaranteed
-    // backstop that re-enqueues it — so do NOT let a raw throw here be read as "no
-    // run was created". Signal it DISTINCTLY, carrying the committed flowRunId, so a
-    // webhook ingress holding a dedup claim CONFIRMS the claim rather than releasing
-    // it: releasing would let a delivery retry create a SECOND run while the
-    // reconciler independently re-runs the first (double execution / double spend).
-    // Non-webhook callers that don't catch this still get the same 500 as before.
-    try {
-      await this.enqueueRun(queueDescriptor);
-    } catch (err) {
-      this.log.warn(`enqueueRun failed post-commit flowRunId=${run.flowRunId} (run committed; boot reconciler will re-enqueue): ${(err as Error).message}`);
-      throw new PostCommitEnqueueError(run.flowRunId, err as Error);
-    }
+    // slack-1: the row committed above is the run: it starts, whatever happens from here on. So nothing below may throw, or
+    // a webhook ingress would take back its dedup claim and a delivery retry would create a SECOND run (double execution,
+    // double spend).
+    await this.enqueueRun(queueDescriptor);
 
-    // svc-32-F2: treat the post-commit event emit as best-effort.  The BullMQ job
-    // has already been enqueued and the FlowRun row committed — both are durable.
+    // svc-32-F2: treat the post-commit event emit as best-effort.  The FlowRun
+    // row is committed, which is all that a run needs to start.
     // Surfacing an event-bus failure as an enqueue 5xx at this point would make the
-    // caller think the run failed, while the job is already executing.  A naive
+    // caller think the run failed, while it is already executing.  A naive
     // client retry could double-run the flow.  Wrap in try/catch + log so the
     // caller sees 2xx and the run executes; the missing audit event is acceptable
     // vs a double-run or a spurious error.
@@ -655,7 +600,7 @@ export class RunsEnqueueService {
 
   /**
    * Persists a FlowRun row within the given EntityManager (caller's transaction).
-   * Does NOT touch any queue or emit any event — those are post-commit concerns.
+   * Does NOT tell anybody or emit any event — those are post-commit concerns.
    * Returns a QueueDescriptor so the caller can call enqueueRun() after commit.
    *
    * This is the primary integration point for TemplateTestRunService, which
@@ -731,6 +676,10 @@ export class RunsEnqueueService {
       if (input.rerunOnce) await assertNotRerun(em, input.organizationId, input.parentFlowRunId);
     }
 
+    // In the same transaction as the run: no worker can take a run without its steps, and none may see it without its graph.
+    const { preparedGraph, steps } = input.executionTargetAgentId ? { preparedGraph: null, steps: null } : prepareRun(input.flowSnapshot as FlowGraph, input.targetVertexId);
+    const stepSetId = steps ? await stepSetIdOf(em, steps) : null;
+
     const run = await em.save(
       FlowRun,
       em.create(FlowRun, {
@@ -746,6 +695,8 @@ export class RunsEnqueueService {
         inputs: inputsToStore,
         offloadedInputsKey,
         flowSnapshot: input.flowSnapshot,
+        preparedGraph,
+        stepSetId,
         flowVersionId: input.flowVersionId ?? null,
         attempt: 1,
         maxRetries: input.maxRetries,
@@ -767,7 +718,6 @@ export class RunsEnqueueService {
     const queueDescriptor: QueueDescriptor = {
       flowRunId: run.flowRunId,
       tier: input.priorityTier,
-      enqueueNonce,
       executionTargetAgentId: input.executionTargetAgentId ?? null,
     };
 
@@ -794,19 +744,20 @@ export class RunsEnqueueService {
   }
 
   /**
-   * Adds the run job to the appropriate BullMQ queue.
-   * Must be called AFTER the transaction that created the FlowRun has committed.
+   * Tells whoever executes the run that it is there. Must be called AFTER the transaction that created the FlowRun has
+   * committed. Never throws: without it the run only starts later, for the workers look into the database from time to time,
+   * and so does AgentDispatcherService for the runs of agents.
    */
-  async enqueueRun(descriptor: QueueDescriptor): Promise<void> {
-    if (descriptor.executionTargetAgentId) {
-      await this.dataSource.query(`SELECT pg_notify('agent_run_pending', $1)`, [`${descriptor.executionTargetAgentId}:${descriptor.flowRunId}`]);
+  async enqueueRun({ flowRunId, tier, executionTargetAgentId }: QueueDescriptor): Promise<void> {
+    if (!executionTargetAgentId) {
+      wakeWorkers(this.redis, [tier]);
       return;
     }
-    const queue = this.queueForTier(descriptor.tier);
-    // Bounded so a Redis outage becomes a throw the post-commit recovery can act
-    // on, rather than a hang (RES-SVC-3 — see QUEUE_ADD_TIMEOUT_MS).
-    const added = queue.add('run', { flowRunId: descriptor.flowRunId, enqueueNonce: descriptor.enqueueNonce }, { ...JOB_OPTS, jobId: descriptor.flowRunId });
-    await withDeadline(added, QUEUE_ADD_TIMEOUT_MS, `queue.add(${descriptor.flowRunId})`);
+    try {
+      await this.dataSource.query(`SELECT pg_notify('agent_run_pending', $1)`, [`${executionTargetAgentId}:${flowRunId}`]);
+    } catch (err) {
+      this.log.warn(`agent_run_pending failed post-commit flowRunId=${flowRunId}; the dispatcher finds the run on its next sweep: ${(err as Error).message}`);
+    }
   }
 
   async enqueuePartial(input: EnqueuePartialInput): Promise<FlowRun> {
@@ -912,10 +863,7 @@ export class RunsEnqueueService {
     // avoids ever growing an in-transaction S3 PUT here later.
     const prepared = await this.prepareRunPayload(input.organizationId, {}, flow.executionTargetAgentId);
 
-    // Route through the shared transaction helper so the FlowRun commit and the
-    // queue.add happen in the same atomic pattern as enqueue(): the row is never
-    // committed without a subsequent queue.add attempt, and the
-    // reconciler handles the case where queue.add fails post-commit.
+    // Route through the shared transaction helper, as enqueue() does: it is the only place that writes runs.
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
       this.kickoffWithinTransaction(
         em,
@@ -945,7 +893,7 @@ export class RunsEnqueueService {
     await this.enqueueRun(queueDescriptor);
     this.log.log(`enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`);
 
-    // svc-32-F2 (same pattern): best-effort emit after the job is durably queued.
+    // svc-32-F2 (same pattern): best-effort emit after the run is durably queued.
     try {
       await this.events.sendMessage('run.partial_enqueued', {
         actorUserId: input.actorUserId ?? null,
@@ -1487,18 +1435,6 @@ export class RunsEnqueueService {
       executionTargetAgentId: flow.executionTargetAgentId ?? null,
     };
     return { fire: true, input };
-  }
-
-  private queueForTier(tier: RunPriorityTierENUM): Queue {
-    switch (tier) {
-      case RunPriorityTierENUM.HIGH:
-        return this.highQueue;
-      case RunPriorityTierENUM.LOW:
-        return this.lowQueue;
-      case RunPriorityTierENUM.DEFAULT:
-      default:
-        return this.defaultQueue;
-    }
   }
 }
 

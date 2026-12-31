@@ -7,13 +7,13 @@
  * mock those on a per-call em stub rather than the NestJS provider tokens.
  * BudgetGate is still injected and mocked via the module builder.
  */
-import { getQueueToken } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowIoTypeENUM, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import { EntityManager } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -165,11 +165,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
   let service: RunsEnqueueService;
   const budgetGateMock = { assertCreditsAvailable: jest.fn() };
 
-  const queues = {
-    'runs-default': { add: jest.fn().mockResolvedValue(undefined) },
-    'runs-high': { add: jest.fn().mockResolvedValue(undefined) },
-    'runs-low': { add: jest.fn().mockResolvedValue(undefined) },
-  };
+  const redis = { publish: jest.fn().mockResolvedValue(1) };
   const events = { sendMessage: jest.fn() };
   const mockDataSource = { transaction: jest.fn(), query: jest.fn() };
   // Hoisted so the artifact-destination skip test can drive validateForEnqueue
@@ -197,9 +193,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
         { provide: getRepositoryToken(Organization, 'read'), useValue: stubRepo },
         { provide: getRepositoryToken(Flow, 'read'), useValue: stubRepo },
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: stubRepo },
-        { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
-        { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
-        { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
+        { provide: SHARED_REDIS_CLIENT, useValue: redis },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: BudgetGate, useValue: budgetGateMock },
         { provide: ArtifactValidationService, useValue: artifactValidationMock },

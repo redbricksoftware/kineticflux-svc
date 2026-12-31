@@ -34,11 +34,9 @@ export class PlatformDashboardService {
     // and Postgres partition pruning only understands a direct predicate on the
     // partition-key COLUMN — a COALESCE(...) expression is opaque to it. The
     // extra `r.enqueuedAt >= NOW() - INTERVAL` predicate below restores pruning.
-    // Reusing the SAME interval as the correctness predicate is safe: a run
-    // cannot sit QUEUED (unclaimed) indefinitely — runsReconciler auto-fails
-    // any run stuck QUEUED past STALE_QUEUED_THRESHOLD_MS (10 minutes), so
-    // enqueuedAt and COALESCE(startedAt, enqueuedAt) are never more than ~10
-    // minutes apart, negligible against the smallest window (24h).
+    // It reuses the SAME interval as the correctness predicate: what it leaves out
+    // are runs that waited for so long that they were queued before the window and
+    // started within it.
     const enqueuedWindow = `r.enqueuedAt >= NOW() - INTERVAL '${interval}'`;
     const activityWindow = `COALESCE(r.startedAt, r.enqueuedAt) >= NOW() - INTERVAL '${interval}' AND r.triggeredBy <> 'TEMPLATE_TEST'`;
 
