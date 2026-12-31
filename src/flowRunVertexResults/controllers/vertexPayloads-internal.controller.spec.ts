@@ -9,7 +9,8 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException, ValidationPipe, type ArgumentMetadata } from '@nestjs/common';
-import { CreateVertexPayloadDTO, LOOP_ITERATION_PATH_MAX_LENGTH } from '@kineticflux/shared-dto';
+import { AUDIT_MAX_BYTES, CreateVertexPayloadDTO, LOOP_ITERATION_PATH_MAX_LENGTH } from '@kineticflux/shared-dto';
+import { KNOWN_CALLER_BODY_LIMIT } from '../../requestBodies/bodyRoutes.js';
 import { VertexPayloadsInternalController } from './vertexPayloads-internal.controller.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -140,6 +141,14 @@ describe('CreateVertexPayloadDTO validation (real ValidationPipe, main.ts option
     const out = (await pipe.transform({ vertexId: 'http-request-1', iterationIndex: null, outputPayload: { status: 200 } }, meta)) as CreateVertexPayloadDTO;
     expect(out).toBeInstanceOf(CreateVertexPayloadDTO);
     expect(out.iterationIndex).toBeNull();
+  });
+
+  it('accepts all that the runner sends after shortening, which the body limit lets through as well', async () => {
+    const envelope = JSON.stringify({ vertexId: 'v1', iterationIndex: null, inputPayload: { text: '' } }).length;
+    const body = { vertexId: 'v1', iterationIndex: null, inputPayload: { text: 'x'.repeat(AUDIT_MAX_BYTES - envelope) } };
+    await expect(pipe.transform(body, meta)).resolves.toBeInstanceOf(CreateVertexPayloadDTO);
+    expect(JSON.stringify(body)).toHaveLength(AUDIT_MAX_BYTES);
+    expect(AUDIT_MAX_BYTES).toBeLessThan(KNOWN_CALLER_BODY_LIMIT);
   });
 
   it('accepts a numeric iterationIndex (loop iteration)', async () => {
