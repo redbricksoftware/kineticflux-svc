@@ -120,6 +120,7 @@ import { AddSecretRefsValueChangedAt1781520000000 } from './1781520000000-AddSec
 import { KeepFlowWebhookSecret1781530000000 } from './1781530000000-KeepFlowWebhookSecret.js';
 import { CreateRefusedFlowComputeAndCreditLimitStates1781540000000 } from './1781540000000-CreateRefusedFlowComputeAndCreditLimitStates.js';
 import { CreateTierRoutings1781560000000 } from './1781560000000-CreateTierRoutings.js';
+import { CreateRunnerV1Functions1781570000000 } from './1781570000000-CreateRunnerV1Functions.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -250,4 +251,5 @@ export const MIGRATIONS = [
   KeepFlowWebhookSecret1781530000000,
   CreateRefusedFlowComputeAndCreditLimitStates1781540000000,
   CreateTierRoutings1781560000000,
+  CreateRunnerV1Functions1781570000000,
 ];
