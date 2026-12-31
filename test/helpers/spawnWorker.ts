@@ -52,9 +52,8 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
     'RUNNER_DIST_DIR=/app/dist',
   ];
 
-  if (process.env.SVC_INTERNAL_TOKEN) {
-    dockerArgs.push('-e', `SVC_INTERNAL_TOKEN=${process.env.SVC_INTERNAL_TOKEN}`);
-  }
+  // The image runs in production mode, where the worker does not start without a secret.
+  dockerArgs.push('-e', `SVC_INTERNAL_TOKEN=${process.env.SVC_INTERNAL_TOKEN || 'e2e-worker-without-svc'}`);
 
   if (opts.componentBootstrap) {
     // Mount inside /app so Node ESM resolves `zod` from /app/node_modules.
