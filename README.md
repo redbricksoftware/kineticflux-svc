@@ -257,13 +257,18 @@ npm run start:dev
 npm run start:prod
 ```
 
+## The runner
+
+The runner is not a package of svc. `runner.commit` has the commit that this version belongs to, and `src/catalog/catalog.v1.json` is the catalog of that commit (`npm run sync:catalog`, `npm run check:catalog`). Connection tests and the reading of SQS, Pub/Sub and Kafka happen in its `probe` and `triggers` modes, see `RUNNER_PROBE_URL` and `RUNNER_TRIGGERS_URL` in `.env.example`.
+
 ## Run tests
 
 ```bash
 # unit tests
 npm test
 
-# e2e tests
+# e2e tests. Four of them start the worker of the runner: build its image at the commit in
+# runner.commit (`--target runtime-worker`) and name it in RUNNER_IMAGE, by default kineticflux-runner:local.
 npm run test:e2e
 
 # integration tests (real Postgres / Redis)

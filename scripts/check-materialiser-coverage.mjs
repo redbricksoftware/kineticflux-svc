@@ -25,7 +25,7 @@
  * No DB, no network, no build — pure static cross-check of three sources:
  *   1. Catalog     — src/connectors/services/connectorSeed.service.ts (KNOWN_CONNECTORS)
  *   2. svc registry — src/connectors/services/connectorRegistry.service.ts (schema map)
- *   3. runner dist — @kineticflux/runner/dist/connectors/<dir>/_credentialSchema.js (fields)
+ *   3. src/catalog/catalog.v1.json — the credential schemas of the runner (fields)
  * Classification (secret vs non-secret) comes from shared-dto's single source of
  * truth (SECRET_FIELD_TYPES / splitCredsByClassification).
  *
@@ -101,7 +101,7 @@ for (const c of gaApiKey) {
   }
   const schema = await loadSchema(c.vendor);
   if (!schema) {
-    failures.push(`${c.vendor}: registered in ConnectorRegistryService but no runner credential schema (_credentialSchema.js) resolves — cannot verify field coverage.`);
+    failures.push(`${c.vendor}: registered in ConnectorRegistryService but no credential schema in the catalog — cannot verify field coverage.`);
     continue;
   }
   const fields = schema.fields;

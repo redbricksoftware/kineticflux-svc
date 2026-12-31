@@ -44,7 +44,7 @@
     "test:e2e:webhook-deliverability": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-webhook-deliverability",
     "test:e2e:admin-user-no-secret": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=admin-user-no-secret",
     "test:e2e:connector-apps": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=connector-apps",
-    "test:e2e:build-fixtures": "tsc --ignoreConfig --module nodenext --moduleResolution nodenext --target ES2022 --esModuleInterop --skipLibCheck --outDir test/helpers test/helpers/echoComponent.ts test/helpers/adpStubComponent.ts test/helpers/vaultTestcontainer.ts test/helpers/migrateDatabase.ts",
+    "test:e2e:build-fixtures": "tsc --ignoreConfig --module nodenext --moduleResolution nodenext --target ES2022 --esModuleInterop --skipLibCheck --outDir test/helpers test/helpers/vaultTestcontainer.ts test/helpers/migrateDatabase.ts",
     "pretest:e2e": "npm run test:e2e:build-fixtures",
     "pretest:e2e:parallel": "npm run test:e2e:build-fixtures",
     "pretest:e2e:serial": "npm run test:e2e:build-fixtures",
@@ -60,7 +60,6 @@
     "@aws-sdk/client-ses": "^3.1057.0",
     "@aws-sdk/s3-request-presigner": "^3.1057.0",
     "@kineticflux/logger": "github:redbricksoftware/kineticflux-logger",
-    "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#ace8a2c894dac35fe9ac8ce39fa1d098141bdeeb",
     "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#798f56060a4715edceca397bbd0323fcd767c206",
     "@linear/sdk": "^104.3.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
@@ -100,6 +99,7 @@
     "cookie-parser": "^1.4.7",
     "cron-parser": "^5.5.0",
     "dotenv": "^18.0.10",
+    "express": "^5.3.0",
     "express-basic-auth": "^1.2.1",
     "handlebars": "^4.7.8",
     "helmet": "^9.0.0",
@@ -117,7 +117,8 @@
     "shamir-secret-sharing": "0.0.4",
     "typeorm": "^1.0.0",
     "undici": "^8.6.0",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@kineticflux/eslint-config": "github:redbricksoftware/kineticflux-eslint-config",

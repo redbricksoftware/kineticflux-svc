@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication } from '@nestjs/common';
@@ -5,7 +6,6 @@ import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { Flow, FlowRun, FlowVersion, PermissionENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerWithSecretDTO, WebhookDelivery, type FlowGraph } from '@kineticflux/shared-dto';
-import { ComponentRegistry, registerAllComponents } from '@kineticflux/runner';
 import { signHmacSha256 } from '@kineticflux/shared-dto/crypto';
 import { DataSource } from 'typeorm';
 import express from 'express';
@@ -476,14 +476,26 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       expect({ ok: res.status < 300, body: res.status < 300 ? null : (res.body as unknown) }).toEqual({ ok: true, body: null });
     }
 
-    /** What the runner's own trigger makes of the inputs svc stored for the run. */
+    /** What the runner's own trigger makes of the inputs svc stored for the run (executed in the runner container image). */
     async function triggerOutput(componentId: string, triggerId: string, vertexId: string, eventTypes: string[]): Promise<unknown> {
       const run = await ds.getRepository(FlowRun).findOneOrFail({ where: { organizationId: org.org.organizationId, triggerId } });
       const seed = (run.inputs as Record<string, { data: string }>)[vertexId];
-      const registry = new ComponentRegistry();
-      registerAllComponents(registry);
-      const TriggerClass = registry.get(componentId) as unknown as new () => { build(ctx: unknown): Promise<unknown> };
-      return new TriggerClass().build({ inputs: { ...seed, eventTypes } });
+      const runnerImage = process.env.RUNNER_IMAGE ?? 'kineticflux-runner:local';
+      const script = [
+        "import { readFileSync } from 'node:fs';",
+        "import { ComponentRegistry, registerAllComponents } from '/app/dist/index.js';",
+        "const { componentId, seed, eventTypes } = JSON.parse(readFileSync(0, 'utf8'));",
+        'const registry = new ComponentRegistry();',
+        'registerAllComponents(registry);',
+        'const TriggerClass = registry.get(componentId);',
+        'const out = await new TriggerClass().build({ inputs: { ...seed, eventTypes } });',
+        'process.stdout.write(JSON.stringify(out));',
+      ].join('\n');
+      const stdout = execFileSync('docker', ['run', '--rm', '-i', '--entrypoint', 'node', runnerImage, '--input-type=module', '-e', script], {
+        input: JSON.stringify({ componentId, seed, eventTypes }),
+        encoding: 'utf8',
+      });
+      return JSON.parse(stdout) as unknown;
     }
 
     // svc-114-02. Also D9: what the author does in the draft is not live.

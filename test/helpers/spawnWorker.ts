@@ -1,45 +1,81 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 
 export interface SpawnedWorker {
   proc: ChildProcess;
   stop(): Promise<void>;
 }
 
-// __dirname is not available in native ESM; derive it from import.meta.url.
-const __dirname = fileURLToPath(new URL('.', import.meta.url));
+const DEFAULT_RUNNER_IMAGE = 'kineticflux-runner:local';
 
-const RUNNER_CLI = resolve(__dirname, '../../../runner/dist/cli.js');
-const RUNNER_DIST_DIR = resolve(__dirname, '../../../runner/dist');
+function toContainerHostUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1' || parsed.hostname === '[::1]') {
+      parsed.hostname = 'host.docker.internal';
+      return parsed.toString();
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
 
 export interface SpawnWorkerOpts {
   databaseUrl?: string;
   redisUrl?: string;
   queue: string;
   concurrency?: number;
-  componentBootstrap?: string; // path to a JS file that registers components into defaultRegistry
+  componentBootstrap?: string; // host path to a .mjs file that registers components into defaultRegistry
+  image?: string;
 }
 
 export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker> {
-  // Build a DATABASE_URL from the same env vars svc reads, so the worker
-  // child connects to the same DB the test's Nest app is using.
-  const dbUrl = opts.databaseUrl ?? `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'kineticflux'}`;
+  const image = opts.image ?? process.env.RUNNER_IMAGE ?? DEFAULT_RUNNER_IMAGE;
+  const containerName = `kf-e2e-worker-${randomUUID().slice(0, 8)}`;
 
-  const args: string[] = ['--enable-source-maps', ...(opts.componentBootstrap ? ['--import', opts.componentBootstrap] : []), RUNNER_CLI, 'worker', '--queue', opts.queue, '--concurrency', String(opts.concurrency ?? 1)];
+  // Build URLs reachable from inside the worker container via host.docker.internal.
+  const rawDbUrl = opts.databaseUrl ?? `postgres://${process.env.DB_USER ?? 'postgres'}:${process.env.DB_PASSWORD ?? 'postgres'}@${process.env.DB_HOST ?? 'localhost'}:${process.env.DB_PORT ?? 5432}/${process.env.DB_NAME ?? 'kineticflux'}`;
+  const rawRedisUrl = opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
+  const rawSvcUrl = process.env.SVC_INTERNAL_URL ?? 'http://localhost:3000';
 
-  const proc = spawn('node', args, {
-    env: {
-      ...process.env,
-      DATABASE_URL: dbUrl,
-      REDIS_URL: opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379',
-      WORKER_QUEUE: opts.queue,
-      WORKER_CONCURRENCY: String(opts.concurrency ?? 1),
-      WORKER_HEARTBEAT_INTERVAL_S: '1',
-      // Tells echoComponent.mjs where to resolve the runner's dist so it shares
-      // the same module instance as the spawned runner CLI.
-      RUNNER_DIST_DIR,
-    },
+  const dockerArgs: string[] = [
+    'run',
+    '--rm',
+    '--name',
+    containerName,
+    '--add-host=host.docker.internal:host-gateway',
+    '-e',
+    `DATABASE_URL=${toContainerHostUrl(rawDbUrl)}`,
+    '-e',
+    `REDIS_URL=${toContainerHostUrl(rawRedisUrl)}`,
+    '-e',
+    `SVC_INTERNAL_URL=${toContainerHostUrl(rawSvcUrl)}`,
+    '-e',
+    `WORKER_QUEUE=${opts.queue}`,
+    '-e',
+    `WORKER_CONCURRENCY=${String(opts.concurrency ?? 1)}`,
+    '-e',
+    'WORKER_HEARTBEAT_INTERVAL_S=1',
+    // Tells bootstrap fixtures (echoComponent.mjs / adpStubComponent.mjs) where
+    // to resolve the runner's dist inside the image so they share its module instance.
+    '-e',
+    'RUNNER_DIST_DIR=/app/dist',
+  ];
+
+  if (process.env.SVC_INTERNAL_TOKEN) {
+    dockerArgs.push('-e', `SVC_INTERNAL_TOKEN=${process.env.SVC_INTERNAL_TOKEN}`);
+  }
+
+  if (opts.componentBootstrap) {
+    // Mount inside /app so Node ESM resolves `zod` from /app/node_modules.
+    dockerArgs.push('-v', `${opts.componentBootstrap}:/app/.e2e-bootstrap.mjs:ro`);
+    dockerArgs.push('--entrypoint', 'node', image, '--enable-source-maps', '--import', '/app/.e2e-bootstrap.mjs', '/app/dist/cli.js', 'worker', '--queue', opts.queue, '--concurrency', String(opts.concurrency ?? 1));
+  } else {
+    dockerArgs.push(image, 'worker', '--queue', opts.queue, '--concurrency', String(opts.concurrency ?? 1));
+  }
+
+  const proc = spawn('docker', dockerArgs, {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -72,17 +108,20 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
     proc,
     async stop() {
       if (proc.exitCode !== null) return;
-      proc.kill('SIGTERM');
-      await new Promise<void>((res) => {
-        const timer = setTimeout(() => {
-          proc.kill('SIGKILL');
-          res();
-        }, 10_000);
-        proc.once('exit', () => {
-          clearTimeout(timer);
-          res();
+      spawnSync('docker', ['stop', '-t', '10', containerName], { stdio: 'ignore' });
+      if (proc.exitCode === null) {
+        await new Promise<void>((res) => {
+          const timer = setTimeout(() => {
+            spawnSync('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
+            proc.kill('SIGKILL');
+            res();
+          }, 5_000);
+          proc.once('exit', () => {
+            clearTimeout(timer);
+            res();
+          });
         });
-      });
+      }
     },
   };
 }

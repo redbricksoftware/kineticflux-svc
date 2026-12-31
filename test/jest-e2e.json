@@ -15,7 +15,7 @@
   "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts", "<rootDir>/clean-run-events-stream.ts", "<rootDir>/guard-org-filter.ts"],
   "globalSetup": "<rootDir>/global-setup-vault.ts",
   "globalTeardown": "<rootDir>/global-teardown-vault.ts",
-  "transformIgnorePatterns": ["node_modules/(?!(@kineticflux/runner|@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))"],
+  "transformIgnorePatterns": ["node_modules/(?!(@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))"],
   "forceExit": true,
   "maxWorkers": 4,
   "workerIdleMemoryLimit": "1500MB"

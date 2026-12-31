@@ -35,7 +35,7 @@ module.exports = {
   },
   // Several runtime deps ship untranspiled ESM/TS that must go through ts-jest.
   transformIgnorePatterns: [
-    'node_modules/(?!(@kineticflux/runner|@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))',
+    'node_modules/(?!(@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))',
   ],
   setupFiles: ['reflect-metadata'],
   setupFilesAfterEnv: ['<rootDir>/../test-support/jest-esm-globals.ts'],

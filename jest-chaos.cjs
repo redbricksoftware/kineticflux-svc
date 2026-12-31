@@ -32,7 +32,7 @@ module.exports = {
   transform: {
     '^.+\\.tsx?$': ['ts-jest', { useESM: true, tsconfig: '<rootDir>/tsconfig.test.json' }],
   },
-  transformIgnorePatterns: ['node_modules/(?!(@kineticflux/runner|@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))'],
+  transformIgnorePatterns: ['node_modules/(?!(@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))'],
   // Order matters. dotenv/config populates .env; setup-env-vars applies the
   // shared `??=` test defaults (and the assertTestDb backstop); setup-chaos-env
   // runs LAST so it can force-override the dev-machine endpoints .env supplies.

@@ -139,6 +139,39 @@ jobs:
       - name: Enum-drift guard (shared-dto enums vs migrated Postgres)
         run: npm run check:enum-drift
 
+  build-runner-image:
+    name: build pinned runner image (runtime-worker)
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.tier == 'all' || github.event.inputs.tier == 'e2e'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Commit of the runner
+        id: pin
+        run: echo "commit=$(cat runner.commit)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: redbricksoftware/kineticflux-runner
+          ref: ${{ steps.pin.outputs.commit }}
+          path: runner-pinned
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
+      - name: Build runtime-worker once with layer cache
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: runner-pinned
+          target: runtime-worker
+          tags: kineticflux-runner:ci
+          cache-from: type=gha,scope=runner-worker
+          cache-to: type=gha,scope=runner-worker,mode=max
+          outputs: type=docker,dest=/tmp/runner-worker.tar
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runner-worker-image
+          path: /tmp/runner-worker.tar
+          retention-days: 1
+
   e2e:
     # The full e2e tier (81 suites) — the comprehensive integration gate. Brings up
     # Postgres + Redis as service containers; Vault is spun as a testcontainer by
@@ -149,6 +182,7 @@ jobs:
     # provides the DB and Redis addresses + the two service containers. `npm run test:e2e`
     # self-pins NODE_ENV=test + the *_test DB.
     name: e2e (postgres + redis + vault-testcontainer)
+    needs: [build-runner-image]
     # Gates every push/PR (SVC-TEST-001, 2026-07-02) — ~8 min locally. A manual
     # workflow_dispatch still works for an ad-hoc run; the `tier` input lets a
     # dispatch select e2e alone, int alone, or both. On push/PR (no `tier`
@@ -191,6 +225,7 @@ jobs:
       DB_READ_PASSWORD: postgres
       DB_READ_NAME: kineticflux_svc_test
       REDIS_URL: redis://localhost:6379
+      RUNNER_IMAGE: kineticflux-runner:ci
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -207,14 +242,13 @@ jobs:
             sleep 20
           done
           echo "::error::npm ci failed after 3 attempts"; exit 1
-      - name: Link installed runner to the sibling path (worker-spawn e2e tests)
-        # credentialFlow + enqueue spawn the runner worker via test/helpers/spawnWorker.ts,
-        # which resolves the runner CLI/engine at ../../../runner/dist — the local monorepo
-        # sibling layout. In CI only svc is checked out, so point that sibling at the
-        # npm-installed @kineticflux/runner (built dist; same module instance the bare
-        # `@kineticflux/runner` import resolves to, so the worker + echoComponent share one
-        # defaultRegistry).
-        run: ln -sfn "$GITHUB_WORKSPACE/node_modules/@kineticflux/runner" "$(dirname "$GITHUB_WORKSPACE")/runner"
+      - name: Download pinned runner worker image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: runner-worker-image
+          path: /tmp
+      - name: Load pinned runner worker image
+        run: docker load -i /tmp/runner-worker.tar
       - name: Migrate the test DB
         run: npm run migration:run
       - name: E2E tests (Postgres + Redis services; Vault via testcontainer)
