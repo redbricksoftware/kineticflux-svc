@@ -70,7 +70,7 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
         final = await repo.findOneOrFail({ where: { flowRunId } });
       }
       expect(final.status).toBe(RunStatusENUM.SUCCEEDED);
-      expect(final.workerId).toMatch(/:\d+$/);
+      expect(final.workerId).toMatch(/:\d+:[0-9a-f]{8}$/);
       // `result` is `select: false` on FlowRun (large jsonb, excluded from the
       // default selection), so the polling `findOneOrFail` above never loads it
       // (`final.result` is undefined even though the worker wrote it). Re-fetch
