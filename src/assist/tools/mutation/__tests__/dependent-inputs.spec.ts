@@ -1,4 +1,4 @@
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../../../catalog/catalog.js';
 import { type DropdownInputDTO, type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
 import { FlowGraphValidator } from '../../../../flows/services/flowGraph.validator.js';
 import type { AssistToolContext } from '../../types.js';

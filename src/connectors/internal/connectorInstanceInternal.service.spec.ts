@@ -300,7 +300,7 @@ function build(
   // resolution inside `requireFieldFromMerged`. Its one dep is the SSRF guard
   // (CONNREG-1-1: validateAndRun dispatches it); these tests never call
   // validateAndRun, so a real guard instance is inert here.
-  const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
+  const registry = new ConnectorRegistryService(new CredentialSsrfGuardService(), {} as never);
 
   // The token-minting services (Marketo, PayPal, SFMC, Paylocity, Cvent, Coupa, Domo)
   // and flowRunRead are only exercised by their respective authType dispatch

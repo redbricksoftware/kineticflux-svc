@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import { Flow, FlowSecretBinding, InputTypeENUM, PermissionENUM, SecretKindENUM, SecretRef, type FlowGraph } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../src/catalog/catalog.js';
 import { AppModule } from '../../src/app.module.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { FlowService } from '../../src/flows/services/flow.service.js';

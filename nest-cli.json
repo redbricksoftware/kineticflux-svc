@@ -8,6 +8,10 @@
       {
         "include": "mail/templates/**/*.hbs",
         "watchAssets": true
+      },
+      {
+        "include": "catalog/catalog.v1.json",
+        "watchAssets": true
       }
     ]
   }

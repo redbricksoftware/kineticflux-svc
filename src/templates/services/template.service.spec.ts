@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { DataSource, QueryFailedError, Relation, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
 import {

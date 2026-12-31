@@ -59,7 +59,7 @@ function build(rows: Connector[] = [buildConnector()]) {
   // exercise the genuine registration set instead of a stub that could drift
   // from it. The injected SSRF guard is only reached from validateAndRun, which
   // the catalog service never calls.
-  const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
+  const registry = new ConnectorRegistryService(new CredentialSsrfGuardService(), {} as never);
   const svc = new ConnectorCatalogService(readRepo as unknown as Repository<Connector>, registry);
   return { svc, readRepo, qb, registry };
 }

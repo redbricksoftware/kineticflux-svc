@@ -1,4 +1,4 @@
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../../catalog/catalog.js';
 import { applyTemplateTool } from '../mutation/apply-template.tool.js';
 import { addNodeTool } from '../mutation/add-node.tool.js';
 import { generateFlowTool } from '../mutation/generate-flow.tool.js';

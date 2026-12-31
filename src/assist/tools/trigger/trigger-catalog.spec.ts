@@ -1,4 +1,4 @@
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../../catalog/catalog.js';
 import { challengeResponderFor } from '@kineticflux/shared-dto/challenges';
 import { TRIGGER_KIND_BY_COMPONENT_ID, TRIGGER_COMPONENT_IDS, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
 

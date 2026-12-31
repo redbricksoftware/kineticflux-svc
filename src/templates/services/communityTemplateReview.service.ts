@@ -3,7 +3,7 @@ import { ConflictException, Inject, Injectable, NotFoundException, Optional } fr
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import {
   AdminCommunityTemplateRowDTO,
   type ComponentManifestDTO,

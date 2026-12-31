@@ -1,7 +1,7 @@
 import { withDefaultInputs } from '../../cost/default-inputs.js';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SessionKeyStrategyENUM, SignatureStrategyENUM, type Trigger } from '@kineticflux/shared-dto';
 import { eventFilterFor, eventNamesOf, filterHeaders } from '@kineticflux/shared-dto/challenges';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/shared-dto/challenges';
 
 /**

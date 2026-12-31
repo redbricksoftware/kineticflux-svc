@@ -130,7 +130,7 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
 // Helpers for previewReuse tests
 // ---------------------------------------------------------------------------
 
-import { ALL_MANIFESTS as RUNNER_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS as RUNNER_MANIFESTS } from '../../catalog/catalog.js';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { usableTier, withTierKey } from '../../../test-support/usableTier.js';
 

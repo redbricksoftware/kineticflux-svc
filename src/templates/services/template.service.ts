@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { Category, type ComponentManifestDTO, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, OptimisticLockVersionMismatchError, Repository, In } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity.js';

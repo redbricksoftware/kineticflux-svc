@@ -95,6 +95,6 @@ export class CredentialTestController {
     // `async` is required so a synchronous throw becomes a rejected promise
     // (Nest's exception filter handles both forms, but the controller-spec
     // direct-call needs the Promise shape for `.rejects` assertions).
-    return this.registry.validateAndRun(vendor, body.fields);
+    return this.registry.validateAndRun(vendor, body.fields, orgId);
   }
 }

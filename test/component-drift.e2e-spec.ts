@@ -5,7 +5,7 @@ import { prodValidationPipe } from './helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { type FlowComponentDriftReportDTO, PermissionENUM } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '../src/catalog/catalog.js';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';

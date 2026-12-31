@@ -23,7 +23,7 @@ import {
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { mapFlowDataToEngineGraph, mayMakeAgain, savedOutputsToMakeAgain } from '@kineticflux/shared-dto/engine-helpers';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';

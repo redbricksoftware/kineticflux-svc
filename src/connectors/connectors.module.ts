@@ -57,6 +57,7 @@ import { LinearOauthService } from './services/linearOauth.service.js';
 import { ZoomOauthService } from './services/zoomOauth.service.js';
 import { LinkedinOauthService } from './services/linkedinOauth.service.js';
 import { ConnectorRegistryService } from './services/connectorRegistry.service.js';
+import { ProbeClientService } from './services/probeClient.service.js';
 import { MarketoTokenService } from './services/marketoToken.service.js';
 import { PaypalTokenService } from './services/paypalToken.service.js';
 import { SfmcTokenService } from './services/sfmcToken.service.js';
@@ -169,6 +170,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     ZoomOauthService,
     LinkedinOauthService,
     ConnectorRegistryService,
+    ProbeClientService,
     MarketoTokenService,
     PaypalTokenService,
     SfmcTokenService,
@@ -250,6 +252,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     MondayTokenService,
     OneloginTokenService,
     ConnectorRegistryService,
+    ProbeClientService,
     MarketoTokenService,
     PaypalTokenService,
     SfmcTokenService,

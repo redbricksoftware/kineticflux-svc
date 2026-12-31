@@ -1,5 +1,6 @@
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import { kafkaCredentialSchema } from '@kineticflux/runner/credentials';
+import { CATALOG_CREDENTIAL_SCHEMAS } from '../../../../catalog/catalog.js';
+const kafkaCredentialSchema = CATALOG_CREDENTIAL_SCHEMAS.get('kafka')!;
 import type { RenewingMaterialiseContext } from '../context.js';
 import { kafkaEntries } from './kafka.credentials.js';
 

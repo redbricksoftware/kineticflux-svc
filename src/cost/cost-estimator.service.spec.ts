@@ -6,7 +6,7 @@ import { ComponentCategoryENUM } from '@kineticflux/shared-dto/enums/componentCa
 import { ComponentKindENUM } from '@kineticflux/shared-dto/enums/componentKind.enum';
 import { FlowEdgeKindENUM } from '@kineticflux/shared-dto/enums/flowEdgeKind.enum';
 import { InputTypeENUM } from '@kineticflux/shared-dto/enums/inputType.enum';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../catalog/catalog.js';
 import { BOOTSTRAP_PRICING } from './pricing-table.js';
 import type { PricingCacheService } from './pricing-cache.service.js';
 

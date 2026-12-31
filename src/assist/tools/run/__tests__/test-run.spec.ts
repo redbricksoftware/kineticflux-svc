@@ -1,4 +1,4 @@
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../../../catalog/catalog.js';
 import { ConflictException } from '@nestjs/common';
 import { type FlowNode, RerunVersionModeENUM } from '@kineticflux/shared-dto';
 import type { AssistToolContext } from '../../types.js';

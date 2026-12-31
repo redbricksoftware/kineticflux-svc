@@ -4,7 +4,7 @@ import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.serv
 import { assertSecretsForNewAddress, changedAddress, isAddressField, SECRET_REENTRY_REQUIRED } from './newAddress.util.js';
 import { isVaultField } from './vaultField.util.js';
 
-const vendors = [...new ConnectorRegistryService(new CredentialSsrfGuardService()).entries()].map(([vendor, { schema }]) => ({ vendor, fields: schema.fields }));
+const vendors = [...new ConnectorRegistryService(new CredentialSsrfGuardService(), {} as never).entries()].map(([vendor, { schema }]) => ({ vendor, fields: schema.fields }));
 const byKey = (fields: readonly CredentialFieldDTO[]): Map<string, CredentialFieldDTO> => new Map(fields.map((f) => [f.key, f]));
 
 /** The names that carry a host in one vendor or another; a whole host or a label of one. */

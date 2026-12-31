@@ -1,5 +1,5 @@
 import { InputTypeENUM } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { connectorInputsOf } from './connectorInputs.js';
 
 const A = '11111111-1111-1111-1111-111111111111';

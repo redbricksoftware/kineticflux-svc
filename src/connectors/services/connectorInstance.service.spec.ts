@@ -488,7 +488,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
 
   // Real ConnectorRegistryService — the in-process registry is what we want
   // under test (adp / s3 / sftp schemas + adapters).
-  const connectorRegistry = new ConnectorRegistryService(ssrfGuard);
+  const connectorRegistry = new ConnectorRegistryService(ssrfGuard, {} as never);
 
   // DataSource mock — the rotation path in ConnectorInstanceService.update
   // wraps markInactive(old) + secretRefService.create(new) + instance save in
@@ -1427,7 +1427,7 @@ describe('ConnectorInstanceService', () => {
       const { svc, connectorRegistry } = buildBox({ authMode: 'developerToken' }, { accessToken: 'old' });
       const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
       await svc.testInstance(ORG_A, INSTANCE_ID, CCG);
-      expect(run).toHaveBeenCalledWith('box', CCG);
+      expect(run).toHaveBeenCalledWith('box', CCG, ORG_A);
     });
   });
 
@@ -4007,7 +4007,7 @@ describe('ConnectorInstanceService', () => {
       const { svc, connectorRegistry } = saved({ clientId: 'cid', ...stored });
       const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
       await svc.testInstance(ORG_A, INSTANCE_ID, {});
-      expect(run).toHaveBeenCalledWith('adp', { clientId: 'cid', region, ...SECRETS });
+      expect(run).toHaveBeenCalledWith('adp', { clientId: 'cid', region, ...SECRETS }, ORG_A);
     });
 
     it('has to be chosen for a new connection', async () => {
@@ -4278,7 +4278,7 @@ describe('ConnectorInstanceService', () => {
 
       expect(secretRefService.resolve).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID);
       // With an empty patch, the merged shape is exactly what's in vault
-      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_stored' });
+      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_stored' }, ORG_A);
       expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
 
       validateAndRunSpy.mockRestore();
@@ -4298,7 +4298,7 @@ describe('ConnectorInstanceService', () => {
       await svc.testInstance(ORG_A, INSTANCE_ID, { apiKey: 'sk_test_new' });
 
       // Patch value wins over vault
-      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_new' });
+      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_new' }, ORG_A);
 
       validateAndRunSpy.mockRestore();
     });
@@ -4321,7 +4321,7 @@ describe('ConnectorInstanceService', () => {
       await svc.testInstance(ORG_A, INSTANCE_ID, {});
 
       // Merged = metadata + vault (vault wins where keys overlap; no patch supplied)
-      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_vault' });
+      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_vault' }, ORG_A);
 
       validateAndRunSpy.mockRestore();
     });
@@ -4372,7 +4372,7 @@ describe('ConnectorInstanceService', () => {
         });
         await svc.testInstance(ORG_A, INSTANCE_ID, {});
         expect(renewStoredToken).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: INSTANCE_ID, connector: expect.objectContaining({ vendor: 'stripe' }) as unknown }));
-        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'new' });
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'new' }, ORG_A);
       });
 
       it('also with one that has not reached the vault yet', async () => {
@@ -4380,7 +4380,7 @@ describe('ConnectorInstanceService', () => {
         (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
         jest.spyOn(rotatedSecrets, 'newest').mockResolvedValue(stored('kept in Redis'));
         await svc.testInstance(ORG_A, INSTANCE_ID, {});
-        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'kept in Redis' });
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'kept in Redis' }, ORG_A);
       });
 
       it('and the answer says why, when that fails', async () => {
@@ -4401,7 +4401,7 @@ describe('ConnectorInstanceService', () => {
         (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
         renewStoredToken.mockRejectedValue(new BadRequestException('Sign in again'));
         await svc.testInstance(ORG_A, INSTANCE_ID, { apiKey: 'entered' });
-        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'entered' });
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'entered' }, ORG_A);
       });
 
       it('and a fault of our own is none of the connection', async () => {
@@ -4418,7 +4418,7 @@ describe('ConnectorInstanceService', () => {
       (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new NotFoundException('SecretRef x not found or inactive'));
       const run = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
       await svc.testInstance(ORG_A, INSTANCE_ID, { apiKey: 'sk_test_new' });
-      expect(run).toHaveBeenCalledWith('stripe', expect.objectContaining({ apiKey: 'sk_test_new' }));
+      expect(run).toHaveBeenCalledWith('stripe', expect.objectContaining({ apiKey: 'sk_test_new' }), ORG_A);
     });
 
     it('non-404 Vault errors (e.g. 503) propagate as-is — not swallowed', async () => {
@@ -4454,7 +4454,7 @@ describe('ConnectorInstanceService', () => {
       // No vault resolve for NONE-mode
       expect(secretRefService.resolve).not.toHaveBeenCalled();
       // Patch wins over metadata
-      expect(validateAndRunSpy).toHaveBeenCalledWith('generic_http', { baseUrl: 'https://override.example.com' });
+      expect(validateAndRunSpy).toHaveBeenCalledWith('generic_http', { baseUrl: 'https://override.example.com' }, ORG_A);
 
       validateAndRunSpy.mockRestore();
     });
@@ -6064,7 +6064,7 @@ const SSRF_COMPENSATING_CONTROL_VENDORS = new Map<string, string>([
 
 describe('SSRF coverage invariant — every URL/host-field vendor must be dispatched or allow-listed', () => {
   it('has no unguarded URL/host vendors (fails if a new connector adds a URL/host field without a dispatcher case)', () => {
-    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
+    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService(), {} as never);
 
     const unguarded: Array<{ vendor: string; field: string; fieldType: string }> = [];
 
@@ -6116,7 +6116,7 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
   const GOOGLE_BLOB_DISPATCHED_VENDORS = new Set(['bigquery', 'gcs', 'pubsub', 'vertex-ai']);
 
   it('every vendor with a service-account blob field is dispatched to the shape guard', () => {
-    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
+    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService(), {} as never);
 
     const gaps: string[] = [];
 
@@ -6143,7 +6143,7 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
   // Negative control on the invariant's own premise: if these four ever stopped
   // registering a serviceAccountJson field, the loop above would pass vacuously.
   it('actually sees a serviceAccountJson field on each of the four Google vendors', () => {
-    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
+    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService(), {} as never);
     const seen = new Set<string>();
 
     for (const [vendor, registration] of registry.entries()) {

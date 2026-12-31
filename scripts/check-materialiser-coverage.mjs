@@ -31,13 +31,15 @@
  *
  * Run: node scripts/check-materialiser-coverage.mjs  (wired into `npm test`).
  */
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SVC_ROOT = join(here, '..');
-const RUNNER_CONNECTORS = join(SVC_ROOT, 'node_modules', '@kineticflux', 'runner', 'dist', 'connectors');
+const CATALOG_FILE = join(SVC_ROOT, 'src', 'catalog', 'catalog.v1.json');
+const CATALOG_DATA = JSON.parse(readFileSync(CATALOG_FILE, 'utf8'));
+const CATALOG_SCHEMAS = new Map(CATALOG_DATA.credentialSchemas.map((s) => [s.vendor, s]));
 const SHARED_DTO_DIST = join(SVC_ROOT, 'node_modules', '@kineticflux', 'shared-dto', 'dist');
 
 const SEED_FILE = join(SVC_ROOT, 'src', 'connectors', 'services', 'connectorSeed.service.ts');
@@ -59,20 +61,9 @@ let cm;
 while ((cm = catalogRe.exec(seedSrc))) catalog.push({ vendor: cm[1], authType: cm[2], status: cm[3] });
 if (catalog.length === 0) fail('parsed zero connectors from connectorSeed.service.ts — regex/format drift?');
 
-// ── 2. svc registry: vendor → runner-dist dir (via schema import) ──────────────
-const regSrc = readFileSync(REGISTRY_FILE, 'utf8');
-const schemaVarToDir = new Map();
-const importRe = /import\s*\{([^}]*)\}\s*from\s*'@kineticflux\/runner\/dist\/connectors\/([^/]+)\/index\.js'/g;
-let im;
-while ((im = importRe.exec(regSrc))) {
-  const dir = im[2];
-  for (const name of im[1].split(',').map((s) => s.trim()).filter(Boolean)) schemaVarToDir.set(name, dir);
-}
-const vendorToDir = new Map();
-const mapRe = /\[\s*'([^']+)'\s*,\s*\{\s*schema:\s*(\w+)/g;
-let mm;
-while ((mm = mapRe.exec(regSrc))) vendorToDir.set(mm[1], schemaVarToDir.get(mm[2]) ?? mm[1]);
-if (vendorToDir.size === 0) fail('parsed zero registry entries from connectorRegistry.service.ts — regex/format drift?');
+// ── 2. svc registry: all catalog schemas are served directly from catalog.v1.json ──
+const registeredVendors = new Set(CATALOG_SCHEMAS.keys());
+if (registeredVendors.size === 0) fail('loaded zero schemas from src/catalog/catalog.v1.json');
 
 // ── 3. Dedicated (API_KEY, vendor) materialiser arms (informational) ──────────
 const envSrc = readFileSync(ENVELOPE_FILE, 'utf8');
@@ -93,13 +84,7 @@ function matchesRequiredWhen(siblingValue, equals) {
 }
 
 async function loadSchema(vendor) {
-  const dir = vendorToDir.get(vendor);
-  if (!dir) return null; // not registered in svc's ConnectorRegistryService
-  const schemaFile = join(RUNNER_CONNECTORS, dir, '_credentialSchema.js');
-  const modPath = existsSync(schemaFile) ? schemaFile : join(RUNNER_CONNECTORS, dir, 'index.js');
-  if (!existsSync(modPath)) return null;
-  const mod = await import(pathToFileURL(modPath).href);
-  return Object.values(mod).find((v) => v && typeof v === 'object' && Array.isArray(v.fields)) ?? null;
+  return CATALOG_SCHEMAS.get(vendor) ?? null;
 }
 
 // ── Cross-check every GA generic-API_KEY connector ────────────────────────────
@@ -110,7 +95,7 @@ let singleField = 0;
 let dedicatedCount = 0;
 
 for (const c of gaApiKey) {
-  if (!vendorToDir.has(c.vendor)) {
+  if (!registeredVendors.has(c.vendor)) {
     failures.push(`${c.vendor}: GA API_KEY connector has NO credential schema registered in ConnectorRegistryService — the generic materialiser falls back to {apiKey}-only and drops every other field (dead-at-run).`);
     continue;
   }

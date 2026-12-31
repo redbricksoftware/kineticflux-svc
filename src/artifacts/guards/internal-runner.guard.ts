@@ -8,7 +8,7 @@ import { CanActivate, ConflictException, ExecutionContext, Inject, Injectable, L
  */
 const INTERNAL_MISCONFIG_RETRY_AFTER_SECONDS = 30;
 import type { Redis } from 'ioredis';
-import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
+import { INTERNAL_HMAC_MAX_AGE_SEC, INTERNAL_HMAC_MAX_FUTURE_SEC } from '@kineticflux/shared-dto/network';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
 import { InternalToken } from './internalToken.js';
@@ -24,7 +24,7 @@ import { InternalToken } from './internalToken.js';
  *
  * Replay protection (XC-internal-channel-F2 / XC-jwt-cors-cookies-F3):
  * After the timestamp window and HMAC signature are validated, the guard
- * records the nonce in Redis with TTL = INTERNAL_HMAC_MAX_AGE_SEC.  A second
+ * records the nonce in Redis with TTL = the whole time in which the timestamp is valid.  A second
  * request carrying an identical nonce within that window is rejected, preventing
  * same-payload replay attacks against non-idempotent endpoints (e.g. artifact
  * POST, terminal-status write).  Redis outages fail-OPEN for this defence
@@ -126,7 +126,7 @@ export class InternalRunnerGuard implements CanActivate {
     // Replay protection: record the nonce in Redis so that an identical
     // (nonce, body, timestamp) triple cannot be replayed within the skew window.
     // NX semantics: if the key already exists (duplicate nonce), reject.
-    // TTL = max-age window + 1 second so the nonce key always outlives the
+    // TTL = allowed clock difference + max-age window + 1 second so the nonce key always outlives the
     // timestamp window.  Without the +1, a request at exactly T+MAX_AGE would
     // have a still-valid timestamp (>= check) while the nonce TTL may have just
     // expired, creating a 1-second replay gap.  Redis outages fail-open: we log
@@ -135,7 +135,7 @@ export class InternalRunnerGuard implements CanActivate {
     // (XC-internal-channel-F2 / XC-jwt-cors-cookies-F3)
     const nonceKey = `kf:hmac-nonce:${nonce}`;
     try {
-      const set = await this.redis.set(nonceKey, '1', 'EX', INTERNAL_HMAC_MAX_AGE_SEC + 1, 'NX');
+      const set = await this.redis.set(nonceKey, '1', 'EX', INTERNAL_HMAC_MAX_FUTURE_SEC + INTERNAL_HMAC_MAX_AGE_SEC + 1, 'NX');
       if (set === null) {
         // NX returned null → key already existed → duplicate nonce within window.
         //

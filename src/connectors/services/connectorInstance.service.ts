@@ -1580,7 +1580,7 @@ export class ConnectorInstanceService {
 
     // validateAndRun shape-validates then dispatches to the runner adapter.
     // The merged payload is NEVER logged (every field is a candidate secret).
-    return this.connectorRegistry.validateAndRun(vendor, mergedCredsJson);
+    return this.connectorRegistry.validateAndRun(vendor, mergedCredsJson, organizationId);
   }
 
   /**

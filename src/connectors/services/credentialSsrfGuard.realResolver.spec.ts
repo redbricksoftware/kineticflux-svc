@@ -323,7 +323,8 @@ describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () 
     it('knows every site that the installed runner offers (runner-058-06)', async () => {
       const sitesIn = (err: unknown): string[] => (/\b(?:Allowed values: |Datadog site \()([^)]*?)\)?\.$/.exec((err as Error).message)?.[1] ?? '').split(', ').sort();
       // Loaded here, after the mocks above.
-      const { datadogCredentialSchema } = await import('@kineticflux/runner/credentials');
+      const { CATALOG_CREDENTIAL_SCHEMAS } = await import('../../catalog/catalog.js');
+      const datadogCredentialSchema = CATALOG_CREDENTIAL_SCHEMAS.get('datadog');
       const { assertDatadogSite } = await import('@kineticflux/shared-dto/runner-contracts/datadog-sites');
       const refusal = await Promise.resolve()
         .then(() => assertDatadogSite('evil.invalid'))

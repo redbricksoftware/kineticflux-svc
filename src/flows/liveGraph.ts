@@ -1,5 +1,5 @@
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../catalog/catalog.js';
 import { type GraphUpgrade, type StepUpgrade, stopsRun, upgradeGraph, type UpgradeOptions } from '@kineticflux/shared-dto/upgrade';
 
 export const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m]));

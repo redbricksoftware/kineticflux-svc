@@ -5,7 +5,7 @@ import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { ConnectorAuthTypeENUM, Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../src/catalog/catalog.js';
 import { AppModule } from '../../src/app.module.js';
 import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';

@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '../../src/catalog/catalog.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { ComponentKindENUM } from '@kineticflux/shared-dto/enums/componentKind.enum';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';

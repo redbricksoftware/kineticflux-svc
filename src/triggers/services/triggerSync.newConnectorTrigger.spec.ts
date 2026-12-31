@@ -31,8 +31,11 @@ const FABRICATED_MANIFESTS = [
   { componentId: 'acmecorp.acme_do_thing', vendor: 'acmecorp' },
 ];
 
-jestEsm.unstable_mockModule('@kineticflux/runner/manifests', () => ({
+jestEsm.unstable_mockModule('../../catalog/catalog.js', () => ({
   ALL_MANIFESTS: FABRICATED_MANIFESTS,
+  CATALOG_MANIFESTS: FABRICATED_MANIFESTS,
+  CATALOG_CREDENTIAL_SCHEMAS: new Map(),
+  CATALOG_LOAD_OPTIONS_BY_COMPONENT_ID: new Map(),
 }));
 
 const { TriggerSyncService } = await import('./triggerSync.service.js');

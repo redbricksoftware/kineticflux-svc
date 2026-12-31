@@ -1,6 +1,6 @@
 import { Controller, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { firstValueFrom, of, toArray } from 'rxjs';
 import type { ActingRequest } from '../../auth/services/permission-evaluator.js';

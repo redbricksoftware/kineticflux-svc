@@ -1,5 +1,5 @@
 import { SessionKeyStrategyENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import {
   ARRAY_BODY_WEBHOOK_TRIGGERS,
   CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES,

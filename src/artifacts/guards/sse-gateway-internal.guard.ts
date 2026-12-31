@@ -1,6 +1,6 @@
 import { CanActivate, ConflictException, ExecutionContext, Inject, Injectable, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import type { Redis } from 'ioredis';
-import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
+import { INTERNAL_HMAC_MAX_AGE_SEC, INTERNAL_HMAC_MAX_FUTURE_SEC } from '@kineticflux/shared-dto/network';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
 import { InternalToken } from './internalToken.js';
@@ -100,7 +100,7 @@ export class SseGatewayInternalGuard implements CanActivate {
 
     const nonceKey = `kf:hmac-nonce:${nonce}`;
     try {
-      const set = await this.redis.set(nonceKey, '1', 'EX', INTERNAL_HMAC_MAX_AGE_SEC + 1, 'NX');
+      const set = await this.redis.set(nonceKey, '1', 'EX', INTERNAL_HMAC_MAX_FUTURE_SEC + INTERNAL_HMAC_MAX_AGE_SEC + 1, 'NX');
       if (set === null) {
         this.logger.warn(`SseGatewayInternalGuard: replayed nonce from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
         throw new ConflictException({ code: 'NONCE_REPLAYED', message: 'Request nonce already used — re-sign with a fresh nonce and retry.' });

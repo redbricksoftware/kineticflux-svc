@@ -1,4 +1,4 @@
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { bodyHashWithoutAttempt, vendorEventIdOf } from './vendorEventId.js';
 
 const idOf = (componentId: string, body: unknown, headers: Record<string, string> = {}) => vendorEventIdOf(componentId, body, headers);

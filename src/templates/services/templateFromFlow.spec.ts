@@ -1,5 +1,5 @@
 import type { ComponentManifestDTO, FlowNode } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { stepsForTemplate } from './templateFromFlow.js';
 
 const manifests = new Map<string, ComponentManifestDTO>(ALL_MANIFESTS.map((m) => [m.componentId, m]));

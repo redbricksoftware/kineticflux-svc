@@ -33,7 +33,7 @@ const Output = z.union([
 ]);
 
 interface ConnectorRegistryServiceLike {
-  validateAndRun(vendor: string, fields: Record<string, string | number>): Promise<{ status: CredentialTestStatusENUM; durationMs: number; reason?: string }>;
+  validateAndRun(vendor: string, fields: Record<string, string | number>, organizationId?: string): Promise<{ status: CredentialTestStatusENUM; durationMs: number; reason?: string }>;
 }
 
 function isRateLimitError(err: unknown): boolean {
@@ -65,7 +65,7 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
       // missing required fields and per-field type errors with a clean
       // 400-equivalent error result instead of letting the adapter blow up
       // on undefined inputs.
-      const result = await registry.validateAndRun(args.vendor, resolvedFields);
+      const result = await registry.validateAndRun(args.vendor, resolvedFields, ctx.organizationId);
       // svc-05-F3 / svc-06-F4: scrub the adapter-supplied `reason` string before
       // returning it to the model/SSE channel. Vendor error bodies can echo
       // submitted credential values (e.g. "invalid token <value>"). Run through

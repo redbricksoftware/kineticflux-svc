@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../catalog/catalog.js';
 import { slowness } from '../../../test/helpers/cpuSeconds.js';
 
 // Mock node:dns/promises so we can model resolved addresses / NXDOMAIN / hangs

@@ -44,7 +44,7 @@ describe('test_credentials', () => {
     const validateAndRun = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 312 });
     const ctx = buildCtx(validateAndRun);
     const result = (await testCredentialsTool.handler({ vendor: 'adp', fields: { clientId: 'abc', clientSecret: 'shh' } }, ctx)) as { status: CredentialTestStatusENUM; durationMs: number };
-    expect(validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'abc', clientSecret: 'shh' });
+    expect(validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'abc', clientSecret: 'shh' }, 'org-abc');
     expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
     expect(result.durationMs).toBe(312);
   });
@@ -90,7 +90,7 @@ describe('test_credentials', () => {
     const validateAndRun = jest.fn().mockRejectedValue(new BadRequestException('Missing required field "clientId"'));
     const ctx = buildCtx(validateAndRun);
     const result = (await testCredentialsTool.handler({ vendor: 'adp', fields: {} }, ctx)) as { error: boolean; code: string; message: string };
-    expect(validateAndRun).toHaveBeenCalledWith('adp', {});
+    expect(validateAndRun).toHaveBeenCalledWith('adp', {}, 'org-abc');
     expect(result.error).toBe(true);
     expect(result.code).toBe('INVALID_FIELDS');
     expect(result.message).toMatch(/clientId/);
@@ -105,7 +105,7 @@ describe('test_credentials', () => {
       fields: { host: 'sftp.example.com', port: 22, username: 'svc', authMode: 'password', password: 'p' },
     });
     const result = (await testCredentialsTool.handler(parsed, ctx)) as { status: CredentialTestStatusENUM };
-    expect(validateAndRun).toHaveBeenCalledWith('sftp', expect.objectContaining({ port: 22 }));
+    expect(validateAndRun).toHaveBeenCalledWith('sftp', expect.objectContaining({ port: 22 }), 'org-abc');
     expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
   });
 
@@ -169,7 +169,7 @@ describe('test_credentials', () => {
     });
     const result = (await testCredentialsTool.handler(parsed, ctx)) as { status: CredentialTestStatusENUM };
     expect(resolveByVariableName).toHaveBeenCalledWith('org-xyz', 'KF_VAR_client_id_4de92860');
-    expect(validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'real-client-id', clientSecret: 'real-client-secret' });
+    expect(validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'real-client-id', clientSecret: 'real-client-secret' }, 'org-xyz');
     expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
   });
 
@@ -182,7 +182,7 @@ describe('test_credentials', () => {
       fields: { host: 'sftp.example.com', port: 22, password: { variableName: 'KF_VAR_password_xyz' } },
     });
     await testCredentialsTool.handler(parsed, ctx);
-    expect(validateAndRun).toHaveBeenCalledWith('sftp', { host: 'sftp.example.com', port: 22, password: 's3krit' });
+    expect(validateAndRun).toHaveBeenCalledWith('sftp', { host: 'sftp.example.com', port: 22, password: 's3krit' }, 'org-abc');
   });
 
   it('maps a missing referenced variable (NotFoundException) to CREDENTIAL_REF_NOT_FOUND', async () => {

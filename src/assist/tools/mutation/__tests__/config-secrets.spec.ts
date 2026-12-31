@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { ALL_MANIFESTS } from '../../../../catalog/catalog.js';
 import { AssistToolNameENUM, type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
 import { ConnectorRegistryService } from '../../../../connectors/services/connectorRegistry.service.js';
 import type { AssistToolContext } from '../../types.js';
@@ -342,7 +342,7 @@ describe('the names inside a value', () => {
 
   it('the schemas of the components and of the credentials stay as they are (svc-065-02)', () => {
     for (const { componentId, inputs, outputs } of ALL_MANIFESTS) expect(hideSecretsInValue({ componentId, inputs, outputs })).toEqual({ componentId, inputs, outputs });
-    const registry = new ConnectorRegistryService({} as never);
+    const registry = new ConnectorRegistryService({} as never, {} as never);
     const vendors = [...new Set(ALL_MANIFESTS.flatMap((m) => m.inputs.map((i) => (i as { vendor?: string }).vendor)))].filter((v): v is string => !!v);
     const schemas = vendors.flatMap((v) => {
       try {

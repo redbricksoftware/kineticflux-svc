@@ -1,6 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { augmentAllManifestsWithErrorPort } from '@kineticflux/shared-dto/engine-helpers';
+import { CATALOG_MANIFESTS } from '../../catalog/catalog.js';
 import {
   COMPONENT_NODE_TYPE,
   type ComponentManifestDTO,
@@ -62,7 +61,7 @@ export class FlowGraphValidator {
     // The DI-injected value (ComponentsModule's ManifestsProvider) is already
     // error-port-augmented; augment the no-DI fallback too so tests that
     // construct the validator directly validate the same manifests prod does.
-    this.manifests = manifests ?? augmentAllManifestsWithErrorPort(ALL_MANIFESTS);
+    this.manifests = manifests ?? CATALOG_MANIFESTS;
     this.manifestById = new Map(this.manifests.map((m) => [m.componentId, m]));
   }
 

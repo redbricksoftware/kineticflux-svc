@@ -51,7 +51,7 @@ describe('CredentialTestController', () => {
   it('forwards (vendor, fields) to the registry and returns the result', async () => {
     registry.validateAndRun.mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 11 });
     const result = await ctl.test('org-1', 'adp', { fields: { clientId: 'x' } });
-    expect(registry.validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'x' });
+    expect(registry.validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'x' }, 'org-1');
     expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
     expect(result.durationMs).toBe(11);
   });
@@ -81,7 +81,7 @@ describe('CredentialTestController', () => {
       }),
     );
     await expect(ctl.test('org-1', 'adp', { fields: { clientId: 'x' } })).rejects.toBeInstanceOf(BadRequestException);
-    expect(registry.validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'x' });
+    expect(registry.validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'x' }, 'org-1');
   });
 });
 

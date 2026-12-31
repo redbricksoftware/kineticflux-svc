@@ -13,13 +13,21 @@ import type { SecretRefService } from '../../secretRefs/services/secretRef.servi
 // Inject a fake manifest with a SECRET input so the unit test can exercise the
 // rebuildBindings event-emission path without depending on runner's real manifests.
 // Under ESM, jest.unstable_mockModule must precede the dynamic import of the SUT.
-jestEsm.unstable_mockModule('@kineticflux/runner/manifests', () => ({
+jestEsm.unstable_mockModule('../../catalog/catalog.js', () => ({
   ALL_MANIFESTS: [
     {
       componentId: 'test-component.with-secret',
       inputs: [{ name: 'apiKey', type: 'SECRET' }],
     },
   ],
+  CATALOG_MANIFESTS: [
+    {
+      componentId: 'test-component.with-secret',
+      inputs: [{ name: 'apiKey', type: 'SECRET' }],
+    },
+  ],
+  CATALOG_CREDENTIAL_SCHEMAS: new Map(),
+  CATALOG_LOAD_OPTIONS_BY_COMPONENT_ID: new Map(),
 }));
 
 /** Its transactions are those of `dataSource`; triggers, and so their secrets, are mocked. */

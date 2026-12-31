@@ -251,7 +251,7 @@ describe('credential validation registry (SVC-QUAL-005 parity)', () => {
   });
 
   describe('a Telegram bot token is not a Slack one (seen in the check of svc-994)', () => {
-    const service = new CredentialValidationService(new ConnectorRegistryService(new CredentialSsrfGuardService()), {} as never);
+    const service = new CredentialValidationService(new ConnectorRegistryService(new CredentialSsrfGuardService(), {} as never), {} as never);
     const connector = (vendor: string) => ({ vendor }) as Connector;
 
     it('is accepted for Telegram, and what looks like one is refused for Slack', async () => {

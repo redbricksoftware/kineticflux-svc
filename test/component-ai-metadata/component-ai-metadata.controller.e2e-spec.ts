@@ -6,7 +6,7 @@ import { Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermiss
 import type { ComponentAIMetadataRowDTO } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '../../src/catalog/catalog.js';
 import { AppModule } from '../../src/app.module.js';
 import { ComponentAIMetadata } from '../../src/component-ai-metadata/entities/component-ai-metadata.entity.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
