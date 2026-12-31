@@ -14,29 +14,9 @@ import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { VAULT_LOCK_FANOUT_CHANNEL } from '../../shared/eventing/fanout.constants.js';
 import { type FanoutSubscription, RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
 
-/**
- * Mirrors runner's streaming trigger contract
- * (runner/dist/engine/triggers/streaming/types) — kept local to avoid
- * importing runner dist for pure types, but MUST stay structurally identical
- * or registered runner stream functions won't assign to the map (same
- * convention as PollFunction in triggerPollScheduler.service.ts).
- */
-export interface StreamOptions {
-  signal: AbortSignal;
-  onMessage: (msg: IngestMessage) => Promise<void>;
-  /**
-   * A message that is too large for this process, without its body, and a sentence for the user. The stream goes past it
-   * for good once this resolves, so its position must be stored by then.
-   */
-  onRefused?: (msg: IngestMessage, reason: string) => Promise<void>;
-}
+import { type StreamFunction, type StreamOptions, type StreamSession } from '@kineticflux/shared-dto/runner-contracts/trigger-types';
 
-export interface StreamSession {
-  stop(): Promise<void>;
-  done: Promise<void>;
-}
-
-export type StreamFunction = (config: { vendor: string; componentName: string; config: Record<string, unknown> }, creds: unknown, opts: StreamOptions) => Promise<StreamSession>;
+export type { StreamFunction, StreamOptions, StreamSession };
 
 /**
  * Cross-replica propagation latency for trigger CRUD = one sweep interval.

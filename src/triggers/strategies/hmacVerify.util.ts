@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { parseWebhookTimestamp } from '@kineticflux/shared-dto/network';
-import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
+import { constantTimeStringEqual } from '@kineticflux/shared-dto/crypto';
 import { type VerifyArgs, type VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 
 export interface StandardHmacOptions {

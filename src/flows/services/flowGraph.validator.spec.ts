@@ -1,8 +1,3 @@
-jest.mock('@kineticflux/runner', () => ({
-  ALL_MANIFESTS: [],
-  augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m,
-}));
-
 import { EntityManager, FindOperator } from 'typeorm';
 import {
   COMPONENT_NODE_TYPE,

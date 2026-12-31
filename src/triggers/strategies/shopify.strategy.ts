@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
+import { constantTimeStringEqual } from '@kineticflux/shared-dto/crypto';
 import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 
 /**

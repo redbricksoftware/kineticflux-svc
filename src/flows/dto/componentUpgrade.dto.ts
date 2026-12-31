@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { GRAPH_PAYLOAD_MAX_JSON_BYTES, GRAPH_PAYLOAD_MAX_NODES, MaxJsonSize, type FlowGraph } from '@kineticflux/shared-dto';
-import type { UpgradeDecision } from '@kineticflux/runner/upgrade';
+import type { UpgradeDecision } from '@kineticflux/shared-dto/upgrade';
 import { ArrayMaxSize, IsArray, IsObject, IsOptional, IsString, ValidateBy } from 'class-validator';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);

@@ -16,7 +16,7 @@ import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service.js'
 import { SchedulePollerService } from '../src/triggers/services/schedulePoller.service.js';
 import { TriggerPollScheduler } from '../src/triggers/services/triggerPollScheduler.service.js';
 import { TriggerStreamRuntime } from '../src/triggers/services/triggerStreamRuntime.service.js';
-import { signHmacSha256 } from '@kineticflux/runner';
+import { signHmacSha256 } from '@kineticflux/shared-dto/crypto';
 import { collectRoutes, isGiven, type RouteEntry } from '../test-support/routeTable.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';

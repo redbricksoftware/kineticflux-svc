@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
-import { challengeResponderFor, verificationResponderFor, type ChallengeResponderSpec } from '@kineticflux/runner/challenges';
+import { challengeResponderFor, verificationResponderFor, type ChallengeResponderSpec } from '@kineticflux/shared-dto/challenges';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';

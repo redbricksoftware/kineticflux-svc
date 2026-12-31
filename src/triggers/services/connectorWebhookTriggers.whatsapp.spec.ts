@@ -1,5 +1,5 @@
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { MIN_VERIFY_TOKEN_LENGTH as RUNNER_MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH as RUNNER_MAX_VERIFY_TOKEN_LENGTH, whatsappVerificationChallenge } from '@kineticflux/runner/challenges';
+import { MIN_VERIFY_TOKEN_LENGTH as RUNNER_MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH as RUNNER_MAX_VERIFY_TOKEN_LENGTH, whatsappVerificationChallenge } from '@kineticflux/shared-dto/challenges';
 import {
   CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES,
   DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE,

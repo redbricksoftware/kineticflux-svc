@@ -1,7 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { Flow, FlowRun, FlowVersion, SecretRef, Trigger, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
-import { MIN_VERIFY_TOKEN_LENGTH, VERIFY_TOKEN_CONFIG_KEY } from '@kineticflux/runner/challenges';
+import { MIN_VERIFY_TOKEN_LENGTH, VERIFY_TOKEN_CONFIG_KEY } from '@kineticflux/shared-dto/challenges';
 import { WebhookIngressService, type WebhookVerifyArgs } from './webhookIngress.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';

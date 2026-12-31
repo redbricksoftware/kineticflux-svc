@@ -3,9 +3,6 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConflictException, HttpStatus } from '@nestjs/common';
 import { FlowRun, FlowRunKindENUM, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 
-// Mock @kineticflux/runner to avoid ESM transitive resolution issues
-jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [], augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m }));
-
 import { rerunsPerRequest, RunsBulkRerunService } from './runsBulkRerun.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { RunAlreadyRerunError } from './rerunOnce.js';

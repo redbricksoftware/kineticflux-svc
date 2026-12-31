@@ -3,7 +3,7 @@ import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { FlowRun, FlowVersion, PermissionENUM, RoleENUM, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerKindENUM, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
-import { signHmacSha256 } from '@kineticflux/runner';
+import { signHmacSha256 } from '@kineticflux/shared-dto/crypto';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
 import request from 'supertest';

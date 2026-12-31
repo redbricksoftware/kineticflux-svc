@@ -14,67 +14,9 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 
-/**
- * Vendor poll function signature. Mirrors runner's PollFunction type — kept
- * local to avoid an import from runner dist for a pure type.
- */
-export interface TriggerPollConfig {
-  vendor: string;
-  componentName: string;
-  config: Record<string, unknown>;
-}
+import { TRIGGER_POLL_QUEUE, type PollFunction, type PollMessage, type PollOptions, type PollResult, type TriggerPollConfig } from '@kineticflux/shared-dto/runner-contracts/trigger-types';
 
-export interface PollMessage {
-  id: string;
-  body: unknown;
-  metadata?: Record<string, string>;
-  /** How often the source has delivered this message, this time included. */
-  deliveries?: number;
-  /** After how many deliveries the source gives up on it. Infinity: never. Undefined: cannot be read. */
-  deliveryLimit?: () => Promise<number | undefined>;
-}
-
-export interface PollResult {
-  messages: PollMessage[];
-  nextCursor?: string;
-}
-
-/**
- * Options threaded into every poll invocation. Mirrors runner's `PollOptions`
- * (runner/dist/engine/triggers/polling/types) — kept local to avoid importing
- * runner dist for a pure type, but MUST stay structurally identical or the
- * registered runner poll functions won't assign to the map.
- *
- * `signal` aborts an in-flight poll when the worker is shutting down or the
- * per-poll deadline elapses; long-poll SDK calls (e.g. SQS WaitTimeSeconds=20)
- * forward it to their client so a cancel does not block for the full window.
- */
-export interface PollOptions {
-  signal: AbortSignal;
-  cursor?: string;
-  /**
-   * Durable-ingest callback for sources that delete or acknowledge messages (SQS,
-   * Pub/Sub). Resolves only when the message has its flow run; the poll function
-   * acknowledges exactly the messages whose call resolved. A rejection with
-   * `stopBatch: true` tells it to stop and give the rest back at once.
-   */
-  onMessage: (msg: PollMessage) => Promise<void>;
-  /**
-   * A message that was received and not handed over, without its body: it is too large for this process, at any delivery,
-   * or the poll ended before its turn. It is not acknowledged. `reason` is a sentence for the user.
-   */
-  onNotHandedOver: (msg: PollMessage, reason: string) => Promise<void>;
-  /** How long the poll may ask for further messages, in ms. */
-  receiveForMs: number;
-  /** Receive a message only when the one before is done. */
-  oneAtATime?: boolean;
-  /** How long an empty source may be waited on, in seconds. */
-  maxWaitSeconds?: number;
-}
-
-export type PollFunction = (config: TriggerPollConfig, creds: unknown, opts: PollOptions) => Promise<PollResult>;
-
-export const TRIGGER_POLL_QUEUE = 'trigger-poll';
+export { TRIGGER_POLL_QUEUE, type PollFunction, type PollMessage, type PollOptions, type PollResult, type TriggerPollConfig };
 
 /** Default poll interval in milliseconds. */
 const DEFAULT_POLL_INTERVAL_MS = 30_000;

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
+import { constantTimeStringEqual } from '@kineticflux/shared-dto/crypto';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 

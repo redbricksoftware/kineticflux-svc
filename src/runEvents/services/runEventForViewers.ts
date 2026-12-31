@@ -1,4 +1,4 @@
-import { redactSecrets } from '@kineticflux/runner/engine';
+import { redactSecrets } from '@kineticflux/shared-dto/engine-helpers';
 import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import { hideInAnswer } from '../../shared/hideInAnswer.js';
 import { hideInError } from '../../shared/hideInError.js';

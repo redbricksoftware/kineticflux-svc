@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { augmentAllManifestsWithErrorPort } from '@kineticflux/runner/engine';
+import { augmentAllManifestsWithErrorPort } from '@kineticflux/shared-dto/engine-helpers';
 import { LOAD_OPTIONS_BY_COMPONENT_ID } from '@kineticflux/runner/load-options';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';

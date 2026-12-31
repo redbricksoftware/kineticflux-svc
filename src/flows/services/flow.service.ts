@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { isCursorTime } from '../../shared/cursorTime.js';
-import type { GraphUpgrade } from '@kineticflux/runner/upgrade';
+import type { GraphUpgrade } from '@kineticflux/shared-dto/upgrade';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   COMPONENT_NODE_TYPE,

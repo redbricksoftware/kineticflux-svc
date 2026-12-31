@@ -1,5 +1,5 @@
 import { COMPONENT_NODE_TYPE, type ComponentManifestDTO } from '@kineticflux/shared-dto';
-import { stepReadsOnly } from '@kineticflux/runner/engine';
+import { stepReadsOnly } from '@kineticflux/shared-dto/engine-helpers';
 import { runInputsProblem } from '../mutation/config-secrets.js';
 import { cardName } from '../card-name.js';
 import type { AssistToolContext, AssistToolWorkingFlowData } from '../types.js';

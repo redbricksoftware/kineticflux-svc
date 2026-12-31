@@ -22,7 +22,7 @@ import {
 } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@redbricksoftware/token-svc-sdk/types';
-import { mapFlowDataToEngineGraph, mayMakeAgain, savedOutputsToMakeAgain } from '@kineticflux/runner/engine';
+import { mapFlowDataToEngineGraph, mayMakeAgain, savedOutputsToMakeAgain } from '@kineticflux/shared-dto/engine-helpers';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';

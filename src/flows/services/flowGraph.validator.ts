@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { augmentAllManifestsWithErrorPort } from '@kineticflux/runner/engine';
+import { augmentAllManifestsWithErrorPort } from '@kineticflux/shared-dto/engine-helpers';
 import {
   COMPONENT_NODE_TYPE,
   type ComponentManifestDTO,

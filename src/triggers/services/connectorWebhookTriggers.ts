@@ -1,8 +1,8 @@
 import { withDefaultInputs } from '../../cost/default-inputs.js';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SessionKeyStrategyENUM, SignatureStrategyENUM, type Trigger } from '@kineticflux/shared-dto';
-import { eventFilterFor, eventNamesOf, filterHeaders } from '@kineticflux/runner/challenges';
+import { eventFilterFor, eventNamesOf, filterHeaders } from '@kineticflux/shared-dto/challenges';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
+import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/shared-dto/challenges';
 
 /**
  * Manifest-driven registry of connector-scoped webhook triggers.
@@ -548,7 +548,7 @@ export const VERIFY_TOKEN_KEY = 'verifyToken';
  * A value outside the bounds counts as absent, which makes the responder fail
  * closed.
  */
-export { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
+export { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/shared-dto/challenges';
 
 /** Non-strings, blanks, too-short and over-long values become `null` ("absent"). */
 export function normalizeVerifyToken(raw: unknown): string | null {

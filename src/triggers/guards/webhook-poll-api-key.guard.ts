@@ -2,7 +2,7 @@ import { CanActivate, ExecutionContext, Injectable, InternalServerErrorException
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Request } from 'express';
-import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
+import { constantTimeStringEqual } from '@kineticflux/shared-dto/crypto';
 import { SecretRef, Trigger } from '@kineticflux/shared-dto';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 

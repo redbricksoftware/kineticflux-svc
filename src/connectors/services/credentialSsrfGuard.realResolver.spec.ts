@@ -1,7 +1,6 @@
 import { BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { jest as jestEsm } from '@jest/globals';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto/connectors/credential-schema.dto';
-import { join } from 'node:path';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Why this suite exists, separately from credentialSsrfGuard.service.spec.ts.
@@ -325,8 +324,7 @@ describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () 
       const sitesIn = (err: unknown): string[] => (/\b(?:Allowed values: |Datadog site \()([^)]*?)\)?\.$/.exec((err as Error).message)?.[1] ?? '').split(', ').sort();
       // Loaded here, after the mocks above.
       const { datadogCredentialSchema } = await import('@kineticflux/runner/credentials');
-      // Not among the exports of the package, therefore by its path.
-      const { assertDatadogSite } = (await import(join(process.cwd(), 'node_modules/@kineticflux/runner/dist/connectors/datadog/_shared.js'))) as { assertDatadogSite: (site: string) => void };
+      const { assertDatadogSite } = await import('@kineticflux/shared-dto/runner-contracts/datadog-sites');
       const refusal = await Promise.resolve()
         .then(() => assertDatadogSite('evil.invalid'))
         .catch((e: unknown) => e);

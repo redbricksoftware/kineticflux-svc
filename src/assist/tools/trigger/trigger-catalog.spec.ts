@@ -1,5 +1,5 @@
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { challengeResponderFor } from '@kineticflux/runner/challenges';
+import { challengeResponderFor } from '@kineticflux/shared-dto/challenges';
 import { TRIGGER_KIND_BY_COMPONENT_ID, TRIGGER_COMPONENT_IDS, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
 
 describe('trigger-catalog', () => {

@@ -1,11 +1,39 @@
 import { randomUUID } from 'node:crypto';
+import { totalmem } from 'node:os';
+import { getHeapStatistics } from 'node:v8';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
-import { defaultPollConcurrency } from '@kineticflux/runner/poll/concurrency';
 import { ALLOW_MULTIPLE_ORGANIZATIONS_ENV } from '../../organization/services/organizationLimit.service.js';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { requireBoolEnv } from '../../shared/config/requireBoolEnv.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+
+const MB = 1024 * 1024;
+const MESSAGE_SHARE = 1 / 3;
+const BUDGET_SHARE = 1 / 8;
+const IN_USE = 225 * MB;
+const HEAP_PER_POLL = 12 * MB;
+const MIN_POLLS = 2;
+const MAX_POLLS = 10;
+
+function newSpaceMb(availableMb: number, nodeMajor = Number.parseInt(process.versions.node, 10)): number {
+  const safeMb = Math.max(1, availableMb);
+  const forNew = Math.min(192, (48 * 2 ** Math.ceil(Math.log2(safeMb))) / 1024);
+  return nodeMajor >= 26 ? forNew / 2 : forNew;
+}
+
+function heapForWhatStays(heapLimit = getHeapStatistics().heap_size_limit, memory = Math.min(process.constrainedMemory() || Infinity, totalmem()), nodeMajor = Number.parseInt(process.versions.node, 10)): number {
+  return heapLimit - newSpaceMb(memory / MB, nodeMajor) * MB;
+}
+
+/**
+ * How many polls the heap has room for if everything comes at once: the budget, one message
+ * beyond it, and the first message of each poll (4 in a 1 GB container, 10 from ~1.3 GB on).
+ */
+export function defaultPollConcurrency(heap = heapForWhatStays()): number {
+  const left = heap * (1 - BUDGET_SHARE - MESSAGE_SHARE) - IN_USE;
+  return Math.max(MIN_POLLS, Math.min(MAX_POLLS, Math.floor(left / HEAP_PER_POLL)));
+}
 
 /**
  * Polls one pod runs at the same time: as many as its heap has room for. A long poll on an empty

@@ -21,7 +21,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { type ActingRequest, actingUserOf, evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
-import type { GraphUpgrade } from '@kineticflux/runner/upgrade';
+import type { GraphUpgrade } from '@kineticflux/shared-dto/upgrade';
 import { ComponentUpgradeDTO } from '../dto/componentUpgrade.dto.js';
 import { FlowService } from '../services/flow.service.js';
 import { FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';

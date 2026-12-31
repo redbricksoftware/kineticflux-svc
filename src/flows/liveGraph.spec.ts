@@ -1,5 +1,5 @@
 import type { FlowGraph } from '@kineticflux/shared-dto';
-import type { StepUpgrade } from '@kineticflux/runner/upgrade';
+import type { StepUpgrade } from '@kineticflux/shared-dto/upgrade';
 import type { EntityManager } from 'typeorm';
 import { CONNECTION, SAVED_STEPS, type SavedStep } from '../../test-support/savedSteps.js';
 import { liveGraph, MANIFEST_BY_ID, openUpgrades } from './liveGraph.js';

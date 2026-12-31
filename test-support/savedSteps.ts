@@ -1,7 +1,7 @@
 /** The saved steps of the runner's tests/upgrade/savedGraphs.ts, so that svc and a run are held to the same result (D122). Change both. */
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import type { UpgradableEdge, UpgradableGraph, UpgradeDecision, UpgradeStatus } from '@kineticflux/runner/upgrade';
+import type { UpgradableEdge, UpgradableGraph, UpgradeDecision, UpgradeStatus } from '@kineticflux/shared-dto/upgrade';
 
 type Values = Record<string, unknown>;
 

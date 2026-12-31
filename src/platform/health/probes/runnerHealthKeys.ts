@@ -1,29 +1,18 @@
 import type { Redis } from 'ioredis';
+import { REAPER_HEALTH_KEY_PREFIX, REAPER_HEALTH_SCAN_PATTERN, WORKER_HEALTH_KEY_PREFIX, WORKER_HEALTH_SCAN_PATTERN } from '@kineticflux/shared-dto/runner-contracts/health-keys';
+
+export { REAPER_HEALTH_KEY_PREFIX, REAPER_HEALTH_SCAN_PATTERN, WORKER_HEALTH_KEY_PREFIX, WORKER_HEALTH_SCAN_PATTERN };
 
 /**
- * svc-side mirror of the runner's process-liveness key prefixes.
- *
- * CROSS-PACKAGE CONTRACT (RUN-ARCH-001). The runner owns these prefixes in
- * `runner/src/worker/redisKeys.ts`, but svc cannot import that symbol — it may
- * reach into `runner/dist` only through the ENGINE entry, never
- * `dist/worker/...`. So the shared contract is the ENV VAR: both sides read the
- * same variable with the same default, exactly as `RUN_EVENTS_STREAM_KEY`
- * already works. Never re-inline the literal at a call site.
+ * Shared process-liveness key prefixes live in
+ * `@kineticflux/shared-dto/runner-contracts/health-keys` so `runner` and `svc`
+ * read the exact same env vars and defaults.
  *
  * The prefixes are deliberately SEPARATE, not one prefix with a role suffix:
  * {@link RunnerPoolProbe} counts everything matching the worker pattern as the
  * worker pool, so a reaper sharing that prefix would inflate the pool size by
  * one per reaper and make the queue-health board lie.
  */
-
-/** Must match the runner's `WORKER_HEALTH_KEY_PREFIX`. */
-export const WORKER_HEALTH_KEY_PREFIX = process.env.WORKER_HEALTH_KEY_PREFIX ?? 'kf:health:worker';
-
-/** Must match the runner's `REAPER_HEALTH_KEY_PREFIX`. */
-export const REAPER_HEALTH_KEY_PREFIX = process.env.REAPER_HEALTH_KEY_PREFIX ?? 'kf:health:reaper';
-
-export const WORKER_HEALTH_SCAN_PATTERN = `${WORKER_HEALTH_KEY_PREFIX}:*`;
-export const REAPER_HEALTH_SCAN_PATTERN = `${REAPER_HEALTH_KEY_PREFIX}:*`;
 
 /**
  * SCAN a health-key prefix and return the process ids behind it.

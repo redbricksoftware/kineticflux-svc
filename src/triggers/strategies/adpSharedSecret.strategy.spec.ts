@@ -1,4 +1,4 @@
-import { signHmacSha256 } from '@kineticflux/runner/crypto';
+import { signHmacSha256 } from '@kineticflux/shared-dto/crypto';
 import { AdpSharedSecretStrategy } from './adpSharedSecret.strategy.js';
 
 describe('AdpSharedSecretStrategy', () => {
