@@ -43,7 +43,7 @@ describe('The link to set a first password (e2e)', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(MailService)
-      .useValue({ send, sendTemplate: jest.fn() })
+      .useValue({ delivers: true, send, sendTemplate: jest.fn() })
       .compile();
     app = module.createNestApplication();
     app.useGlobalPipes(prodValidationPipe());
@@ -126,7 +126,7 @@ describe('The link to set a first password (e2e)', () => {
   it('can be sent again, which ends the earlier link, but only until a password is set', async () => {
     const { userId, token } = await invite();
     const again = await post(`/admin/users/${userId}/set-password-link`).expect(200);
-    expect(again.body).toEqual({ setPasswordLinkSent: true });
+    expect(again.body).toEqual({ setPasswordLinkSent: true, mailSetUp: true });
     const second = tokenIn(mails[1]);
     await confirm(token).expect(400);
     await confirm(second).expect(204);
@@ -327,7 +327,7 @@ describe('The link to set a first password (e2e)', () => {
   it('is reported when the mail could not be sent, and the account can be sent another', async () => {
     send.mockRejectedValueOnce(new Error('SES is down'));
     const res = await post('/admin/users', { emailOrUserName: newEmail(), name: 'X' }).expect(201);
-    expect(res.body).toMatchObject({ setPasswordLinkSent: false });
+    expect(res.body).toMatchObject({ setPasswordLinkSent: false, mailSetUp: true });
     await post(`/admin/users/${jsonBody<{ userId: string }>(res).userId}/set-password-link`).expect(200);
     expect(mails).toHaveLength(1);
   });

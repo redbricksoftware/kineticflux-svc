@@ -236,7 +236,7 @@ describe('AdminUserService', () => {
     const transaction = jest.fn((cb: (em: unknown) => Promise<unknown>) => cb(txnEm));
     const dataSource = { transaction } as unknown as import('typeorm').DataSource;
 
-    const mailer = { send: jest.fn(() => Promise.resolve()), sendTemplate: jest.fn() };
+    const mailer = { delivers: true, send: jest.fn(() => Promise.resolve()), sendTemplate: jest.fn() };
     const sut: AdminUserServiceType = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo, dataSource, events, mailer, 'https://app.test');
     return { sut, mailer, userRepo, userReadRepo, membershipRepo, membershipReadRepo, dataSource, transaction, txnEm, events };
   }
@@ -749,7 +749,14 @@ describe('AdminUserService', () => {
       userReadRepo.findOne = jest.fn(() => Promise.resolve(null)); // no email collision
       const out = await sut.create({ emailOrUserName: 'new@b', name: 'New' });
       expectNoSensitiveKeys(out as unknown as Record<string, unknown>);
-      expect(Object.keys(out).sort()).toEqual([...USER_SUMMARY_KEYS, 'setPasswordLinkSent'].sort());
+      expect(Object.keys(out).sort()).toEqual([...USER_SUMMARY_KEYS, 'setPasswordLinkSent', 'mailSetUp'].sort());
+    });
+
+    it('says that no link was sent where the server only logs its mails', async () => {
+      const { sut, mailer, userReadRepo } = build();
+      mailer.delivers = false;
+      userReadRepo.findOne = jest.fn(() => Promise.resolve(null));
+      expect(await sut.create({ emailOrUserName: 'new@b', name: 'New' })).toMatchObject({ setPasswordLinkSent: false, mailSetUp: false });
     });
 
     it('update() returns only the UserSummary allowlist (no hashedPassword)', async () => {

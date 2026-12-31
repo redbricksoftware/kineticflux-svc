@@ -3,6 +3,7 @@ import { LogMailerService } from './logMailer.service.js';
 import { MailService } from './mail.service.js';
 import { EmailTemplateService } from './emailTemplate.service.js';
 import { SesMailerService } from './sesMailer.service.js';
+import { SmtpMailerService } from './smtpMailer.service.js';
 
 @Module({
   providers: [
@@ -16,9 +17,10 @@ import { SesMailerService } from './sesMailer.service.js';
             return new LogMailerService(templateService);
           case 'ses':
             return new SesMailerService(templateService);
-          // Future: case 'smtp': return new SmtpMailerService(...);
+          case 'smtp':
+            return new SmtpMailerService(templateService);
           default:
-            throw new Error(`MAILER_PROVIDER='${provider}' is not implemented. Supported: 'log', 'ses'.`);
+            throw new Error(`MAILER_PROVIDER='${provider}' is not implemented. Supported: 'log', 'ses', 'smtp'.`);
         }
       },
       inject: [EmailTemplateService],

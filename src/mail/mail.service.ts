@@ -5,6 +5,12 @@ export interface SendMailParams {
 }
 
 export abstract class MailService {
+  /**
+   * Whether mails go anywhere. False for the log mailer: its `send` succeeds, but nobody gets
+   * anything, so what we tell the user must not depend on `send` alone.
+   */
+  abstract readonly delivers: boolean;
+
   abstract send(params: SendMailParams): Promise<void>;
 
   /**

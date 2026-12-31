@@ -18,8 +18,14 @@ describe('assertMailProductionConfig', () => {
   });
 
   it('production + MAILER_PROVIDER=smtp passes', () => {
-    process.env = { ...orig, NODE_ENV: 'production', MAILER_PROVIDER: 'smtp' };
+    process.env = { ...orig, NODE_ENV: 'production', MAILER_PROVIDER: 'smtp', SMTP_HOST: 'smtp.example.com', MAIL_FROM_ADDRESS: 'noreply@example.com' };
     expect(() => assertMailProductionConfig()).not.toThrow();
+  });
+
+  it('production + MAILER_PROVIDER=smtp without a host throws', () => {
+    process.env = { ...orig, NODE_ENV: 'production', MAILER_PROVIDER: 'smtp', MAIL_FROM_ADDRESS: 'noreply@example.com' };
+    delete process.env.SMTP_HOST;
+    expect(() => assertMailProductionConfig()).toThrow(/FATAL: SMTP_HOST/);
   });
 
   it('production + MAILER_PROVIDER=ses + AWS_REGION unset throws', () => {
@@ -61,7 +67,7 @@ describe('assertMailProductionConfig', () => {
     });
 
     it('staging + MAILER_PROVIDER=smtp passes', () => {
-      process.env = { ...orig, NODE_ENV: 'staging', MAILER_PROVIDER: 'smtp' };
+      process.env = { ...orig, NODE_ENV: 'staging', MAILER_PROVIDER: 'smtp', SMTP_HOST: 'smtp.example.com', MAIL_FROM_ADDRESS: 'noreply@example.com' };
       expect(() => assertMailProductionConfig()).not.toThrow();
     });
 

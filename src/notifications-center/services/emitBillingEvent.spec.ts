@@ -26,7 +26,7 @@ type ReadRepoMock = { createQueryBuilder: jest.Mock; count: jest.Mock };
 type RoleMembershipQbMock = { innerJoin: jest.Mock; where: jest.Mock; andWhere: jest.Mock; select: jest.Mock; getRawMany: jest.Mock };
 type RoleMembershipReadRepoMock = { createQueryBuilder: jest.Mock };
 type UserReadRepoMock = { find: jest.Mock };
-type MailerMock = { send: jest.Mock; sendTemplate: jest.Mock };
+type MailerMock = { delivers: boolean; send: jest.Mock; sendTemplate: jest.Mock };
 type EventsMock = { sendMessage: jest.Mock; emit: jest.Mock };
 
 function makeUser(overrides: Partial<User> = {}): User {
@@ -68,7 +68,7 @@ function build() {
   const roleMembershipReadRepo: RoleMembershipReadRepoMock = { createQueryBuilder: jest.fn().mockReturnValue(roleMembershipQb) };
 
   const userReadRepo: UserReadRepoMock = { find: jest.fn().mockResolvedValue([]) };
-  const mailer: MailerMock = { send: jest.fn().mockResolvedValue(undefined), sendTemplate: jest.fn().mockResolvedValue(undefined) };
+  const mailer: MailerMock = { delivers: true, send: jest.fn().mockResolvedValue(undefined), sendTemplate: jest.fn().mockResolvedValue(undefined) };
   const events: EventsMock = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn().mockReturnValue(true) };
   const hub = new FakeFanoutHub();
 

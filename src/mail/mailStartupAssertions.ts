@@ -1,4 +1,5 @@
 import { isDeployedEnv } from '../shared/config/isDeployedEnv.js';
+import { readSmtpConfig } from './smtpConfig.js';
 
 /**
  * Refuse to boot in a deployed env (production or staging) if no real mail
@@ -27,6 +28,13 @@ export function assertMailProductionConfig(): void {
     }
     if (!process.env.MAIL_FROM_ADDRESS) {
       throw new Error(`FATAL: MAIL_FROM_ADDRESS must be set in production when MAILER_PROVIDER='ses'.`);
+    }
+  }
+  if (provider === 'smtp') {
+    try {
+      readSmtpConfig();
+    } catch (err) {
+      throw new Error(`FATAL: ${(err as Error).message}`, { cause: err });
     }
   }
 }

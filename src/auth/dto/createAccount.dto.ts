@@ -19,9 +19,15 @@ export class AccountDetailDTO extends AdminUserDetailDTO {
 export class SetPasswordLinkResultDTO {
   @ApiProperty({ description: 'Whether the email with the link was handed to the mail service. When false, send it again with POST /admin/users/:userId/set-password-link.', example: true, type: Boolean })
   setPasswordLinkSent!: boolean;
+
+  @ApiProperty({ description: 'Whether this server can send email at all. False with MAILER_PROVIDER=log: then no link reaches anybody until it is set to smtp or ses.', example: true, type: Boolean })
+  mailSetUp!: boolean;
 }
 
 export class CreatedAccountDTO extends UserSummaryDTO implements SetPasswordLinkResultDTO {
   @ApiProperty({ description: 'Whether the email with the link was handed to the mail service. When false, send it again with POST /admin/users/:userId/set-password-link.', example: true, type: Boolean })
   setPasswordLinkSent!: boolean;
+
+  @ApiProperty({ description: 'Whether this server can send email at all. False with MAILER_PROVIDER=log: then no link reaches anybody until it is set to smtp or ses.', example: true, type: Boolean })
+  mailSetUp!: boolean;
 }

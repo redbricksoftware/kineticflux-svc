@@ -22,6 +22,7 @@ import { AWS_CLIENT_BOUNDS } from '../shared/aws/awsClientBounds.js';
  */
 @Injectable()
 export class SesMailerService extends MailService {
+  readonly delivers = true;
   private readonly logger = new Logger(SesMailerService.name);
   private readonly client: SESClient;
   private readonly fromAddress: string;

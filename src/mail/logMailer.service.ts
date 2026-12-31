@@ -4,6 +4,7 @@ import { EmailTemplateService } from './emailTemplate.service.js';
 
 @Injectable()
 export class LogMailerService extends MailService {
+  readonly delivers = false;
   private readonly logger = new Logger(LogMailerService.name);
 
   constructor(private readonly templateService: EmailTemplateService) {
@@ -13,7 +14,7 @@ export class LogMailerService extends MailService {
   send(params: SendMailParams): Promise<void> {
     // Intentionally omit `body` — it commonly contains password-reset tokens
     // and other single-use secrets that must never enter application logs.
-    this.logger.log(`MAIL → to=${params.to} subject="${params.subject}" (body omitted)`);
+    this.logger.log(`MAIL (not sent, MAILER_PROVIDER=log) → to=${params.to} subject="${params.subject}" (body omitted)`);
     return Promise.resolve();
   }
 
@@ -23,7 +24,7 @@ export class LogMailerService extends MailService {
     // Log only identifying metadata — the rendered html/context may embed
     // org-identifying data, so it's omitted the same way send() omits body.
     const { html } = this.templateService.render(templateName, context);
-    this.logger.log(`MAIL (template) → to=${to} subject="${subject}" template=${templateName} renderedHtmlBytes=${html.length}`);
+    this.logger.log(`MAIL (template, not sent, MAILER_PROVIDER=log) → to=${to} subject="${subject}" template=${templateName} renderedHtmlBytes=${html.length}`);
     return Promise.resolve();
   }
 }

@@ -62,7 +62,7 @@ type ReadRepoMock = {
 type EventsMock = { sendMessage: jest.Mock; emit: jest.Mock };
 type RoleMembershipReadRepoMock = { createQueryBuilder: jest.Mock };
 type UserReadRepoMock = { find: jest.Mock };
-type MailerMock = { send: jest.Mock; sendTemplate: jest.Mock };
+type MailerMock = { delivers: boolean; send: jest.Mock; sendTemplate: jest.Mock };
 
 function build() {
   const writeRepo: WriteRepoMock = {
@@ -102,7 +102,7 @@ function build() {
   roleMembershipQb.select.mockReturnValue(roleMembershipQb);
   const roleMembershipReadRepo: RoleMembershipReadRepoMock = { createQueryBuilder: jest.fn().mockReturnValue(roleMembershipQb) };
   const userReadRepo: UserReadRepoMock = { find: jest.fn().mockResolvedValue([]) };
-  const mailer: MailerMock = { send: jest.fn().mockResolvedValue(undefined), sendTemplate: jest.fn().mockResolvedValue(undefined) };
+  const mailer: MailerMock = { delivers: true, send: jest.fn().mockResolvedValue(undefined), sendTemplate: jest.fn().mockResolvedValue(undefined) };
 
   const svc = new NotificationService(
     writeRepo as unknown as Repository<Notification>,

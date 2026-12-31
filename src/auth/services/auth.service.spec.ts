@@ -52,10 +52,10 @@ function fakeCounts(): ThrottlerRedisStorage {
   } as unknown as ThrottlerRedisStorage;
 }
 
-function fakeMailer(): { send: jest.Mock; sendTemplate: jest.Mock } {
+function fakeMailer(): { delivers: boolean; send: jest.Mock; sendTemplate: jest.Mock } {
   // sendTemplate is part of the MailService abstract contract (svc/src/mail/mail.service.ts)
   // but auth.service.ts only ever calls send() (password reset) — stubbed here purely to satisfy the type.
-  return { send: jest.fn(() => Promise.resolve(undefined)), sendTemplate: jest.fn(() => Promise.resolve(undefined)) };
+  return { delivers: true, send: jest.fn(() => Promise.resolve(undefined)), sendTemplate: jest.fn(() => Promise.resolve(undefined)) };
 }
 
 /**

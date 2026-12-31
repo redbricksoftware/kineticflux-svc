@@ -262,6 +262,20 @@ The cost & usage board (`/platform/cost-usage`) composes (a) authoritative LLM s
 
 Assist, flow diagnosis, the template screen and the quotes take the key and the address of the model from the settings of the organization or the platform, and nothing else. The variables that the vendors' SDKs read by themselves (`ANTHROPIC_*`, `OPENAI_*`) have no effect on them. Until now, `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` on svc sent the requests of all organizations without an address of their own, with their keys, to that address. If you used that for a gateway, route the traffic in your network instead: the settings have an address only for Ollama, not for Anthropic and OpenAI. The runner has the same rule.
 
+## Email
+
+svc sends links to set or reset a password, and notices. `MAILER_PROVIDER` says how:
+
+| Value | What happens |
+|---|---|
+| `log` (default) | Nothing is sent, svc only writes a line to its log. The admin pages say so. svc does not start with it in production. |
+| `smtp` | Through any mail provider or a server of your own: `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM_ADDRESS`. |
+| `ses` | Through Amazon SES: `AWS_REGION`, `MAIL_FROM_ADDRESS`, and the credentials of the machine. |
+
+`.env.example` explains each setting. For Google Workspace, for example: `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, and an app password of the account that sends.
+
+**To see the mails on your machine,** start Mailpit with `docker compose -f docker-compose.mailpit.yml up -d`, take the settings from the head of that file, and open http://localhost:8025.
+
 ## Performance monitoring
 
 Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env flag so it's off by default.

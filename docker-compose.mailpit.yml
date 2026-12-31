@@ -1,0 +1,18 @@
+# Mailpit — catches every email of a local svc and shows it on a page. Nothing leaves this machine.
+#
+#   Start:  cd svc && docker compose -f docker-compose.mailpit.yml up -d
+#   Inbox:  http://localhost:8025
+#   Stop:   cd svc && docker compose -f docker-compose.mailpit.yml down
+#
+#   In .env:  MAILER_PROVIDER=smtp   SMTP_HOST=localhost   SMTP_PORT=1025   SMTP_TLS=none
+#             MAIL_FROM_ADDRESS=noreply@kineticflux.local
+name: mailpit
+
+services:
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    container_name: kf-mailpit
+    # Only this machine: the mails hold links to set a password.
+    ports:
+      - '127.0.0.1:8025:8025'  # inbox
+      - '127.0.0.1:1025:1025'  # SMTP

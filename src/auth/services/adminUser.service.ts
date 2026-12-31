@@ -223,7 +223,7 @@ export class AdminUserService {
     // SECURITY/AUDIT (audit M4): admin user mutations must emit domain events so
     // the platform audit log and downstream consumers see who/what changed.
     this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName, mustChangePassword: false, ...auditActorFields(actor) });
-    return { ...toUserSummary(saved), setPasswordLinkSent: await this.mailSetPasswordLink(saved, code) };
+    return { ...toUserSummary(saved), ...(await this.mailSetPasswordLink(saved, code)) };
   }
 
   /**
@@ -249,13 +249,14 @@ export class AdminUserService {
       await em.delete(RefreshTokenSession, { user: { userId } });
       return row;
     });
-    const setPasswordLinkSent = await this.mailSetPasswordLink(user, code);
-    this.events.emit('user.set_password_link.sent', { userId, setPasswordLinkSent, ...auditActorFields(actor) });
-    return { setPasswordLinkSent };
+    const result = await this.mailSetPasswordLink(user, code);
+    this.events.emit('user.set_password_link.sent', { userId, setPasswordLinkSent: result.setPasswordLinkSent, ...auditActorFields(actor) });
+    return result;
   }
 
   /** The link goes to the person only: never into a response, a log or an event. */
-  private async mailSetPasswordLink(user: User, code: PasswordLinkCode): Promise<boolean> {
+  private async mailSetPasswordLink(user: User, code: PasswordLinkCode): Promise<SetPasswordLinkResultDTO> {
+    const mailSetUp = this.mailer.delivers;
     try {
       await this.mailer.send({
         to: user.emailOrUserName,
@@ -264,10 +265,10 @@ export class AdminUserService {
           `An account was created for you. Choose your password here: ${passwordLinkUrl(this.webBaseUrl, user.userId, code)}\n\n` +
           `The link works once and expires in 3 days. After that, use "Forgot password" on the sign-in page to get a new one. If you didn't expect this, ignore this email.`,
       });
-      return true;
+      return { setPasswordLinkSent: mailSetUp, mailSetUp };
     } catch (err) {
       this.logger.warn(`set-password link not sent for userId=${user.userId}: ${err instanceof Error ? err.message : 'unknown error'}`);
-      return false;
+      return { setPasswordLinkSent: false, mailSetUp };
     }
   }
 

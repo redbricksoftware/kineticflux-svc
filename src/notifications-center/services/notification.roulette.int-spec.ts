@@ -64,7 +64,7 @@ let otherUserId: string;
 let svc: NotificationService;
 let events: { sendMessage: jest.Mock; emit: jest.Mock };
 let hub: FakeFanoutHub;
-let mailer: { send: jest.Mock; sendTemplate: jest.Mock };
+let mailer: { delivers: boolean; send: jest.Mock; sendTemplate: jest.Mock };
 
 function makeDto(overrides: Partial<BillingEvent> = {}): BillingEvent {
   return {
@@ -157,7 +157,7 @@ beforeEach(async () => {
 
   events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn().mockReturnValue(true) };
   hub = new FakeFanoutHub();
-  mailer = { send: jest.fn().mockResolvedValue(undefined), sendTemplate: jest.fn().mockResolvedValue(undefined) };
+  mailer = { delivers: true, send: jest.fn().mockResolvedValue(undefined), sendTemplate: jest.fn().mockResolvedValue(undefined) };
 
   svc = new NotificationService(
     notificationRepo,
