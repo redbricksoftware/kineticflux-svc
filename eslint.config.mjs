@@ -61,6 +61,43 @@ export default [
     },
   },
   {
+    // Package-LOCAL guard (not part of the shared preset). This block's
+    // `no-restricted-syntax` REPLACES (does not merge) the nest preset's
+    // ESM/CJS-interop guards globally, so re-include the combined selectors here
+    // — src/agents/ imports ipaddr.js (the G5 egress class) and the auth utils
+    // import jsonwebtoken. See the eslint-config "Consumer hazard" README note.
+    rules: {
+      'no-restricted-syntax': ['error', ...svcRestrictedSyntax],
+    },
+  },
+  {
+    // Package-LOCAL guard (RES-SVC-10) — see `unboundedFetchSelectors` above for
+    // the rationale. Re-lists svcRestrictedSyntax because this rule option
+    // REPLACES rather than merges.
+    files: ['src/connectors/services/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', ...svcRestrictedSyntax, ...unboundedFetchSelectors],
+    },
+  },
+  {
+    // Package-LOCAL override (not part of the shared preset).
+    // `no-console` (nest preset) is correct for app code, but these surfaces run
+    // pre-/around-DI where the NestJS logger isn't available yet, or are
+    // never-shipped test harness diagnostics:
+    //   - src/main.ts: bootstrap warn + FATAL boot error before the DI Logger exists.
+    //   - *StartupAssertions.ts: vault-readiness banner emitted during early boot.
+    //   - test/**: e2e setup/teardown + diagnostic logging (testcontainer boot,
+    //     trigram-threshold tuning) — not production code.
+    files: ['src/main.ts', 'src/**/*StartupAssertions.ts', 'test/**'],
+    rules: { 'no-console': 'off' },
+  },
+  {
+    // `expect(repo.find).toHaveBeenCalled…` hands the mock to jest without ever
+    // calling it, so an unbound `this` cannot matter. Stays on for real code.
+    files: ['**/*.spec.ts'],
+    rules: { '@typescript-eslint/unbound-method': 'off' },
+  },
+  {
     // Package-LOCAL guard (not part of the shared preset). The runner is a process of its own: svc
     // knows it by its catalog (src/catalog), its commit (runner.commit) and its `probe` and
     // `triggers` modes. As a package it would bring the SDKs of all vendors back into this process.
