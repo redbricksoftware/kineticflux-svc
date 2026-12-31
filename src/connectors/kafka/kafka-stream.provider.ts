@@ -1,5 +1,5 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { kafkaStreamFunction } from '@kineticflux/runner/poll/kafka';
+import { RemoteTriggersClientService } from '../../triggers/services/remoteTriggersClient.service.js';
 import { TriggerStreamRuntime } from '../../triggers/services/triggerStreamRuntime.service.js';
 
 /**
@@ -13,9 +13,12 @@ import { TriggerStreamRuntime } from '../../triggers/services/triggerStreamRunti
  */
 @Injectable()
 export class KafkaStreamProvider implements OnModuleInit {
-  constructor(private readonly runtime: TriggerStreamRuntime) {}
+  constructor(
+    private readonly runtime: TriggerStreamRuntime,
+    private readonly remoteTriggers: RemoteTriggersClientService,
+  ) {}
 
   onModuleInit(): void {
-    this.runtime.registerStreamFunction('kafka', 'kafka-consume', kafkaStreamFunction);
+    this.runtime.registerStreamFunction('kafka', 'kafka-consume', this.remoteTriggers.createStreamFunction('kafka', 'kafka-consume'));
   }
 }

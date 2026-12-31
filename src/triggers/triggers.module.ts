@@ -24,6 +24,7 @@ import { TriggerCrudService } from './services/triggerCrud.service.js';
 import { TriggerPollScheduler, TRIGGER_POLL_QUEUE } from './services/triggerPollScheduler.service.js';
 import { TriggerMessageIngest } from './services/triggerMessageIngest.service.js';
 import { TriggerStreamRuntime } from './services/triggerStreamRuntime.service.js';
+import { RemoteTriggersClientService } from './services/remoteTriggersClient.service.js';
 import { TriggerSignatureService } from './services/triggerSignature.service.js';
 import { TriggerSyncService } from './services/triggerSync.service.js';
 import { WebhookDeliveryService } from './services/webhookDelivery.service.js';
@@ -99,6 +100,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     TriggerPollScheduler,
     TriggerMessageIngest,
     TriggerStreamRuntime,
+    RemoteTriggersClientService,
     TriggerPollProcessor,
     TriggerPollGate,
     TriggerSyncService,
@@ -123,6 +125,6 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
     bullmqQueueShutdownGuardProvider([RUN_QUEUE_BY_TIER.DEFAULT, RUN_QUEUE_BY_TIER.HIGH, RUN_QUEUE_BY_TIER.LOW, TRIGGER_POLL_QUEUE]),
   ],
-  exports: [TriggerCrudService, TriggerPollScheduler, TriggerMessageIngest, TriggerStreamRuntime, TriggerSyncService, WebhookIngressService],
+  exports: [TriggerCrudService, TriggerPollScheduler, TriggerMessageIngest, TriggerStreamRuntime, RemoteTriggersClientService, TriggerSyncService, WebhookIngressService],
 })
 export class TriggersModule {}

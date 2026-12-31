@@ -1,5 +1,5 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { sqsPollFunction } from '@kineticflux/runner/poll/sqs';
+import { RemoteTriggersClientService } from '../../triggers/services/remoteTriggersClient.service.js';
 import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service.js';
 
 /**
@@ -11,9 +11,12 @@ import { TriggerPollScheduler } from '../../triggers/services/triggerPollSchedul
  */
 @Injectable()
 export class SqsPollProvider implements OnModuleInit {
-  constructor(private readonly scheduler: TriggerPollScheduler) {}
+  constructor(
+    private readonly scheduler: TriggerPollScheduler,
+    private readonly remoteTriggers: RemoteTriggersClientService,
+  ) {}
 
   onModuleInit(): void {
-    this.scheduler.registerPollFunction('sqs', 'sqs-receive-messages', sqsPollFunction);
+    this.scheduler.registerPollFunction('sqs', 'sqs-receive-messages', this.remoteTriggers.createPollFunction('sqs', 'sqs-receive-messages'));
   }
 }

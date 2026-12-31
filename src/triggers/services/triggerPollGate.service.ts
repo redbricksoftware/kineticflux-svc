@@ -22,7 +22,8 @@ function newSpaceMb(availableMb: number, nodeMajor = Number.parseInt(process.ver
   return nodeMajor >= 26 ? forNew / 2 : forNew;
 }
 
-function heapForWhatStays(heapLimit = getHeapStatistics().heap_size_limit, memory = Math.min(process.constrainedMemory() || Infinity, totalmem()), nodeMajor = Number.parseInt(process.versions.node, 10)): number {
+/** The part of the heap for objects that stay, in bytes: without the space for new ones, which Node counts in. */
+export function heapForWhatStays(heapLimit = getHeapStatistics().heap_size_limit, memory = Math.min(process.constrainedMemory() || Infinity, totalmem()), nodeMajor = Number.parseInt(process.versions.node, 10)): number {
   return heapLimit - newSpaceMb(memory / MB, nodeMajor) * MB;
 }
 

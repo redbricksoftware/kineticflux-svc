@@ -1,5 +1,5 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { pubsubPollFunction } from '@kineticflux/runner/poll/pubsub';
+import { RemoteTriggersClientService } from '../../triggers/services/remoteTriggersClient.service.js';
 import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service.js';
 
 /**
@@ -11,9 +11,12 @@ import { TriggerPollScheduler } from '../../triggers/services/triggerPollSchedul
  */
 @Injectable()
 export class PubSubPollProvider implements OnModuleInit {
-  constructor(private readonly scheduler: TriggerPollScheduler) {}
+  constructor(
+    private readonly scheduler: TriggerPollScheduler,
+    private readonly remoteTriggers: RemoteTriggersClientService,
+  ) {}
 
   onModuleInit(): void {
-    this.scheduler.registerPollFunction('pubsub', 'pubsub-pull', pubsubPollFunction);
+    this.scheduler.registerPollFunction('pubsub', 'pubsub-pull', this.remoteTriggers.createPollFunction('pubsub', 'pubsub-pull'));
   }
 }
