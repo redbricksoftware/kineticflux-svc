@@ -116,6 +116,49 @@ then exits with the number of missing migrations and this command.
 Locally, `npm run start`, `start:dev` and `start:debug` run `migration:run` first. The
 e2e, integration and chaos tiers migrate their own databases.
 
+## Database users of the runner
+
+The worker and the reaper of the runner connect to this database, each with a user of its own that can do nothing but call the
+functions made for it in the schema `runner_v1`: it can read and write no table. The migrations make the two roles, without a
+login. Make one user in each, with a database user that may create roles:
+
+```sql
+CREATE ROLE kf_worker_login LOGIN PASSWORD '…' IN ROLE kf_runner;
+CREATE ROLE kf_reaper_login LOGIN PASSWORD '…' IN ROLE kf_reaper;
+```
+
+They go into `DATABASE_URL` of the worker and of the reaper. Neither needs the user of svc.
+
+## How runs reach the workers
+
+A run that waits is a row in `flow_runs`, and nothing else. A worker asks the database for the next one that it can execute.
+Redis only carries a message that wakes the workers, so when it is away, runs start a few seconds later and none is lost.
+
+svc writes each run together with the steps it needs, as component and version, and moves its graph to the versions that svc
+has. A worker registers the steps that it knows, and gets only runs whose steps it knows all. A run that waits because no worker
+knows a step says so on its page, with the step and the version.
+
+### Order of a release
+
+1. **The migrations of svc**, then
+2. **svc**, then
+3. **the workers and the reaper**.
+
+While both versions run:
+
+| | What waits |
+|---|---|
+| svc is new, workers are old | Runs with a component that has a new version. Those already waiting are prepared for the new version when svc starts and once a minute after that. They start as soon as the first new worker is there. Everything else goes on. |
+| workers are new, svc is old | The same runs, until svc is new too: the old one still asks for the old versions. |
+| two versions of svc | Nothing more. The old one never lowers a version that the new one has asked for. |
+
+Going back to an older svc: runs that the newer one has prepared wait for workers of the newer version. Keep one until they are
+through, or cancel those runs.
+
+A release from before runs waited in the database (the workers of that time took them from queues in Redis) is different: those
+workers cannot take runs from this svc, and new workers do not read the queues. Stop the old workers, then follow the order above.
+Runs that were waiting are prepared and start.
+
 ## Required Postgres extensions
 
 This service requires the following Postgres extensions enabled on every deployment (local, staging, prod). Each is enabled by a migration; you don't need to run anything manually, but DBAs reviewing the migration set should be aware:
@@ -161,7 +204,7 @@ The system-health board (`/platform/health`) requires:
 - `eval-svc /readyz` must be reachable from svc's network namespace (used by the eval-svc probe).
 - `vault /v1/sys/health` must be reachable from svc (no token required for that endpoint).
 - svc's runtime user needs `DELETE` permission on `platform_health_transition` (for the daily retention cron).
-- Runner workers must be running v0.X+ (process-level heartbeat) for the `runner-pool` row to be populated; older runners will show `down` because they don't write the Redis heartbeat.
+- The `runner-pool` row counts the workers that are registered in the database and gave a sign of life in the last 30 seconds. The reaper still writes its sign of life to Redis.
 
 ### Platform Admin — Queue & worker health
 
@@ -169,15 +212,18 @@ The queue-health board (`/platform/queue-health`) shares `HEALTH_REDIS_URL` with
 
 - `QUEUE_HEALTH_WEDGE_THRESHOLD_SECONDS` (default `120`) — a worker counts as "wedged" when its current RUNNING flow_run has not beat within this many seconds. Lower = more aggressive detection; raise if you see false positives on slow components.
 - `QUEUE_HEALTH_POLL_INTERVAL_MS` (default `5000`) — snapshot tick cadence. One tick per cluster runs (gated by a Redis leader lock).
-- `QUEUE_HEALTH_COMPLETED_SCAN_CEILING` (default `500`) — maximum number of BullMQ completed jobs scanned per tick to compute the 1h completed window. When all scanned jobs fall inside the window, the UI shows `500+`.
+- `QUEUE_HEALTH_COMPLETED_SCAN_CEILING` (default `500`) — the count of successful runs of the last hour stops here for each tier, and the UI shows `500+`. A run counts by the time at which it was queued.
 
-Runner workers must include the `queue` field in their heartbeat payload (shipped 2026-05-23). Older workers without the field render `queue: —` until they redeploy.
+Everything on this board about runs and workers comes from the database. `runs-high`, `runs-default` and `runs-low` are the names of the three priority tiers; a worker shows those that it serves.
 
 ### Queue metrics — Prometheus / KEDA scrape target
 
 `GET /admin/queue-metrics` (JSON) and `GET /admin/queue-metrics/prometheus`
-(Prometheus exposition format) expose per-queue job counts
-(waiting/active/delayed/failed) for dashboarding and KEDA autoscaling. The two
+(Prometheus exposition format) expose counts for dashboarding and KEDA autoscaling:
+the runs of each priority tier (`runs-high`, `runs-default`, `runs-low`), counted in
+the database, and the jobs of `usage-retry`. Waiting: can start now. Delayed: waits
+for the time of its next attempt. Active: a worker has it. Failed: runs of the last
+24 hours that failed or ran out of time. The two
 routes have deliberately **different auth** (SSE-scaling ADR §5, M1):
 
 - `GET /admin/queue-metrics` requires a user JWT with `PLATFORM_ADMIN` — same as
