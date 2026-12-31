@@ -458,7 +458,7 @@ describe('RemoteTriggersClientService', () => {
       },
     });
     try {
-      const client = new RemoteTriggersClientService({ baseUrl: srvSlow.url, token, pingIntervalMs: 30 });
+      const client = new RemoteTriggersClientService({ baseUrl: srvSlow.url, token, pingIntervalMs: 400 });
       await client.createPollFunction('sqs', 'sqs-receive-messages')(
         { vendor: 'sqs', componentName: 'sqs-receive-messages', config: {} },
         {},
@@ -466,7 +466,7 @@ describe('RemoteTriggersClientService', () => {
           signal: new AbortController().signal,
           receiveForMs: 5000,
           onMessage: async () => {
-            await new Promise((r) => setTimeout(r, 120));
+            await new Promise((r) => setTimeout(r, 1_300));
           },
           onNotHandedOver: async () => {},
         },
