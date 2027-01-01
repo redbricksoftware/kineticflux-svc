@@ -63,7 +63,7 @@ function refreshCookieOptions(maxAgeMs: number, req: Request): CookieOptions {
   };
 }
 
-function setRefreshCookie(res: Response, req: Request, session: BuiltSession): void {
+export function setRefreshCookie(res: Response, req: Request, session: BuiltSession): void {
   res.cookie(REFRESH_COOKIE_NAME, session.refreshToken, refreshCookieOptions(session.refreshMaxAgeMs, req));
 }
 

@@ -81,7 +81,7 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
       useFactory: (config: ConfigService): string => config.get<string>('WEB_BASE_URL') ?? 'http://localhost:5173',
     },
   ],
-  exports: [RolesAndPermissionService, UserService, JwtModule, AccessTokenGuard, RefreshTokenGuard, PermissionsRESTGuard, ACCESS_TOKEN_SECRET_INJECT],
+  exports: [AuthService, RolesAndPermissionService, UserService, JwtModule, AccessTokenGuard, RefreshTokenGuard, PermissionsRESTGuard, ACCESS_TOKEN_SECRET_INJECT, WEB_BASE_URL_INJECT],
   controllers: [AuthController, AdminUserController],
 })
 export class AuthModule implements OnApplicationBootstrap {

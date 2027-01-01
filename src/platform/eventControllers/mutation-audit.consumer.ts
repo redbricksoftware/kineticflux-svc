@@ -848,6 +848,51 @@ export class MutationAuditConsumer {
     return this.membershipByStaff('membership.deleted', p);
   }
 
+  // ─── invitation.* (org email invitations; never store plaintext token or tokenHash) ─
+
+  @OnEvent('invitation.created')
+  onInvitationCreated(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actorStrict(p), 'invitation.created', asStringOrNull(p['organizationId']), 'organization_invitation', asStringOrNull(p['invitationId']), {
+      roleENUM: p['roleENUM'] ?? null,
+      email: p['email'] ?? null,
+      invitationSent: p['invitationSent'] ?? null,
+    });
+  }
+
+  @OnEvent('invitation.resent')
+  onInvitationResent(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actorStrict(p), 'invitation.resent', asStringOrNull(p['organizationId']), 'organization_invitation', asStringOrNull(p['invitationId']), {
+      roleENUM: p['roleENUM'] ?? null,
+      email: p['email'] ?? null,
+      invitationSent: p['invitationSent'] ?? null,
+    });
+  }
+
+  @OnEvent('invitation.revoked')
+  onInvitationRevoked(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actorStrict(p), 'invitation.revoked', asStringOrNull(p['organizationId']), 'organization_invitation', asStringOrNull(p['invitationId']), {
+      roleENUM: p['roleENUM'] ?? null,
+    });
+  }
+
+  @OnEvent('invitation.accepted')
+  onInvitationAccepted(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actorStrict(p), 'invitation.accepted', asStringOrNull(p['organizationId']), 'organization_invitation', asStringOrNull(p['invitationId']), {
+      roleENUM: p['roleENUM'] ?? null,
+      acceptedByUserId: asStringOrNull(p['acceptedByUserId']),
+      roleMembershipId: asStringOrNull(p['roleMembershipId']),
+    });
+  }
+
+  @OnEvent('invitation.accept_blocked')
+  onInvitationAcceptBlocked(p: Record<string, unknown>): Promise<void> {
+    return this.record(this.actor(p), 'invitation.accept_blocked', asStringOrNull(p['organizationId']), 'organization_invitation', asStringOrNull(p['invitationId']), {
+      roleENUM: p['roleENUM'] ?? null,
+      reason: p['reason'] ?? null,
+      blockedPermissions: Array.isArray(p['blockedPermissions']) ? p['blockedPermissions'] : [],
+    });
+  }
+
   private async membershipByStaff(action: string, p: Record<string, unknown>): Promise<void> {
     if (!getImpersonationContext()) return;
     const roleId = asStringOrNull(p['roleId']);

@@ -334,6 +334,12 @@ export class AuthService {
     return session ?? null;
   }
 
+  /** Opens a fresh session for an active user (used after accepting an invitation as a new account). */
+  async openSessionForUser(userId: string, replacedToken?: string | null): Promise<BuiltSession> {
+    if (replacedToken) await this.endReplacedSession(replacedToken, userId);
+    return this.buildSession(userId, () => true);
+  }
+
   /**
    * Opens a session if `mayOpen` still holds. Whatever ends all sessions of a
    * person changes the user row and deletes the sessions. With that row locked,
