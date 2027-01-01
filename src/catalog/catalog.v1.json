@@ -47169,8 +47169,8 @@
       "version": 1
     },
     {
-      "aiSummary": "Makes an HTTP/HTTPS request to any public URL. Supports GET/POST/PUT/PATCH/DELETE/HEAD, headers, query params, JSON, raw, or form-urlencoded body, with auth taken from a required `generic_http` Connection (none, bearer, basic, API key, or OAuth2 client credentials). SSRF-guarded (private/internal addresses are blocked), responses capped at 10 MB. Emits only the response body — a non-2xx response fails the vertex. Transient failures (408, 429, 5xx, network errors) are auto-retried for idempotent methods; POST/PATCH retry only when the request provably never reached the server, unless the user opts in.",
-      "aiSystemPromptNotes": "**When to use:** calling any third-party REST API that doesn't have a dedicated kineticflux connector yet, or hitting a public webhook endpoint. Auth comes from the Connection picker (none, bearer, basic, API key, OAuth2 client credentials) — create the connection in Settings → Connectors first, also for a public endpoint.\n\n**When NOT to use:** prefer the dedicated connector component when one exists (e.g., `slack-post-message` instead of HTTP to `slack.com/api/chat.postMessage`, `salesforce-query` instead of HTTP to the Salesforce REST API) — the connector handles auth refresh, pagination, and rate-limit semantics for you. For LLM-callable tool variants (agent integration), use `http-request-tool`. For large file downloads (>10 MB), use the connector's signed-url variant (`s3-signed-url`, `azure-blob-signed-url`) rather than streaming the file through HTTP request.\n\n**Output shape:** exactly one output, `body`. A JSON content-type is parsed into an object (an empty body becomes `null`); anything else arrives as a string; HEAD returns `''`. There is NO status-code output — a non-2xx response THROWS and fails the vertex, so do not wire `if-then-split` expecting to branch on a status field. To tolerate an expected error status, handle it with the flow's error path rather than a downstream branch.\n\n**Composition hints:** common upstream — `template-render` (build dynamic URL or body), `json-transform` (assemble headers). Common downstream — `json-transform` / `data-mapper` (extract fields from the response), `record-artifact` (persist the response body), `if-then-split` (branch on a VALUE inside the parsed body, e.g. `body.status === \"open\"`).\n\n**Retries:** GET/HEAD/PUT/DELETE auto-retry on the configured statuses (default 408, 429, 500, 502, 503, 504) and on transient network errors, up to Max Attempts. A GET counts as a write, and is sent once, when its query has `_method` or a header X-HTTP-Method-Override, X-HTTP-Method, X-Method-Override or X-Method names a method that writes. This also holds for the address after a redirect. POST/PATCH retry only on 429 and on network failures that provably never reached the server, because re-sending them could duplicate a write — enable \"Retry Non-Idempotent Methods\" only when the endpoint is safe to call twice (e.g. it takes an idempotency key). The timeout is per attempt and spans the whole redirect chain.\n\n**Auth / setup:** the Connection is always required and must be a `generic_http` connector. If the target is unauthenticated, pick a `generic_http` connection whose auth type is NONE; the step does not run with an empty Connection. Follow Redirects is off by default; when enabled, credential headers — including auth headers typed into the Headers input — are stripped on any hop that crosses origin.",
+      "aiSummary": "Makes an HTTP/HTTPS request to any public URL. Supports GET/POST/PUT/PATCH/DELETE/HEAD, headers, query params, JSON, raw, or form-urlencoded body, with auth taken from an optional `generic_http` Connection (none, bearer, basic, API key, or OAuth2 client credentials). SSRF-guarded (private/internal addresses are blocked), responses capped at 10 MB. Emits only the response body — a non-2xx response fails the vertex. Transient failures (408, 429, 5xx, network errors) are auto-retried for idempotent methods; POST/PATCH retry only when the request provably never reached the server, unless the user opts in.",
+      "aiSystemPromptNotes": "**When to use:** calling any third-party REST API that doesn't have a dedicated kineticflux connector yet, or hitting a public webhook endpoint. Auth comes from the Connection picker (none, bearer, basic, API key, OAuth2 client credentials) — create the connection in Settings → Connectors first. A public endpoint needs no connection.\n\n**When NOT to use:** prefer the dedicated connector component when one exists (e.g., `slack-post-message` instead of HTTP to `slack.com/api/chat.postMessage`, `salesforce-query` instead of HTTP to the Salesforce REST API) — the connector handles auth refresh, pagination, and rate-limit semantics for you. For LLM-callable tool variants (agent integration), use `http-request-tool`. For large file downloads (>10 MB), use the connector's signed-url variant (`s3-signed-url`, `azure-blob-signed-url`) rather than streaming the file through HTTP request.\n\n**Output shape:** exactly one output, `body`. A JSON content-type is parsed into an object (an empty body becomes `null`); anything else arrives as a string; HEAD returns `''`. There is NO status-code output — a non-2xx response THROWS and fails the vertex, so do not wire `if-then-split` expecting to branch on a status field. To tolerate an expected error status, handle it with the flow's error path rather than a downstream branch.\n\n**Composition hints:** common upstream — `template-render` (build dynamic URL or body), `json-transform` (assemble headers). Common downstream — `json-transform` / `data-mapper` (extract fields from the response), `record-artifact` (persist the response body), `if-then-split` (branch on a VALUE inside the parsed body, e.g. `body.status === \"open\"`).\n\n**Retries:** GET/HEAD/PUT/DELETE auto-retry on the configured statuses (default 408, 429, 500, 502, 503, 504) and on transient network errors, up to Max Attempts. A GET counts as a write, and is sent once, when its query has `_method` or a header X-HTTP-Method-Override, X-HTTP-Method, X-Method-Override or X-Method names a method that writes. This also holds for the address after a redirect. POST/PATCH retry only on 429 and on network failures that provably never reached the server, because re-sending them could duplicate a write — enable \"Retry Non-Idempotent Methods\" only when the endpoint is safe to call twice (e.g. it takes an idempotency key). The timeout is per attempt and spans the whole redirect chain.\n\n**Auth / setup:** the Connection must be a `generic_http` connector. Leave it empty only if the target takes requests without a login: the request is then sent without credentials. Follow Redirects is off by default; when enabled, credential headers — including auth headers typed into the Headers input — are stripped on any hop that crosses origin.",
       "category": "CONNECTOR",
       "changelog": [
         {
@@ -47228,6 +47228,13 @@
           "releasedAt": "2026-12-23",
           "summary": "A value that is missing, or that has dots, a \"#\" or a \"?\", cannot change the address.",
           "version": 9
+        },
+        {
+          "breaking": false,
+          "details": "Connection may stay empty. The request is then sent without credentials, as with a connection whose authentication is \"None\". Nothing changes for a step that has a connection.",
+          "releasedAt": "2026-12-31",
+          "summary": "A request without a login needs no connection.",
+          "version": 10
         }
       ],
       "componentId": "kineticflux.http_request",
@@ -47236,10 +47243,10 @@
       "icon": "Globe",
       "inputs": [
         {
-          "displayName": "Connection",
-          "info": "Pick a connection (or create one in Settings → Connectors). Defines the auth scheme used for the request.",
+          "displayName": "Connection (optional)",
+          "info": "The login that the request is sent with. Pick a connection, or create one in Settings → Connectors. Leave it empty for an address that needs no login.",
           "name": "connectorInstanceId",
-          "required": true,
+          "required": false,
           "type": "CONNECTOR_INSTANCE",
           "vendor": "generic_http"
         },
@@ -47385,7 +47392,7 @@
       },
       "toolEligible": true,
       "vendor": "kineticflux",
-      "version": 9
+      "version": 10
     },
     {
       "aiSummary": "Exposes an HTTP endpoint as an LLM-callable tool — the agent component receives this as a tool with a name and a description. URL, method (GET/POST/PUT/PATCH/DELETE), and headers are fixed at design time. At runtime, the LLM decides when to call it and, for POST/PUT/PATCH, writes the request body; it can change nothing else. Returns the response body as text. SSRF-guarded same as `http-request`.",
