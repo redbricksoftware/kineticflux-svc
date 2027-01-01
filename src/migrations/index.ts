@@ -122,6 +122,7 @@ import { CreateRefusedFlowComputeAndCreditLimitStates1781540000000 } from './178
 import { CreateTierRoutings1781560000000 } from './1781560000000-CreateTierRoutings.js';
 import { CreateRunnerV1Functions1781570000000 } from './1781570000000-CreateRunnerV1Functions.js';
 import { PrepareRunsForWorkers1781580000000 } from './1781580000000-PrepareRunsForWorkers.js';
+import { CreateOrganizationInvitations1781590000000 } from './1781590000000-CreateOrganizationInvitations.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -254,4 +255,5 @@ export const MIGRATIONS = [
   CreateTierRoutings1781560000000,
   CreateRunnerV1Functions1781570000000,
   PrepareRunsForWorkers1781580000000,
+  CreateOrganizationInvitations1781590000000,
 ];

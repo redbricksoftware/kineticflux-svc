@@ -83,6 +83,7 @@ import { AssistMessage } from './assist/entities/assist-message.entity.js';
 import { AssistTurnLease } from './assist/entities/assist-turn-lease.entity.js';
 import { AssistUndoSnapshot } from './assist/entities/assist-undo-snapshot.entity.js';
 import { AssistUserConfig } from './assist-config/entities/assist-user-config.entity.js';
+import { OrganizationInvitation } from './organization/entities/organizationInvitation.entity.js';
 import { RefusedFlowCompute } from './runs/entities/refusedFlowCompute.entity.js';
 import { CreditLimitState } from './token-svc/entities/creditLimitState.entity.js';
 import { UnsentUsage } from './token-svc/entities/unsent-usage.entity.js';
@@ -136,6 +137,7 @@ export const ENTITIES = [
   OAuthPendingAuthorization,
   OAuthRefreshToken,
   Organization,
+  OrganizationInvitation,
   OrganizationVault,
   OrgProServiceConfig,
   OrgVaultRecoveryShare,

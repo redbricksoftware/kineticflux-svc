@@ -9,7 +9,9 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { keepAnAdministrator } from '../../auth/helpers/keepAnAdministrator.js';
 import { StringUtil } from '../../utils/string.util.js';
 import type { ListMembershipsQueryDTO } from '../dto/listMemberships.dto.js';
-import { PLATFORM_EXCLUDED_PERMISSIONS } from '../../auth/services/platformExcludedPermissions.js';
+import { PLATFORM_ROLES, authorityIn, confersVaultAuthority, evaluateRoleGrant } from '../helpers/roleGrantPolicy.js';
+
+export { confersVaultAuthority };
 
 /**
  * Turns a violation of the active-membership unique index into a 409. Removed
@@ -25,49 +27,6 @@ function rethrowDuplicateAsConflict(err: unknown): never {
 }
 
 const ONLY_AN_OWNER = 'only_an_owner_manages_owners';
-const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
-
-/**
- * SVC-SEC-002 — vault crypto-AUTHORITY permissions that a caller whose
- * MEMBERSHIP_MANAGE is PLATFORM-derived (a null-org membership that the
- * permission-evaluator applies to EVERY org) must never confer on anyone,
- * cross-org, through a role grant.
- *
- * Derived from the single source of truth `PLATFORM_EXCLUDED_PERMISSIONS`
- * (auth/services/platformExcludedPermissions.ts) MINUS the read-only
- * `VIEW_ORG_VAULT_STATUS`, which the RBAC seed deliberately grants to the
- * baseline MEMBER role (rbacSeed GRANT_MATRIX line 314). Gating teammate
- * assignment on a read-only status permission would over-block ordinary
- * MEMBER/VIEWER/OPERATOR grants — the escalation SVC-SEC-002 closes is the
- * acquisition of MANAGE_ORG_VAULT (full key-management authority), not vault
- * status visibility. Any NEW crypto-AUTHORITY permission added to
- * PLATFORM_EXCLUDED_PERMISSIONS automatically joins this block set (only the one
- * documented read-only carve-out is excluded), so the guard stays in lockstep
- * with the vault-isolation invariant rather than hardcoding {ADMIN, OWNER}.
- * See docs/superpowers/specs/2026-05-08-vault-per-org-cryptographic-isolation-design.md §11.4.
- */
-const PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS: ReadonlySet<PermissionENUM> = new Set([...PLATFORM_EXCLUDED_PERMISSIONS].filter((p) => p !== PermissionENUM.VIEW_ORG_VAULT_STATUS));
-
-/**
- * The set of `PermissionENUM`s a role's seeded grants confer, read from the
- * eager-loaded `role.rolePermissions[].permission` relation. Pure — derives the
- * role→permission intersection from the DB seed output (the true source of
- * truth) rather than a hardcoded role literal, so it tracks any future role or
- * grant change.
- */
-function rolePermissionEnums(role: Role | null | undefined): Set<PermissionENUM> {
-  const out = new Set<PermissionENUM>();
-  for (const rp of role?.rolePermissions ?? []) {
-    const pe = rp?.permission?.permissionENUM;
-    if (pe) out.add(pe);
-  }
-  return out;
-}
-
-/** Whether a role is one that platform staff may not grant (SVC-SEC-002). */
-export function confersVaultAuthority(role: Role): boolean {
-  return [...rolePermissionEnums(role)].some((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
-}
 
 /**
  * Org-membership row shape returned by `GET /organizations/:orgId/memberships`.
@@ -359,62 +318,17 @@ export class MembershipService {
    *    Forbidden (never a silent no-op) and emit a privileged-security audit row.
    */
   private async assertMayGrantPrivilegedRole(organizationId: string, actorUserId: string, actingUserId: string, role: Role, targetUserId: string, operation: 'create' | 'update', roleMembershipId: string | null): Promise<void> {
-    const allConferred = rolePermissionEnums(role);
-    if (allConferred.size === 0) {
-      // Fail CLOSED: cannot verify what this role confers, so we cannot verify it
-      // does NOT confer vault authority. Reject unconditionally — do not fall
-      // through to the genuine-org-admin check below, since that check itself
-      // trusts a `rolePermissions` relation that may be equally unreliable here.
-      await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, [], roleMembershipId, 'empty_role_permissions_relation');
-      throw new ForbiddenException(`Role ${role.roleENUM ?? role.roleId} loaded with an empty or absent rolePermissions relation — cannot verify role permissions, so the grant is rejected (SVC-SEC-002 fail-closed).`);
-    }
-
-    const conferredForbidden = [...allConferred].filter((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
-    // The session of an impersonation ends; a role that staff gave themselves or each other in it would stay.
-    // As in firstOwner.service.ts: platform staff do not get the vault keys of an organization.
-    if (actingUserId !== actorUserId && conferredForbidden.length > 0 && (targetUserId === actorUserId || (await this.isPlatformStaff(targetUserId)))) {
-      await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, conferredForbidden, roleMembershipId, 'staff_account_during_impersonation');
-      throw new ForbiddenException(`You cannot give platform staff the role ${role.roleENUM ?? role.name} while you act as somebody else.`);
-    }
-
-    const actor = await this.authorityIn(this.userRepo.manager, actingUserId, organizationId);
-    if (actor.permissions.has(PermissionENUM.MEMBERSHIP_MANAGE)) {
-      const beyond = [...allConferred].filter((p) => !actor.permissions.has(p));
-      if (beyond.length === 0 && (role.roleENUM !== RoleENUM.OWNER || actor.isOwner)) return;
-      await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, beyond, roleMembershipId, beyond.length > 0 ? 'beyond_own_permissions' : ONLY_AN_OWNER);
-      throw new ForbiddenException(role.roleENUM === RoleENUM.OWNER ? 'Only an owner of the organization can make somebody an owner.' : `You cannot give somebody the role ${role.roleENUM ?? role.name}, because it allows more than your own role.`);
-    }
-
-    if (conferredForbidden.length === 0) return; // non-vault role — always assignable.
-
-    // Platform-derived caller attempting a cross-org vault-authority grant.
-    await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, conferredForbidden, roleMembershipId);
-    throw new ForbiddenException(
-      `Role ${role.roleENUM ?? role.roleId} confers organization vault-key authority (${conferredForbidden.join(', ')}) and cannot be granted by a platform-derived membership manager in another organization (SVC-SEC-002). ` +
-        `Platform operators must use time-boxed, audited PLATFORM_IMPERSONATE for cross-org work.`,
-    );
-  }
-
-  /**
-   * What the user's active memberships of THIS org confer. A null-org platform
-   * membership is left out, so platform-derived authority is NOT treated as genuine
-   * org authority (the whole point of SVC-SEC-002). Read from the primary: a lagging
-   * replica must not decide this.
-   */
-  private async authorityIn(em: EntityManager, userId: string, organizationId: string): Promise<{ isOwner: boolean; permissions: Set<PermissionENUM> }> {
-    const memberships = await em.find(RoleMembership, {
-      where: { userId, organizationId, isActive: true },
-      relations: { role: { rolePermissions: { permission: true } } },
+    const decision = await evaluateRoleGrant({
+      em: this.userRepo.manager,
+      organizationId,
+      actorUserId,
+      actingUserId,
+      role,
+      targetUserId,
     });
-    return {
-      isOwner: memberships.some((m) => m.role?.roleENUM === RoleENUM.OWNER),
-      permissions: new Set(memberships.flatMap((m) => [...rolePermissionEnums(m.role)])),
-    };
-  }
-
-  /** From the primary, like `authorityIn`. */
-  private async isPlatformStaff(userId: string): Promise<boolean> {
-    return (await this.userRepo.manager.findOne(RoleMembership, { where: { userId, organizationId: IsNull(), isActive: true } })) !== null;
+    if (decision.allowed) return;
+    await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, decision.blockedPermissions, roleMembershipId, decision.reason);
+    throw new ForbiddenException(decision.message);
   }
 
   /**
@@ -423,7 +337,7 @@ export class MembershipService {
    */
   private async assertMayChangeMembership(em: EntityManager, organizationId: string, actorUserId: string, actingUserId: string, roleMembershipId: string, operation: 'update' | 'delete'): Promise<void> {
     const held = await em.findOne(RoleMembership, { where: { roleMembershipId, organizationId, isActive: true }, relations: { role: true } });
-    if (held?.role?.roleENUM !== RoleENUM.OWNER || (await this.authorityIn(em, actingUserId, organizationId)).isOwner) return;
+    if (held?.role?.roleENUM !== RoleENUM.OWNER || (await authorityIn(em, actingUserId, organizationId)).isOwner) return;
     await this.emitGrantBlocked(organizationId, actorUserId, held.userId, RoleENUM.OWNER, operation, [], roleMembershipId, ONLY_AN_OWNER);
     throw new ForbiddenException('Only an owner of the organization can change or remove an owner.');
   }
