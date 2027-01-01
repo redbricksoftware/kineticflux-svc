@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -20,7 +20,6 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
-import { type ActingRequest, actingUserOf, evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import type { GraphUpgrade } from '@kineticflux/shared-dto/upgrade';
 import { ComponentUpgradeDTO } from '../dto/componentUpgrade.dto.js';
 import { FlowService } from '../services/flow.service.js';
@@ -56,16 +55,14 @@ export class FlowController {
   @ApiOperation({
     summary: 'Create a flow',
     description:
-      'Creates a new flow inside the organization with an empty graph by default. It is published at once if the caller has FLOW_PUBLISH and the graph is complete, else it is a draft (`publishedVersionId` is null). A step without `componentVersion` gets the live version of its component, and with it the defaults of the published manifest. Emits flow.created. Requires FLOW_EDIT.',
+      'Creates a new flow inside the organization with an empty graph by default. It is a draft (`publishedVersionId` is null) until it is published with POST /flows/:flowId/publish. A step without `componentVersion` gets the live version of its component, and with it the defaults of the published manifest. Emits flow.created. Requires FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiCreatedResponse({ type: FlowWithTriggerSecretsDTO, description: 'The newly-created flow, with the one-time `triggerSecrets` of the webhook triggers in its graph.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateFlowDTO, @CurrentUser() user: RequestUser, @Req() request: ActingRequest) {
-    const acting = actingUserOf(request);
-    const mayPublish = acting !== undefined && evaluateUserPermissions(acting, organizationId, { requireAll: [PermissionENUM.FLOW_PUBLISH] });
-    return this.flowService.create(organizationId, body, user.sub, mayPublish);
+  async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateFlowDTO, @CurrentUser() user: RequestUser) {
+    return this.flowService.create(organizationId, body, user.sub);
   }
 
   @Get(':flowId')

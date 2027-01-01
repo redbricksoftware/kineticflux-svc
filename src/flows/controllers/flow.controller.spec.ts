@@ -1,6 +1,6 @@
 import { NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { CreateFlowDTO, Flow, PermissionENUM } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { FlowService } from '../services/flow.service.js';
@@ -98,22 +98,10 @@ describe('FlowController', () => {
         basedOnTemplateId: TEMPLATE_ID,
       };
 
-      const result = await controller.create(ORG, dto, USER, { user: USER });
+      const result = await controller.create(ORG, dto, USER);
 
-      expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR, false);
+      expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR);
       expect(result).toBe(flow);
-    });
-
-    // svc-058-04
-    it.each([
-      ['FLOW_PUBLISH in the organization', [{ organizationId: ORG, permissions: [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH] }], undefined, true],
-      ['FLOW_EDIT alone', [{ organizationId: ORG, permissions: [PermissionENUM.FLOW_EDIT] }], undefined, false],
-      ['FLOW_PUBLISH in another organization', [{ organizationId: TEMPLATE_ID, permissions: [PermissionENUM.FLOW_PUBLISH] }], undefined, false],
-      ['FLOW_PUBLISH, in the name of somebody without it', [{ organizationId: ORG, permissions: [PermissionENUM.FLOW_PUBLISH] }], { effectiveUserId: 'u', effectiveUserPermissions: [] }, false],
-    ])('may publish the new flow with %s: no more than that', async (_who, userPermissions, impersonation, mayPublish) => {
-      service.create.mockResolvedValueOnce(buildFlow());
-      await controller.create(ORG, { name: 'x' }, USER, { user: { sub: ACTOR, userPermissions }, impersonation });
-      expect(service.create).toHaveBeenCalledWith(ORG, { name: 'x' }, ACTOR, mayPublish);
     });
 
     it('returns the created flow when basedOnTemplateId is omitted', async () => {
@@ -122,9 +110,9 @@ describe('FlowController', () => {
 
       const dto: CreateFlowDTO = { name: 'Test Flow' };
 
-      const result = await controller.create(ORG, dto, USER, { user: USER });
+      const result = await controller.create(ORG, dto, USER);
 
-      expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR, false);
+      expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR);
       expect(result.basedOnTemplateId).toBeNull();
     });
   });

@@ -151,10 +151,9 @@ export class FlowService {
   ) {}
 
   /**
-   * The new flow is live at once only if its creator may publish and `publish()` would accept the graph
-   * and its schedules. Otherwise it is a draft: this route asks for FLOW_EDIT alone (svc-057-02, svc-058-04, D116).
+   * A new flow is always a draft: nothing runs by itself until somebody publishes it.
    */
-  async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string, mayPublish = false): Promise<FlowWithTriggerSecretsDTO> {
+  async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<FlowWithTriggerSecretsDTO> {
     // Asks DNS, so before the transaction.
     if (dto.webhookUrl) await assertWebhookAddress(dto.webhookUrl);
     // The secrets of its triggers are named after it, before the transaction that creates it.
@@ -182,7 +181,6 @@ export class FlowService {
           flowFailureContact: dto.flowFailureContact ?? null,
           webhookUrl: dto.webhookUrl ?? null,
           webhookSecretRefId: dto.webhookSecretRefId ?? null,
-          publish: mayPublish,
           // User-supplied graph — must be structurally validated.
           validate: true,
         },
@@ -320,7 +318,6 @@ export class FlowService {
           basedOnTemplateId: source.basedOnTemplateId ?? null,
           flowFailureContact: source.flowFailureContact ?? null,
           executionTargetAgentId: source.executionTargetAgentId ?? null,
-          publish: false,
           // The source graph is already-persisted, previously-validated version
           // data. Like revert(), copy it verbatim and only rebuild bindings —
           // do NOT re-run structure validation. This trusts stored data and
@@ -354,8 +351,7 @@ export class FlowService {
 
   /**
    * Shared transactional body for create() and duplicate(): saves the Flow row,
-   * bootstraps v1, wires pointers, and rebuilds secret bindings and triggers. `publish` asks
-   * for publishedVersionId to be set to v1, which is done if the graph is complete and its schedules can run.
+   * bootstraps v1 as its draft, and rebuilds secret bindings and triggers.
    * MUST run inside a transaction (`em`).
    */
   private async insertFlowWithV1(
@@ -374,7 +370,6 @@ export class FlowService {
       webhookUrl?: string | null;
       webhookSecretRefId?: string | null;
       executionTargetAgentId?: string | null;
-      publish: boolean;
       validate: boolean;
     },
     sent: FlowGraph,
@@ -387,11 +382,7 @@ export class FlowService {
       this.refuseNewerSteps(liveSteps, 'saved');
       await this.validateGraphStructure(live, fields.organizationId, em);
     }
-    // Decided before anything is saved, so that a flow which goes live never lacks one of its triggers.
-    const publish = fields.publish && openUpgrades(liveSteps).length === 0 && (await this.whyNotPublishable(live, fields.organizationId, em)) === null && (await this.triggerSync.findInvalidSchedules(em, fields.organizationId, live)).length === 0;
     if (fields.webhookSecretRefId) await assertWebhookSecret(em, fields.organizationId, fields.webhookSecretRefId);
-    // Like publish(): a flow that goes live needs its connections (D19, svc-929-01).
-    if (publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, live);
 
     const created: Flow = await em.save(Flow, {
       flowId: fields.flowId,
@@ -421,16 +412,11 @@ export class FlowService {
       overrideVersionNumber: 1,
     });
 
-    const publishedVersionId = publish ? v1.flowVersionId : null;
-    await em.update(Flow, { flowId: created.flowId, organizationId: fields.organizationId }, { publishedVersionId, draftVersionId: v1.flowVersionId });
+    await em.update(Flow, { flowId: created.flowId, organizationId: fields.organizationId }, { draftVersionId: v1.flowVersionId });
 
-    if (publish) await em.update(FlowVersion, { flowVersionId: v1.flowVersionId, organizationId: fields.organizationId }, { publishedAt: new Date() });
-
-    created.publishedVersionId = publishedVersionId;
     created.draftVersionId = v1.flowVersionId;
 
-    // v1 is BOTH pointers (create) or the draft alone (duplicate) — either way
-    // it is the only live version, so there is nothing else to retain.
+    // v1 is the only version, so there is nothing else to retain.
     //
     // F1 (roulette): a validate=false caller (duplicate) is copying an
     // already-persisted, trusted graph, exactly like revert(). Route it through

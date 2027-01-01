@@ -99,6 +99,7 @@ describe('Triggers of a flow from creation to restore (e2e)', () => {
 
   it('a draft changes nothing about the live triggers until it is published, and a revert brings them back', async () => {
     const flow = await create(hook(true), daily('09:00'));
+    const { publishedVersionId } = jsonBody<{ publishedVersionId: string }>(await publish(flow.flowId));
     const live = await triggers(flow.flowId);
 
     await save(flow.flowId, hook(false), step('second', { componentId: 'generic.webhook_trigger', requireSignature: false }));
@@ -117,7 +118,7 @@ describe('Triggers of a flow from creation to restore (e2e)', () => {
     });
 
     await ds.getRepository(Trigger).update({ triggerId: live.daily.triggerId }, { nextFireAt: new Date(0) });
-    await as(editor, 'post', `${base}/${flow.flowId}/revert/${flow.publishedVersionId}`).expect(200);
+    await as(editor, 'post', `${base}/${flow.flowId}/revert/${publishedVersionId}`).expect(200);
     const back = await triggers(flow.flowId);
     expect(back).toMatchObject({
       hook: { triggerId: live.hook.triggerId, config: { signatureStrategy: 'HMAC_SHA256' } },

@@ -461,6 +461,12 @@ describe('Flows CRUD (e2e)', () => {
 
       const flowId: string = jsonBody<FlowBody>(createRes).flowId;
 
+      // A new flow is a draft, also for somebody who may publish it.
+      expect(jsonBody<{ publishedVersionId: string | null }>(createRes).publishedVersionId).toBeNull();
+      await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ inputs: {} }).expect(409);
+      const publishRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
+      expect(publishRes.body).toMatchObject({ publishedVersionNumber: 1 });
+
       const runRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ inputs: {} });
 
       expect([200, 201]).toContain(runRes.status);
