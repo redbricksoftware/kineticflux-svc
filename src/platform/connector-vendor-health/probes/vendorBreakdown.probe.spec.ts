@@ -87,7 +87,7 @@ describe('VendorBreakdownProbe', () => {
     await new VendorBreakdownProbe(asRepo(repo)).probe();
     const sql = repo.query.mock.calls[0][0];
     expect(sql).toMatch(/vendor <> ALL\(\$1\)/);
-    expect(repo.query.mock.calls[0][1]).toEqual([['core', 'kineticflux']]);
+    expect(repo.query.mock.calls[0][1]).toEqual([['core', 'kineticflux', 'generic']]);
     expect(sql).toMatch(/interval\s*'24 hours'/);
     expect(sql).toMatch(/GROUP BY/);
   });

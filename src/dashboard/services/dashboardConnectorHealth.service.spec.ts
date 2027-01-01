@@ -64,4 +64,11 @@ describe('DashboardConnectorHealthService', () => {
     const sql: string = flows.query.mock.calls[0][0];
     expect(sql).toContain('"deletedDate" IS NULL');
   });
+
+  it('excludes built-in namespaces including generic in both queries', async () => {
+    const { svc, frvr, flows } = build([], []);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
+    expect(frvr.query.mock.calls[0][0]).toContain("('core','kineticflux','generic')");
+    expect(flows.query.mock.calls[0][0]).toContain("('core','kineticflux','generic')");
+  });
 });

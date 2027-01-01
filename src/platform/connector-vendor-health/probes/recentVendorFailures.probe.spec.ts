@@ -90,7 +90,7 @@ describe('RecentVendorFailuresProbe', () => {
     await new RecentVendorFailuresProbe(asRepo(repo)).probe();
     const sql = repo.query.mock.calls[0][0];
     expect(sql).toMatch(/r\."vendor" <> ALL\(\$1\)/);
-    expect(repo.query.mock.calls[0][1]).toEqual([['core', 'kineticflux']]);
+    expect(repo.query.mock.calls[0][1]).toEqual([['core', 'kineticflux', 'generic']]);
     expect(sql).toMatch(/r\."status" IN \('FAILED', 'FAILED_HANDLED', 'TIMED_OUT'\)/);
     expect(sql).toMatch(/interval\s*'7 days'/);
     expect(sql).toMatch(/ORDER BY r\."createdAt" DESC/);

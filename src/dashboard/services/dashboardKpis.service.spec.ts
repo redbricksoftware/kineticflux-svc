@@ -107,4 +107,11 @@ describe('DashboardKpisService', () => {
     const sql: string = flowsRepo.query.mock.calls[0][0];
     expect(sql).toContain('"deletedDate" IS NULL');
   });
+
+  it('countActiveConnectors excludes built-in namespaces including generic', async () => {
+    const { svc, flowsRepo } = build([[{ succeeded: '0', failed: '0', ended: '0', total: '0', avg_latency_ms: null }], []], [[], []]);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
+    const sql: string = flowsRepo.query.mock.calls[0][0];
+    expect(sql).toContain("('core','kineticflux','generic')");
+  });
 });

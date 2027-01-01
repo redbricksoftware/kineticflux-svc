@@ -39,4 +39,11 @@ describe('DashboardConnectorStatusService', () => {
     const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
     expect(out).toEqual([]);
   });
+
+  it('excludes built-in namespaces including generic', async () => {
+    const { svc, repo } = build([]);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
+    const sql = repo.query.mock.calls[0][0];
+    expect(sql).toContain("('core','kineticflux','generic')");
+  });
 });
