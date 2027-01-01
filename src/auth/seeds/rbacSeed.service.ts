@@ -328,6 +328,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.FLOW_READ,
     PermissionENUM.FLOW_EDIT,
+    // Who builds a flow must be able to try it. A published schedule starts runs anyway.
+    PermissionENUM.FLOW_EXECUTE,
     PermissionENUM.FLOW_PUBLISH,
     PermissionENUM.FLOW_DELETE,
     PermissionENUM.DASHBOARD_VIEW,

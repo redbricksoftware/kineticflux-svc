@@ -150,6 +150,19 @@ function hasGrant(rpRows: ResolvedGrant[], roleEnum: RoleENUM, permEnum: Permiss
   return rpRows.some((rp) => rp.roleENUM === roleEnum && rp.permissionENUM === permEnum && !rp.revoked);
 }
 
+describe('who may run flows', () => {
+  it.each([
+    [RoleENUM.OWNER, true],
+    [RoleENUM.ADMIN, true],
+    [RoleENUM.MEMBER, true],
+    [RoleENUM.OPERATOR, true],
+    [RoleENUM.VIEWER, false],
+  ])('%s: %s', async (role, allowed) => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, role, PermissionENUM.FLOW_EXECUTE)).toBe(allowed);
+  });
+});
+
 // v1 simplification: only PLATFORM_ADMIN holds the 5 template/category write permissions.
 // TEMPLATE_CREATE_ORG and the (own) helper in canEditTemplate exist as forward-compat for
 // a v2 model that opens template authorship to org users. No org-scoped role (MEMBER /
