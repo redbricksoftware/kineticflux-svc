@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Logger, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Logger, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { IsUrl, MaxLength } from 'class-validator';
 import type { Response } from 'express';
@@ -114,6 +114,31 @@ function assertIdempotencyKey(value: string): void {
     if (code <= 0x1f || code === 0x7f) {
       throw new BadRequestException('Idempotency-Key header must not contain control characters');
     }
+  }
+}
+
+function isMissingUpstreamRoute(err: unknown): boolean {
+  if (!(err instanceof NotFoundException)) return false;
+  const res = err.getResponse();
+  if (res === null || typeof res !== 'object' || Array.isArray(res)) return false;
+  const body = res as Record<string, unknown>;
+  if (body.upstreamStatus !== 404) return false;
+  if (typeof body.code === 'string' && body.code.length > 0) return false;
+  return typeof body.message === 'string' && /^Cannot (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/i.test(body.message);
+}
+
+async function withBillingRouteGuard<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (isMissingUpstreamRoute(err)) {
+      throw new NotFoundException({
+        code: 'BILLING_NOT_CONFIGURED',
+        message: 'Billing service route is not configured',
+        upstreamStatus: 404,
+      });
+    }
+    throw err;
   }
 }
 
@@ -281,7 +306,7 @@ export class OrgTokenSvcController {
     assertIsoDate(to, 'to');
     await this.assertOrgKnown(orgId);
     const topN = Math.max(1, Math.min(50, Number(limit) || 5));
-    const raw = await this.client.adminGet<TokenSvcTopFlowsResponse>(`/v1/admin/usage/${orgId}/top-flows`, { from, to, limit: topN });
+    const raw = await withBillingRouteGuard(() => this.client.adminGet<TokenSvcTopFlowsResponse>(`/v1/admin/usage/${orgId}/top-flows`, { from, to, limit: topN }));
     return this.enrichment.enrich(orgId, raw);
   }
 
@@ -384,7 +409,7 @@ export class OrgTokenSvcController {
   @ApiOkResponse({ description: 'SubscriptionDTO — planKey/status/period/(Enterprise) terms.' })
   async billingSubscription(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<SubscriptionDTO> {
     await this.assertOrgKnown(orgId);
-    return this.client.adminGet<SubscriptionDTO>(`/v1/organizations/${orgId}/billing/subscription`);
+    return withBillingRouteGuard(() => this.client.adminGet<SubscriptionDTO>(`/v1/organizations/${orgId}/billing/subscription`));
   }
 
   @Get('billing/invoices')
@@ -396,7 +421,7 @@ export class OrgTokenSvcController {
   @ApiOkResponse({ description: 'Envelope: { items: InvoiceSummaryDTO[], nextCursor }.' })
   async billingInvoices(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string): Promise<InvoiceListDTO> {
     await this.assertOrgKnown(orgId);
-    return this.client.adminGet<InvoiceListDTO>(`/v1/organizations/${orgId}/billing/invoices`, { cursor, limit });
+    return withBillingRouteGuard(() => this.client.adminGet<InvoiceListDTO>(`/v1/organizations/${orgId}/billing/invoices`, { cursor, limit }));
   }
 
   @Post('billing/top-up-session')
@@ -409,7 +434,7 @@ export class OrgTokenSvcController {
   async billingTopUp(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CheckoutSessionRequestDto, @Headers('idempotency-key') idempotencyKey?: string): Promise<CheckoutSessionDTO> {
     if (idempotencyKey !== undefined) assertIdempotencyKey(idempotencyKey);
     await this.assertOrgKnown(orgId);
-    return this.client.adminPost<CheckoutSessionDTO>(`/v1/organizations/${orgId}/billing/top-up-session`, body, undefined, undefined, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined);
+    return withBillingRouteGuard(() => this.client.adminPost<CheckoutSessionDTO>(`/v1/organizations/${orgId}/billing/top-up-session`, body, undefined, undefined, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined));
   }
 
   @Post('billing/subscribe-session')
@@ -422,7 +447,7 @@ export class OrgTokenSvcController {
   async billingSubscribe(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CheckoutSessionRequestDto, @Headers('idempotency-key') idempotencyKey?: string): Promise<CheckoutSessionDTO> {
     if (idempotencyKey !== undefined) assertIdempotencyKey(idempotencyKey);
     await this.assertOrgKnown(orgId);
-    return this.client.adminPost<CheckoutSessionDTO>(`/v1/organizations/${orgId}/billing/subscribe-session`, body, undefined, undefined, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined);
+    return withBillingRouteGuard(() => this.client.adminPost<CheckoutSessionDTO>(`/v1/organizations/${orgId}/billing/subscribe-session`, body, undefined, undefined, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined));
   }
 
   @Post('billing/portal-session')
@@ -433,7 +458,7 @@ export class OrgTokenSvcController {
   @ApiOkResponse({ description: 'PortalSessionDTO — { url }.' })
   async billingPortal(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: PortalSessionRequestDto): Promise<PortalSessionDTO> {
     await this.assertOrgKnown(orgId);
-    return this.client.adminPost<PortalSessionDTO>(`/v1/organizations/${orgId}/billing/portal-session`, body);
+    return withBillingRouteGuard(() => this.client.adminPost<PortalSessionDTO>(`/v1/organizations/${orgId}/billing/portal-session`, body));
   }
 
   @Post('billing/cancel')
@@ -444,7 +469,7 @@ export class OrgTokenSvcController {
   @ApiOkResponse({ description: '{ canceled: true }' })
   async billingCancel(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<{ canceled: true }> {
     await this.assertOrgKnown(orgId);
-    return this.client.adminPost<{ canceled: true }>(`/v1/organizations/${orgId}/billing/cancel`);
+    return withBillingRouteGuard(() => this.client.adminPost<{ canceled: true }>(`/v1/organizations/${orgId}/billing/cancel`));
   }
 
   // ─── Entitlements & meter usage self-service ────────────────────────────────

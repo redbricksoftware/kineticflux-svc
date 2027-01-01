@@ -8,7 +8,7 @@
  * PermissionsRESTGuard is overridden to allow-all in the test module.
  */
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { Reflector } from '@nestjs/core';
 import { EventEmitter, once } from 'node:events';
@@ -770,6 +770,66 @@ describe('OrgTokenSvcController', () => {
         returnUrl: 'https://app.example.com/billing',
       });
       expect(await validate(goodPortal)).toEqual([]);
+    });
+  });
+
+  describe('missing upstream billing and top-flows routes', () => {
+    const checkoutBody = Object.assign(new CheckoutSessionRequestDto(), {
+      successUrl: 'https://app.example.com/success',
+      cancelUrl: 'https://app.example.com/cancel',
+    });
+    const portalBody = Object.assign(new PortalSessionRequestDto(), {
+      returnUrl: 'https://app.example.com/billing',
+    });
+
+    it.each([
+      ['billingSubscription', 'GET', () => controller.billingSubscription(ORG)],
+      ['billingInvoices', 'GET', () => controller.billingInvoices(ORG)],
+      ['billingTopUp', 'POST', () => controller.billingTopUp(ORG, checkoutBody)],
+      ['billingSubscribe', 'POST', () => controller.billingSubscribe(ORG, checkoutBody)],
+      ['billingPortal', 'POST', () => controller.billingPortal(ORG, portalBody)],
+      ['billingCancel', 'POST', () => controller.billingCancel(ORG)],
+      ['getTopFlows', 'GET', () => controller.getTopFlows(ORG, '2026-05-01', '2026-06-01')],
+    ] as const)('%s maps a missing upstream route 404 to BILLING_NOT_CONFIGURED', async (_name, method, invoke) => {
+      const upstream = new NotFoundException({
+        statusCode: 404,
+        message: `Cannot ${method} /v1/organizations/${ORG}/missing`,
+        error: 'Not Found',
+        upstreamStatus: 404,
+      });
+      if (method === 'GET') clientMock.adminGet.mockRejectedValueOnce(upstream);
+      else clientMock.adminPost.mockRejectedValueOnce(upstream);
+
+      await expect(invoke()).rejects.toMatchObject({
+        status: 404,
+        response: {
+          code: 'BILLING_NOT_CONFIGURED',
+          upstreamStatus: 404,
+        },
+      });
+    });
+
+    it('leaves domain 404 responses carrying a code untouched', async () => {
+      const domainNotFound = new NotFoundException({
+        code: 'SUBSCRIPTION_NOT_FOUND',
+        message: 'Subscription not found',
+        upstreamStatus: 404,
+      });
+      clientMock.adminGet.mockRejectedValueOnce(domainNotFound);
+
+      await expect(controller.billingSubscription(ORG)).rejects.toBe(domainNotFound);
+    });
+
+    it('leaves non-route 404 responses untouched', async () => {
+      const orgNotFound = new NotFoundException({
+        statusCode: 404,
+        message: 'Organization not found',
+        error: 'Not Found',
+        upstreamStatus: 404,
+      });
+      clientMock.adminGet.mockRejectedValueOnce(orgNotFound);
+
+      await expect(controller.billingSubscription(ORG)).rejects.toBe(orgNotFound);
     });
   });
 });
