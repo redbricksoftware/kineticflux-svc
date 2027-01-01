@@ -212,7 +212,7 @@ describe('SetTriggerSigningSecretDTO', () => {
       'whsec_9d1f4b7a2c8e6501fa3b9c7d2e4f6a80', // stripe
       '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', // shopify
       'aGVsbG8gd29ybGQgdGhpcyBpcyBiYXNlNjQhIQ==', // airtable macSecretBase64
-      'secret_9aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abc', // notion
+      'secret_' + '9aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abc', // notion
       '0123456789abcdef0123456789abcdef', // zoom / monday hex
     ]) {
       expect({ value, errors: await validateDto({ signingSecret: value }) }).toEqual({ value, errors: [] });

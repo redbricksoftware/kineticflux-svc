@@ -87,7 +87,7 @@ describe('propose_flow_fix tool', () => {
     expect(s?.detail).toContain('{KF_VAR_token_abc123}');
   });
   it('rejects a raw secret-shaped change value (via applySetField)', async () => {
-    await expect(proposeFlowFixTool.handler({ rationale: 'x', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'url', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' }] }, buildCtx())).rejects.toThrow(/secret/i);
+    await expect(proposeFlowFixTool.handler({ rationale: 'x', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'url', value: 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc' }] }, buildCtx())).rejects.toThrow(/secret/i);
   });
   it('parses input schema: rejects empty changes array', () => {
     expect(proposeFlowFixTool.inputSchema.safeParse({ rationale: 'x', changes: [] }).success).toBe(false);

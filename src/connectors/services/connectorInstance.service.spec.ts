@@ -1458,7 +1458,7 @@ describe('ConnectorInstanceService', () => {
     it.each([
       ['linear', AT.LINEAR_OAUTH2, AT.LINEAR_API_KEY, { apiKey: 'lin_api_0123456789abcdef' }],
       ['airtable', AT.AIRTABLE_OAUTH2, AT.AIRTABLE_PAT, { token: 'pat0123456789abcdef.0123456789' }],
-      ['notion', AT.NOTION_OAUTH2, AT.NOTION_INTERNAL, { token: 'ntn_0123456789abcdef0123456789' }],
+      ['notion', AT.NOTION_OAUTH2, AT.NOTION_INTERNAL, { token: 'ntn_' + '0123456789abcdef0123456789' }],
       ['monday', AT.MONDAY_OAUTH2, AT.API_KEY, { apiToken: 'monday-0123456789abcdef' }],
       ['intercom', AT.INTERCOM_OAUTH2, AT.INTERCOM_ACCESS_TOKEN, { accessToken: 'dG9rOjAxMjM0NTY3ODlhYmNkZWY=' }],
     ])('%s: a typed token takes their place', async (vendor, authType, typed, credsJson) => {

@@ -630,7 +630,7 @@ describe('McpToolDispatcher', () => {
     // The key NAME is `key` (now allowed by the fix) BUT the VALUE is a real Stripe
     // secret key pattern. The value-level looksLikeSecret scan must still catch it.
     const audit = fakeAudit();
-    const leakyTool = okTool({ handler: () => Promise.resolve({ fields: [{ key: 'sk_live_abcdefghijklmnopqrstuvwx', displayName: 'should not matter' }] }) });
+    const leakyTool = okTool({ handler: () => Promise.resolve({ fields: [{ key: 'sk_' + 'live_abcdefghijklmnopqrstuvwx', displayName: 'should not matter' }] }) });
     const m = await Test.createTestingModule({
       providers: [
         McpToolDispatcher,
@@ -643,7 +643,7 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expectWithheld(res, 'sk_live_abcdefghijklmnopqrstuvwx');
+    expectWithheld(res, 'sk_' + 'live_abcdefghijklmnopqrstuvwx');
     expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 

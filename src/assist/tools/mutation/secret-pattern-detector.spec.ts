@@ -16,7 +16,7 @@ import { slowness } from '../../../../test/helpers/cpuSeconds.js';
 // ---------------------------------------------------------------------------
 describe('looksLikeSecret', () => {
   it('detects AWS access key', () => expect(looksLikeSecret('AKIAIOSFODNN7EXAMPLE')).toBe(true));
-  it('detects Stripe live key', () => expect(looksLikeSecret('sk_live_abcdefghijklmnopqrstuvwxyz0123456789')).toBe(true));
+  it('detects Stripe live key', () => expect(looksLikeSecret('sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789')).toBe(true));
   it('detects Anthropic key', () => expect(looksLikeSecret('sk-ant-api01-abcdefghijklmnopqrstuvwxyz012345678901234567890123456789')).toBe(true));
   it('detects Slack bot token', () => expect(looksLikeSecret('xoxb-12345678901-12345678901-abcdefghijklmnopqrst')).toBe(true));
   it('detects high-entropy 32+ char string', () => expect(looksLikeSecret('A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6')).toBe(true));
@@ -112,7 +112,7 @@ describe('deepScanForSecret', () => {
   });
 
   it('returns true for a Stripe key nested under a non-sensitive key', () => {
-    expect(deepScanForSecret({ config: { value: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' } })).toBe(true);
+    expect(deepScanForSecret({ config: { value: 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789' } })).toBe(true);
   });
 
   it('returns false for a {variableName} reference object (not a raw secret)', () => {
@@ -182,7 +182,7 @@ describe('deepScanForSecret', () => {
 // ---------------------------------------------------------------------------
 describe('redactSecretsDeep', () => {
   it('redacts a secret-key field', () => {
-    const result = redactSecretsDeep({ apiKey: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' }) as Record<string, unknown>;
+    const result = redactSecretsDeep({ apiKey: 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789' }) as Record<string, unknown>;
     expect(result.apiKey).toBe(SECRET_REDACTION_SENTINEL);
   });
 
@@ -212,9 +212,9 @@ describe('redactSecretsDeep', () => {
   });
 
   it('does not mutate the original object', () => {
-    const original = { apiKey: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789', name: 'test' };
+    const original = { apiKey: 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789', name: 'test' };
     redactSecretsDeep(original);
-    expect(original.apiKey).toBe('sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+    expect(original.apiKey).toBe('sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789');
   });
 
   it('preserves {variableName} reference objects under sensitive keys (recurse, not sentinel)', () => {
@@ -300,7 +300,7 @@ describe('redactSecretsDeep', () => {
     }
 
     it('redacts a secret field on a class instance (does not leak by reference)', () => {
-      const instance = new Credentials('acme', 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+      const instance = new Credentials('acme', 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789');
       const result = redactSecretsDeep(instance) as Record<string, unknown>;
       expect(result.apiKey).toBe(SECRET_REDACTION_SENTINEL);
       expect(result.name).toBe('acme');
@@ -315,9 +315,9 @@ describe('redactSecretsDeep', () => {
     });
 
     it('does not mutate the original class instance', () => {
-      const instance = new Credentials('acme', 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+      const instance = new Credentials('acme', 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789');
       redactSecretsDeep(instance);
-      expect(instance.apiKey).toBe('sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+      expect(instance.apiKey).toBe('sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789');
     });
 
     it('returns Date/RegExp instances by reference (opaque built-ins, not restructured)', () => {
@@ -329,7 +329,7 @@ describe('redactSecretsDeep', () => {
     });
 
     it('returns a Buffer by reference (opaque binary blob)', () => {
-      const buf = Buffer.from('sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+      const buf = Buffer.from('sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789');
       const result = redactSecretsDeep({ blob: buf }) as Record<string, unknown>;
       expect(result.blob).toBe(buf);
     });
@@ -349,7 +349,7 @@ describe('deepScanForSecret class-instance symmetry', () => {
   });
 
   it('detects a secret on a class instance nested in a plain object', () => {
-    expect(deepScanForSecret({ conn: new Credentials('sk_live_abcdefghijklmnopqrstuvwxyz0123456789') })).toBe(true);
+    expect(deepScanForSecret({ conn: new Credentials('sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789') })).toBe(true);
   });
 
   it('returns false for opaque built-ins carrying no string secret (Date/Buffer)', () => {
@@ -516,14 +516,14 @@ describe('redactSecretsFromText', () => {
     });
 
     it('redacts a single-quoted secret with a trailing period', () => {
-      const out = redactSecretsFromText("key 'sk_live_0123456789abcdef'.");
-      expect(out).not.toContain('sk_live_0123456789abcdef');
+      const out = redactSecretsFromText("key 'sk_" + "live_0123456789abcdef'.");
+      expect(out).not.toContain('sk_' + 'live_0123456789abcdef');
       expect(out).toBe("key '[REDACTED]'.");
     });
 
     it('redacts a secret glued to a key with = (no whitespace)', () => {
-      const out = redactSecretsFromText('token=sk_live_0123456789abcdef, retry later');
-      expect(out).not.toContain('sk_live_0123456789abcdef');
+      const out = redactSecretsFromText('token=sk_' + 'live_0123456789abcdef, retry later');
+      expect(out).not.toContain('sk_' + 'live_0123456789abcdef');
       expect(out).toBe('token=[REDACTED], retry later');
     });
 
@@ -540,8 +540,8 @@ describe('redactSecretsFromText', () => {
     });
 
     it('redacts a sentence-final secret whose only glue is the terminating period', () => {
-      const out = redactSecretsFromText('The provided key was sk_live_0123456789abcdef.');
-      expect(out).not.toContain('sk_live_0123456789abcdef');
+      const out = redactSecretsFromText('The provided key was sk_' + 'live_0123456789abcdef.');
+      expect(out).not.toContain('sk_' + 'live_0123456789abcdef');
       expect(out).toBe('The provided key was [REDACTED].');
     });
 

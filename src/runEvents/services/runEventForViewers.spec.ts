@@ -27,7 +27,7 @@ describe('runEventForViewers', () => {
 
   it.each([
     ['a database address', 'postgres://admin:hunter2-Zq@db.invalid/x', 'postgres://admin:[REDACTED]@db.invalid/x'],
-    ['a key', 'sk_live_4eC39HqLyjWDarjtT1zdp7dc', '[REDACTED]'],
+    ['a key', 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc', '[REDACTED]'],
     ['a header', 'X-Api-Key: hunter2-Zq', 'X-Api-Key: [REDACTED]'],
     ['a GitHub token', 'ghp_ReaderEvent0123456789abcdefghABCDEFGH', '[REDACTED]'],
   ])('hides %s in what the model wrote, and nothing else of it (svc-1017-02)', (_, secret, shown) => {

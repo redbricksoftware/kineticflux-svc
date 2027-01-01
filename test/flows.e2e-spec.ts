@@ -161,7 +161,7 @@ describe('Flows CRUD (e2e)', () => {
 
     describe('a save that would store the mark in place of a credential is refused (svc-941-03)', () => {
       const HEADERS = [
-        { key: 'Authorization', value: 'Bearer sk_live_51HqSaveMark0a1b2c3d4e5f' },
+        { key: 'Authorization', value: 'Bearer sk_' + 'live_51HqSaveMark0a1b2c3d4e5f' },
         { key: 'X-A', value: '1' },
       ];
       const SAMPLES = [{ label: 'Captured', source: 'CAPTURED_RUN', data: { city: 'Bern' } }];

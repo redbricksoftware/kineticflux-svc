@@ -133,7 +133,7 @@ describe('ConnectorAppConfigService', () => {
     // `JSON.parse` succeeds here, so this exercises the shape branch rather
     // than the parse branch. An array/scalar blob is not a credential envelope.
     (readRepo.find as jest.Mock).mockResolvedValue([buildRow('zendesk', { credentialsVaultPath: 'connector-apps/zendesk' }, new Date(1_000))]);
-    (vault.read as jest.Mock).mockResolvedValue('["sk_live_CANARY_LEAK"]');
+    (vault.read as jest.Mock).mockResolvedValue('["sk_' + 'live_CANARY_LEAK"]');
 
     await expect(svc.reload()).resolves.toBeUndefined();
 

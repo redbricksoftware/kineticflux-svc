@@ -53,7 +53,7 @@ describe('applySetField', () => {
     expect((data.nodes[0].data as Record<string, unknown>).retries).toBe(3);
   });
   it('rejects a raw secret-shaped value', () => {
-    expect(() => applySetField(wf(), components, { vertexId: 'v1', fieldName: 'url', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' })).toThrow(/secret/i);
+    expect(() => applySetField(wf(), components, { vertexId: 'v1', fieldName: 'url', value: 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc' })).toThrow(/secret/i);
   });
 
   // SVC-SEC-152: the gate now scans the WHOLE value (deepScanForSecret), not just a

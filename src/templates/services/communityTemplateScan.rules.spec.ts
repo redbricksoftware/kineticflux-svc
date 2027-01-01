@@ -390,7 +390,7 @@ describe('runDeterministicScan', () => {
 
     it('a JWT and a SendGrid key as a name', async () => {
       const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmN';
-      const sendGrid = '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';
+      const sendGrid = 'SG.' + 'ngeVfQFYQlKU0ufo8x5d1A.TwL2iGABf9DHoTf09kqeF8tAmbihYzrnopKc1s5cr4Q';
       for (const name of [jwt, sendGrid]) {
         expect(await codes([nodeWith({ [name]: 1 })])).toEqual(['secret_shaped_value']);
         expect(await codes([nodeWith({ v: `{{${name}}}` })])).toEqual(['secret_shaped_value']);

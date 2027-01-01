@@ -29,7 +29,7 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
   const CREDENTIALS = {
     'apiKey of the webhook': 'hunter2',
     'verifyToken of WhatsApp': 'blue-42x',
-    'Authorization header': 'sk_live_51HqReaderSweep0a1b2c3d4e5f',
+    'Authorization header': 'sk_' + 'live_51HqReaderSweep0a1b2c3d4e5f',
     'field that the manifest no longer has': 'old-pw-77z',
     'plain field that the manifest no longer has': 'plain-55d',
     'sample of a run': 'sampletok-31k',

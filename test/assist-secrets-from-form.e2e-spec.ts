@@ -125,7 +125,7 @@ describe('Assist secrets-from-form (e2e)', () => {
   it('happy path: returns { variableName } only and persists an encrypted SecretRef', async () => {
     const orgId = fixture.org.organizationId;
     const flowId = fixture.flow.flowId;
-    const secret = 'sk_live_THIS_MUST_NOT_BE_ECHOED_IN_RESPONSE_xyz';
+    const secret = 'sk_' + 'live_THIS_MUST_NOT_BE_ECHOED_IN_RESPONSE_xyz';
 
     const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/secrets/from-form`).set('Authorization', `Bearer ${user.accessToken}`).send({
       messageId,

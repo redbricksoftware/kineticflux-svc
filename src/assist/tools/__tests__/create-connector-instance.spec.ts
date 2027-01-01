@@ -263,7 +263,7 @@ describe('create_connector_instance', () => {
         {
           connectorId: CONNECTOR_ID,
           name: 'Bad Stripe',
-          credsJson: { apiKey: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' },
+          credsJson: { apiKey: 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789' },
         },
         ctx,
       ),
@@ -283,7 +283,7 @@ describe('create_connector_instance', () => {
         {
           connectorId: CONNECTOR_ID,
           name: 'Bad Meta',
-          metadata: { apiKey: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' },
+          metadata: { apiKey: 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789' },
         },
         ctx,
       ),

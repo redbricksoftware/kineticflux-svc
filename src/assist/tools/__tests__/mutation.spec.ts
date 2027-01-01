@@ -378,7 +378,7 @@ describe('mutation tools', () => {
     it('rejects values that look like raw secrets', async () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');
-      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' }, ctx)).rejects.toThrow(/looks like a secret/i);
+      await expect(setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc' }, ctx)).rejects.toThrow(/looks like a secret/i);
     });
 
     it('rejects bare KF_VAR_* variable-name strings with a wrap-it hint', async () => {
@@ -467,13 +467,13 @@ describe('mutation tools', () => {
 
   describe('looksLikeSecret', () => {
     it.each([
-      ['sk_live_4eC39HqLyjWDarjtT1zdp7dc', true],
+      ['sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc', true],
       ['Bearer abcd1234567890', true],
       ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature_x', true],
       ['hello world', false],
       ['https://example.com', false],
-      ['   sk_live_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', true],
-      ['sk_live_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA   ', true],
+      ['   sk_' + 'live_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', true],
+      ['sk_' + 'live_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA   ', true],
       ['AKIAIOSFODNN7EXAMPLE', true],
       ['AIzaSy' + 'A'.repeat(33), true],
       ['github_pat_' + 'A'.repeat(82), true],
@@ -619,7 +619,7 @@ describe('mutation tools', () => {
 
   describe('deepScanForSecret', () => {
     it('detects a secret-shaped leaf nested inside an object', () => {
-      expect(deepScanForSecret({ creds: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } })).toBe(true);
+      expect(deepScanForSecret({ creds: { apiKey: 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc' } })).toBe(true);
     });
 
     it('detects a secret-shaped leaf inside an array', () => {
@@ -664,11 +664,11 @@ describe('mutation tools', () => {
 
   describe('redactSecretsDeep', () => {
     it('replaces only secret-shaped leaves with the sentinel and leaves the input unmutated', () => {
-      const input = { name: 'My Stripe', creds: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc', region: 'us-east-1' } };
+      const input = { name: 'My Stripe', creds: { apiKey: 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc', region: 'us-east-1' } };
       const out = redactSecretsDeep(input);
       expect(out).toEqual({ name: 'My Stripe', creds: { apiKey: SECRET_REDACTION_SENTINEL, region: 'us-east-1' } });
       // Original object is not mutated.
-      expect(input.creds.apiKey).toBe('sk_live_4eC39HqLyjWDarjtT1zdp7dc');
+      expect(input.creds.apiKey).toBe('sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc');
     });
 
     it('redacts secret-shaped leaves inside arrays', () => {
@@ -725,7 +725,7 @@ describe('mutation tools', () => {
 
     it('throws a tool_error when credsJson contains a secret-shaped string', async () => {
       const ctx = buildCtx();
-      await expect(createConnectorInstanceTool.handler({ connectorId: '11111111-1111-1111-1111-111111111111', name: 'My Stripe', credsJson: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } }, ctx)).rejects.toThrow(/request_user_input/i);
+      await expect(createConnectorInstanceTool.handler({ connectorId: '11111111-1111-1111-1111-111111111111', name: 'My Stripe', credsJson: { apiKey: 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc' } }, ctx)).rejects.toThrow(/request_user_input/i);
     });
 
     it('does NOT throw for non-secret credsJson values', async () => {

@@ -758,7 +758,7 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
   });
 
   describe('the unsigned handshake that brings the secret (runner-101-02)', () => {
-    const token = 'secret_tMrlL1qK5vuQAh1b6cZGhFChZTSYJlce98V0pYn7yBl';
+    const token = 'secret_' + 'tMrlL1qK5vuQAh1b6cZGhFChZTSYJlce98V0pYn7yBl';
     const send = async (config: Record<string, unknown>, body: unknown, over: { enabled?: boolean; keep?: jest.Mock } = {}) => {
       const keep = over.keep ?? jest.fn().mockResolvedValue(undefined);
       const enqueue = jest.fn();

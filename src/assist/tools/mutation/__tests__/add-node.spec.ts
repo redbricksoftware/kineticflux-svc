@@ -83,7 +83,7 @@ describe('addNodeTool', () => {
   // they are spread onto node.data and persisted to the flow graph.
   it('svc-06-F1: rejects initialConfig containing a secret-shaped value', async () => {
     const ctx = buildCtx();
-    await expect(addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } }, ctx)).rejects.toThrow(/secret/i);
+    await expect(addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { apiKey: 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc' } }, ctx)).rejects.toThrow(/secret/i);
     // Node must NOT have been added — the flow graph is clean
     expect(ctx.workingFlowData!.nodes).toHaveLength(0);
   });

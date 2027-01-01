@@ -2738,7 +2738,7 @@ describe('AssistService — sendUserMessage', () => {
 
   describe('tool-call arg redaction (P0.1)', () => {
     it('redacts a secret-shaped value in a create_connector_instance tool input BEFORE emit and persist', async () => {
-      const SECRET = 'sk_live_4eC39HqLyjWDarjtT1zdp7dc';
+      const SECRET = 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc';
       anthropicMock.messages.stream.mockReturnValueOnce(
         asyncIterable([
           {
@@ -3442,7 +3442,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
 // value containing a raw API key, then assert both surfaces are clean.
 
 describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
-  const SECRET_IN_RESULT = 'sk_live_resultSecret12345678901234';
+  const SECRET_IN_RESULT = 'sk_' + 'live_resultSecret12345678901234';
   const fakeResultTools: RegistryTools = [
     {
       name: AssistToolNameENUM.LIST_CATEGORIES,

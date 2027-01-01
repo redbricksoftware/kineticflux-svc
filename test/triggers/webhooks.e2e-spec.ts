@@ -209,7 +209,7 @@ describe('Webhook ingress (e2e)', () => {
     };
     const base = `/organizations/${orgId}/flows/${org.flow.flowId}/triggers/${triggerId}`;
     const shown = (token = userEdit.accessToken) => request(httpServer(app)).get(`${base}/handshakes`).set('Authorization', `Bearer ${token}`);
-    const [foreign, real] = ['secret_of_a_stranger_who_knows_the_address', 'secret_tMrlL1qK5vuQAh1b6cZGhFChZTSYJlce98V0pYn7yBl'];
+    const [foreign, real] = ['secret_of_a_stranger_who_knows_the_address', 'secret_' + 'tMrlL1qK5vuQAh1b6cZGhFChZTSYJlce98V0pYn7yBl'];
 
     expect((await shown().expect(200)).body).toEqual({ awaitsSecret: true, takesTokens: true, handshakes: [] });
     for (const token of [foreign, real, real]) await send({ verification_token: token }).expect(200);

@@ -137,7 +137,7 @@ describe('hideInAnswer: what a model has written keeps all but the credentials (
     ['app:hunter2@tcp(db:3306)/x', 'app:[REDACTED]@tcp(db:3306)/x'],
     ['jdbc:oracle:thin:app/hunter2@db:1521:x', 'jdbc:oracle:thin:app/[REDACTED]@db:1521:x'],
     ['git clone https://a1b2c3d4e5f6@git.example.com/a.git', 'git clone https://[REDACTED]@git.example.com/a.git'],
-    ['Key sk_live_4eC39HqLyjWDarjtT1zdp7dc.', 'Key [REDACTED].'],
+    ['Key sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc.', 'Key [REDACTED].'],
     [`Here it is:\n\n${PEM}\n\nKeep it safe.`, 'Here it is:\n\n[REDACTED]\n\nKeep it safe.'],
     [`"${PEM.replaceAll('\n', '\\n')}"`, '"[REDACTED]"'],
     [PEM.slice(0, 100), '[REDACTED]'],

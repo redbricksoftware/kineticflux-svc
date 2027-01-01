@@ -136,7 +136,7 @@ describe('PlatformSettingsService', () => {
     });
 
     it('never tells a secret, the old one included', async () => {
-      const token = 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789';
+      const token = 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789';
       expect(await save('openai_api_key', 'old', 'new')).toEqual(['platform_setting.updated', expect.objectContaining({ oldValue: '[hidden]', newValue: '[hidden]' })]);
       expect(await save('some_config', token, 'plain')).toEqual(['platform_setting.updated', expect.objectContaining({ oldValue: '[hidden]', newValue: 'plain' })]);
     });
@@ -212,13 +212,13 @@ describe('PlatformSettingsService', () => {
     });
 
     it('masks the value when the stored value is secret-shaped even for a benign key', async () => {
-      const rows: Partial<PlatformSetting>[] = [{ key: 'some_config', value: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' }];
+      const rows: Partial<PlatformSetting>[] = [{ key: 'some_config', value: 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789' }];
       (readRepo.find as jest.Mock).mockResolvedValue(rows);
 
       const result = await svc.list();
 
       expect(result[0].value).toBe('[hidden]');
-      expect(JSON.stringify(result)).not.toContain('sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+      expect(JSON.stringify(result)).not.toContain('sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789');
     });
 
     it('leaves non-secret values untouched (feature flags / retention ints)', async () => {

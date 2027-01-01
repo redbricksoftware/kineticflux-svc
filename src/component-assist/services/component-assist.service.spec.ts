@@ -246,7 +246,7 @@ describe('ComponentAssistService', () => {
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsSecret, ai, okConfig, passingBudget, recorder, cost, heartbeat);
 
-    const SECRET_VALUE = 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789';
+    const SECRET_VALUE = 'sk_' + 'live_abcdefghijklmnopqrstuvwxyz0123456789';
     const INLINE_SECRET = 'AKIAIOSFODNN7EXAMPLE';
     const anth = {
       messages: {
