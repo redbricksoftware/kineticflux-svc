@@ -76,3 +76,6 @@ export const ASSIST_TOOLS: ReadonlyArray<AssistToolDefinition<unknown, unknown>>
   publishFlowByIdTool,
   startFlowBuildTool,
 ] as ReadonlyArray<AssistToolDefinition<unknown, unknown>>;
+
+/** Those that this installation has. Asked at each use, as the settings are read after this file. */
+export const offeredAssistTools = (): ReadonlyArray<AssistToolDefinition<unknown, unknown>> => ASSIST_TOOLS.filter((tool) => tool.isOffered?.() ?? true);

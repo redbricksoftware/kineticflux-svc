@@ -410,6 +410,8 @@ installation without them has to say so, so that a forgotten address never turns
 - `TOKEN_SVC_ENABLED=false`: nothing is checked, billed, queued or retried, costs use the built-in
   prices, and the web app hides the pages for it. Tokens are still counted, see **Token use**.
 - `EVAL_SVC_ENABLED=false`: its pages are hidden.
+- `PRO_SERVICE_QUOTES_ENABLED=false`: nobody can ask for paid help with building a flow. The pages and
+  buttons for quotes are hidden, and the assistant doesn't suggest one.
 - `MAILER_PROVIDER=none`: see below.
 
 ## One address for everything

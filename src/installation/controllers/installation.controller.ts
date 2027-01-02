@@ -7,7 +7,7 @@ import { setRefreshCookie } from '../../auth/controllers/auth.controller.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { extractFromCookie } from '../../auth/strategies/refreshToken.strategy.js';
 import { MailService } from '../../mail/mail.service.js';
-import { isEvalSvcEnabled, isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
+import { isEvalSvcEnabled, isProServiceQuotesEnabled, isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 import { CreateFirstAccountDTO, InstallationDTO } from '../dto/installation.dto.js';
 import { FirstAccountService } from '../services/firstAccount.service.js';
 
@@ -24,7 +24,7 @@ export class InstallationController {
   @ApiOperation({ summary: 'What this installation has, for the web app' })
   @ApiOkResponse({ type: InstallationDTO })
   async get(): Promise<InstallationDTO> {
-    return { firstAccountNeeded: await this.firstAccount.isNeeded(), billing: isTokenSvcEnabled(), evals: isEvalSvcEnabled(), mail: this.mailer.delivers };
+    return { firstAccountNeeded: await this.firstAccount.isNeeded(), billing: isTokenSvcEnabled(), evals: isEvalSvcEnabled(), quotes: isProServiceQuotesEnabled(), mail: this.mailer.delivers };
   }
 
   @Post('first-account')

@@ -6,6 +6,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../../platform/guards/platformAdmin.guard.js';
+import { ProServiceQuotesEnabledGuard } from '../guards/proServiceQuotesEnabled.guard.js';
 import { ProServiceQuoteService } from '../services/pro-service-quote.service.js';
 import { ProServiceQuoteSettingsService } from '../services/pro-service-quote-settings.service.js';
 import { WebhookService } from '../services/webhook.service.js';
@@ -21,7 +22,7 @@ import { mapQuoteDomainError } from './quote-domain-error.mapper.js';
 // membership at the guard layer, matching all other platform/* controllers.
 // NOTE: RoleMembership must be registered in pro-service-quote.module.ts's
 // forFeature arms — PlatformAdminGuard injects the read replica.
-@UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
+@UseGuards(ProServiceQuotesEnabledGuard, AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
 @Controller('admin/pro-service-quotes')
 export class ProServiceQuoteAdminController {
   constructor(

@@ -73,6 +73,7 @@ services:
       TOKEN_SVC_BASE_URL: http://token-svc:3001
       TOKEN_SVC_CALLBACK_BASE_URL: http://svc:3000
       EVAL_SVC_ENABLED: "true"
+      PRO_SERVICE_QUOTES_ENABLED: "true"
       EVAL_SVC_BASE_URL: http://eval-svc:3002
       SSE_GATEWAY_DEPLOYED: "true"
       RUNNER_PROBE_URL: http://probe:8090

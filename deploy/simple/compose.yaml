@@ -76,6 +76,7 @@ services:
       SECRET_STORE_KEY_FILE: /secrets/secret-store.key
       TOKEN_SVC_ENABLED: "false"
       EVAL_SVC_ENABLED: "false"
+      PRO_SERVICE_QUOTES_ENABLED: "false"
       RUNNER_PROBE_URL: http://runner:8090
       RUNNER_TRIGGERS_URL: http://runner:8091
       INTERNAL_HTTP_HOSTS: runner

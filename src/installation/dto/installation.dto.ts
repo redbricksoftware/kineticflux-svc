@@ -12,6 +12,9 @@ export class InstallationDTO {
   @ApiProperty({ description: 'Whether eval-svc is part of this installation.', type: Boolean })
   evals!: boolean;
 
+  @ApiProperty({ description: 'Whether people can ask for paid help with building a flow.', type: Boolean })
+  quotes!: boolean;
+
   @ApiProperty({ description: 'Whether this installation sends email.', type: Boolean })
   mail!: boolean;
 }

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, RoleMembership, User } from '@kineticflux/shared-dto';
+import { isProServiceQuotesEnabled } from '../shared/config/optionalServices.js';
 import { AssistConfigModule } from '../assist-config/assist-config.module.js';
 import { AssistModule } from '../assist/assist.module.js';
 import { PlatformAdminGuard } from '../platform/guards/platformAdmin.guard.js';
@@ -43,4 +44,8 @@ const ENTITIES = [ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig,
   controllers: [ProServiceQuoteController, ProServiceQuoteAdminController],
   exports: [ProServiceQuoteService],
 })
-export class ProServiceQuoteModule {}
+export class ProServiceQuoteModule {
+  constructor() {
+    isProServiceQuotesEnabled(); // a typing error stops the start, not the first request
+  }
+}

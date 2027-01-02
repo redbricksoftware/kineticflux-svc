@@ -129,6 +129,8 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   mcpExtraInputSchema?: ZodObject<Record<string, ZodType<unknown>>>;
   /** Which dispatcher surface(s) load the tool. */
   surfaces: ReadonlyArray<AssistSurface>;
+  /** For a tool that not every installation has. Without it, the tool is always there. */
+  isOffered?: () => boolean;
   handler(args: I, ctx: AssistToolContext): Promise<O | AssistToolDeferredResult>;
   /**
    * ALL of these must be held by the actor (requireAll). Enforced by the canvas dispatcher

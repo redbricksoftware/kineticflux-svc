@@ -166,6 +166,7 @@ jestEsm.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).hre
   get ASSIST_TOOLS() {
     return assistToolsOverride ?? realAssistTools;
   },
+  offeredAssistTools: () => assistToolsOverride ?? realAssistTools,
 }));
 
 // SUT imported dynamically after the mock so it picks up the intercepted registry.

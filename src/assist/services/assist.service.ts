@@ -37,7 +37,7 @@ import { CostCalculatorService } from './cost-calculator.service.js';
 import { CanvasSummaryService, xmlEscape } from './canvas-summary.service.js';
 import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
-import { ASSIST_TOOLS } from '../tools/registry.js';
+import { offeredAssistTools } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, ConfirmedVersion, isDeferredResult } from '../tools/types.js';
 import { hideSecretsInGraph, hideSecretsInToolArgs, hideSecretsInValue, holdsSentinel } from '../tools/mutation/config-secrets.js';
 import { hideInAnswer } from '../../shared/hideInAnswer.js';
@@ -2130,7 +2130,7 @@ export class AssistService {
     // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
     if (stopped.aborted) return failed('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
     // tu.name is an LLM-provided string; compare against the enum's string value.
-    const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
+    const tool = offeredAssistTools().find((t) => (t.name as string) === tu.name);
     if (!tool) {
       const err = `unknown tool: ${tu.name}`;
       blocks.push({ kind: 'error', code: 'unknown_tool', message: err });
@@ -2830,11 +2830,13 @@ export class AssistService {
   private buildNeutralToolsManifest(surface: AssistSurface): LlmToolDef[] {
     const cached = this.toolsManifestCache.get(surface);
     if (cached) return cached;
-    const manifest = ASSIST_TOOLS.filter((t) => t.surfaces.includes(surface)).map((t: AssistToolDefinition) => ({
-      name: t.name,
-      description: t.description,
-      parametersJsonSchema: this.zodToJsonSchema(t.inputSchema) as Record<string, unknown>,
-    }));
+    const manifest = offeredAssistTools()
+      .filter((t) => t.surfaces.includes(surface))
+      .map((t: AssistToolDefinition) => ({
+        name: t.name,
+        description: t.description,
+        parametersJsonSchema: this.zodToJsonSchema(t.inputSchema) as Record<string, unknown>,
+      }));
     this.toolsManifestCache.set(surface, manifest);
     return manifest;
   }

@@ -8,12 +8,13 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { ASSIST_STREAM_THROTTLE } from '../../assist/controllers/assist-throttle.const.js';
+import { ProServiceQuotesEnabledGuard } from '../guards/proServiceQuotesEnabled.guard.js';
 import { ProServiceQuoteService } from '../services/pro-service-quote.service.js';
 import { mapQuoteDomainError } from './quote-domain-error.mapper.js';
 
 @ApiTags('Pro-Service Quotes')
 @ApiBearerAuth()
-@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+@UseGuards(ProServiceQuotesEnabledGuard, AccessTokenGuard, PermissionsRESTGuard)
 @ApiResponse({ status: 401, description: 'Not Authorized.' })
 @Controller('organizations/:orgId')
 export class ProServiceQuoteController {

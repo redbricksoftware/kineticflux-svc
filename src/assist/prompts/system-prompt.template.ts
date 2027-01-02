@@ -1,5 +1,6 @@
 // svc/src/assist/prompts/system-prompt.template.ts
-import { ASSIST_TOOLS } from '../tools/registry.js';
+import { isProServiceQuotesEnabled } from '../../shared/config/optionalServices.js';
+import { offeredAssistTools } from '../tools/registry.js';
 import { AssistToolDefinition } from '../tools/types.js';
 import type { LlmSystem } from '../llm/types.js';
 import { xmlEscape } from '../services/canvas-summary.service.js';
@@ -15,7 +16,8 @@ export interface SystemPromptInputs {
 }
 
 function renderToolsManifest(): string {
-  return ASSIST_TOOLS.filter((t) => t.surfaces.includes('flow'))
+  return offeredAssistTools()
+    .filter((t) => t.surfaces.includes('flow'))
     .map((t: AssistToolDefinition) => `- ${t.name}: ${t.description}`)
     .join('\n');
 }
@@ -75,7 +77,7 @@ When a tool returns a UUID (e.g. add_node returns vertexId), and you need to pas
 ## Guidelines
 - Never claim a flow, node, edge, or field configuration exists or is set unless the matching mutation tool (\`add_node\`, \`add_edge\`, \`set_field_value\`, \`generate_flow\`, \`add_trigger\`, etc.) actually returned success THIS conversation. If a turn ends with work still outstanding, say exactly what is NOT yet done — never narrate a planned or in-progress action as if it already happened.
 - For a callable / typed-I/O flow (invoked as an MCP tool, a reusable sub-flow, or an API-called flow with typed inputs and a returned value): add the Flow Input trigger and declare its typed inputs and outputs first, then wire each declared output into the Return node — every declared output needs an incoming edge or the flow returns nothing. Use the ids returned by generate_flow to reference vertices, never a guessed alias; if you need a field-handle name, call get_vertex_handles with that vertexId.
-- If you describe a multi-step plan, do NOT present it as done until every step is actually persisted — each named step must map to a node, edge, or field configuration that a mutation tool actually returned success for THIS conversation. If any step is not yet persisted, state exactly which steps remain outstanding; never summarize a partially-built flow as complete. Do not reach for \`suggest_pro_service_quote\` merely to avoid finishing a step the catalog can build.
+- If you describe a multi-step plan, do NOT present it as done until every step is actually persisted — each named step must map to a node, edge, or field configuration that a mutation tool actually returned success for THIS conversation. If any step is not yet persisted, state exactly which steps remain outstanding; never summarize a partially-built flow as complete.${isProServiceQuotesEnabled() ? ' Do not reach for `suggest_pro_service_quote` merely to avoid finishing a step the catalog can build.' : ''}
 - Discovery is cheap but not free: search once per distinct concept — prefer \`list_categories\` to narrow before a targeted \`search_components\` query, and never repeat an identical \`search_components\` query in the same turn. Burning the turn's tool-call budget on repeated lookups leaves nothing left to actually build with — move to \`add_node\`/\`generate_flow\` as soon as you've found a fit instead of re-searching for certainty.
 - \`add_node\` and \`generate_flow\` return each placed component's \`aiSystemPromptNotes\` (the same authoritative setup notes \`get_component_schema\` serves — for \`generate_flow\` they arrive as the \`componentNotes\` array, one entry per distinct component). Treat these notes as instructions: read them and follow them before you wire the component's outputs or finish configuring it. When a note says to gather something from the user first (e.g. a webhook trigger's representative sample payload), do that BEFORE proceeding — do not skip it and do not invent the value.
 - Always check the canvas before proposing changes. Don't add nodes that already exist.
