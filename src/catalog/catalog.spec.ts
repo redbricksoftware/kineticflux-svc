@@ -17,17 +17,14 @@ describe('catalog', () => {
     }
   });
 
-  it('asks an Ollama server only through the guarded call it is given', async () => {
-    const direct = jestEsm.spyOn(globalThis, 'fetch');
-    const fetchFromConnectorInstance = jestEsm.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ models: [{ name: 'own-model' }] }) }));
+  it('offers the models of an Ollama server, and its own list when there are none', async () => {
+    const ollamaModels = jestEsm.fn(() => Promise.resolve(['own-model']));
     const { providerInputName, ollamaConnectionInputName, inputName, ollamaFallback } = CATALOG.loadOptions.find((e) => e.componentId === 'kineticflux.llm')!;
     const load = CATALOG_LOAD_OPTIONS_BY_COMPONENT_ID.get('kineticflux.llm')!;
     const inputs = { [providerInputName]: 'ollama', [ollamaConnectionInputName]: 'account-1' };
-    expect(await load(inputName, inputs, { fetchFromConnectorInstance })).toEqual([{ value: 'own-model', label: 'own-model' }]);
-    expect(fetchFromConnectorInstance).toHaveBeenCalledWith('account-1', '/api/tags');
-    fetchFromConnectorInstance.mockRejectedValueOnce(new Error('refused'));
-    expect((await load(inputName, inputs, { fetchFromConnectorInstance })).map((o) => o.value)).toEqual([...ollamaFallback]);
-    expect(direct).not.toHaveBeenCalled();
-    direct.mockRestore();
+    expect(await load(inputName, inputs, { ollamaModels })).toEqual([{ value: 'own-model', label: 'own-model' }]);
+    expect(ollamaModels).toHaveBeenCalledWith('account-1');
+    ollamaModels.mockResolvedValueOnce([]);
+    expect((await load(inputName, inputs, { ollamaModels })).map((o) => o.value)).toEqual([...ollamaFallback]);
   });
 });

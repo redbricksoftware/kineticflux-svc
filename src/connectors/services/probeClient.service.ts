@@ -29,6 +29,18 @@ export class ProbeClientService {
   private readonly logger = new Logger(ProbeClientService.name);
 
   async runTest(vendor: string, fields: Record<string, unknown>, organizationId?: string): Promise<CredentialTestResponseDTO> {
+    const { models: _models, ...result } = await this.ask(vendor, fields, organizationId);
+    return result;
+  }
+
+  /** The models of an Ollama server, which its connection test reads anyway. */
+  async ollamaModels(baseUrl: string, organizationId: string): Promise<string[]> {
+    const { status, reason, models } = await this.ask('ollama', { baseUrl }, organizationId);
+    if (status !== CredentialTestStatusENUM.VERIFIED) throw new Error(reason ?? PROBE_UNAVAILABLE_REASON);
+    return models ?? [];
+  }
+
+  private async ask(vendor: string, fields: Record<string, unknown>, organizationId?: string): Promise<CredentialTestResponseDTO & { models?: string[] }> {
     const start = Date.now();
     const baseUrl = process.env[PROBE_URL_ENV]?.trim() ?? '';
     const token = process.env[PROBE_TOKEN_ENV]?.trim() ?? '';
@@ -111,10 +123,11 @@ export class ProbeClientService {
     if (typeof payload !== 'object' || payload === null) {
       return { status: CredentialTestStatusENUM.FAILED, durationMs, reason: PROBE_UNAVAILABLE_REASON };
     }
-    const result = payload as { ok?: unknown; durationMs?: unknown; reason?: unknown };
+    const result = payload as { ok?: unknown; durationMs?: unknown; reason?: unknown; models?: unknown };
     const reportedMs = typeof result.durationMs === 'number' && Number.isFinite(result.durationMs) ? result.durationMs : durationMs;
     if (result.ok === true) {
-      return { status: CredentialTestStatusENUM.VERIFIED, durationMs: reportedMs };
+      const models = Array.isArray(result.models) ? result.models.filter((m): m is string => typeof m === 'string') : undefined;
+      return { status: CredentialTestStatusENUM.VERIFIED, durationMs: reportedMs, ...(models ? { models } : {}) };
     }
     if (result.ok === false && typeof result.reason === 'string') {
       return { status: CredentialTestStatusENUM.FAILED, durationMs: reportedMs, reason: result.reason };

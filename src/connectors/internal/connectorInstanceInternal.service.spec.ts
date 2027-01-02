@@ -1072,27 +1072,19 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
-  describe('resolveCredentialsEnvelope (ADP / MTLS_OAUTH2) — REFUSED (SEC-ADP egress proxy)', () => {
-    // SEC-ADP (2026-06-05): ADP cert/privateKey/clientSecret must NEVER leave
-    // svc. MTLS_OAUTH2 was removed from SUPPORTED_AUTH_TYPES, so the
-    // resolve-credentials endpoint now REFUSES ADP — no envelope can ever carry
-    // the cert/key/secret. ADP API calls go through AdpProxyService (mTLS egress
-    // proxy) instead. These tests are the leak-close regression guard.
-    it('refuses to resolve an ADP/MTLS_OAUTH2 instance (400) — creds never materialise into an envelope', async () => {
-      const instance = buildAdpInstance();
-      const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
+  describe('resolveCredentialsEnvelope (ADP)', () => {
+    const VAULT = JSON.parse(ADP_VAULT_OK) as Record<string, string>;
 
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/not supported for connector authType='MTLS_OAUTH2'/);
+    it('gives the runner the certificate and the region, North America for a connection from before there was a choice', async () => {
+      const { svc } = build({ instance: buildAdpInstance({ metadata: { clientId: 'adp-client' } }), vaultValue: ADP_VAULT_OK });
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toEqual({ authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, creds: { clientId: 'adp-client', ...VAULT, region: 'na' } });
+      const { svc: europe } = build({ instance: buildAdpInstance({ metadata: { clientId: 'adp-client', region: 'eu' } }), vaultValue: JSON.stringify({ ...VAULT, privateKeyPassphrase: 'open-1' }) });
+      expect(await europe.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { region: 'eu', privateKeyPassphrase: 'open-1' } });
     });
 
-    it('rejects on authType BEFORE any Vault read — the cert/key/secret are never even fetched on the resolve path', async () => {
-      const instance = buildAdpInstance();
-      const { svc, secretRefResolveFn } = build({ instance, vaultValue: ADP_VAULT_OK });
-
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/not supported for connector authType='MTLS_OAUTH2'/);
-      // The SUPPORTED_AUTH_TYPES gate throws before the SecretRef/Vault lookup,
-      // so the ADP secrets are never resolved on this path.
-      expect(secretRefResolveFn).not.toHaveBeenCalled();
+    it.each(['clientSecret', 'certificatePem', 'privateKeyPem'])('refuses a connection without %s', async (field) => {
+      const { svc } = build({ instance: buildAdpInstance({ metadata: { clientId: 'adp-client' } }), vaultValue: JSON.stringify({ ...VAULT, [field]: ' ' }) });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(new RegExp(`missing or invalid .${field}. on vault secret`));
     });
   });
 
@@ -1284,7 +1276,7 @@ describe('ConnectorInstanceInternalService', () => {
       ['a secret that is not JSON', connection('generic_http', AT.BEARER), 'secret-1', CREDENTIALS],
       ['no secret', connection('stripe', AT.API_KEY, { secretRefId: null }), {}, CREDENTIALS],
       ['turned off', connection('stripe', AT.API_KEY, { enabled: false }), {}, /cannot be used\. It is turned off\./],
-      ['a kind that svc gives to nobody', connection('adp', AT.MTLS_OAUTH2), {}, /Connections of this kind do not work here/],
+      ['a kind that svc gives to nobody', connection('stripe', AT.OAUTH2), {}, /Connections of this kind do not work here/],
     ])('%s', async (_name, instance, vault, text) => {
       const { svc } = build({ instance, vaultValue: typeof vault === 'string' ? vault : JSON.stringify(vault) });
       const { code, userMessage } = await refusalOf(svc);

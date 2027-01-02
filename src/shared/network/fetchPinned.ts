@@ -16,8 +16,7 @@ import { isDnsUnavailable } from './dnsUnavailable.js';
  *
  * undici's `fetch` is runtime-identical to the standard fetch, so we expose it under
  * the global `fetch` type to keep every call site + `consume` callback on the standard
- * DOM `RequestInit`/`Response` types. Exported so `components/services/ssrfGuard.ts`
- * (which builds the same pinned Agent) uses the exact same version-matched fetch.
+ * DOM `RequestInit`/`Response` types.
  */
 export const pinnedFetch: typeof fetch = undiciFetchImpl as unknown as typeof fetch;
 
@@ -75,10 +74,9 @@ export class DnsUnavailableError extends SsrfPolicyError {}
  * `fetchPinned` used to forward `init` verbatim and impose no bound of its own,
  * so a caller that forgot `signal` got an unbounded hang against a blackholed
  * host — `listOllamaModels` was exactly that, reachable from two authenticated
- * endpoints. Its sibling primitive `ssrfGuard.ssrfFetch` has always defaulted to
- * 5s; the two disagreeing was the gap.
+ * endpoints.
  *
- * 30s (not 5s) because the existing callers are OAuth token mints and webhook
+ * 30s because the existing callers are OAuth token mints and webhook
  * deliveries against arbitrary customer endpoints, and the ones that care
  * already pass a tighter `init.signal` — which still wins, since the two are
  * composed with `AbortSignal.any` and the FIRST to fire aborts the request.
@@ -136,8 +134,7 @@ export interface FetchPinnedOptions {
 
 /**
  * Wrap `resp` so its body errors once `maxBytes` have been read, cancelling the
- * source stream. Mirrors the cap in `components/services/ssrfGuard.ts`, but
- * streaming rather than buffer-then-check so a hostile endpoint can never make
+ * source stream. Streaming rather than buffer-then-check so a hostile endpoint can never make
  * svc materialize an unbounded body first.
  */
 export function capResponseBody(resp: Response, maxBytes: number): Response {
@@ -267,9 +264,7 @@ interface PinnedTarget {
 
 /**
  * Resolve every A/AAAA record for `hostname` in a single DNS lookup (`all: true`).
- * Exported so other DNS-pinning SSRF guards (`components/services/ssrfGuard.ts`)
- * share the exact same one-shot resolution step instead of re-implementing it
- * (SVC-QUAL-002) — resolving exactly once is what closes the DNS-rebinding
+ * Resolving exactly once is what closes the DNS-rebinding
  * TOCTOU that `isBlockedIp` + a pinned Agent then guard against. Throws a plain
  * `Error` when the name is unresolvable or returns zero records (fail closed);
  * callers map that to their own error taxonomy.
@@ -348,9 +343,7 @@ export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'ur
 /**
  * Build an undici `Agent` whose connector resolves to a FIXED set of pre-validated
  * addresses, ignoring the system resolver. This is the mechanism that prevents a
- * second (unvalidated) DNS lookup at connection time. Exported so other DNS-pinning
- * SSRF guards (`components/services/ssrfGuard.ts`) share this exact construction
- * instead of re-implementing it (SVC-QUAL-002).
+ * second (unvalidated) DNS lookup at connection time.
  */
 export function buildPinnedAgent(addresses: ReadonlyArray<{ address: string; family: number }>): Agent {
   return new Agent({

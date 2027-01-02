@@ -5,13 +5,7 @@ import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guar
 import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from './credentials/envelope.js';
-import { AdpProxyService } from './adpProxy.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
-
-/** Minimal stub for AdpProxyService — the controller just delegates to it. */
-const ADP_PROXY_STUB = {
-  executeForRun: jest.fn().mockResolvedValue({ statusCode: 200, body: {} }),
-};
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const RUN_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
@@ -51,10 +45,6 @@ function buildModule(resolveResult: unknown) {
             resolveCredentialsEnvelopeForRun: forRun,
             resolveCredentialsEnvelope: jest.fn(),
           },
-        },
-        {
-          provide: AdpProxyService,
-          useValue: ADP_PROXY_STUB,
         },
         // InternalRunnerGuard requires Redis for nonce replay protection.
         // Unit tests stub it out — replay protection is tested in the guard's own spec.
@@ -140,7 +130,6 @@ describe('ConnectorInstanceInternalController', () => {
             resolveCredentialsEnvelopeForRun: jest.fn().mockRejectedValue(new NotFoundException(`ConnectorInstance ${INSTANCE_ID} not found`)),
           },
         },
-        { provide: AdpProxyService, useValue: ADP_PROXY_STUB },
         { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
       ],
     }).compile();
@@ -159,7 +148,6 @@ describe('ConnectorInstanceInternalController', () => {
             resolveCredentialsEnvelopeForRun: jest.fn().mockRejectedValue(new BadRequestException(`Credential resolution is not supported for connector authType='API_KEY'`)),
           },
         },
-        { provide: AdpProxyService, useValue: ADP_PROXY_STUB },
         { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
       ],
     }).compile();

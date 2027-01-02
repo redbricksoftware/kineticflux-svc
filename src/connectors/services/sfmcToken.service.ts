@@ -109,35 +109,4 @@ export class SfmcTokenService {
       restInstanceUrl: body.rest_instance_url.replace(/\/$/, ''),
     };
   }
-
-  /**
-   * Test SFMC credentials by minting a token and confirming the auth endpoint
-   * accepts the credentials.
-   *
-   * A successful token mint proves both the subdomain resolves AND the
-   * client_id/client_secret pair is valid. No additional API probe is needed
-   * since `rest_instance_url` in the response also confirms the tenant is active.
-   *
-   * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
-   */
-  async testCredentials(subdomain: string, clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-    try {
-      await this.mintToken(subdomain, clientId, clientSecret);
-      return { ok: true };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Redact EVERY occurrence of an accidentally-included secret (split/join,
-      // not replace which only hits the first).
-      const safeMsg = clientSecret ? msg.split(clientSecret).join('[REDACTED]') : msg;
-
-      if (safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('403') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('invalid_client')) {
-        return {
-          ok: false,
-          reason: 'Authentication failed — verify the Subdomain, Client ID, and Client Secret are correct. ' + 'Ensure the installed package has API Integration enabled in SFMC Setup.',
-        };
-      }
-
-      return { ok: false, reason: safeMsg };
-    }
-  }
 }

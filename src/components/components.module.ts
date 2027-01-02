@@ -3,13 +3,14 @@ import { CATALOG_LOAD_OPTIONS_BY_COMPONENT_ID, CATALOG_MANIFESTS } from '../cata
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { ConnectorInstanceInternalService } from '../connectors/internal/connectorInstanceInternal.service.js';
+import { ProbeClientService } from '../connectors/services/probeClient.service.js';
 import { ComponentController } from './controllers/component.controller.js';
 import { ComponentCatalogueController } from './controllers/componentCatalogue.controller.js';
 import { ComponentService } from './services/component.service.js';
 import { LoadOptionsService } from './services/loadOptions.service.js';
-import { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './component.constants.js';
+import { COMPONENT_MANIFESTS_TOKEN } from './component.constants.js';
 
-export { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './component.constants.js';
+export { COMPONENT_MANIFESTS_TOKEN } from './component.constants.js';
 
 // The runner's build puts the error port into catalog.v1.json — the one source that
 // feeds the served catalog (web canvas), FlowGraphValidator, Assist, and
@@ -22,34 +23,18 @@ const ManifestsProvider = {
   useValue: CATALOG_MANIFESTS,
 };
 
-// Serves LoadOptionsService's `klass.loadOptions(...)` dispatch from the committed
-// catalog's curated model arrays plus the SSRF-gated Ollama discovery helper, instead
-// of from the component classes. The classes would have cost 2287 ms / 389 MB at boot —
-// every LLM SDK plus mssql, mysql2, exceljs and quickjs — to reach three model pickers
-// whose bodies are curated arrays (F4). The runner's build keys them by componentId.
-const ClassRegistryProvider = {
-  provide: COMPONENT_CLASS_REGISTRY_TOKEN,
-  useFactory: () => new Map([...CATALOG_LOAD_OPTIONS_BY_COMPONENT_ID].map(([componentId, loadOptions]) => [componentId, { loadOptions }])),
-};
-
+// The model pickers of the catalog. Only Ollama's asks somebody: the runner, which asks the customer's server.
 const LoadOptionsServiceProvider = {
   provide: LoadOptionsService,
-  useFactory: (manifests: ReadonlyArray<{ componentId: string }>, classRegistry: Map<string, unknown>, connectorInstanceInternalService: ConnectorInstanceInternalService) =>
-    new LoadOptionsService({
-      // Keyed by componentId (e.g. `core.loop`) — the controller route param is a
-      // componentId, and the class registry is also componentId-keyed. Keying by
-      // `m.name` (e.g. `loop`) silently never resolved, so loadOptions always 404'd.
-      manifestsById: new Map(manifests.map((m) => [m.componentId, m as never])),
-      componentClassRegistry: classRegistry as never,
-      connectorInstanceInternalService,
-    }),
-  inject: [COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN, ConnectorInstanceInternalService],
+  useFactory: (connections: ConnectorInstanceInternalService, probeClient: ProbeClientService) =>
+    new LoadOptionsService({ manifestsById: new Map(CATALOG_MANIFESTS.map((m) => [m.componentId, m])), loadersById: CATALOG_LOAD_OPTIONS_BY_COMPONENT_ID, connections, probeClient }),
+  inject: [ConnectorInstanceInternalService, ProbeClientService],
 };
 
 @Module({
   imports: [AuthModule, ConnectorsModule],
   controllers: [ComponentController, ComponentCatalogueController],
-  providers: [ComponentService, ManifestsProvider, ClassRegistryProvider, LoadOptionsServiceProvider],
-  exports: [ComponentService, LoadOptionsService, ManifestsProvider, ClassRegistryProvider],
+  providers: [ComponentService, ManifestsProvider, LoadOptionsServiceProvider],
+  exports: [ComponentService, LoadOptionsService, ManifestsProvider],
 })
 export class ComponentsModule {}

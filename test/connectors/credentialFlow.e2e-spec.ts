@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
@@ -6,10 +6,10 @@ import { Test } from '@nestjs/testing';
 import { DataSource, type QueryDeepPartialEntity } from 'typeorm';
 import request from 'supertest';
 import express from 'express';
-import nock from 'nock';
 import type { AddressInfo } from 'node:net';
 import {
   Connector,
+  ConnectorAuthTypeENUM,
   ConnectorEnvironmentENUM,
   ConnectorInstance,
   CredentialTestStatusENUM,
@@ -25,6 +25,7 @@ import {
   type FlowGraph,
 } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
+import { ConnectorInstanceInternalService } from '../../src/connectors/internal/connectorInstanceInternal.service.js';
 import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
@@ -34,8 +35,7 @@ import { httpServer, jsonBody } from '../helpers/http.js';
 
 const INTERNAL_TOKEN = 'e2e-credential-flow-internal-token';
 
-// The first pair is real: svc makes a TLS context of it before nock answers for ADP.
-// The other certificate is only stored, so it only has the form that the DTO asks for.
+// svc only keeps the certificates, so this one only has the form that the DTO asks for.
 const PEM_CERT_B = `-----BEGIN CERTIFICATE-----\n${'C'.repeat(64)}\n${'D'.repeat(64)}\n-----END CERTIFICATE-----\n`;
 
 const ADP_CREDS_A = {
@@ -70,10 +70,11 @@ class StubVerifiedConnectorRegistryService extends ConnectorRegistryService {
  *   2. POST /credential-test (registry override returns VERIFIED)
  *   3. POST /connectors (create ConnectorInstance with lastTestStatus=VERIFIED)
  *   4. GET /connectors (row visible with env + lastTestStatus)
- *   5. wire an `adp.adp_api_request` flow node bound to the new instance
+ *   5. save a second connection, for a server of this test, and a step that uses it. (The
+ *      runner calls ADP itself, and no test may call the real one.)
  *   6. POST /flows/:id/runs and watch the worker drive it to SUCCEEDED — proves
  *      the resolver pipeline (worker → svc /internal/...resolved-credentials
- *      → vault decrypt → MTLS_OAUTH2 envelope → component) end-to-end
+ *      → vault decrypt → step) end-to-end, for ADP up to what the worker gets
  *   7. PATCH rename (no rotation), PATCH non-secret field (fast-path, no rotation),
  *      PATCH certificatePem (rotate path — new SecretRef, old soft-deleted)
  *
@@ -85,6 +86,8 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   let ds: DataSource;
   let jwt: JwtService;
   let worker: SpawnedWorker;
+  let vendor: Server;
+  const askedVendor: Array<string | undefined> = [];
   let svcUrl: string;
 
   let fixture: SeededFixture;
@@ -105,13 +108,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
 
     app = moduleRef.createNestApplication({ bodyParser: false });
     app.useGlobalPipes(prodValidationPipe());
-    // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC
-    // body-binding on the worker's POST /internal/connector-instances/:id/adp-request
-    // calls (steps 5+6) — mirrors internal-run-terminal.e2e-spec.ts. Nest's default
-    // body parser (no `bodyParser: false` + manual express.json) never populates
-    // `req.rawBody`, which the guard falls back to '' for — fine for the bodyless
-    // GET /resolved-credentials calls, but silently breaks HMAC verification for
-    // any POST body the guard also gates.
+    // InternalRunnerGuard checks the signature of a body against its bytes.
     const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
       req.rawBody = Buffer.from(buf);
     };
@@ -133,11 +130,18 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     const adp = await ds.getRepository(Connector).findOneOrFail({ where: { vendor: 'adp' } });
     adpConnectorId = adp.connectorId;
 
-    worker = await spawnWorker({ ds });
+    vendor = createServer((req, res) => {
+      askedVendor.push(req.headers.authorization);
+      res.setHeader('content-type', 'application/json');
+      res.end('{"hello":"runner"}');
+    });
+    await new Promise<void>((done) => vendor.listen(0, '127.0.0.1', done));
+    worker = await spawnWorker({ ds, env: { KINETICFLUX_ALLOW_PRIVATE_IPS: 'true', KINETICFLUX_ALLOW_INSECURE_HTTP: 'true' } });
   });
 
   afterAll(async () => {
     await worker?.stop();
+    vendor?.close();
     // FK-aware teardown — order mirrors orgVault.e2e-spec.ts plus the extra
     // ConnectorInstance + SecretRef rows this suite creates. connector_instances
     // RESTRICTs on secret_refs, so the instance MUST be deleted before the
@@ -206,50 +210,33 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   });
 
   it('steps 5+6 — flow run with the instance binding completes SUCCEEDED', async () => {
-    // Post-SEC-ADP (2026-06-05) svc refuses to resolve MTLS_OAUTH2 through the
-    // generic resolved-credentials endpoint — cert/key/clientSecret never leave
-    // svc. The ADP step instead drives the real mTLS egress proxy
-    // (POST /internal/connector-instances/:id/adp-request), which performs the
-    // OAuth mint against accounts.adp.com and the resource call against
-    // api.adp.com from THIS (svc/jest) process — nock both. The token-mint body
-    // matcher asserts svc used this instance's own saved (Vault-decrypted)
-    // clientId/clientSecret, and the resource-call header matcher asserts the
-    // minted token round-tripped — together proving the saved creds carried
-    // end-to-end through Vault -> svc mint -> ADP resource call intact.
-    const ADP_ACCESS_TOKEN = 'e2e-adp-access-token';
-    const tokenScope = nock('https://accounts.adp.com')
-      .post('/auth/oauth/v2/token', (body: unknown) => {
-        // nock decodes an `application/x-www-form-urlencoded` body into an
-        // object (qs-parsed) rather than handing back the raw wire string.
-        if (typeof body === 'string') {
-          return body.includes(`client_id=${encodeURIComponent(ADP_CREDS_A.clientId)}`) && body.includes(`client_secret=${encodeURIComponent(ADP_CREDS_A.clientSecret)}`);
-        }
-        const parsed = body as Record<string, unknown>;
-        return parsed['client_id'] === ADP_CREDS_A.clientId && parsed['client_secret'] === ADP_CREDS_A.clientSecret;
-      })
-      .reply(200, { access_token: ADP_ACCESS_TOKEN, expires_in: 3600 });
-    const resourceScope = nock('https://api.adp.com').get('/hr/v2/worker-demo').query({ $top: '20' }).matchHeader('authorization', `Bearer ${ADP_ACCESS_TOKEN}`).reply(200, { clientId: ADP_CREDS_A.clientId });
+    const { connectorId } = await ds.getRepository(Connector).findOneByOrFail({ vendor: 'generic_http' });
+    const saved = await request(httpServer(app))
+      .post(`/organizations/${fixture.org.organizationId}/connectors`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ connectorId, name: 'E2E HTTP', authType: ConnectorAuthTypeENUM.BEARER, credsJson: { token: 'e2e-saved-token' } })
+      .expect(201);
 
-    // Rewire the seeded flow's FlowVersion graph to a single ADP step bound to the new instance.
-    const adpGraph: FlowGraph = {
+    // Rewire the seeded flow's FlowVersion graph to a single step bound to the new instance.
+    const graph: FlowGraph = {
       nodes: [
         {
           id: 'v1',
           type: 'component',
           position: { x: 0, y: 0 },
           data: {
-            componentId: 'adp.adp_api_request',
-            componentVersion: 4,
-            connectorInstanceId: instanceId,
-            endpoint: 'Other (custom path)',
-            custom_path: '/hr/v2/worker-demo',
+            componentId: 'kineticflux.http_request',
+            componentVersion: 10,
+            connectorInstanceId: jsonBody<{ connectorInstanceId: string }>(saved).connectorInstanceId,
+            method: 'GET',
+            url: `http://127.0.0.1:${(vendor.address() as AddressInfo).port}/hello`,
           },
         },
       ],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    await ds.getRepository(FlowVersion).update({ flowVersionId: fixture.flow.publishedVersionId! }, { data: adpGraph } as unknown as QueryDeepPartialEntity<FlowVersion>);
+    await ds.getRepository(FlowVersion).update({ flowVersionId: fixture.flow.publishedVersionId! }, { data: graph } as unknown as QueryDeepPartialEntity<FlowVersion>);
 
     const enqueue = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/flows/${fixture.flow.flowId}/runs`).set('Authorization', `Bearer ${admin.accessToken}`).send({ inputs: {} }).expect(201);
 
@@ -273,12 +260,12 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     // even on a SUCCEEDED run. Re-read with an explicit addSelect to assert the
     // worker-written payload. (Same select:false trap fixed in enqueue.e2e — R3-XPKG1.)
     const withResult = await repo.createQueryBuilder('fr').where('fr.flowRunId = :flowRunId', { flowRunId }).addSelect('fr.result').getOneOrFail();
-    expect(withResult.result).toEqual({
-      outputs: { v1: { result: { clientId: ADP_CREDS_A.clientId } } },
-    });
-    expect(tokenScope.isDone()).toBe(true);
-    expect(resourceScope.isDone()).toBe(true);
-    nock.cleanAll();
+    expect(withResult.result).toMatchObject({ outputs: { v1: { body: { hello: 'runner' } } } });
+    expect(askedVendor).toEqual(['Bearer e2e-saved-token']);
+
+    // The worker would get this for a step of ADP.
+    const resolved = await app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(instanceId, fixture.org.organizationId);
+    expect(resolved).toEqual({ authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, creds: ADP_CREDS_A });
   }, 90_000);
 
   it('step 7a — PATCH name renames the instance without rotating the secret', async () => {

@@ -95,7 +95,6 @@ import { OauthRefreshTokenService } from './services/oauthRefreshToken.service.j
 import { MondayOauthService } from './services/mondayOauth.service.js';
 import { DocusignOauthService } from './services/docusignOauth.service.js';
 import { MondayTokenService } from './services/mondayToken.service.js';
-import { AdpProxyService } from './internal/adpProxy.service.js';
 import { ZohoTokenService } from './services/zohoToken.service.js';
 import { YotpoTokenService } from './services/yotpoToken.service.js';
 import { ShopwareTokenService } from './services/shopwareToken.service.js';
@@ -151,7 +150,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     RotatedSecretStore,
     SignInRenewalSchedule,
     ConnectorInstanceInternalService,
-    AdpProxyService,
     SlackOauthService,
     GoogleOauthService,
     ZendeskOauthService,

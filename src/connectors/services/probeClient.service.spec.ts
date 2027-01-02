@@ -68,6 +68,27 @@ describe('ProbeClientService', () => {
     expect(await svc.runTest('stripe', {})).toEqual({ status: CredentialTestStatusENUM.FAILED, durationMs: 17, reason: 'Invalid API key' });
   });
 
+  it('lists the models of an Ollama server, and says why it cannot', async () => {
+    process.env[PROBE_URL_ENV] = 'http://127.0.0.1:8090';
+    process.env[PROBE_TOKEN_ENV] = 'probe-secret';
+    const svc = new ProbeClientService();
+    const sent: unknown[] = [];
+    const answer = (body: unknown) => {
+      globalThis.fetch = (_url, init) => {
+        sent.push(JSON.parse(init?.body as string));
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+      };
+    };
+    answer({ ok: true, durationMs: 3, models: ['llama3.2:latest', 7] });
+    expect(await svc.ollamaModels('https://ollama.example.com', 'org-1')).toEqual(['llama3.2:latest']);
+    expect(sent).toEqual([{ vendor: 'ollama', fields: { baseUrl: 'https://ollama.example.com' }, organizationId: 'org-1' }]);
+    expect(await svc.runTest('ollama', {})).toEqual({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 3 });
+    answer({ ok: true, durationMs: 3 });
+    expect(await svc.ollamaModels('https://ollama.example.com', 'org-1')).toEqual([]);
+    answer({ ok: false, durationMs: 3, reason: 'Unable to reach Ollama' });
+    await expect(svc.ollamaModels('https://ollama.example.com', 'org-1')).rejects.toThrow('Unable to reach Ollama');
+  });
+
   it('sends the credentials to no other address when the answer is a redirect', async () => {
     const asked: string[] = [];
     const other = createServer((req, res) => {

@@ -1,4 +1,5 @@
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import type { ResolvedAdpCredentials } from './vendors/adp.credentials.js';
 import type { ResolvedAdrollOAuth2Credentials } from './vendors/adroll.credentials.js';
 import type { ResolvedAirtableOAuth2Credentials, ResolvedAirtablePatCredentials } from './vendors/airtable.credentials.js';
 import type { ResolvedAnaplanBasicCredentials } from './vendors/anaplan.credentials.js';
@@ -87,8 +88,7 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY; creds: ResolvedS3Credentials }
   | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials }
   | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials }
-  // No MTLS_OAUTH2 (ADP) member: ADP creds never materialise into a
-  // runner-facing envelope — they're used only by AdpProxyService over mTLS.
+  | { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2; creds: ResolvedAdpCredentials }
   // Generic API_KEY arm (Stripe / HubSpot / Datadog / BambooHR / ServiceNow / …).
   // The generic_http arm below also uses API_KEY but is disambiguated by its
   // explicit `vendor: 'generic_http'` discriminator. The generic arm is the
@@ -440,10 +440,7 @@ export const SUPPORTED_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(
   ConnectorAuthTypeENUM.S3_ACCESS_KEY,
   ConnectorAuthTypeENUM.SFTP,
   ConnectorAuthTypeENUM.BOT_TOKEN,
-  // MTLS_OAUTH2 (ADP) is intentionally ABSENT: ADP cert/key/clientSecret must
-  // never leave svc, so the resolve-credentials endpoint refuses ADP (400).
-  // ADP API calls go through AdpProxyService (mTLS egress proxy) instead.
-  // (SEC-ADP, 2026-06-05.)
+  ConnectorAuthTypeENUM.MTLS_OAUTH2,
   // Phase 4: generic_http modes. The resolver dispatch below couples each to
   // vendor='generic_http' so a hypothetical future BASIC-auth Vendor X must
   // add its own arm rather than accidentally inheriting the generic_http one.

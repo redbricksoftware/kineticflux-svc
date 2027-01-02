@@ -9,7 +9,7 @@ import type { AssistToolContext } from '../types.js';
 // which mints a SecretRef and hands the model back ONLY a `{ variableName: 'KF_VAR_*' }`
 // reference — never the raw value. But the connector envelope stored in Vault, and the
 // credential test adapter, both need the REAL plaintext (clientSecret string, PEM blocks,
-// …). The runtime resolvers (adpProxy.service / connectorInstanceInternal.service) read
+// …). The runtime resolvers (connectorInstanceInternal.service) read
 // the envelope with a strict `typeof value === 'string'` check and throw on a
 // `{ variableName }` object, and validateCredsShape rejects non-string creds before
 // storage. So the references MUST be dereferenced server-side BEFORE validation/storage.

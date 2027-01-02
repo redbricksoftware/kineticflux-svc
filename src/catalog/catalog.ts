@@ -7,7 +7,8 @@ export interface CatalogOption {
 }
 
 export interface CatalogLoadOptionsContext {
-  fetchFromConnectorInstance?: (connectorInstanceId: string, path: string) => Promise<{ ok: boolean; json(): Promise<unknown> } | null>;
+  /** The models that the server of this Ollama connection has; none when it cannot be asked. */
+  ollamaModels: (connectorInstanceId: string) => Promise<readonly string[]>;
 }
 
 export type CatalogLoadOptionsFn = (inputName: string, inputs: Record<string, unknown>, ctx: CatalogLoadOptionsContext) => Promise<CatalogOption[]>;
@@ -49,30 +50,9 @@ export const ALL_MANIFESTS: readonly ComponentManifestDTO[] = CATALOG_MANIFESTS;
 /** All vendor credential schemas keyed by `vendor`. */
 export const CATALOG_CREDENTIAL_SCHEMAS: ReadonlyMap<string, CredentialSchemaDTO> = new Map(CATALOG.credentialSchemas.map((s) => [s.vendor, s]));
 
-/**
- * Shared Ollama model-discovery arm for catalog-backed loadOptions.
- *
- * The outbound call goes through `ctx.fetchFromConnectorInstance`, which svc
- * injects — it resolves the connector instance's `baseUrl` behind
- * `assertAssistBaseUrlAllowed` and the SSRF guard. That injection is a security
- * control: never replace it with a bare `fetch` here (F4 Task 3b).
- */
-async function discoverOllamaModels(ollamaConnection: unknown, ctx: CatalogLoadOptionsContext, fallback: readonly string[]): Promise<CatalogOption[]> {
-  if (typeof ollamaConnection === 'string' && ollamaConnection && ctx.fetchFromConnectorInstance) {
-    try {
-      const res = await ctx.fetchFromConnectorInstance(ollamaConnection, '/api/tags');
-      if (res && res.ok) {
-        const data = (await res.json()) as { models?: Array<{ name: string }> };
-        const discovered = (data.models ?? []).map((m) => m.name).filter(Boolean);
-        if (discovered.length > 0) {
-          return discovered.map((name) => ({ value: name, label: name }));
-        }
-      }
-    } catch {
-      // fall through to curated list
-    }
-  }
-  return fallback.map((m) => ({ value: m, label: m }));
+async function ollamaOptions(connection: unknown, ctx: CatalogLoadOptionsContext, fallback: readonly string[]): Promise<CatalogOption[]> {
+  const found = typeof connection === 'string' && connection ? await ctx.ollamaModels(connection) : [];
+  return (found.length > 0 ? found : fallback).map((m) => ({ value: m, label: m }));
 }
 
 function buildLoadOptionsFn(entry: CatalogLoadOptionsEntry): CatalogLoadOptionsFn {
@@ -81,7 +61,7 @@ function buildLoadOptionsFn(entry: CatalogLoadOptionsEntry): CatalogLoadOptionsF
     const provider = inputs[entry.providerInputName];
     if (typeof provider !== 'string') return [];
     if (provider === 'ollama') {
-      return discoverOllamaModels(inputs[entry.ollamaConnectionInputName], ctx, entry.ollamaFallback);
+      return ollamaOptions(inputs[entry.ollamaConnectionInputName], ctx, entry.ollamaFallback);
     }
     const models = entry.staticModelsByProvider[provider];
     return models ? models.map((m) => ({ value: m, label: m })) : [];

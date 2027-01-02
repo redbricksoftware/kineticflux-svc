@@ -95,39 +95,4 @@ export class CventTokenService {
 
     return body.access_token;
   }
-
-  /**
-   * Test Cvent credentials by minting a token and confirming acceptance.
-   *
-   * A successful token mint proves both clientId + clientSecret are valid.
-   * Token is discarded after the test.
-   *
-   * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
-   */
-  async testCredentials(clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-    try {
-      await this.mintToken(clientId, clientSecret);
-      return { ok: true };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Redact EVERY occurrence of an accidentally-included secret (split/join,
-      // not replace which only hits the first).
-      const safeMsg = clientSecret ? msg.split(clientSecret).join('[REDACTED]') : msg;
-
-      if (
-        safeMsg.toLowerCase().includes('401') ||
-        safeMsg.toLowerCase().includes('unauthorized') ||
-        safeMsg.toLowerCase().includes('invalid_client') ||
-        safeMsg.toLowerCase().includes('invalid_grant') ||
-        safeMsg.toLowerCase().includes('credentials are invalid')
-      ) {
-        return {
-          ok: false,
-          reason: 'Authentication failed — verify the Client ID and Client Secret are correct.',
-        };
-      }
-
-      return { ok: false, reason: safeMsg };
-    }
-  }
 }

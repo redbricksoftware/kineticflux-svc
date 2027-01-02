@@ -14,7 +14,6 @@ import helmet from 'helmet';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
-import { adpNotReachedMiddleware } from './connectors/internal/adpReached.js';
 import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, CORS_EXPOSED_HEADERS, oauthCallbackCspMiddleware, resolveTrustProxy } from './httpHardening.js';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
@@ -126,7 +125,6 @@ async function bootstrap() {
   // a Postgres 18 builtin and our schema/migrations rely on it.
   await assertPostgresVersion(dsDefault);
   // First of all, so that whatever refuses the request keeps the header.
-  app.use(adpNotReachedMiddleware());
   // SECURITY (audit C1): set HTTP security headers (X-Frame-Options,
   // X-Content-Type-Options, Strict-Transport-Security, Referrer-Policy,
   // and a restrictive CSP). svc is overwhelmingly a JSON API, but it is NOT

@@ -11,8 +11,7 @@
  * from resolving a DIFFERENT org's Vault-backed credentials by naming an arbitrary
  * instance id.
  *
- * Its structural twin `AdpProxyService.executeForRun` already has a real-DB proof
- * (adpProxy.crossOrgBootstrap.int-spec.ts). This method had NONE at any layer, so a
+ * Without a test on a real database a
  * regression in either half of the binding — dropping the `@cross-org` marker off the
  * run lookup (500s every connector-using run in dev/staging under the org-filter
  * guard) or deriving the org from anywhere but the run (re-opens the IDOR) — would
@@ -347,7 +346,7 @@ describe('ConnectorInstanceInternalService.resolveCredentialsEnvelopeForRun — 
     // lookup: the org-anchor query cannot carry an organizationId predicate (it is
     // deriving the org), so under the dev guard it MUST rely on the marker. This is
     // the RED half of the marker's contract, proven directly against the real
-    // guard-installed 'read' repository (mirrors the twin adpProxy int-spec).
+    // guard-installed 'read' repository.
     const fx = await seedOrgWithRun('marker');
     try {
       await expect(flowRunRepo.findOne({ where: { flowRunId: fx.flowRunId }, select: { flowRunId: true, organizationId: true } })).rejects.toThrow(MissingOrgFilterError);

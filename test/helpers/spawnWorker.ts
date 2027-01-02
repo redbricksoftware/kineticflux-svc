@@ -15,6 +15,8 @@ export interface SpawnWorkerOpts {
   redisUrl?: string;
   concurrency?: number;
   image?: string;
+  /** More settings of the worker. */
+  env?: Record<string, string>;
 }
 
 /**
@@ -61,6 +63,8 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
 
   // The image runs in production mode, where the worker does not start without a secret.
   dockerArgs.push('-e', `SVC_INTERNAL_TOKEN=${process.env.SVC_INTERNAL_TOKEN || 'e2e-worker-without-svc'}`);
+
+  for (const [name, value] of Object.entries(opts.env ?? {})) dockerArgs.push('-e', `${name}=${value}`);
 
   dockerArgs.push(image, 'worker');
 

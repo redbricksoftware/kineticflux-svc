@@ -7,7 +7,8 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { IsRead } from '../../platform/decorators/isRead.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { ComponentService } from '../services/component.service.js';
-import { LoadOptionsService, type LoadedOption } from '../services/loadOptions.service.js';
+import type { CatalogOption } from '../../catalog/catalog.js';
+import { LoadOptionsService } from '../services/loadOptions.service.js';
 
 interface InvokeLoadOptionsBody {
   inputs: Record<string, unknown>;
@@ -86,7 +87,7 @@ export class ComponentController {
   @Post(':componentName/inputs/:inputName/options')
   @IsRead()
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
-  async invokeLoadOptions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('componentName') componentName: string, @Param('inputName') inputName: string, @Body() body: InvokeLoadOptionsBody): Promise<{ options: LoadedOption[] }> {
+  async invokeLoadOptions(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('componentName') componentName: string, @Param('inputName') inputName: string, @Body() body: InvokeLoadOptionsBody): Promise<{ options: CatalogOption[] }> {
     return this.loadOptionsService.invoke(organizationId, componentName, inputName, body.inputs ?? {});
   }
 }

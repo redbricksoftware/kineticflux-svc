@@ -79,34 +79,4 @@ describe('MarketoTokenService', () => {
       await expect(service.mintToken(MUNCHKIN, CLIENT_ID, CLIENT_SECRET)).rejects.toThrow(/missing access_token/);
     });
   });
-
-  describe('testCredentials redaction', () => {
-    it('XC-secrets-F2: error_description is NOT included in the user-facing failure reason', async () => {
-      const sensitiveVendorText = 'client_secret=sec-REPEAT-1 is invalid for this account';
-      fetchSpy.mockResolvedValueOnce(fetchJson(400, { error: 'invalid_client', error_description: sensitiveVendorText }));
-
-      const result = await service.testCredentials(MUNCHKIN, CLIENT_ID, 'sec-REPEAT-1');
-
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        // The vendor's error_description must NOT reach the user-facing reason.
-        expect(result.reason).not.toContain(sensitiveVendorText);
-        expect(result.reason).not.toContain('sec-REPEAT-1');
-        // The message is a safe, actionable string.
-        expect(result.reason).toMatch(/HTTP 400/i);
-      }
-    });
-
-    it('returns a non-ok result with a safe reason when token mint fails', async () => {
-      fetchSpy.mockResolvedValueOnce(fetchJson(401, { error: 'unauthorized', error_description: 'internal_id=12345' }));
-
-      const result = await service.testCredentials(MUNCHKIN, CLIENT_ID, CLIENT_SECRET);
-
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.reason).not.toContain('internal_id');
-        expect(result.reason).toMatch(/HTTP 401/i);
-      }
-    });
-  });
 });
