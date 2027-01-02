@@ -35,7 +35,7 @@ import { AssistConversation } from '../src/assist/entities/assist-conversation.e
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { listRunsAcrossFlowsTool } from '../src/assist/tools/org/list-runs-across-flows.tool.js';
 import { startFlowBuildTool } from '../src/assist/tools/org/start-flow-build.tool.js';
 import { publishFlowByIdTool } from '../src/assist/tools/org/publish-flow-by-id.tool.js';
@@ -347,7 +347,7 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),

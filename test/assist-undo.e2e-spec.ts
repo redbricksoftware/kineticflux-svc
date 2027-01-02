@@ -9,7 +9,7 @@ import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
 import { AssistUndoSnapshot } from '../src/assist/entities/assist-undo-snapshot.entity.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { stableGraphHash } from '../src/assist/services/stable-graph-hash.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -103,7 +103,7 @@ describe('Assist Undo (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),

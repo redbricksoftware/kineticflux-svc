@@ -31,7 +31,7 @@ import { OrganizationVault, OrgVaultStatusENUM, SecretKindENUM, SecretRef } from
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { AppModule } from '../../src/app.module.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { OrgVaultService } from '../../src/orgVault/services/orgVault.service.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 import { isVaultE2EEnabled } from '../helpers/vaultTestcontainer.js';
@@ -43,7 +43,7 @@ describeVault('SecretRefService.update — fail-closed vs re-wrap against REAL V
   let ds: DataSource;
   let secretRefService: SecretRefService;
   let orgVaultService: OrgVaultService;
-  let vault: VaultClient;
+  let vault: SecretStore;
 
   let fixture: SeededFixture; // Phase-2 org (vault initialized in beforeAll)
   const userId = randomUUID();
@@ -60,7 +60,7 @@ describeVault('SecretRefService.update — fail-closed vs re-wrap against REAL V
     ds = module.get(DataSource);
     secretRefService = module.get(SecretRefService);
     orgVaultService = module.get(OrgVaultService);
-    vault = module.get(VaultClient);
+    vault = module.get(SecretStore);
 
     fixture = await seedOrgAndFlow(ds);
     // ACTIVE Phase-2 vault (kekVersion 1, K_derived cached).

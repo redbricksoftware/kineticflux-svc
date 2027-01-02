@@ -9,7 +9,7 @@ import { ENTITIES } from '../../../app.module.js';
 import { installMissingOrgFilterGuard } from '../../../assist/guards/missing-org-filter.guard.js';
 import type { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import { SecretRefService } from '../../../secretRefs/services/secretRef.service.js';
-import type { VaultClient } from '../../../secretRefs/services/vault.client.js';
+import type { SecretStore } from '../../../secretRefs/services/secretStore.js';
 import type { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
 import type { KDerivedCacheService } from '../../../orgVault/services/kDerivedCache.service.js';
 import type { ResolvedSecretCacheService } from '../../../orgVault/services/resolvedSecretCache.service.js';
@@ -103,7 +103,7 @@ describe('SignInRenewalSchedule — integration', () => {
   }
   /** The real service, with a Vault that takes everything. */
   function secrets(): SecretRefService {
-    const vault = { write: () => Promise.resolve(), kvCurrentVersion: () => Promise.resolve(1) } as unknown as VaultClient;
+    const vault = { write: () => Promise.resolve(), kvCurrentVersion: () => Promise.resolve(1) } as unknown as SecretStore;
     return new SecretRefService(
       ds.getRepository(SecretRef),
       ds.getRepository(SecretRef),

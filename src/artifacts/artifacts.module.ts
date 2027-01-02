@@ -27,7 +27,7 @@ const ENTITIES = [RunArtifact, Runner, ConnectorInstance, SecretRef, FlowRun];
  * and artifact destination validation.
  *
  * Registers RunArtifact and Runner entities in both default and read repos.
- * Imports SecretRefsModule for VaultClient access (S3 creds resolution).
+ * Imports SecretRefsModule for SecretStore access (S3 creds resolution).
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §13
  */

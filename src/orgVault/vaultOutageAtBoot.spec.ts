@@ -7,6 +7,7 @@ import { Logger } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
 import { OrganizationVault, OrgVaultStatusENUM } from '@kineticflux/shared-dto';
+import { SecretStore } from '../secretRefs/services/secretStore.js';
 import { VaultClient } from '../secretRefs/services/vault.client.js';
 import { AppRoleTokenProvider } from '../secretRefs/services/vaultTokenProvider.js';
 import { OrgVaultReconcilerService } from './services/orgVaultReconciler.service.js';
@@ -46,7 +47,7 @@ describe('svc starts while Vault is out (AppRole)', () => {
       providers: [
         VaultPolicyProvisionerService,
         OrgVaultReconcilerService,
-        { provide: VaultClient, useValue: new VaultClient({ baseUrl, tokenProvider, recordAccess: () => Promise.resolve() }) },
+        { provide: SecretStore, useValue: new VaultClient({ baseUrl, tokenProvider, recordAccess: () => Promise.resolve() }) },
         { provide: getRepositoryToken(OrganizationVault), useValue: vaults },
         { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: vaults },
       ],

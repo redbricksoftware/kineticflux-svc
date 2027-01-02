@@ -28,7 +28,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { INSTANCE_SECRET_REF_PREFIX, VALUE_SET_BY_PERSON, isForAnyUse } from '../../secretRefs/secretRefNames.js';
-import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
+import { isVaultValueMissing, VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';

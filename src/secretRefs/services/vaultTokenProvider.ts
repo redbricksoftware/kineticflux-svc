@@ -24,7 +24,8 @@ import { readFile } from 'node:fs/promises';
 // Runtime value import; `vault.client.ts`'s reciprocal import of
 // `VaultTokenProvider` is type-only and therefore erased, so there is no ESM cycle.
 import { InternalServerErrorException, Logger } from '@nestjs/common';
-import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultUnavailableException } from './vault.client.js';
+import { VaultUnavailableException } from './secretStore.js';
+import { DEFAULT_VAULT_FETCH_TIMEOUT_MS } from './vault.client.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 export interface AppRoleTokenProviderConfig {

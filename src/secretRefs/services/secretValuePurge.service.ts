@@ -4,7 +4,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import { SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { accessLogRow, SecretAccessLogService, type SecretAccessLogEntry } from './secretAccessLog.service.js';
-import { VaultClient, VaultUnavailableException } from './vault.client.js';
+import { SecretStore, VaultUnavailableException } from './secretStore.js';
 
 /** How long a reserved path may stay unused. Long enough for any write to have claimed it. Not needed for safety, see {@link SecretValuePurgeService}. */
 const UNUSED_AFTER = '10 minutes';
@@ -52,7 +52,7 @@ export class SecretValuePurgeService {
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     private readonly accessLog: SecretAccessLogService,
   ) {}
 

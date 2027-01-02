@@ -32,12 +32,20 @@ import { ReaperProbe } from './probes/reaper.probe.js';
 import { SvcProbe } from './probes/svc.probe.js';
 import { TokenSvcDbProbe } from './probes/tokenSvcDb.probe.js';
 import { TokenSvcProbe } from './probes/tokenSvc.probe.js';
+import { BuiltinSecretStore } from '../../secretRefs/builtin/builtinSecretStore.js';
+import { SecretRefsModule } from '../../secretRefs/secretRefs.module.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
+import type { HealthProbe } from './probes/healthProbe.interface.js';
+import { BuiltinSecretStoreProbe } from './probes/builtinSecretStore.probe.js';
 import { VaultProbe } from './probes/vault.probe.js';
+
+/** Of the store in use; the other one has no row on the page. */
+const SECRET_STORE_PROBE = 'SECRET_STORE_PROBE';
 
 const ENTITIES = [PlatformHealthTransition, RoleMembership];
 
 @Module({
-  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [PlatformHealthController],
   providers: [
     PlatformAdminGuard,
@@ -55,7 +63,11 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
     ReaperProbe,
     TokenSvcProbe,
     EvalSvcProbe,
-    VaultProbe,
+    {
+      provide: SECRET_STORE_PROBE,
+      inject: [SecretStore],
+      useFactory: (store: SecretStore): HealthProbe => (store instanceof BuiltinSecretStore ? new BuiltinSecretStoreProbe(store) : new VaultProbe()),
+    },
     PostgresPrimaryProbe,
     PostgresReplicaProbe,
     RedisSvcProbe,
@@ -82,7 +94,7 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
         reaper: ReaperProbe,
         token: TokenSvcProbe,
         evalSvc: EvalSvcProbe,
-        vault: VaultProbe,
+        secretStore: HealthProbe,
         pgP: PostgresPrimaryProbe,
         pgR: PostgresReplicaProbe,
         rSvc: RedisSvcProbe,
@@ -90,7 +102,7 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
         tDb: TokenSvcDbProbe,
         archival: PartitionArchivalProbe,
         overdue: PartitionsOverdueProbe,
-      ) => new HealthProbeRegistry([pool, svc, runner, reaper, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb, archival, overdue]),
+      ) => new HealthProbeRegistry([pool, svc, runner, reaper, token, evalSvc, secretStore, pgP, pgR, rSvc, rH, tDb, archival, overdue]),
       inject: [
         ConnectionPoolProbe,
         SvcProbe,
@@ -98,7 +110,7 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
         ReaperProbe,
         TokenSvcProbe,
         EvalSvcProbe,
-        VaultProbe,
+        SECRET_STORE_PROBE,
         PostgresPrimaryProbe,
         PostgresReplicaProbe,
         RedisSvcProbe,

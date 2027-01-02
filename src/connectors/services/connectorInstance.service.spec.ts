@@ -16,7 +16,7 @@ import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secre
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VALUE_SET_BY_PERSON } from '../../secretRefs/secretRefNames.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { GoogleOauthService } from './googleOauth.service.js';
 import { fakeTransactionWithNewSecrets } from '../../../test/helpers/newSecrets.js';
 

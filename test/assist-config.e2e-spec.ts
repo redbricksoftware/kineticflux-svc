@@ -6,7 +6,7 @@ import request from 'supertest';
 import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, SecretRef, User } from '@kineticflux/shared-dto';
 import type { AssistOrgConfigViewDTO, AssistPlatformConfigViewDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -132,7 +132,7 @@ describe('Assist Config (e2e)', () => {
     };
 
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue(vaultMock)
       .compile();
 

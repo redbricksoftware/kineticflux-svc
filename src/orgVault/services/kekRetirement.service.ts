@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { VAULT_OLD_DATA_KEEP_MS } from '../../secretRefs/services/secretValuePurge.service.js';
-import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { SecretStore, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 
 /**
  * Stops Transit from decrypting with the versions of an organization's KEK that
@@ -24,7 +24,7 @@ export class KekRetirementService {
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
   ) {}
 
   /** In the transaction that ends the change to `kekVersion`. */

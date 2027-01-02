@@ -1,7 +1,7 @@
 import type { Repository } from 'typeorm';
 import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, StandardFields } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 import { TransientMintError } from './mintErrorClassifier.js';
 import { SUPPORTED_AUTH_TYPES } from './credentials/envelope.js';
@@ -293,7 +293,7 @@ function build(
   // write is no longer called from materialise*OAuth2 methods after W0.12.
   const vaultReadFn = jest.fn().mockResolvedValue(vaultValue);
   const vaultWriteFn = jest.fn().mockResolvedValue(undefined);
-  const vault = { read: vaultReadFn, write: vaultWriteFn } as unknown as VaultClient;
+  const vault = { read: vaultReadFn, write: vaultWriteFn } as unknown as SecretStore;
 
   // Real ConnectorRegistryService — the in-process schema map is
   // build-time-stable and Fix 1 requires it for the schema-driven location

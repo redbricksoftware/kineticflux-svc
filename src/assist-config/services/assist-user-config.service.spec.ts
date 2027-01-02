@@ -4,7 +4,7 @@ import { AssistModeENUM, AssistProviderENUM, Organization, SecretRef } from '@ki
 import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService } from './assist-config.service.js';
 import type { AssistModelRegistryService } from './assist-model-registry.service.js';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretStore } from '../../secretRefs/services/secretStore.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
@@ -88,7 +88,7 @@ function buildSvc({
     delete: jest.fn().mockResolvedValue({ affected: 1 }),
     save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
   };
-  const vault: Partial<VaultClient> = {
+  const vault: Partial<SecretStore> = {
     read: vaultRead,
     write: vaultWrite,
     delete: vaultDelete,
@@ -270,7 +270,7 @@ describe('AssistUserConfigService.resolveForUser', () => {
   });
 
   it('SVC-BUG-009: falls back to resolveForOrg when the user-key SecretRef row exists but its Vault value is gone', async () => {
-    const { VaultOperationError } = await import('../../secretRefs/services/vault.client.js');
+    const { VaultOperationError } = await import('../../secretRefs/services/secretStore.js');
     const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
     const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
     // Row present, but resolve throws vault-missing (404) — must degrade, not 500.

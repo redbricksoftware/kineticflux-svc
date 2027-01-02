@@ -13,7 +13,7 @@ import { ComponentService } from '../src/components/services/component.service.j
 import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
 import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { FakeAnthropic, stop, textDelta, toolUse } from './helpers/anthropic-mock.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
@@ -32,7 +32,7 @@ describe('Assist creates a connection (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: (path: string, value: unknown) => Promise.resolve(void vault.set(path, value)),
         read: (path: string) => Promise.resolve(vault.get(path)),

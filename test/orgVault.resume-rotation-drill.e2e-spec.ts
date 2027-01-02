@@ -29,7 +29,7 @@ import express from 'express';
 import { Flow, FlowRun, type FlowGraph, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { AppModule } from '../src/app.module.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.service.js';
 import type { InitOrgVaultResult, RotateOrgVaultResult } from '../src/orgVault/services/orgVault.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -54,8 +54,8 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
   let ds: DataSource;
   let jwt: JwtService;
   let kDerivedCache: KDerivedCacheService;
-  let vaultClient: VaultClient;
-  let originalTransitDecrypt: VaultClient['transitDecrypt'];
+  let vaultClient: SecretStore;
+  let originalTransitDecrypt: SecretStore['transitDecrypt'];
 
   let fixture: SeededFixture;
   let admin: BootstrappedUser;
@@ -85,7 +85,7 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
     kDerivedCache = module.get(KDerivedCacheService);
-    vaultClient = module.get(VaultClient);
+    vaultClient = module.get(SecretStore);
     // Bound reference so we can re-enter the production path from inside the
     // fault-injection spy without recursing through the spy itself.
     originalTransitDecrypt = vaultClient.transitDecrypt.bind(vaultClient);

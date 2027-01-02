@@ -21,7 +21,7 @@ import { ComponentAssistService } from '../src/component-assist/services/compone
 import { FlowService } from '../src/flows/services/flow.service.js';
 import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service.js';
 import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { deleteSeededOrg, seedOrgAndFlow } from './helpers/seedFixtures.js';
 
@@ -119,7 +119,7 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
     for (let i = 0; i < 2; i++) {
       const billed: AssistUsageInput[] = [];
       const module = await Test.createTestingModule({ imports: [AppModule] })
-        .overrideProvider(VaultClient)
+        .overrideProvider(SecretStore)
         .useValue(vault)
         .overrideProvider(AssistUsageRecorder)
         .useValue({ recordAssistUsage: (input: AssistUsageInput) => Promise.resolve(void billed.push(input)) })

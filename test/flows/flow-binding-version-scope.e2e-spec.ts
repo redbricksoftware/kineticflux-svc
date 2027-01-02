@@ -6,7 +6,7 @@ import { DataSource } from 'typeorm';
 import { Flow, FlowSecretBinding, InputTypeENUM, PermissionENUM, SecretKindENUM, SecretRef, type FlowGraph } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '../../src/catalog/catalog.js';
 import { AppModule } from '../../src/app.module.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { FlowService } from '../../src/flows/services/flow.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -50,7 +50,7 @@ describe('Flow secret bindings are version-scoped (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),

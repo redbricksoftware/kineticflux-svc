@@ -33,7 +33,7 @@ import { SquareOauthService } from '../../src/connectors/services/squareOauth.se
 import { XeroOauthService } from '../../src/connectors/services/xeroOauth.service.js';
 import { ZendeskOauthService } from '../../src/connectors/services/zendeskOauth.service.js';
 import { ZoomOauthService } from '../../src/connectors/services/zoomOauth.service.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
@@ -113,7 +113,7 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
   beforeAll(async () => {
     Object.assign(process.env, ENV);
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: (path: string, value: string) => Promise.resolve(void vault.set(path, value)),
         read: (path: string) => Promise.resolve(vault.get(path)),

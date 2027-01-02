@@ -7,7 +7,7 @@ import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineti
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 import { ASSIST_USER_KEY_PREFIX } from '../../secretRefs/secretRefNames.js';
-import { isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
+import { isVaultValueMissing } from '../../secretRefs/services/secretStore.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { AssistAvailabilityViewDTO } from '../dto/assist-availability.dto.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';

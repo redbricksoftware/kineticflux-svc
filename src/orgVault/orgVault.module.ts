@@ -20,7 +20,7 @@ import { AdminOrgVaultController } from './controllers/adminOrgVault.controller.
   imports: [
     TypeOrmModule.forFeature([OrganizationVault, OrgVaultRecoveryShare, SecretRef, SecretAccessLog, FlowRun]),
     TypeOrmModule.forFeature([OrganizationVault, OrgVaultRecoveryShare, SecretRef, SecretAccessLog, FlowRun], 'read'),
-    // Import SecretRefsModule so VaultClient (and its token-provider + access-log wiring) is available.
+    // Import SecretRefsModule so SecretStore is available.
     SecretRefsModule,
   ],
   controllers: [OrgVaultController, InternalResolveSecretsController, VaultEventsController, AdminOrgVaultController],

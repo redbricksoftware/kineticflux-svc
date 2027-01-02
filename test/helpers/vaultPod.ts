@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
@@ -22,13 +22,18 @@ import { VaultUnlockAttemptTrackerService } from '../../src/orgVault/services/va
 import { type SecretAccessLogEntry, SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { SecretValuePurgeService } from '../../src/secretRefs/services/secretValuePurge.service.js';
+import { createBuiltinStore } from '../../src/secretRefs/createSecretStore.js';
+import { BuiltinSecretStore } from '../../src/secretRefs/builtin/builtinSecretStore.js';
+import { MasterKey } from '../../src/secretRefs/builtin/masterKey.js';
+import type { SecretStoreKind } from '../../src/secretRefs/secretStore.config.js';
+import type { RecordAccess, SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { StaticTokenProvider } from '../../src/secretRefs/services/vaultTokenProvider.js';
 import type { RedisLeaderLockService } from '../../src/shared/redisLeaderLock.js';
 import type { RedisFanoutBus } from '../../src/shared/eventing/redisFanoutBus.service.js';
 import type { KFEventEmitterV2 } from '../../src/shared/events/kfEventEmitterV2.service.js';
 
-/** What a pod does to the outside world: one Vault request, or one statement on its Postgres connections. */
+/** What a pod does to the outside world: one request to the secret store, or one statement on its Postgres connections. */
 export type PodEffect = { kind: 'vault' | 'sql'; what: string };
 /** Called before and after every effect. Throwing makes the effect fail, seen from the pod. */
 export type PodHook = (effect: PodEffect, when: 'before' | 'after') => void | Promise<void>;
@@ -42,7 +47,7 @@ export interface VaultPod {
   vault: OrgVaultService;
   secrets: SecretRefService;
   keys: KDerivedCacheService;
-  client: VaultClient;
+  client: SecretStore;
   lock: VaultLockService;
   operations: VaultOperationService;
   sweeper: MigrationSweeperService;
@@ -118,9 +123,49 @@ export interface VaultPodOptions {
   withoutLock?: boolean;
   /** Record every access to a value in the audit log, as the application does. */
   audit?: boolean;
+  /** The store, when not the one of KF_TEST_SECRET_STORE. */
+  store?: SecretStoreKind;
 }
 
-export async function startVaultPod({ root, withoutLock, audit }: VaultPodOptions = {}): Promise<VaultPod> {
+/** KF_TEST_SECRET_STORE=builtin runs the same tests on the built-in store. */
+const storeOfTests: SecretStoreKind = process.env.KF_TEST_SECRET_STORE === 'builtin' ? 'builtin' : 'vault';
+export const masterKeyOfTests = (): MasterKey => new MasterKey(createHash('sha256').update('the master key of the tests').digest());
+
+type Around = <T>(effect: PodEffect, run: () => Promise<T>) => Promise<T>;
+
+async function vaultClient(recordAccess: RecordAccess, around: Around, root?: boolean): Promise<VaultClient> {
+  const client = new VaultClient({ baseUrl: process.env.VAULT_ADDR!, tokenProvider: new StaticTokenProvider(root ? process.env.VAULT_TOKEN! : await (svcToken ??= appRoleToken(['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]))), recordAccess });
+  const http = client as unknown as { vaultFetch: (url: string, init: RequestInit, op: string) => Promise<Response> };
+  const send = http.vaultFetch.bind(client);
+  http.vaultFetch = (url, init, op) => around({ kind: 'vault', what: op }, () => send(url, init, op));
+  return client;
+}
+
+type Attempt = (op: string, work: () => Promise<unknown>) => Promise<unknown>;
+
+/** Each operation is one effect, as it is one transaction. */
+async function builtinClient(recordAccess: RecordAccess, around: Around): Promise<BuiltinSecretStore> {
+  const client = await createBuiltinStore(masterKeyOfTests(), recordAccess);
+  return new Proxy(client, {
+    get(store, name) {
+      const member: unknown = Reflect.get(store, name, store);
+      if (typeof member !== 'function') return member;
+      const attempt = (Reflect.get(store, 'attempt', store) as Attempt).bind(store);
+      const counted: Attempt = (op, work) => around({ kind: 'vault', what: String(name) }, () => attempt(op, work));
+      return member.bind(Object.create(store, { attempt: { value: counted } })) as unknown;
+    },
+  });
+}
+
+/** The paths of an organization that the store has anything at, sorted. */
+export async function storedPaths(control: DataSource, orgId: string): Promise<string[]> {
+  if (storeOfTests === 'builtin') return (await control.query<Array<{ path: string }>>(`SELECT "path" FROM "secret_store_paths" WHERE "path" LIKE $1`, [`orgs/${orgId}/%`])).map(({ path }) => path).sort();
+  const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });
+  if (res.status === 404) return [];
+  return ((await res.json()) as { data: { keys: string[] } }).data.keys.map((key) => `orgs/${orgId}/${key}`).sort();
+}
+
+export async function startVaultPod({ root, withoutLock, audit, store = storeOfTests }: VaultPodOptions = {}): Promise<VaultPod> {
   const applicationName = `vault-pod-${randomUUID()}`;
   let hook: PodHook | undefined;
   const around = async <T>(effect: PodEffect, run: () => Promise<T>): Promise<T> => {
@@ -150,10 +195,7 @@ export async function startVaultPod({ root, withoutLock, audit }: VaultPodOption
 
   const accessLog = new SecretAccessLogService(ds.getRepository(SecretAccessLog));
   const recordAccess = (entry: SecretAccessLogEntry) => (audit ? accessLog.record(entry) : Promise.resolve());
-  const client = new VaultClient({ baseUrl: process.env.VAULT_ADDR!, tokenProvider: new StaticTokenProvider(root ? process.env.VAULT_TOKEN! : await (svcToken ??= appRoleToken(['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]))), recordAccess });
-  const http = client as unknown as { vaultFetch: (url: string, init: RequestInit, op: string) => Promise<Response> };
-  const send = http.vaultFetch.bind(client);
-  http.vaultFetch = (url, init, op) => around({ kind: 'vault', what: op }, () => send(url, init, op));
+  const client = store === 'builtin' ? await builtinClient(recordAccess, around) : await vaultClient(recordAccess, around, root);
 
   const events: VaultPod['events'] = [];
   const bus = { publish: (_org: string, type: string, payload: Record<string, unknown>) => void events.push({ type, payload }) } as unknown as VaultEventBusService;
@@ -207,6 +249,7 @@ export async function startVaultPod({ root, withoutLock, audit }: VaultPodOption
   const close = async (): Promise<void> => {
     hook = undefined;
     keys.dropAll();
+    if (client instanceof BuiltinSecretStore) await client.onApplicationShutdown();
     await Promise.all([ds, read].map((d) => (d.isInitialized ? d.destroy() : Promise.resolve())));
   };
   return {

@@ -12,7 +12,7 @@ import type { ConnectorInstance } from '@kineticflux/shared-dto/connectors/conne
 import { ServiceUnavailableException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretStore } from '../../secretRefs/services/secretStore.js';
 import type { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import type { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 import { adpCredentialsId, AdpProxyService, mtlsRequest } from './adpProxy.service.js';
@@ -101,7 +101,7 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
         repo(run, {}) as unknown as Repository<FlowRun>,
         repo(instance, {}) as unknown as Repository<ConnectorInstance>,
         repo({ secretRefId: 'ref' }, {}) as unknown as Repository<SecretRef>,
-        {} as VaultClient,
+        {} as SecretStore,
         { resolve: () => Promise.resolve(JSON.stringify({ clientSecret: 's', certificatePem: cert, privateKeyPem: key })) } as unknown as SecretRefService,
         { getSchema: () => ({ fields: ['clientId', 'clientSecret', 'certificatePem', 'privateKeyPem'].map((k) => ({ key: k, type: 'text' })) }) } as unknown as ConnectorRegistryService,
       );

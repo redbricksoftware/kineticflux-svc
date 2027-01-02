@@ -1,3 +1,5 @@
+import { secretStoreKind } from '../../secretRefs/secretStore.config.js';
+
 /**
  * Pure env-parsing helpers for the writer + read-replica connection pools.
  *
@@ -116,6 +118,9 @@ export function pgSessionExtra(raw: string | undefined): { options?: string } {
   return ms > 0 ? { options: `-c statement_timeout=${ms} ${SERVER_KEEPALIVE}` } : {};
 }
 
+/** The pool of the built-in secret store. Small: each use holds a connection for a few short queries. */
+export const builtinStorePoolMax = (): number => poolMax(process.env.SECRET_STORE_POOL_MAX, 5);
+
 /**
  * Effective per-replica connection budget, logged once at boot.
  *
@@ -128,6 +133,7 @@ export function describePoolBudget(): {
   writerMax: number;
   readMax: number;
   healthMax: number;
+  secretStoreMax: number;
   totalPerReplica: number;
   statementTimeoutMs: number;
 } {
@@ -135,11 +141,14 @@ export function describePoolBudget(): {
   const readMax = poolMax(process.env.DB_READ_POOL_MAX ?? process.env.DB_POOL_MAX, 10);
   // Two dedicated 1-connection probe pools (health-primary, health-replica).
   const healthMax = 2;
+  // One that says that svc runs, and the pool of the built-in store.
+  const secretStoreMax = 1 + (secretStoreKind() === 'builtin' ? builtinStorePoolMax() : 0);
   return {
     writerMax,
     readMax,
     healthMax,
-    totalPerReplica: writerMax + readMax + healthMax,
+    secretStoreMax,
+    totalPerReplica: writerMax + readMax + healthMax + secretStoreMax,
     statementTimeoutMs: statementTimeoutMs(process.env.DB_STATEMENT_TIMEOUT_MS),
   };
 }

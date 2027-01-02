@@ -5,7 +5,7 @@ import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService as AssistConfigServiceType } from './assist-config.service.js';
 import type { AssistModelRegistryService } from './assist-model-registry.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { VaultOperationError, type VaultClient } from '../../secretRefs/services/vault.client.js';
+import { type SecretStore, VaultOperationError } from '../../secretRefs/services/secretStore.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
 // ── ESM mock: @kineticflux/shared-dto/network ────────────────────────────────
@@ -56,7 +56,7 @@ describe('AssistConfigService.validateModeTransition', () => {
       null as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<Organization>,
       null as unknown as KFEventEmitterV2,
-      null as unknown as VaultClient,
+      null as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -127,7 +127,7 @@ describe('AssistConfigService.resolveForOrg', () => {
     const platformRepoRead = { findOne: jest.fn().mockResolvedValue(platform) } as unknown as Repository<AssistPlatformConfig>;
     const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(org) } as unknown as Repository<AssistOrgConfig>;
     const secretRepoRead = { findOne: secretRefById } as unknown as Repository<SecretRef>;
-    const vault = { read: vaultRead } as unknown as VaultClient;
+    const vault = { read: vaultRead } as unknown as SecretStore;
     const secretRefService = { resolve: secretRefResolve } as unknown as SecretRefService;
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
@@ -379,7 +379,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
         null as unknown as Repository<AssistOrgConfig>,
         null as unknown as Repository<Organization>,
         events as unknown as KFEventEmitterV2,
-        vault as unknown as VaultClient,
+        vault as unknown as SecretStore,
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<Organization>,
@@ -600,7 +600,7 @@ describe('AssistConfigService.getPlatformConfigView', () => {
       null as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<Organization>,
       null as unknown as KFEventEmitterV2,
-      null as unknown as VaultClient,
+      null as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -700,7 +700,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
       orgRepoRead as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<Organization>,
       events as unknown as KFEventEmitterV2,
-      vault as unknown as VaultClient,
+      vault as unknown as SecretStore,
       secretRefRepoRead as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -1168,7 +1168,7 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
       orgRepoRead as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<Organization>,
       events as unknown as KFEventEmitterV2,
-      vault as unknown as VaultClient,
+      vault as unknown as SecretStore,
       secretRefRepoRead as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -1267,7 +1267,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       orgConfigRepoRead,
       orgRepoRead,
       null as unknown as KFEventEmitterV2,
-      vault as unknown as VaultClient,
+      vault as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -1314,7 +1314,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
         null as unknown as Repository<AssistOrgConfig>,
         orgRepoRead,
         null as unknown as KFEventEmitterV2,
-        null as unknown as VaultClient,
+        null as unknown as SecretStore,
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<Organization>,
@@ -1341,7 +1341,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<AssistOrgConfig>,
       orgRepoRead,
       null as unknown as KFEventEmitterV2,
-      null as unknown as VaultClient,
+      null as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -1364,7 +1364,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<AssistOrgConfig>,
       orgRepoRead,
       null as unknown as KFEventEmitterV2,
-      null as unknown as VaultClient,
+      null as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -1401,7 +1401,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       orgConfigRepoRead,
       orgRepoRead,
       null as unknown as KFEventEmitterV2,
-      vault as unknown as VaultClient,
+      vault as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -1452,7 +1452,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       null as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<Organization>,
       events as unknown as KFEventEmitterV2,
-      vault as unknown as VaultClient,
+      vault as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -1495,7 +1495,7 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
       null as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<Organization>,
       null as unknown as KFEventEmitterV2,
-      null as unknown as VaultClient,
+      null as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
@@ -1622,7 +1622,7 @@ describe('AssistConfigService.getOrgConfigView', () => {
       orgRepoRead,
       organizationRepoRead,
       null as unknown as KFEventEmitterV2,
-      null as unknown as VaultClient,
+      null as unknown as SecretStore,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,

@@ -6,7 +6,7 @@ import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { OldSecretPathService } from './oldSecretPath.service.js';
 import { KekRetirementService } from './kekRetirement.service.js';
 import { VaultHandoverService } from './vaultHandover.service.js';
@@ -112,7 +112,7 @@ export class MigrationSweeperService {
     private readonly secretRefWrite: Repository<SecretRef>,
     @InjectRepository(SecretAccessLog)
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
-    private readonly vaultClient: VaultClient,
+    private readonly vaultClient: SecretStore,
     private readonly leaderLock: RedisLeaderLockService,
     private readonly handovers: VaultHandoverService,
     private readonly values: SecretValuePurgeService,

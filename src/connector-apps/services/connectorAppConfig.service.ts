@@ -3,8 +3,8 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
-import type { AccessContext } from '../../secretRefs/services/vault.client.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { AccessContext } from '../../secretRefs/services/secretStore.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { setConnectorAppSnapshot, type ConnectorAppRecord } from '../connectorAppConfig.store.js';
 
 /** How often the cache re-reads the table, so a mutation made by another svc instance converges. */
@@ -60,7 +60,7 @@ export class ConnectorAppConfigService implements OnModuleInit, OnModuleDestroy 
 
   constructor(
     @InjectRepository(ConnectorOauthApp, 'read') private readonly repoRead: Repository<ConnectorOauthApp>,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
   ) {}
 
   async onModuleInit(): Promise<void> {

@@ -21,7 +21,7 @@ import { RunStatusENUM } from '@kineticflux/shared-dto/shared/enums/flowRun.enum
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { type OldValues, SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { type VaultHandover, VaultHandoverService } from './vaultHandover.service.js';
@@ -92,26 +92,25 @@ function applyUpdate(row: Record<string, unknown>, changes: Record<string, unkno
 
 /** Full VaultClient mock — covers every method OrgVaultService may call. */
 export type VaultClientMock = {
-  transitCreateKey: jest.MockedFunction<VaultClient['transitCreateKey']>;
-  transitEncrypt: jest.MockedFunction<VaultClient['transitEncrypt']>;
-  transitDecrypt: jest.MockedFunction<VaultClient['transitDecrypt']>;
-  transitDecryptServiceToken: jest.MockedFunction<VaultClient['transitDecryptServiceToken']>;
-  transitRotateKey: jest.MockedFunction<VaultClient['transitRotateKey']>;
-  transitReadLatestVersion: jest.MockedFunction<VaultClient['transitReadLatestVersion']>;
-  transitConfigKey: jest.MockedFunction<VaultClient['transitConfigKey']>;
-  kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
-  kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
-  kvCurrentVersion: jest.MockedFunction<VaultClient['kvCurrentVersion']>;
-  kvRollback: jest.MockedFunction<VaultClient['kvRollback']>;
-  kvDestroyVersions: jest.MockedFunction<VaultClient['kvDestroyVersions']>;
-  kvWriteCustomMetadata: jest.MockedFunction<VaultClient['kvWriteCustomMetadata']>;
-  kvReadCustomMetadata: jest.MockedFunction<VaultClient['kvReadCustomMetadata']>;
-  identityCreateEntity: jest.MockedFunction<VaultClient['identityCreateEntity']>;
-  tokenCreate: jest.MockedFunction<VaultClient['tokenCreate']>;
+  transitCreateKey: jest.MockedFunction<SecretStore['transitCreateKey']>;
+  transitEncrypt: jest.MockedFunction<SecretStore['transitEncrypt']>;
+  transitDecrypt: jest.MockedFunction<SecretStore['transitDecrypt']>;
+  transitDecryptServiceToken: jest.MockedFunction<SecretStore['transitDecryptServiceToken']>;
+  transitRotateKey: jest.MockedFunction<SecretStore['transitRotateKey']>;
+  transitReadLatestVersion: jest.MockedFunction<SecretStore['transitReadLatestVersion']>;
+  transitConfigKey: jest.MockedFunction<SecretStore['transitConfigKey']>;
+  kvWriteVersion: jest.MockedFunction<SecretStore['kvWriteVersion']>;
+  kvReadVersion: jest.MockedFunction<SecretStore['kvReadVersion']>;
+  kvCurrentVersion: jest.MockedFunction<SecretStore['kvCurrentVersion']>;
+  kvRollback: jest.MockedFunction<SecretStore['kvRollback']>;
+  kvDestroyVersions: jest.MockedFunction<SecretStore['kvDestroyVersions']>;
+  kvReadCustomMetadata: jest.MockedFunction<SecretStore['kvReadCustomMetadata']>;
+  identityCreateEntity: jest.MockedFunction<SecretStore['identityCreateEntity']>;
+  tokenCreate: jest.MockedFunction<SecretStore['tokenCreate']>;
   // Legacy read/write/delete included for completeness.
-  read: jest.MockedFunction<VaultClient['read']>;
-  write: jest.MockedFunction<VaultClient['write']>;
-  delete: jest.MockedFunction<VaultClient['delete']>;
+  read: jest.MockedFunction<SecretStore['read']>;
+  write: jest.MockedFunction<SecretStore['write']>;
+  delete: jest.MockedFunction<SecretStore['delete']>;
 };
 
 function makeVaultClientMock(): VaultClientMock {
@@ -141,7 +140,6 @@ function makeVaultClientMock(): VaultClientMock {
     kvCurrentVersion: jest.fn().mockResolvedValue(1),
     kvRollback: jest.fn().mockResolvedValue(undefined),
     kvDestroyVersions: jest.fn().mockResolvedValue(undefined),
-    kvWriteCustomMetadata: jest.fn().mockResolvedValue(undefined),
     kvReadCustomMetadata: jest.fn().mockResolvedValue({}),
     identityCreateEntity: jest.fn().mockResolvedValue({ entityId: 'vault-entity-id' }),
     tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'test-child-token' }),
@@ -416,7 +414,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       { provide: OldSecretPathService, useValue: { sweep: jest.fn().mockResolvedValue(undefined) } },
       // SQL: keyLifecycle.int-spec.ts covers it for real.
       { provide: VaultOperationService, useValue: { start: jest.fn().mockResolvedValue(undefined), end: jest.fn().mockResolvedValue(undefined) } },
-      { provide: VaultClient, useValue: vaultClient },
+      { provide: SecretStore, useValue: vaultClient },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
       { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
       { provide: getRepositoryToken(OrgVaultRecoveryShare), useValue: recoveryShareWrite },

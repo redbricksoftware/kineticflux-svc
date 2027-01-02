@@ -4,8 +4,8 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7, type ConnectorOauthAppViewDTO, type UpsertConnectorOauthAppDTO } from '@kineticflux/shared-dto';
 import { IsNull, Not, Repository, type DeepPartial, type EntityManager } from 'typeorm';
-import type { AccessContext } from '../../secretRefs/services/vault.client.js';
-import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
+import type { AccessContext } from '../../secretRefs/services/secretStore.js';
+import { SecretStore, VaultOperationError } from '../../secretRefs/services/secretStore.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { getConnectorAppRecord } from '../connectorAppConfig.store.js';
 
@@ -85,7 +85,7 @@ export class ConnectorOauthAppService {
   constructor(
     @InjectRepository(ConnectorOauthApp) private readonly repo: Repository<ConnectorOauthApp>,
     @InjectRepository(ConnectorOauthApp, 'read') private readonly repoRead: Repository<ConnectorOauthApp>,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     private readonly events: KFEventEmitterV2,
   ) {}
 

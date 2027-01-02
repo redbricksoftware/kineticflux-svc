@@ -9,7 +9,7 @@ import { ENTITIES } from '../../app.module.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { AdpSharedSecretStrategy } from '../strategies/adpSharedSecret.strategy.js';
 import type { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookDeliveryService } from './webhookDelivery.service.js';
@@ -52,7 +52,7 @@ describe('ADP deliveries — integration', () => {
       one<Flow>({ flowId, standardFields: { deletedDate: null }, publishedVersionId: 'fv' }),
       one<FlowVersion>(published),
       ds.getRepository(FlowRun),
-      {} as VaultClient,
+      {} as SecretStore,
       { resolve: () => Promise.resolve(SECRET) } as unknown as SecretRefService,
       { enqueue } as unknown as RunsEnqueueService,
       { verify: (_id: SignatureStrategyENUM, args: Parameters<typeof strategy.verify>[0]) => strategy.verify(args) } as unknown as TriggerSignatureService,

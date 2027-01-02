@@ -8,7 +8,7 @@ import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
 import { SchedulePollerService } from '../../src/triggers/services/schedulePoller.service.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { httpServer } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
@@ -93,7 +93,7 @@ describe('Scheduled trigger sync + poll (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: jest.fn(() => Promise.resolve()),
         read: jest.fn(() => Promise.resolve('')),

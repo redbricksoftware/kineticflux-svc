@@ -6,7 +6,7 @@ import type { SecretValuePurgeService } from '../../secretRefs/services/secretVa
 import type { VaultHandoverService } from './vaultHandover.service.js';
 import type { OldSecretPathService } from './oldSecretPath.service.js';
 import type { KekRetirementService } from './kekRetirement.service.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { ABANDON_AFTER_MS, COLD_RETRY_INTERVAL_MS, MigrationSweeperService } from './migrationSweeper.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
@@ -149,7 +149,7 @@ describe('MigrationSweeperService', () => {
       secretRefRead as unknown as Repository<SecretRef>,
       secretRefWrite as unknown as Repository<SecretRef>,
       secretAccessLogWrite as unknown as Repository<SecretAccessLog>,
-      vaultClient as unknown as VaultClient,
+      vaultClient as unknown as SecretStore,
       leaderLock as unknown as RedisLeaderLockService,
       handovers as unknown as VaultHandoverService,
       values as unknown as SecretValuePurgeService,

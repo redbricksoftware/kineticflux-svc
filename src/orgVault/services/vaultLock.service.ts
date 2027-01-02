@@ -4,7 +4,7 @@ import { DataSource } from 'typeorm';
 import { OrganizationVault, OrgVaultStatusENUM } from '@kineticflux/shared-dto';
 import { VAULT_LOCK_FANOUT_CHANNEL } from '../../shared/eventing/fanout.constants.js';
 import { type FanoutSubscription, RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { verifyCanary } from '../utils/canary.util.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
@@ -42,7 +42,7 @@ export class VaultLockService implements OnApplicationBootstrap, OnApplicationSh
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     private readonly kDerivedCache: KDerivedCacheService,
     private readonly resolvedSecretCache: ResolvedSecretCacheService,
     private readonly bus: RedisFanoutBus,

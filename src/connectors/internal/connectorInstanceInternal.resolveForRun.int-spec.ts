@@ -38,7 +38,7 @@ import { DataSource, Repository } from 'typeorm';
 import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorInstance, ConnectorStatusENUM, Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard, MissingOrgFilterError } from '../../assist/guards/missing-org-filter.guard.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
@@ -91,7 +91,7 @@ const dbCfg = {
 // reached (guardEgress calls it for every arm), so it gets a real no-op — SSRF is
 // covered elsewhere and is orthogonal to this binding.
 const UNREACHED_COLLABORATOR_TOKENS = [
-  VaultClient,
+  SecretStore,
   SecretRefService,
   ConnectorRegistryService,
   MarketoTokenService,

@@ -1,5 +1,5 @@
 import type { DataSource } from 'typeorm';
-import { VaultClient, VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { SecretStore, VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { KekRetirementService } from './kekRetirement.service.js';
 
 /** The SQL is covered by keyLifecycle.int-spec.ts. */
@@ -13,7 +13,7 @@ describe('KekRetirementService.sweep (svc-925-04)', () => {
     };
     const query = jest.fn((_sql: string) => Promise.resolve(orgs.map((organizationId) => ({ organizationId }))));
     const dataSource = { query, transaction: (work: (m: typeof em) => Promise<unknown>) => work(em) };
-    return { vault, query, service: new KekRetirementService(dataSource as unknown as DataSource, vault as unknown as VaultClient) };
+    return { vault, query, service: new KekRetirementService(dataSource as unknown as DataSource, vault as unknown as SecretStore) };
   }
 
   it('organizations that fail do not hold up the others', async () => {

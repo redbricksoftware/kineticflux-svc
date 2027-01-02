@@ -4,7 +4,7 @@ import { DataSource } from 'typeorm';
 import { OrganizationVault, OrgVaultStatusENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { type SeededFixture, deleteSeededOrg, seedOrgAndFlow } from '../../../test/helpers/seedFixtures.js';
-import { startControl, startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
+import { startControl, startVaultPod, storedPaths, type VaultPod } from '../../../test/helpers/vaultPod.js';
 import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
 import { verifyCanary } from '../utils/canary.util.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
@@ -295,9 +295,7 @@ describeVault('random histories of an organization vault', () => {
       await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [m.orgId]);
       await judge.sweeper.sweep();
       await check(m);
-      const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${m.orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });
-      const stored = ((await res.json()) as { data: { keys: string[] } }).data.keys.map((k) => `orgs/${m.orgId}/${k}`).sort();
-      expect(stored).toEqual((await ds.getRepository(SecretRef).findBy({ organizationId: m.orgId })).map((r) => r.vaultPath).sort());
+      expect(await storedPaths(ds, m.orgId)).toEqual((await ds.getRepository(SecretRef).findBy({ organizationId: m.orgId })).map((r) => r.vaultPath).sort());
       if (process.env.KF_HISTORY_LOG) process.stdout.write(log.map((l) => `HISTORY ${seed} ${l}\n`).join(''));
     } catch (err) {
       pods.forEach((p) => p.setHook(undefined));

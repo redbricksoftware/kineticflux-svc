@@ -15,7 +15,7 @@ import { ConnectorOauthAppService } from './services/connectorOauthApp.service.j
  * events that refresh that cache. `ConnectorOauthAppController` exposes that
  * write side at `/admin/connector-apps`.
  *
- * `SecretRefsModule` is imported for its exported `VaultClient`. `KFEventEmitterV2`
+ * `SecretRefsModule` is imported for its exported `SecretStore`. `KFEventEmitterV2`
  * is provided LOCALLY (the same way `AssistConfigModule` does it): it is a plain
  * `@Injectable` wrapper over the global `EventEmitter2`, and no module exports
  * it — `SecretRefsModule` lists it in `providers` but not in `exports`, so

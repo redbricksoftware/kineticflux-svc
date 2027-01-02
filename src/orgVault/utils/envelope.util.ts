@@ -1,5 +1,5 @@
 import type { OrganizationVault, SecretRef } from '@kineticflux/shared-dto';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from './aesGcm.util.js';
 
 /**
@@ -7,7 +7,7 @@ import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from './aesGcm
  * AES-GCM under K_derived, and around it Transit under the organization's KEK.
  * Neither the database with Vault, nor the org token alone, opens it.
  */
-type Transit = Pick<VaultClient, 'transitEncrypt' | 'transitDecrypt' | 'tokenCreate'>;
+type Transit = Pick<SecretStore, 'transitEncrypt' | 'transitDecrypt' | 'tokenCreate'>;
 
 export async function sealUnderKey(vault: Transit, transitKeyName: string, plaintext: Buffer, kDerived: Buffer): Promise<string> {
   return vault.transitEncrypt(transitKeyName, Buffer.from(packAesGcm(aesGcmEncrypt(plaintext, kDerived)), 'utf8'));

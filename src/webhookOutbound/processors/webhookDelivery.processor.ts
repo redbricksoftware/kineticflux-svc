@@ -8,7 +8,7 @@ import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { SecretReservedException } from '../../secretRefs/secretRefNames.js';
-import { isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
+import { isVaultValueMissing } from '../../secretRefs/services/secretStore.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { DnsUnavailableError, fetchPinned, SsrfPolicyError, RedirectPolicyError } from '../../shared/network/fetchPinned.js';
 import { WEBHOOK_DELIVERY_LIMITER_MAX, WEBHOOK_DELIVERY_LIMITER_DURATION_MS } from '../services/webhookOutboundRateLimit.js';

@@ -1,6 +1,7 @@
 import { InternalServerErrorException, ServiceUnavailableException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultClient, VaultOperationError, isVaultValueMissing, VaultUnavailableException, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
+import { type AccessContext, isVaultValueMissing, type SecretAccessLogEntry, VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultOperationError, VaultUnavailableException } from './secretStore.js';
+import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultClient } from './vault.client.js';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
 /** A `recordAccess` mock typed to the real `VaultClientDeps.recordAccess` signature. */
@@ -826,6 +827,17 @@ describe('VaultClient', () => {
           body: JSON.stringify({ name: 'org-1-entity', metadata: { org_id: 'org-1' } }),
         }),
       );
+    });
+
+    it.each([
+      ['Vault 1', 204],
+      ['Vault 2', 200],
+    ])('asks for the identity when it exists already: %s', async (_name, status) => {
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: makeProvider(['hvs.parent']), recordAccess: makeRecordAccess() });
+      mockJson(status, { data: null });
+      mockJson(200, { data: { id: 'entity-abc-123' } });
+      expect(await client.identityCreateEntity('kf-org-1', {})).toEqual({ entityId: 'entity-abc-123' });
+      expect(fetchSpy).toHaveBeenLastCalledWith('http://v/v1/identity/entity/name/kf-org-1', expect.objectContaining({ method: 'GET' }));
     });
   });
 

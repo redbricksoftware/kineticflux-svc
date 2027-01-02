@@ -7,7 +7,7 @@ import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, 
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { notForFlows, SecretReservedException } from '../../secretRefs/secretRefNames.js';
-import { VaultClient, VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { SecretStore, VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { type OldValues, SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -342,7 +342,7 @@ export class OrgVaultService {
     // RES-SVC-13r: short-TTL plaintext cache. Memory-only, same heap and same
     // teardown as kDerivedCache — see ResolvedSecretCacheService for the posture.
     private readonly resolvedSecretCache: ResolvedSecretCacheService,
-    private readonly vaultClient: VaultClient,
+    private readonly vaultClient: SecretStore,
 
     @InjectDataSource()
     private readonly dataSource: DataSource,

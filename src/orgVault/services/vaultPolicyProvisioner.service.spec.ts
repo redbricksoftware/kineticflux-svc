@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { SecretStore, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY, VaultPolicyProvisionerService } from './vaultPolicyProvisioner.service.js';
 
 describe('VaultPolicyProvisionerService', () => {
@@ -12,7 +12,7 @@ describe('VaultPolicyProvisionerService', () => {
   beforeEach(async () => {
     vaultClient = { writePolicy: jest.fn().mockResolvedValue(undefined) };
     const mod: TestingModule = await Test.createTestingModule({
-      providers: [VaultPolicyProvisionerService, { provide: VaultClient, useValue: vaultClient }],
+      providers: [VaultPolicyProvisionerService, { provide: SecretStore, useValue: vaultClient }],
     }).compile();
     svc = mod.get(VaultPolicyProvisionerService);
   });

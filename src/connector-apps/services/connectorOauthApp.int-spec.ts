@@ -7,7 +7,7 @@ import { ConnectorOauthApp, uuidv7 } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
-import { type VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
+import { type SecretStore, VaultOperationError } from '../../secretRefs/services/secretStore.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ConnectorOauthAppService } from './connectorOauthApp.service.js';
 
@@ -80,7 +80,7 @@ describe('ConnectorOauthAppService — integration', () => {
   beforeEach(() => {
     for (const level of ['error', 'warn'] as const) jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined);
     vault = new FakeVault();
-    [a, b] = servers.map((ds) => new ConnectorOauthAppService(ds.getRepository(ConnectorOauthApp), ds.getRepository(ConnectorOauthApp), vault as unknown as VaultClient, { emit: () => true } as unknown as KFEventEmitterV2));
+    [a, b] = servers.map((ds) => new ConnectorOauthAppService(ds.getRepository(ConnectorOauthApp), ds.getRepository(ConnectorOauthApp), vault as unknown as SecretStore, { emit: () => true } as unknown as KFEventEmitterV2));
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -222,7 +222,7 @@ describe('ConnectorOauthAppService — integration', () => {
     it('reports no change when the same secret was registered and deleted by somebody else since', async () => {
       const vendor = newVendor();
       const emit = jest.fn(() => true);
-      a = new ConnectorOauthAppService(apps(), apps(), vault as unknown as VaultClient, { emit } as unknown as KFEventEmitterV2);
+      a = new ConnectorOauthAppService(apps(), apps(), vault as unknown as SecretStore, { emit } as unknown as KFEventEmitterV2);
       loseAnswer(() => undefined);
       before('undoVaultWrite', async () => {
         await b.upsert(vendor, actor, { clientSecret: 'mine' });

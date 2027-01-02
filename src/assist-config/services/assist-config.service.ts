@@ -21,7 +21,7 @@ import {
   uuidv7,
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { VaultClient, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
+import { isVaultValueMissing, SecretStore, VALUE_MISSING_MESSAGE } from '../../secretRefs/services/secretStore.js';
 import { ASSIST_ORG_KEY_PREFIX } from '../../secretRefs/secretRefNames.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
@@ -88,7 +88,7 @@ export class AssistConfigService {
     @InjectRepository(AssistOrgConfig, 'read') private readonly orgRepoRead: Repository<AssistOrgConfig>,
     @InjectRepository(Organization, 'read') private readonly organizationRepoRead: Repository<Organization>,
     private readonly events: KFEventEmitterV2,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     @InjectRepository(SecretRef, 'read') private readonly secretRefRepoRead: Repository<SecretRef>,
     @InjectRepository(SecretRef) private secretRefRepo: Repository<SecretRef>,
     @InjectRepository(Organization) private organizationRepo: Repository<Organization>,
@@ -242,17 +242,6 @@ export class AssistConfigService {
   }
 
   /**
-   * The EXACT message `VaultClient.kvReadVersion` throws (as a NestJS
-   * NotFoundException) on a KV-v2 404 — the Phase-2 read path's equivalent of
-   * the Phase-1 `VaultOperationError(404)`. Kept as a literal here (rather than
-   * imported) so this service stays the only file this change touches; it must
-   * track `vault.client.ts`'s `kvReadVersion` 404 branch. Matching this precise
-   * message is what keeps `isVaultSecretMissing` from swallowing an UNRELATED
-   * 404 (e.g. `resolve()`'s own "SecretRef … not found or inactive").
-   */
-  private static readonly VAULT_KV_MISSING_MESSAGE = 'Vault has no data at the requested path';
-
-  /**
    * True when `err` is a Vault "secret missing" (404): the Postgres pointer (a
    * SecretRef row or apiKeyVaultPath) exists, but Vault holds no value at that
    * path — e.g. after a dev-vault reset wiped the KV store. This is a
@@ -273,7 +262,7 @@ export class AssistConfigService {
     // vm-module runner (see vault.client.ts's duck-typed error handling), so the
     // 404 status is confirmed via `getStatus()` when the `instanceof` check does
     // not hold — the exact message is what actually narrows this.
-    if (err !== null && typeof err === 'object' && (err as { message?: unknown }).message === AssistConfigService.VAULT_KV_MISSING_MESSAGE) {
+    if (err !== null && typeof err === 'object' && (err as { message?: unknown }).message === VALUE_MISSING_MESSAGE) {
       if (err instanceof NotFoundException) return true;
       const getStatus = (err as { getStatus?: unknown }).getStatus;
       if (typeof getStatus === 'function' && getStatus.call(err) === 404) return true;

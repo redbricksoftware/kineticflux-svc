@@ -7,7 +7,7 @@ import request from 'supertest';
 import { ConnectorAuthTypeENUM, Flow, FlowSecretBinding, FlowVersion, InputTypeENUM, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '../../src/catalog/catalog.js';
 import { AppModule } from '../../src/app.module.js';
-import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client.js';
+import { type AccessContext, SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
 import { reissueOAuthSecretAndUpsertInstance } from '../../src/connectors/services/reissueOAuthInstance.util.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
@@ -35,7 +35,7 @@ describe('SecretRef CRUD (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
@@ -55,7 +55,7 @@ describe('SecretRef CRUD (e2e)', () => {
     auditLogSvc = module.get(SecretAccessLogService);
 
     // Get refs to the mocks so tests can control them
-    const vaultMock = module.get<VaultClient, { write: jest.Mock; kvDeleteMetadata: jest.Mock; read: jest.Mock }>(VaultClient);
+    const vaultMock = module.get<SecretStore, { write: jest.Mock; kvDeleteMetadata: jest.Mock; read: jest.Mock }>(SecretStore);
     vaultWriteMock = vaultMock.write;
     vaultPurgeMock = vaultMock.kvDeleteMetadata;
 
@@ -489,7 +489,7 @@ describe('SecretRef CRUD (e2e)', () => {
         const other = await connect('other 2');
         await ds.query(`UPDATE "connector_instances" SET "secretRefId" = $1 WHERE "connectorInstanceId" = $2`, [owner.secretRefId, other.connectorInstanceId]);
         await secrets().softDelete(orgId(), other.secretRefId!, by());
-        jest.spyOn(app.get(VaultClient), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
+        jest.spyOn(app.get(SecretStore), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
         await connections().update(orgId(), other.connectorInstanceId, { credsJson: { apiKey: 'sk-ant-1111111111111111111111' } }, by());
         await expect(secrets().findActiveInOrg(orgId(), owner.secretRefId!)).resolves.not.toBeNull();
       });
@@ -498,7 +498,7 @@ describe('SecretRef CRUD (e2e)', () => {
         const owner = await connect('owner 4');
         const shared = owner.secretRefId!;
         await link(shared, 'linked before');
-        jest.spyOn(app.get(VaultClient), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
+        jest.spyOn(app.get(SecretStore), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
         const renewed = await connections().update(orgId(), owner.connectorInstanceId, { credsJson: { apiKey: 'sk-ant-1111111111111111111111' } }, by());
         expect(renewed.secretRefId).not.toBe(shared);
         await expect(secrets().findActiveInOrg(orgId(), shared)).resolves.toMatchObject({ isActive: true });
@@ -513,7 +513,7 @@ describe('SecretRef CRUD (e2e)', () => {
         const owner = await connect('owner 5');
         const shared = owner.secretRefId!;
         await link(shared, 'linked to 5');
-        jest.spyOn(app.get(VaultClient), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
+        jest.spyOn(app.get(SecretStore), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
         await connections().update(orgId(), owner.connectorInstanceId, { name: 'owner 5 renamed', credsJson: { apiKey: 'sk-ant-1111111111111111111111' } }, by());
         await expect(secrets().findActiveInOrg(orgId(), shared)).resolves.toMatchObject({ isActive: true });
         await expect(connect('owner 5')).resolves.toMatchObject({ name: 'owner 5' });

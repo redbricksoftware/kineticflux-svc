@@ -7,7 +7,7 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { AppModule } from '../../src/app.module.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { ZendeskOauthService } from '../../src/connectors/services/zendeskOauth.service.js';
 import { SlackOauthService } from '../../src/connectors/services/slackOauth.service.js';
 import { ConnectorInstanceInternalService } from '../../src/connectors/internal/connectorInstanceInternal.service.js';
@@ -98,7 +98,7 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     for (const [k, v] of Object.entries(OAUTH_ENV)) process.env[k] = v;
 
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue(makeVaultMock())
       .compile();
 

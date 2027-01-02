@@ -3,7 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
-import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { SecretStore, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { decryptToken, decryptValue, openUnderKey, removeTransitLayer } from '../utils/envelope.util.js';
 import { lockValues } from '../utils/advisoryLock.util.js';
 import { OrgVaultUnsealService } from './orgVaultUnseal.service.js';
@@ -44,7 +44,7 @@ export class OldSecretPathService {
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     private readonly unseal: OrgVaultUnsealService,
     private readonly values: SecretValuePurgeService,
   ) {}

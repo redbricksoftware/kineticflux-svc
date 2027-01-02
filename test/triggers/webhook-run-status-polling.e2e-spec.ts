@@ -10,7 +10,7 @@ import { JwtService } from '@nestjs/jwt';
 import { FlowRun, type FlowGraph, FlowRunKindENUM, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretRef, Trigger, TriggerKindENUM, WebhookDelivery, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { WEBHOOK_POLL_RATE_LIMIT_PER_MIN } from '../../src/triggers/guards/webhook-poll-rate-limit.guard.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -151,7 +151,7 @@ describe('Webhook run-status polling (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: jest.fn((path: string, value: string) => {
           secretByPath.set(path, value);

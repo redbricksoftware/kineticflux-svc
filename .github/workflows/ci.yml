@@ -326,6 +326,11 @@ jobs:
         run: npm run migration:run
       - name: Integration tests (Postgres + Redis services; Vault via testcontainer)
         run: npm run test:int
+      - name: The same tests of secrets and keys, on the built-in secret store
+        if: ${{ !cancelled() }}
+        env:
+          KF_TEST_SECRET_STORE: builtin
+        run: npm run test:int -- $(grep -rl vaultPod src --include='*.int-spec.ts')
 
   contract:
     # svc against the real token service: the public repository, built at the commit of

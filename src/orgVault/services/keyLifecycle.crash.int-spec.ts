@@ -3,7 +3,7 @@ import { DataSource } from 'typeorm';
 import { OrganizationVault, OrgVaultStatusENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { type SeededFixture, deleteSeededOrg, seedOrgAndFlow } from '../../../test/helpers/seedFixtures.js';
-import { type PodEffect, startControl, startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
+import { type PodEffect, startControl, startVaultPod, storedPaths, type VaultPod } from '../../../test/helpers/vaultPod.js';
 import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
 import { withNewToken } from '../../../test/helpers/vaultToken.js';
 
@@ -235,13 +235,6 @@ describeVault('an operation on the vault is stopped at every step', () => {
     }
   }
 
-  async function storedPaths(orgId: string): Promise<string[]> {
-    const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });
-    if (res.status === 404) return [];
-    const body = (await res.json()) as { data: { keys: string[] } };
-    return body.data.keys.map((k) => `orgs/${orgId}/${k}`).sort();
-  }
-
   /** Stop `op` at its `k`th point. False when it has fewer. */
   async function stopAt({ victim, other }: Instances, op: Operation, k: number, how: 'dies' | 'fails'): Promise<{ at?: PodEffect; when?: string }> {
     const o = await org(op);
@@ -304,7 +297,7 @@ describeVault('an operation on the vault is stopped at every step', () => {
         await new Promise((r) => setTimeout(r, 25));
       }
       const refs = await ds.getRepository(SecretRef).findBy({ organizationId: o.orgId });
-      expect(await storedPaths(o.orgId)).toEqual(refs.map((r) => r.vaultPath).sort());
+      expect(await storedPaths(ds, o.orgId)).toEqual(refs.map((r) => r.vaultPath).sort());
       expect(refs.map((r) => r.secretRefId).sort()).toEqual([...o.values.keys()].sort());
       const vault = await ds.getRepository(OrganizationVault).findOneByOrFail({ organizationId: o.orgId });
       expect(vault.pendingKekVersion ?? undefined).toBeUndefined();

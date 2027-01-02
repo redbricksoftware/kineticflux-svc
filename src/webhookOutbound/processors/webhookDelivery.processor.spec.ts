@@ -52,7 +52,7 @@ jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
 
 const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.js');
 const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
-const { VaultUnavailableException } = await import('../../secretRefs/services/vault.client.js');
+const { VaultUnavailableException } = await import('../../secretRefs/services/secretStore.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
 const { WebhookCircuitBreakerService: WebhookCircuitBreakerServiceCls } = await import('../services/webhookCircuitBreaker.service.js');
 const { ShutdownCoordinator: ShutdownCoordinatorCls } = await import('../../shared/shutdownCoordinator.js');

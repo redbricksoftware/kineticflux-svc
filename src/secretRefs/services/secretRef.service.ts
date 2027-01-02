@@ -10,7 +10,7 @@ import * as crypto from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { VaultClient } from './vault.client.js';
+import { SecretStore } from './secretStore.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
 import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecretCache.service.js';
 import { OrgVaultUnsealService } from '../../orgVault/services/orgVaultUnseal.service.js';
@@ -167,7 +167,7 @@ export class SecretRefService {
     private readonly orgVaultWrite: Repository<OrganizationVault>,
     @InjectRepository(SecretAccessLog)
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     private readonly events: KFEventEmitterV2,
     private readonly kDerivedCache: KDerivedCacheService,
     // RES-SVC-13r: resolves may hold this ref's plaintext for up to the cache

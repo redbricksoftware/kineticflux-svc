@@ -124,6 +124,7 @@ import { CreateRunnerV1Functions1781570000000 } from './1781570000000-CreateRunn
 import { PrepareRunsForWorkers1781580000000 } from './1781580000000-PrepareRunsForWorkers.js';
 import { CreateOrganizationInvitations1781590000000 } from './1781590000000-CreateOrganizationInvitations.js';
 import { CreateTokenUse1781600000000 } from './1781600000000-CreateTokenUse.js';
+import { CreateSecretStore1781610000000 } from './1781610000000-CreateSecretStore.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -258,4 +259,5 @@ export const MIGRATIONS = [
   PrepareRunsForWorkers1781580000000,
   CreateOrganizationInvitations1781590000000,
   CreateTokenUse1781600000000,
+  CreateSecretStore1781610000000,
 ];

@@ -7,7 +7,7 @@ import { type HttpException, ConflictException, InternalServerErrorException, Lo
 import { Flow, FlowRun, FlowVersion, RunStatusENUM, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import { WebhookIngressService, WebhookIngressArgs, WebhookIngressResult, isWebhookChallengeResult, isWebhookIgnoredResult, isWebhookVendorAnswerResult } from './webhookIngress.service.js';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretStore } from '../../secretRefs/services/secretStore.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { TriggerSignatureService } from './triggerSignature.service.js';
@@ -229,7 +229,7 @@ function makeSvc(
       flowsRead as unknown as Repository<Flow>,
       flowVersionsRead as unknown as Repository<FlowVersion>,
       flowRunsRead as unknown as Repository<FlowRun>,
-      vault as unknown as VaultClient,
+      vault as unknown as SecretStore,
       secretRefService as unknown as SecretRefService,
       enqueue as unknown as RunsEnqueueService,
       signatures as unknown as TriggerSignatureService,

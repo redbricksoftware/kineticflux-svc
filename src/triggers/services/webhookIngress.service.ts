@@ -6,7 +6,7 @@ import { Repository } from 'typeorm';
 import { challengeResponderFor, verificationResponderFor, type ChallengeResponderSpec } from '@kineticflux/shared-dto/challenges';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -220,7 +220,7 @@ export class WebhookIngressService {
     // run's CURRENT status in the 202 envelope (it may have advanced past QUEUED
     // within the dedup window). Never mutated from here.
     @InjectRepository(FlowRun, 'read') private readonly flowRunsRead: Repository<FlowRun>,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     private readonly secretRefService: SecretRefService,
     private readonly enqueue: RunsEnqueueService,
     private readonly signatures: TriggerSignatureService,

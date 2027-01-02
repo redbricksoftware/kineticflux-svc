@@ -37,9 +37,19 @@ npm install
 
 ## Local-dev prerequisites
 
-After `npm install` and standing up the Postgres + Redis + Hashicorp Vault
-docker containers, **enable the Vault transit secrets engine before booting
-svc**. The per-org vault wizard (`/organizations/:orgId/settings/vault` →
+After `npm install`, svc needs Postgres, Redis, and a place for secrets. The simplest
+is Postgres itself, without HashiCorp Vault:
+
+```bash
+npm run secret-store -- new-key ~/.kineticflux/secret-store.key
+# in .env
+SECRET_STORE=builtin
+SECRET_STORE_KEY_FILE=/home/you/.kineticflux/secret-store.key   # the whole path
+```
+
+See [Where secrets are stored](#where-secrets-are-stored) for what that means. Without
+these settings svc uses Vault, as it always has. Then **enable the Vault transit
+secrets engine before booting svc**. The per-org vault wizard (`/organizations/:orgId/settings/vault` →
 Initialize) calls `transit/keys/...` on the Vault server; without the engine
 mounted, the wizard fails with an opaque "Something went wrong. Contact
 support." in the UI and `Vault transitCreateKey failed (404)` in svc logs.
@@ -129,6 +139,112 @@ CREATE ROLE kf_reaper_login LOGIN PASSWORD '…' IN ROLE kf_reaper;
 
 They go into `DATABASE_URL` of the worker and of the reaper. Neither needs the user of svc.
 
+## Where secrets are stored
+
+Credentials of connectors, webhook secrets, OAuth apps and the keys of Assist are in a
+secret store. There are two, with the same features:
+
+| | `SECRET_STORE=builtin` | `SECRET_STORE=vault` |
+|---|---|---|
+| Where | encrypted, in the Postgres of svc | HashiCorp Vault (KV v2 and Transit) |
+| You run | nothing more, and keep one key file | Vault, and its unsealing, backup and policies |
+| Settings | `SECRET_STORE_KEY_FILE` | `VAULT_*` |
+
+Without `SECRET_STORE`, it is Vault, because that is what installations from before there
+was a choice have. The database remembers which store has its secrets. svc does not start
+with the other one, or with another key: every secret would look as if it were missing.
+
+Only svc talks to the store. The runner gets what a run needs from svc, and its database
+users have no rights on these tables.
+
+### The built-in store
+
+It needs a master key: 32 random bytes, as base64 or hex. Make one with either of these:
+
+```bash
+npm run secret-store:prod -- new-key /etc/kineticflux/secret-store.key
+(umask 077; openssl rand -base64 32 > /etc/kineticflux/secret-store.key)
+```
+
+- `SECRET_STORE_KEY_FILE`: the file. It must be readable by the user that svc runs as, and
+  by nobody else. svc refuses it when others have any right to it, or when its group may
+  write (a Kubernetes secret needs `defaultMode: 0440` and an `fsGroup`).
+- `SECRET_STORE_KEY`: the key itself, where files are not possible. Prefer the file:
+  variables are easily shown by tools that describe a process or container.
+- `SECRET_STORE_POOL_MAX`: database connections of the store for each svc, 5 by default.
+  svc holds one more, with either store, for as long as it runs. By that, the commands below
+  see that it runs, and refuse. Behind a pooler in transaction mode they cannot rely on it:
+  make sure yourself that svc is stopped, and give the commands a direct connection.
+
+**Keep a copy of the key, apart from the backups of the database.** A backup without the
+key cannot be used for secrets, and nobody can help with that. Together in one place, they
+protect nothing.
+
+Every organization has a data key of its own, which is encrypted with the master key.
+Values are encrypted with AES-256-GCM, and bound to their organization, name and version.
+
+**What it protects against:** somebody who gets the database, a backup, a replica, or the
+disk of the database server, but not the key. Values that are changed, or put in the place
+of others, are refused.
+
+**What it does not protect against:**
+
+- Somebody who has both the database and the key. They can read every secret, except
+  those of an organization that has its own vault with automatic unlock switched off:
+  these need the token of the organization too.
+- Somebody who controls a running svc. It has the key in memory. With Vault they could
+  read secrets as well, but only as long as they have access, they would not take a key
+  with them, and Vault has its own log of it.
+- Somebody who can write to the database and puts back an older state of it.
+- Old copies. What is deleted or destroyed is still in older backups and in the
+  write-ahead log of Postgres, encrypted. Whoever has one of those and the key of that
+  time can read it. This is also so after an organization has destroyed its old data
+  because its token had leaked. If that matters, change the master key, delete the older
+  backups, and then the old key. With Vault, such a backup is useless without a backup of
+  Vault.
+
+**Prefer Vault** when you run it already, when rules ask for a key that svc never has, for
+a hardware module or for a log that svc cannot change, or when those who run the database
+and those who may read secrets must be different people.
+
+### Changing the master key
+
+For instance when somebody who knew it leaves. It encrypts the data keys again, in one
+transaction, so it takes moments. Interrupted, nothing has changed; repeat it.
+
+```bash
+# stop every svc
+SECRET_STORE_NEW_KEY_FILE=/etc/kineticflux/new.key npm run secret-store:prod -- rotate-key
+# set SECRET_STORE_KEY_FILE to the new file, start svc
+```
+
+Keep the old key for as long as you keep backups from before. Somebody who had the old key
+and a copy of the database has the data keys, and can read what was in that copy and what
+is added under the same data keys later if they get another copy. If you believe that this
+has happened, change the credentials themselves.
+
+### Moving to the other store
+
+Both ways, with the settings of both stores present (`VAULT_*` and `SECRET_STORE_KEY_FILE`):
+
+```bash
+# stop every svc, make a backup
+npm run secret-store:prod -- move builtin    # or: move vault
+# set SECRET_STORE to the new store, start svc, see that it works, make a new backup
+npm run secret-store:prod -- delete-old
+```
+
+`move` copies every secret, reads each copy back, and then changes the database over in one
+transaction. Interrupted, svc still works with the old store, and you can repeat it. It asks
+for no organization's token. Nothing is deleted before `delete-old`, which first checks that
+the new store has everything. Run it before you switch the old Vault off. A backup of the database from before the move needs the old
+store as it was. Before moving to Vault, prepare it as in the
+prerequisites above; svc may not delete Transit keys there, so after
+moving away from it, remove those (`org-kek-…`, `org-unseal-…`) yourself.
+
+`npm run secret-store:prod -- status` says where the secrets are. In a checkout, the
+commands are `npm run secret-store -- …`.
+
 ## How runs reach the workers
 
 A run that waits is a row in `flow_runs`, and nothing else. A worker asks the database for the next one that it can execute.
@@ -202,7 +318,7 @@ The system-health board (`/platform/health`) requires:
 
 - `HEALTH_REDIS_URL` — env var, defaults to `REDIS_URL`. Set explicitly in prod if you want ops/infra Redis isolated from product Redis.
 - `eval-svc /readyz` must be reachable from svc's network namespace (used by the eval-svc probe).
-- `vault /v1/sys/health` must be reachable from svc (no token required for that endpoint).
+- With `SECRET_STORE=vault`, `vault /v1/sys/health` must be reachable from svc (no token required for that endpoint). With the built-in store, its row says whether svc can use it.
 - svc's runtime user needs `DELETE` permission on `platform_health_transition` (for the daily retention cron).
 - The `runner-pool` row counts the workers that are registered in the database and gave a sign of life in the last 30 seconds. The reaper still writes its sign of life to Redis.
 

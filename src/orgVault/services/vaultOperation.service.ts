@@ -1,7 +1,7 @@
 import { HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { computeAdvisoryLockKey } from '../utils/advisoryLock.util.js';
 
 export type VaultOperationKind = 'rotation' | 'migration';
@@ -128,7 +128,7 @@ export class VaultOperationService {
 
 /** What a client may know of an error: the code and text of a refusal by svc. Not the text of any other, which may hold anything. */
 export function vaultOperationError(err: unknown): VaultOperationError {
-  if (err instanceof VaultUnavailableException) return { code: 'VAULT_UNREACHABLE', message: 'Vault cannot be reached. Nothing was lost; repeat this later.' };
+  if (err instanceof VaultUnavailableException) return { code: 'VAULT_UNREACHABLE', message: 'The secret store cannot be reached. Nothing was lost; repeat this later.' };
   if (err instanceof HttpException) {
     const response = err.getResponse();
     const { code, message, secrets } = (typeof response === 'object' ? response : {}) as Partial<VaultOperationError>;

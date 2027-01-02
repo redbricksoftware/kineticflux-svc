@@ -9,7 +9,7 @@ import { AssistConversation } from '../src/assist/entities/assist-conversation.e
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { KEEP_RECENT } from '../src/assist/services/assist-compaction.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
@@ -131,7 +131,7 @@ describe('Assist compaction (e2e) — auto-compaction fires on a long conversati
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),

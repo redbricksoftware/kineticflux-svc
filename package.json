@@ -52,7 +52,9 @@
     "migration:generate": "echo 'migration:generate is disabled — hand-author migrations against the squashed baseline (see CLAUDE.md / processes).' && exit 1",
     "migration:run": "node --import @swc-node/register/esm-register src/db/migrate.ts",
     "migration:run:prod": "node dist/db/migrate.js",
-    "migration:revert": "node --import @swc-node/register/esm-register src/db/migrate.ts revert"
+    "migration:revert": "node --import @swc-node/register/esm-register src/db/migrate.ts revert",
+    "secret-store": "node --import @swc-node/register/esm-register src/db/secretStore.ts",
+    "secret-store:prod": "node dist/db/secretStore.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",

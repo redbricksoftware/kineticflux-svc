@@ -23,8 +23,8 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { VaultClient } from './vault.client.js';
-import type { AccessContext } from './vault.client.js';
+import { SecretStore } from './secretStore.js';
+import type { AccessContext } from './secretStore.js';
 import { SecretRefService } from './secretRef.service.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
 import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecretCache.service.js';
@@ -78,18 +78,18 @@ function makeRepoMock<T extends ObjectLiteral>(): RepoMock<T> {
 }
 
 type VaultClientMock = {
-  write: jest.MockedFunction<VaultClient['write']>;
-  read: jest.MockedFunction<VaultClient['read']>;
-  delete: jest.MockedFunction<VaultClient['delete']>;
-  kvDeleteMetadata: jest.MockedFunction<VaultClient['kvDeleteMetadata']>;
-  transitEncrypt: jest.MockedFunction<VaultClient['transitEncrypt']>;
-  transitDecrypt: jest.MockedFunction<VaultClient['transitDecrypt']>;
-  transitDecryptServiceToken: jest.MockedFunction<VaultClient['transitDecryptServiceToken']>;
-  tokenCreate: jest.MockedFunction<VaultClient['tokenCreate']>;
-  kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
-  kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
-  kvRollback: jest.MockedFunction<VaultClient['kvRollback']>;
-  kvCurrentVersion: jest.MockedFunction<VaultClient['kvCurrentVersion']>;
+  write: jest.MockedFunction<SecretStore['write']>;
+  read: jest.MockedFunction<SecretStore['read']>;
+  delete: jest.MockedFunction<SecretStore['delete']>;
+  kvDeleteMetadata: jest.MockedFunction<SecretStore['kvDeleteMetadata']>;
+  transitEncrypt: jest.MockedFunction<SecretStore['transitEncrypt']>;
+  transitDecrypt: jest.MockedFunction<SecretStore['transitDecrypt']>;
+  transitDecryptServiceToken: jest.MockedFunction<SecretStore['transitDecryptServiceToken']>;
+  tokenCreate: jest.MockedFunction<SecretStore['tokenCreate']>;
+  kvWriteVersion: jest.MockedFunction<SecretStore['kvWriteVersion']>;
+  kvReadVersion: jest.MockedFunction<SecretStore['kvReadVersion']>;
+  kvRollback: jest.MockedFunction<SecretStore['kvRollback']>;
+  kvCurrentVersion: jest.MockedFunction<SecretStore['kvCurrentVersion']>;
 };
 
 function makeVaultMock(): VaultClientMock {
@@ -203,7 +203,7 @@ async function createHarness(): Promise<Harness> {
       { provide: SecretValuePurgeService, useValue: values },
       { provide: VaultHandoverService, useValue: { pendingKey: jest.fn().mockResolvedValue(undefined) } },
       { provide: VaultLockService, useValue: { mayStillRead: jest.fn().mockResolvedValue(false) } },
-      { provide: VaultClient, useValue: vault },
+      { provide: SecretStore, useValue: vault },
       { provide: KFEventEmitterV2, useValue: events },
       { provide: getRepositoryToken(SecretRef), useValue: secretRefWrite },
       { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },

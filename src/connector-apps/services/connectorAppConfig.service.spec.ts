@@ -2,11 +2,11 @@ import { Logger } from '@nestjs/common';
 import { ConnectorOauthApp } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { getConnectorAppRecord, setConnectorAppSnapshot } from '../connectorAppConfig.store.js';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { ConnectorAppConfigService } from './connectorAppConfig.service.js';
 
 type MockReadRepo = jest.Mocked<Pick<Repository<ConnectorOauthApp>, 'find'>>;
-type MockVault = jest.Mocked<Pick<VaultClient, 'read'>>;
+type MockVault = jest.Mocked<Pick<SecretStore, 'read'>>;
 
 /** Minimal row shaped like the entity — only the fields `reload()` reads matter. */
 function buildRow(vendor: string, overrides: Partial<ConnectorOauthApp> = {}, updatedDate?: Date): ConnectorOauthApp {
@@ -33,7 +33,7 @@ describe('ConnectorAppConfigService', () => {
     readRepo = { find: jest.fn() };
     vault = { read: jest.fn() };
     warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    svc = new ConnectorAppConfigService(readRepo as unknown as Repository<ConnectorOauthApp>, vault as unknown as VaultClient);
+    svc = new ConnectorAppConfigService(readRepo as unknown as Repository<ConnectorOauthApp>, vault as unknown as SecretStore);
   });
 
   afterEach(() => {

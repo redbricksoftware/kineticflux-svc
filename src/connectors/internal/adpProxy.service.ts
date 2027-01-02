@@ -5,7 +5,7 @@ import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, Not
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, RunStatusENUM, SecretRef } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
@@ -407,7 +407,7 @@ export class AdpProxyService {
     private readonly instanceRead: Repository<ConnectorInstance>,
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     private readonly secretRefService: SecretRefService,
     private readonly connectorRegistry: ConnectorRegistryService,
   ) {}

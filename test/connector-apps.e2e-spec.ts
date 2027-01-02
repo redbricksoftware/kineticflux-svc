@@ -9,7 +9,7 @@ import type { ConnectorOauthAppViewDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { ConnectorOauthAppService } from '../src/connector-apps/services/connectorOauthApp.service.js';
 import { KFEventEmitterV2 } from '../src/shared/events/kfEventEmitterV2.service.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -372,7 +372,7 @@ describeVault('Connector OAuth apps — /admin/connector-apps (e2e)', () => {
       const vendor = 'two-admins';
       const path = `connector-apps/${vendor}`;
       let actor: string;
-      let vault: VaultClient;
+      let vault: SecretStore;
       /** Each is what another process of svc would have: they share the database and Vault only. */
       let pods: ConnectorOauthAppService[];
       const apps = () => ds.getRepository(ConnectorOauthApp);
@@ -387,7 +387,7 @@ describeVault('Connector OAuth apps — /admin/connector-apps (e2e)', () => {
 
       beforeAll(() => {
         actor = platformAdmin.user.userId;
-        vault = app.get(VaultClient, { strict: false });
+        vault = app.get(SecretStore, { strict: false });
         const events = app.get(KFEventEmitterV2, { strict: false });
         pods = [1, 2, 3].map(() => new ConnectorOauthAppService(apps(), apps(), vault, events));
       });

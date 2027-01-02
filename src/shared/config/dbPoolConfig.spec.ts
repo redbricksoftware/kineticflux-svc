@@ -98,7 +98,7 @@ describe('describePoolBudget', () => {
   it('sums both app pools plus the two dedicated probe connections', () => {
     delete process.env.DB_POOL_MAX;
     delete process.env.DB_READ_POOL_MAX;
-    expect(describePoolBudget()).toEqual({ writerMax: 10, readMax: 10, healthMax: 2, totalPerReplica: 22, statementTimeoutMs: 30_000 });
+    expect(describePoolBudget()).toEqual({ writerMax: 10, readMax: 10, healthMax: 2, secretStoreMax: 1, totalPerReplica: 23, statementTimeoutMs: 30_000 });
   });
 
   it('reflects the read pool inheriting the writer knob (single-DB deployment)', () => {
@@ -107,7 +107,14 @@ describe('describePoolBudget', () => {
     const budget = describePoolBudget();
     expect(budget.writerMax).toBe(25);
     expect(budget.readMax).toBe(25);
-    expect(budget.totalPerReplica).toBe(52);
+    expect(budget.totalPerReplica).toBe(53);
+  });
+
+  it('counts the pool of the built-in secret store when that one is in use', () => {
+    process.env.SECRET_STORE = 'builtin';
+    expect(describePoolBudget().secretStoreMax).toBe(6);
+    process.env.SECRET_STORE_POOL_MAX = '8';
+    expect(describePoolBudget().secretStoreMax).toBe(9);
   });
 });
 

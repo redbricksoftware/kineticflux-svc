@@ -228,7 +228,7 @@ export class OrgVaultController {
     description:
       'Replaced and deleted secret values, unencrypted ones from before a migration, and old KEK versions are kept for a set time (VAULT_OLD_DATA_KEEP_MS, 7 days by default), ' +
       'so that a backup of the database can be used. Call this after a rotation that was made because the token has leaked, or when no unencrypted value may be left. ' +
-      'Afterwards secrets cannot be read with any older backup. Returns what is left, as in /status: not zero when Vault fails or there is a lot; svc then goes on by itself. Requires MANAGE_ORG_VAULT.',
+      'Afterwards secrets cannot be read with any older backup of the database; with the built-in secret store (SECRET_STORE=builtin), which is part of that backup, only after its master key was changed and the old one destroyed too. Returns what is left, as in /status: not zero when Vault fails or there is a lot; svc then goes on by itself. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: '{ values, plaintextValues, oldKeyUsable, destroyedBy }' })

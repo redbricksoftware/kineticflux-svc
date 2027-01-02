@@ -2,7 +2,7 @@ import { BadRequestException, Logger } from '@nestjs/common';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { EntityManager, Repository } from 'typeorm';
 import { setConnectorAppSnapshot, type ConnectorAppRecord } from '../connectorAppConfig.store.js';
-import { VaultOperationError, type AccessContext, type VaultClient } from '../../secretRefs/services/vault.client.js';
+import { type AccessContext, type SecretStore, VaultOperationError } from '../../secretRefs/services/secretStore.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ConnectorOauthAppService } from './connectorOauthApp.service.js';
 
@@ -111,7 +111,7 @@ describe('ConnectorOauthAppService', () => {
     vault.readWithVersion.mockResolvedValue({ value: '{"clientId":"left over"}', version: 2 });
     vault.writeAtVersion.mockImplementation((_path, _value, version) => Promise.resolve(version + 1));
     vault.destroyVersions.mockResolvedValue(undefined);
-    svc = new ConnectorOauthAppService(repo as unknown as Repository<ConnectorOauthApp>, readRepo as unknown as Repository<ConnectorOauthApp>, vault as unknown as VaultClient, events as unknown as KFEventEmitterV2);
+    svc = new ConnectorOauthAppService(repo as unknown as Repository<ConnectorOauthApp>, readRepo as unknown as Repository<ConnectorOauthApp>, vault as unknown as SecretStore, events as unknown as KFEventEmitterV2);
   });
 
   /**

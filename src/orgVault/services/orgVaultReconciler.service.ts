@@ -2,7 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Not, Repository } from 'typeorm';
 import { OrganizationVault, OrgVaultStatusENUM } from '@kineticflux/shared-dto';
-import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { SecretStore, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 
 /**
  * Boot-time reconciler that detects "stranded" vault rows — rows in
@@ -45,7 +45,7 @@ export class OrgVaultReconcilerService implements OnApplicationBootstrap {
     private readonly orgVaultWrite: Repository<OrganizationVault>,
     @InjectRepository(OrganizationVault, 'read')
     private readonly orgVaultRead: Repository<OrganizationVault>,
-    private readonly vaultClient: VaultClient,
+    private readonly vaultClient: SecretStore,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {

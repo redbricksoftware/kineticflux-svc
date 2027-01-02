@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { secretStoreKind } from '../../secretRefs/secretStore.config.js';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 
 /**
@@ -42,6 +43,7 @@ export class VaultAutoUnsealerService implements OnModuleInit {
   private readonly logger = new Logger(VaultAutoUnsealerService.name);
 
   async onModuleInit(): Promise<void> {
+    if (secretStoreKind() !== 'vault') return;
     if (isDeployedEnv()) {
       // Silent in a deployed env — this code path should never be exercised
       // there anyway, but the explicit return keeps the no-op semantics

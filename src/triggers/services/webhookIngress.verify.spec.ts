@@ -3,7 +3,7 @@ import { Flow, FlowRun, FlowVersion, SecretRef, Trigger, WebhookDeliveryResultEN
 import type { Repository } from 'typeorm';
 import { MIN_VERIFY_TOKEN_LENGTH, VERIFY_TOKEN_CONFIG_KEY } from '@kineticflux/shared-dto/challenges';
 import { WebhookIngressService, type WebhookVerifyArgs } from './webhookIngress.service.js';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretStore } from '../../secretRefs/services/secretStore.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { TriggerSignatureService } from './triggerSignature.service.js';
@@ -73,7 +73,7 @@ function makeSvc(overrides: Partial<{ triggersRead: unknown; flowsRead: unknown;
       flowsRead as unknown as Repository<Flow>,
       flowVersionsRead as unknown as Repository<FlowVersion>,
       { findOne: jest.fn() } as unknown as Repository<FlowRun>,
-      vault as unknown as VaultClient,
+      vault as unknown as SecretStore,
       secretRefService as unknown as SecretRefService,
       { enqueue: jest.fn() } as unknown as RunsEnqueueService,
       { verify: jest.fn() } as unknown as TriggerSignatureService,

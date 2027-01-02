@@ -20,12 +20,13 @@ import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secre
 import { ConnectorCategoryENUM } from '@kineticflux/shared-dto/enums/connectorCategory.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { type SeededFixture, deleteSeededOrg, seedOrgAndFlow } from '../../../test/helpers/seedFixtures.js';
-import { startControl, startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
+import { startControl, startVaultPod, storedPaths, type VaultPod } from '../../../test/helpers/vaultPod.js';
 import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
 
 import { SecretAccessLogService } from '../../secretRefs/services/secretAccessLog.service.js';
 import { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
-import { VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { RotatedSecretStore } from '../../connectors/internal/credentials/rotatedSecret.store.js';
 import { reissueOAuthSecretAndUpsertInstance } from '../../connectors/services/reissueOAuthInstance.util.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -36,6 +37,7 @@ import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
 import { withNewToken } from '../../../test/helpers/vaultToken.js';
 
 const describeVault = isVaultE2EEnabled() ? describe : describe.skip;
+const onBuiltinStore = process.env.KF_TEST_SECRET_STORE === 'builtin';
 const OLD = 'key-lifecycle-old-token-0123456789-abcdefgh';
 const NEW = 'key-lifecycle-new-token-9876543210-hgfedcba';
 
@@ -905,10 +907,6 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         await during();
       });
     };
-    const stored = async (orgId: string): Promise<string[]> => {
-      const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });
-      return ((await res.json()) as { data: { keys: string[] } }).data.keys;
-    };
 
     it('does not replace a newer value, and leaves nothing behind', async () => {
       const o = await org(1);
@@ -916,13 +914,13 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       let before = 0;
       freeze(async () => {
         await b.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
-        before = (await stored(o.orgId)).length;
+        before = (await storedPaths(ds, o.orgId)).length;
       });
       await expect(c.secrets.update(o.orgId, id, { value: 'late' }, o.userId)).rejects.toMatchObject({ status: 409, response: expect.objectContaining({ code: 'SECRET_VALUE_SUPERSEDED' }) as unknown });
       // It is listed, and goes when no write can be using it any more.
       await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 second' WHERE "organizationId" = $1 AND NOT "wasInUse"`, [o.orgId]);
       await b.sweeper.sweep();
-      expect(await stored(o.orgId)).toHaveLength(before - 1);
+      expect(await storedPaths(ds, o.orgId)).toHaveLength(before - 1);
       o.values.set(id, 'newer');
       await expectAllReadable(o, OLD);
     });
@@ -980,7 +978,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         const before = new Date();
         await expect(purges.purge(gone, path)).resolves.toBe('done');
         expect(await ds.query(`SELECT 1 FROM "secret_value_purges" WHERE "organizationId" = $1`, [gone])).toEqual([]);
-        expect(await stored(gone).catch(() => [])).toEqual([]);
+        expect(await storedPaths(ds, gone).catch(() => [])).toEqual([]);
         expect(await ds.query(`SELECT "succeeded" FROM "secret_access_logs" WHERE "organizationId" IS NULL AND "action" = 'DELETE' AND "createdAt" >= $1`, [before])).toEqual([{ succeeded: true }]);
       });
 
@@ -996,7 +994,9 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         } finally {
           audited.setHook(undefined);
         }
-        expect(await ds.query(`SELECT "succeeded", "errorReason" FROM "secret_access_logs" WHERE "organizationId" = $1 AND "action" = 'DELETE'`, [o.orgId])).toEqual([{ succeeded: false, errorReason: 'Vault unreachable' }]);
+        expect(await ds.query(`SELECT "succeeded", "errorReason" FROM "secret_access_logs" WHERE "organizationId" = $1 AND "action" = 'DELETE'`, [o.orgId])).toEqual([
+          { succeeded: false, errorReason: onBuiltinStore ? 'Vault is down' : 'Vault unreachable' },
+        ]);
         await expect(purges.purge(o.orgId, path)).resolves.toBe('done');
         expect(await deletes(o.orgId)).toHaveLength(1);
       });
@@ -1342,8 +1342,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       else expect(await atOnce(o, id, remove, write)).toEqual(['done', 'SecretRef not found']);
       await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [o.orgId]);
       await b.sweeper.sweep();
-      const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${o.orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });
-      expect(res.status).toBe(404);
+      expect(await storedPaths(ds, o.orgId)).toEqual([]);
     });
 
     it.each([
@@ -1544,7 +1543,8 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await expectAllReadable(o, OLD);
     });
 
-    it('a server that freezes while it retires old keys cannot bring them back for long', async () => {
+    // The built-in store never lowers the limit, so there it cannot happen.
+    (onBuiltinStore ? it.skip : it)('a server that freezes while it retires old keys cannot bring them back for long', async () => {
       const o = await org(1);
       await withNewToken(a.vault, NEW).rotate(o.orgId, { currentToken: OLD }, o.userId);
       await later(o.orgId, '7 days');
@@ -1605,7 +1605,8 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     });
   });
 
-  describe('what an earlier version of svc left behind', () => {
+  // Only Vault can have it.
+  (onBuiltinStore ? describe.skip : describe)('what an earlier version of svc left behind', () => {
     let old: VaultPod;
     beforeAll(async () => {
       // Its migration needed rights in Vault that the runbook does not give.
@@ -1620,7 +1621,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       const vaultPath = `orgs/${o.orgId}/${secretRefId}`;
       await old.client.kvWriteVersion(vaultPath, 'an older value');
       await old.client.kvWriteVersion(vaultPath, 'the value');
-      if (recorded) await old.client.kvWriteCustomMetadata(vaultPath, { [PRE_MIGRATION_VERSION_META_KEY]: '2' });
+      if (recorded) await (old.client as VaultClient).kvWriteCustomMetadata(vaultPath, { [PRE_MIGRATION_VERSION_META_KEY]: '2' });
       if (written) await old.client.kvWriteVersion(vaultPath, Buffer.concat([Buffer.alloc(28, 9), Buffer.from('the value')]).toString('base64'));
       await ds.query(
         `INSERT INTO "secret_refs" ("secretRefId", "organizationId", "name", "kind", "vaultPath", "isActive", "migrationState", "wrappedDek", "kekVersion", "updatedDate")
@@ -1851,9 +1852,8 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     o.values.set(id, 'new');
     await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [o.orgId]);
     await b.sweeper.sweep();
-    const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${o.orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });
     const { vaultPath } = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: id, organizationId: o.orgId });
-    expect(((await res.json()) as { data: { keys: string[] } }).data.keys.map((k) => `orgs/${o.orgId}/${k}`)).toEqual([vaultPath]);
+    expect(await storedPaths(ds, o.orgId)).toEqual([vaultPath]);
     await expectAllReadable(o, OLD);
   });
 

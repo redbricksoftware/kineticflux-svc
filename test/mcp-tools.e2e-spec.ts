@@ -30,7 +30,7 @@ import { McpAuthBridgeGuard } from '../src/mcp/guards/mcp-auth-bridge.guard.js';
 import { McpService } from '../src/mcp/services/mcp.service.js';
 import { RunsQueryService } from '../src/runs/services/runsQuery.service.js';
 import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from './helpers/seedFixtures.js';
@@ -88,7 +88,7 @@ describe('MCP tools (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({ write: () => Promise.resolve(), read: () => Promise.resolve(VAULT_VALUE), delete: () => Promise.resolve(), kvDeleteMetadata: () => Promise.resolve(), writePolicy: () => Promise.resolve() })
       .compile();
     app = module.createNestApplication();

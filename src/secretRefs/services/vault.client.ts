@@ -1,99 +1,13 @@
-import { Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
+import { SecretAccessActionENUM } from '@kineticflux/shared-dto';
 import { pathSegment } from '../../shared/http/pathSegment.js';
+import { type AccessContext, type RecordAccess, SecretStore, type StoredVersion, VALUE_MISSING_MESSAGE, VaultOperationError, VaultUnavailableException } from './secretStore.js';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
-
-/**
- * Thrown by {@link VaultClient} when a Vault operation fails. Extends
- * InternalServerErrorException, so every existing caller keeps the exact same
- * HTTP 500 + message it got before — but it additionally carries the raw Vault
- * HTTP status in `vaultStatus`, so a caller can distinguish "secret missing"
- * (404) from other failures WITHOUT string-matching the message. See
- * `AssistConfigService.resolveForOrg`, which maps a 404 (the DB row/path exists
- * but Vault holds no value — e.g. after a dev-vault reset) to NOT_CONFIGURED
- * instead of surfacing an opaque 500.
- */
-export class VaultOperationError extends InternalServerErrorException {
-  constructor(
-    message: string,
-    readonly vaultStatus: number,
-    /** What Vault refused: the access to a stored value, or something else, like using a key or a policy. */
-    readonly about: 'value' | 'other' = 'value',
-  ) {
-    super(message);
-  }
-}
-
-/**
- * Vault answered, and there is no value at the path. Not true for a 404 to
- * anything else, like a Transit engine that is not mounted: callers go on without
- * the value, and some of them then store what they have in its place.
- */
-export function isVaultValueMissing(err: unknown): boolean {
-  return err instanceof VaultOperationError && err.vaultStatus === 404 && err.about === 'value';
-}
-
-/** How long a caller should wait before retrying a Vault-unavailable 503. */
-export const VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
-
-/**
- * Thrown when Vault could not be REACHED (timeout, connection refused, DNS/TLS
- * failure) or answered 5xx — as opposed to answering with a decision (404 no
- * such secret, 403 denied), which stays a {@link VaultOperationError} 500.
- *
- * Being a 503 is the point (RES-SVC-5). The same Vault outage previously
- * surfaced as 503 on the PHASE2 transit path, 500 on PHASE1, and 500 on
- * `GET /internal/connector-instances/:id/resolved-credentials` — one outage,
- * three contracts, none of which told the runner whether to retry.
- *
- * Carries `vaultStatus` so the existing `vaultStatus === 404` call sites keep
- * their shape if this class ever appears where they look, and
- * `retryAfterSeconds`, which the global exception filter turns into a
- * `Retry-After` header.
- */
-export class VaultUnavailableException extends ServiceUnavailableException {
-  readonly retryAfterSeconds = VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS;
-
-  constructor(
-    message: string,
-    /** Vault's HTTP status, or 0 when no response was ever received. */
-    readonly vaultStatus: number,
-  ) {
-    super(message);
-  }
-}
-
-/** A value of a KV-v2 path, with the number of its version and when Vault made it. */
-export interface StoredVersion {
-  value: string | null;
-  version: number;
-  writtenAt: Date | null;
-}
-
-export interface AccessContext {
-  // null = platform-level operation with no owning organization.
-  organizationId: string | null;
-  secretRefId?: string;
-  actorType: SecretAccessActorTypeENUM;
-  actorId: string;
-  source: SecretAccessSourceENUM;
-  ipAddress?: string;
-}
-
-export interface SecretAccessLogEntry extends AccessContext {
-  action: SecretAccessActionENUM;
-  succeeded: boolean;
-  errorReason?: string;
-  ts: Date;
-}
 
 export interface VaultClientDeps {
   baseUrl: string;
   tokenProvider: VaultTokenProvider;
-  // SVC-SEC-012: may return a Promise so execute() can AWAIT the audit write before
-  // the Vault op returns (reliable audit, no silent async drop). A `void`-returning
-  // impl remains valid (awaiting void is a no-op).
-  recordAccess: (entry: SecretAccessLogEntry) => void | Promise<void>;
+  recordAccess: RecordAccess;
   /**
    * Bounds every Vault HTTP call (SVC-PERF-002). Node's global `fetch` has NO
    * default timeout, so a hung/half-open Vault socket would otherwise block the
@@ -112,10 +26,12 @@ export interface VaultClientDeps {
 export const DEFAULT_VAULT_FETCH_TIMEOUT_MS = 5_000;
 
 @Injectable()
-export class VaultClient {
+export class VaultClient extends SecretStore {
   private readonly logger = new Logger(VaultClient.name);
 
-  constructor(private readonly deps: VaultClientDeps) {}
+  constructor(private readonly deps: VaultClientDeps) {
+    super();
+  }
 
   /**
    * The ONLY place any Vault HTTP call is issued. Every method below routes
@@ -660,7 +576,7 @@ export class VaultClient {
     // 404 is semantically distinct from a transient failure: Vault has no data
     // at this path. Callers (e.g. resolveSecretsForRun) catch this and surface
     // a clearer SECRET_VALUE_MISSING error instead of a generic 500.
-    if (res.status === 404) throw new NotFoundException('Vault has no data at the requested path');
+    if (res.status === 404) throw new NotFoundException(VALUE_MISSING_MESSAGE);
     if (!res.ok) throw this.statusFailure('kvReadVersion', res.status);
     const body = this.assertObject(await res.json(), 'kvReadVersion', 'root');
     const outer = this.assertObject(body.data, 'kvReadVersion', 'data');
@@ -670,18 +586,6 @@ export class VaultClient {
       value: this.assertString(inner.value, 'kvReadVersion', 'data.data.value'),
       version: this.assertNumber(metadata.version, 'kvReadVersion', 'data.metadata.version'),
     };
-  }
-
-  /**
-   * Vault has no single "rollback" API. This method fetches the target version
-   * with GET /v1/secret/data/<path>?version=<v>, then writes its value as a
-   * new current version via POST /v1/secret/data/<path>. The net effect is
-   * that the KV path's current version now has the content from the old version,
-   * while the full version history is preserved.
-   */
-  async kvRollback(path: string, version: number): Promise<void> {
-    const old = await this.kvReadVersion(path, version);
-    await this.kvWriteVersion(path, old.value);
   }
 
   async kvDestroyVersions(path: string, versions: number[]): Promise<void> {
@@ -798,12 +702,19 @@ export class VaultClient {
       }),
       'identityCreateEntity',
     );
-    if (res.status === 204) {
+    let body = await this.identityOf(res);
+    // It exists already. Vault 1 says so with a 204, and Vault 2 with a 200 without data.
+    if (body === null) {
       res = await this.serviceTokenFetch(`${this.deps.baseUrl}/v1/identity/entity/name/${encodeURIComponent(name)}`, (token) => ({ method: 'GET', headers: { 'X-Vault-Token': token } }), 'identityCreateEntity');
+      body = await this.identityOf(res);
     }
+    return { entityId: this.assertString(this.assertObject(body, 'identityCreateEntity', 'data').id, 'identityCreateEntity', 'data.id') };
+  }
+
+  /** The data of an answer about an identity, or null when it has none. */
+  private async identityOf(res: Response): Promise<unknown> {
     if (!res.ok) throw this.statusFailure('identityCreateEntity', res.status);
-    const data = this.assertObject(this.assertObject(await res.json(), 'identityCreateEntity', 'root').data, 'identityCreateEntity', 'data');
-    return { entityId: this.assertString(data.id, 'identityCreateEntity', 'data.id') };
+    return res.status === 204 ? null : this.assertObject(await res.json(), 'identityCreateEntity', 'root').data;
   }
 
   /**

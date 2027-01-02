@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import type { OrganizationVault } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { verifyCanary } from '../utils/canary.util.js';
 import { decryptToken, openUnderKey, removeTransitLayer, sealUnderKey } from '../utils/envelope.util.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
@@ -71,7 +71,7 @@ type SealedHandover = Pick<VaultHandover, 'fromCanaryCiphertext' | 'sealedToken'
 export class VaultHandoverService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
   ) {}
 
   async find(organizationId: string): Promise<VaultHandover | undefined> {

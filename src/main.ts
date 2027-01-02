@@ -24,6 +24,7 @@ import { assertOauthProductionConfig } from './oauth/oauth.config.js';
 import { mountOauth } from './oauth/express/mountOauth.js';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 import { limitConnections, mountRequestBodies } from './requestBodies/mountRequestBodies.js';
+import { assertSecretStoreConfig } from './secretRefs/secretStore.config.js';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 import { installProcessGuards } from './process-guards.js';
 import { OneObjectValidationPipe } from './shared/oneObjectValidationPipe.js';
@@ -52,6 +53,7 @@ import { mountSwagger } from './swagger.js';
 assertRecognizedNodeEnv();
 
 assertRedisNotPublic();
+assertSecretStoreConfig();
 assertVaultProductionConfig();
 assertAuthProductionConfig();
 assertMailProductionConfig();
@@ -109,7 +111,7 @@ async function bootstrap() {
   // runner workers — a total nothing else in the system states out loud.
   const poolBudget = describePoolBudget();
   new Logger('DbPool').log(
-    `connection budget per svc replica: writer max=${poolBudget.writerMax}, read max=${poolBudget.readMax}, health probes=${poolBudget.healthMax}, total=${poolBudget.totalPerReplica}; ` +
+    `connection budget per svc replica: writer max=${poolBudget.writerMax}, read max=${poolBudget.readMax}, health probes=${poolBudget.healthMax}, secret store=${poolBudget.secretStoreMax}, total=${poolBudget.totalPerReplica}; ` +
       `statement_timeout=${poolBudget.statementTimeoutMs === 0 ? 'disabled' : `${poolBudget.statementTimeoutMs}ms`}`,
   );
   // Dev-only: throw when tenant-scoped queries lack an organizationId predicate.

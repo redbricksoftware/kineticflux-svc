@@ -2,7 +2,7 @@ import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { OrganizationVault, OrgVaultStatusENUM } from '@kineticflux/shared-dto';
-import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { SecretStore, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
 import { OrgVaultReconcilerService } from './orgVaultReconciler.service.js';
 
 interface VaultRow {
@@ -25,7 +25,7 @@ describe('OrgVaultReconcilerService', () => {
     write = { update };
     vaultClient = { transitListKeys: jest.fn() };
     const mod: TestingModule = await Test.createTestingModule({
-      providers: [OrgVaultReconcilerService, { provide: getRepositoryToken(OrganizationVault), useValue: write }, { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: read }, { provide: VaultClient, useValue: vaultClient }],
+      providers: [OrgVaultReconcilerService, { provide: getRepositoryToken(OrganizationVault), useValue: write }, { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: read }, { provide: SecretStore, useValue: vaultClient }],
     }).compile();
     svc = mod.get(OrgVaultReconcilerService);
   });

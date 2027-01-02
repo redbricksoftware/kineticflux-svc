@@ -13,7 +13,7 @@ import { OrgVaultService } from './orgVault.service.js';
 import { OrgVaultUnsealService } from './orgVaultUnseal.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../../../test/helpers/seedFixtures.js';
@@ -60,7 +60,7 @@ describeVault('K_derived sealed persistence — auto-unseal (RES-X-4, real Postg
   let orgVaultUnseal: OrgVaultUnsealService;
   let kDerivedCache: KDerivedCacheService;
   let unlockAttemptTracker: VaultUnlockAttemptTrackerService;
-  let vaultClient: VaultClient;
+  let vaultClient: SecretStore;
   let secretRefService: SecretRefService;
 
   const seededOrgIds: string[] = [];
@@ -76,7 +76,7 @@ describeVault('K_derived sealed persistence — auto-unseal (RES-X-4, real Postg
     orgVaultUnseal = module.get(OrgVaultUnsealService);
     kDerivedCache = module.get(KDerivedCacheService);
     unlockAttemptTracker = module.get(VaultUnlockAttemptTrackerService);
-    vaultClient = module.get(VaultClient);
+    vaultClient = module.get(SecretStore);
     secretRefService = module.get(SecretRefService);
   }, 90_000);
 

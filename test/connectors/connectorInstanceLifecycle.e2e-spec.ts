@@ -18,7 +18,7 @@ import { SignInRenewalSchedule } from '../../src/connectors/internal/credentials
 import { RotatedSecretStore } from '../../src/connectors/internal/credentials/rotatedSecret.store.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { EMPTY_FLOW_GRAPH, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
 const urlOf = (input: Parameters<typeof fetch>[0]): string => (input instanceof Request ? input.url : input.toString());
@@ -37,7 +37,7 @@ describe('connector instance lifecycle (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         write: (path: string, value: string) => (vaultIsDown ? Promise.reject(new Error('vault is down')) : Promise.resolve(void vault.set(path, value))),
         read: (path: string) => Promise.resolve(vault.get(path)),

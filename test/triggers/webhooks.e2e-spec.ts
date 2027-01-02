@@ -11,7 +11,7 @@ import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
 import { mountRequestBodies } from '../../src/requestBodies/mountRequestBodies.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
@@ -33,7 +33,7 @@ describe('Webhook ingress (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({
         // Capture every write so the read can return what was written.
         write: jest.fn((path: string, value: string) => {

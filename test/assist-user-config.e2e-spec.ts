@@ -23,7 +23,7 @@ import { AssistProviderENUM, PermissionENUM, RoleENUM, SecretRef } from '@kineti
 import type { AssistUserConfigViewDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import type { AssistAvailabilityViewDTO } from '../src/assist-config/dto/assist-availability.dto.js';
-import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../src/secretRefs/services/secretStore.js';
 import { AssistUserConfig } from '../src/assist-config/entities/assist-user-config.entity.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
@@ -58,7 +58,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
     };
 
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue(vaultMock)
       .compile();
 

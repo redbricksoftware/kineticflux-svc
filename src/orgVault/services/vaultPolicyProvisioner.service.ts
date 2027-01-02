@@ -1,5 +1,7 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { secretStoreKind } from '../../secretRefs/secretStore.config.js';
+import { SecretStore, VaultUnavailableException } from '../../secretRefs/services/secretStore.js';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
 
 /**
  * Name of the ACL policy svc attaches to every per-request child token it
@@ -72,9 +74,11 @@ path "transit/rewrap/org-kek-*" {
 export class VaultPolicyProvisionerService implements OnApplicationBootstrap {
   private readonly logger = new Logger(VaultPolicyProvisionerService.name);
 
-  constructor(private readonly vaultClient: VaultClient) {}
+  /** With SECRET_STORE=vault, which is asked below, the store is a VaultClient. */
+  constructor(@Inject(SecretStore) private readonly vaultClient: VaultClient) {}
 
   async onApplicationBootstrap(): Promise<void> {
+    if (secretStoreKind() !== 'vault') return;
     try {
       await this.vaultClient.writePolicy(SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY);
       this.logger.log(`Provisioned Vault ACL policy "${SVC_ORG_VAULT_DECRYPT_POLICY}" (wildcard form)`);

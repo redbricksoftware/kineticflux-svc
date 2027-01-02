@@ -3,6 +3,7 @@
 // redaction, and are visible in structured log aggregators.
 import { Logger } from '@nestjs/common';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
+import { secretStoreKind } from '../secretStore.config.js';
 
 const logger = new Logger('VaultStartup');
 
@@ -11,11 +12,11 @@ export function assertVaultProductionConfig(): void {
   // a deployed env the codebase otherwise treats as production-like
   // (isDeployedEnv/isProductionLike). Gate on isDeployedEnv() so staging enforces
   // the same VAULT_ADDR/AUTH_METHOD/VAULT_TOKEN checks as production.
-  if (!isDeployedEnv()) return;
+  if (secretStoreKind() !== 'vault' || !isDeployedEnv()) return;
 
   const addr = process.env.VAULT_ADDR;
   if (!addr || !addr.startsWith('https://')) {
-    throw new Error(`FATAL: VAULT_ADDR must be https:// in production (got: ${addr ?? '<unset>'})`);
+    throw new Error(`FATAL: VAULT_ADDR must be https:// in production (got: ${addr ?? '<unset>'}). Without Vault, set SECRET_STORE=builtin.`);
   }
 
   const method = (process.env.VAULT_AUTH_METHOD ?? '').toLowerCase();
@@ -29,6 +30,7 @@ export function assertVaultProductionConfig(): void {
 }
 
 export function logVaultAuthMethod(): void {
+  if (secretStoreKind() !== 'vault') return;
   const method = (process.env.VAULT_AUTH_METHOD ?? 'token').toLowerCase();
   const dev = !isDeployedEnv();
   if (method === 'approle') {

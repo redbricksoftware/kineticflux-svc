@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { OrganizationVault, OrgVaultStatusENUM, SecretAccessLog } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { VaultHandoverService } from './vaultHandover.service.js';
 import { verifyCanary } from '../utils/canary.util.js';
@@ -45,7 +45,7 @@ export class OrgVaultUnsealService {
     private readonly orgVaultWrite: Repository<OrganizationVault>,
     @InjectRepository(SecretAccessLog)
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
-    private readonly vault: VaultClient,
+    private readonly vault: SecretStore,
     private readonly kDerivedCache: KDerivedCacheService,
     private readonly handovers: VaultHandoverService,
   ) {}

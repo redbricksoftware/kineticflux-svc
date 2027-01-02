@@ -10,7 +10,7 @@ import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
 import { FlowWithTriggerSecretsDTO } from '../../src/flows/dto/flowWithTriggerSecrets.dto.js';
 import { TRIGGER_POLL_QUEUE } from '../../src/triggers/services/triggerPollScheduler.service.js';
-import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
+import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
@@ -57,7 +57,7 @@ describe('Triggers of a flow from creation to restore (e2e)', () => {
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(VaultClient)
+      .overrideProvider(SecretStore)
       .useValue({ write: jest.fn(() => Promise.resolve()), read: jest.fn(() => Promise.resolve('')), delete: jest.fn(() => Promise.resolve()), writePolicy: jest.fn(() => Promise.resolve()) })
       .compile();
     app = module.createNestApplication();
