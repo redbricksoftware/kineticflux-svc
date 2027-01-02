@@ -7,9 +7,13 @@ import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { VaultHandoverService } from './vaultHandover.service.js';
 import { verifyCanary } from '../utils/canary.util.js';
+import { isSameVault } from '../utils/envelope.util.js';
 
 /** SYSTEM actor id stamped on every KEK_AUTO_UNSEAL audit row — never a real user/worker id. */
 const AUTO_UNSEAL_ACTOR_ID = 'auto-unseal';
+
+/** How often a vault is read that changes meanwhile. */
+const MAX_ATTEMPTS = 3;
 
 /**
  * RES-X-4 (K_derived sealed persistence) — lazy unseal of K_derived from the
@@ -81,15 +85,38 @@ export class OrgVaultUnsealService {
     return key && Buffer.from(key);
   }
 
+  /**
+   * A key change can end between two of the reads below: its record is gone then, and what was the
+   * next version is the current one. Whoever waits for the same flight may have seen that already,
+   * and would take `undefined` for a locked vault. So a vault that has moved on is read again.
+   */
   private async doUnseal(orgId: string, requiredKekVersion: number): Promise<Buffer | undefined> {
-    let current: Buffer | undefined;
-    let pending: Buffer | undefined;
     try {
       // Spec §5.3 step 2 — read from the WRITER (read-your-writes), matching
       // every other mutation-adjacent gate in this codebase (SVC-SEC-129).
-      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
-      // Not ACTIVE covers LOCKED, UNINITIALIZED and STRANDED.
-      if (orgVault?.status !== OrgVaultStatusENUM.ACTIVE) return undefined;
+      let orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
+      for (let attempt = 1; ; attempt++) {
+        // Not ACTIVE covers LOCKED, UNINITIALIZED and STRANDED.
+        if (orgVault?.status !== OrgVaultStatusENUM.ACTIVE) return undefined;
+        const key = await this.unsealFrom(orgVault, requiredKekVersion);
+        if (key || attempt === MAX_ATTEMPTS) return key;
+        const now = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
+        if (isSameVault(orgVault, now) && orgVault.pendingKekVersion === now?.pendingKekVersion) return undefined;
+        orgVault = now;
+      }
+    } catch (err) {
+      // An unexpected error here must still degrade to VAULT_LOCKED, never
+      // propagate out of a single-flight promise other callers are awaiting.
+      this.logger.warn(`ensureUnsealed: unseal attempt failed for org ${orgId}: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    }
+  }
+
+  private async unsealFrom(orgVault: OrganizationVault, requiredKekVersion: number): Promise<Buffer | undefined> {
+    const orgId = orgVault.organizationId;
+    let current: Buffer | undefined;
+    let pending: Buffer | undefined;
+    try {
       if (requiredKekVersion !== orgVault.kekVersion && requiredKekVersion !== orgVault.pendingKekVersion) return undefined;
 
       current = this.kDerivedCache.getForKekVersion(orgId, orgVault.kekVersion) ?? (await this.unsealCurrent(orgVault));
@@ -97,11 +124,6 @@ export class OrgVaultUnsealService {
       pending = await this.handovers.pendingKey(orgVault, current);
       if (pending) this.kDerivedCache.put(orgId, requiredKekVersion, pending);
       return pending && Buffer.from(pending);
-    } catch (err) {
-      // An unexpected error here must still degrade to VAULT_LOCKED, never
-      // propagate out of a single-flight promise other callers are awaiting.
-      this.logger.warn(`ensureUnsealed: unseal attempt failed for org ${orgId}: ${err instanceof Error ? err.message : String(err)}`);
-      return undefined;
     } finally {
       current?.fill(0);
       pending?.fill(0);

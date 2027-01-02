@@ -228,7 +228,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
         return parsed['client_id'] === ADP_CREDS_A.clientId && parsed['client_secret'] === ADP_CREDS_A.clientSecret;
       })
       .reply(200, { access_token: ADP_ACCESS_TOKEN, expires_in: 3600 });
-    const resourceScope = nock('https://api.adp.com').get('/hr/v2/worker-demo').matchHeader('authorization', `Bearer ${ADP_ACCESS_TOKEN}`).reply(200, { clientId: ADP_CREDS_A.clientId });
+    const resourceScope = nock('https://api.adp.com').get('/hr/v2/worker-demo').query({ $top: '20' }).matchHeader('authorization', `Bearer ${ADP_ACCESS_TOKEN}`).reply(200, { clientId: ADP_CREDS_A.clientId });
 
     // Rewire the seeded flow's FlowVersion graph to a single ADP step bound to the new instance.
     const adpGraph: FlowGraph = {
@@ -266,7 +266,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       await new Promise((r) => setTimeout(r, 250));
       final = await repo.findOneOrFail({ where: { flowRunId } });
     }
-    expect(final.status).toBe(RunStatusENUM.SUCCEEDED);
+    expect({ status: final.status, error: final.error ?? null }).toEqual({ status: RunStatusENUM.SUCCEEDED, error: null });
 
     // `FlowRun.result` is `@Column({ select: false })` (shared-dto flowRun.entity),
     // so the default find above never hydrates it — `final.result` is undefined
