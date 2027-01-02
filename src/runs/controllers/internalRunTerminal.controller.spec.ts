@@ -92,8 +92,14 @@ describe('InternalRunTerminalController', () => {
     });
   });
 
+  it.each([RunStatusENUM.RUNNING, RunStatusENUM.QUEUED, RunStatusENUM.SUCCEEDED])('emits nothing when the run is %s and not FAILED', async (status) => {
+    qb.getOne.mockResolvedValueOnce(row({ status }));
+    await expect(controller.postTerminal(flowRunId, body('FAILED'))).resolves.toBeUndefined();
+    expect(emitter.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('emits run.completed for status SUCCEEDED', async () => {
-    qb.getOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row({ status: RunStatusENUM.SUCCEEDED }));
     await controller.postTerminal(flowRunId, body('SUCCEEDED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.completed', expect.any(Object));
   });
@@ -116,20 +122,20 @@ describe('InternalRunTerminalController', () => {
   });
 
   it('emits run.timed_out for status TIMED_OUT', async () => {
-    qb.getOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row({ status: RunStatusENUM.TIMED_OUT }));
     await controller.postTerminal(flowRunId, body('TIMED_OUT'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.timed_out', expect.any(Object));
   });
 
   it('emits run.cancelled for status CANCELLED', async () => {
-    qb.getOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row({ status: RunStatusENUM.CANCELLED }));
     await controller.postTerminal(flowRunId, body('CANCELLED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ actorUserId: null }));
   });
 
   it('says who cancelled the run, if somebody did (svc-083-01)', async () => {
     const userId = '99999999-9999-4999-8999-999999999999';
-    qb.getOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row({ status: RunStatusENUM.CANCELLED }));
     redis.get.mockResolvedValueOnce(userId);
     await controller.postTerminal(flowRunId, body('CANCELLED'));
     expect(redis.get).toHaveBeenCalledWith(`kf:run:cancel-requested:${flowRunId}`);
@@ -140,7 +146,7 @@ describe('InternalRunTerminalController', () => {
     const impersonation = { sessionId: '55555555-5555-4555-8555-555555555555', adminUserId: '99999999-9999-4999-8999-999999999999', effectiveUserId: 'u', effectiveOrgId: 'o' };
     await withImpersonationContext(impersonation, () => requestRunCancel(redis as never, flowRunId, impersonation.adminUserId));
     const [, stored] = redis.set.mock.lastCall as [string, string];
-    qb.getOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row({ status: RunStatusENUM.CANCELLED }));
     redis.get.mockResolvedValueOnce(stored);
     emitter.sendMessage.mockImplementationOnce(() => {
       expect(getImpersonationContext()).toEqual(impersonation); // where the audit finds it
@@ -384,7 +390,7 @@ describe('InternalRunTerminalController', () => {
 
     it('a genuinely different terminal status for the same run is NOT suppressed (distinct marker key)', async () => {
       redis.set = statefulSetNx();
-      qb.getOne.mockResolvedValue(row());
+      qb.getOne.mockResolvedValueOnce(row()).mockResolvedValueOnce(row({ status: RunStatusENUM.SUCCEEDED }));
 
       // run-recovered flow: a FAILED terminal already emitted, then a later
       // SUCCEEDED terminal for the same run id must STILL emit (different key).

@@ -243,7 +243,8 @@ export class AdminUserService {
       if (hasOwnPassword(row)) {
         throw new ConflictException({ code: 'PASSWORD_ALREADY_SET', message: 'This person has set a password. They can choose a new one with "Forgot password" on the sign-in page.' });
       }
-      if (row.hashedPassword) await assertMayClosePlatformAccount(em, userId, actor);
+      // Who holds the link becomes this person, with the platform roles that the account has.
+      await (row.hashedPassword ? assertMayClosePlatformAccount : assertMayReopenPlatformAccount)(em, userId, actor);
       await em.update(User, { userId }, { ...code.stored, hashedPassword: () => 'NULL', mustChangePassword: false, tokenVersion: () => '"tokenVersion" + 1' });
       await endPendingLinks(em, userId);
       await em.delete(RefreshTokenSession, { user: { userId } });
@@ -319,7 +320,10 @@ export class AdminUserService {
     if (!PLATFORM_ROLES.has(roleENUM)) {
       throw new BadRequestException(`Role ${roleENUM} is org-scoped — use POST /organizations/:orgId/memberships.`);
     }
-    await this.requireUser(userId); // 404 guard
+    const user = await this.userRepo.findOne({ where: { userId } });
+    if (!user) throw new NotFoundException(`User not found: ${userId}`);
+    // Somebody else may still hold the link that sets it.
+    if (!hasOwnPassword(user)) throw new ConflictException({ code: 'PASSWORD_NOT_SET', message: 'This person has not set a password yet. Give them the role after that.' });
     const role = await this.roleReadRepo.findOne({ where: { roleENUM } });
     if (!role) throw new NotFoundException(`Role ${roleENUM} not found (seed missing?)`);
 

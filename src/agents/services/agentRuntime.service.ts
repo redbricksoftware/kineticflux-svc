@@ -52,6 +52,7 @@ import { announceAgentChange } from '../agentChanges.js';
 import { withValidMasks } from '../../runs/maskedOutputs.util.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { agentSecretsProblem, notEnrolled, secretsOfRun } from '../agentSecretsPolicy.js';
+import { assertConnectorsInGraph, connectorsOfArtifacts } from '../../artifacts/helpers/connectorsInGraph.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
 
@@ -208,7 +209,7 @@ export class AgentRuntimeService {
    * live version — discarding both pins. That let a publish/edit between
    * enqueue and the agent's fetch swap the executed graph out from under an
    * in-flight run, and desynced the resolve-credentials run-reference gate
-   * (extractConnectorInstanceIdsForRun) from the graph the run actually
+   * (assertConnectorsInGraph) from the graph the run actually
    * contains.
    *
    * Priority order:
@@ -848,34 +849,31 @@ export class AgentRuntimeService {
     if (records.length > MAX_ARTIFACTS_BATCH) {
       throw new ForbiddenException(`Batch size ${records.length} exceeds the maximum of ${MAX_ARTIFACTS_BATCH} artifacts per request`);
     }
-    // Ownership check: resolves the real orgId from the DB; throws 404 if the
-    // run doesn't exist or isn't assigned to this agent's org + agentId.
-    const flowRun = await findWithReplicaFallback('agent_artifacts_run', this.flowRunsRead, this.flowRuns, (repo) =>
-      repo.findOne({
-        where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId },
-        select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
-      }),
-    );
-    if (!flowRun) {
-      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
-    }
+    const flowRun = await this.runningOn(agent, flowRunId);
 
     // svc signs URLs for and deletes these objects with the named connector's
     // credentials, so an agent may name only a connector its run references —
     // the same gate resolveCredentials applies. (svc-006-03)
-    const connectorIds = new Set<string>();
-    for (const record of records) {
-      for (const holder of [record.destination, record.destinationRef] as Array<{ connectorInstanceId?: unknown } | undefined>) {
-        const id = holder?.connectorInstanceId;
-        // A non-string id matches nothing in the graph, so it is refused below.
-        if (id !== undefined && id !== null) connectorIds.add(typeof id === 'string' ? id : '(malformed)');
-      }
-    }
+    const connectorIds = connectorsOfArtifacts(records);
     if (connectorIds.size > 0) {
       await this.assertConnectorInstancesReferencedByRun(flowRun, connectorIds);
     }
 
     return this.artifactService.createBatch(flowRun.organizationId, flowRunId, records);
+  }
+
+  /**
+   * The run, only while this agent runs it: an agent keeps the ids of all runs it ever had.
+   * From the primary, which knows the start and the end of a run at once. (svc-001-05)
+   * With the graph that the run is pinned to, which says what connectors it may name.
+   */
+  private async runningOn(agent: AgentContext, flowRunId: string): Promise<FlowRun> {
+    const flowRun = await this.flowRuns.findOne({
+      where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId, status: RunStatusENUM.RUNNING, workerId: `agent:${agent.agentId}` },
+      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
+    });
+    if (!flowRun) throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    return flowRun;
   }
 
   // ---------------------------------------------------------------------------
@@ -900,27 +898,7 @@ export class AgentRuntimeService {
    * Credential VALUES are never logged.
    */
   async resolveCredentials(flowRunId: string, agent: AgentContext, connectorInstanceId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
-    // Single read: ownership check + flowId fetch in one query. Eliminates the
-    // second FlowRun read that would otherwise happen inside
-    // extractConnectorInstanceIdsForRun (MED-1 fix).
-    // SVC-BUG-003: also select flowVersionId + flowSnapshot (select:false) so
-    // the run-reference gate below scans the run's PINNED graph rather than
-    // the flow's live published/draft version.
-    const flowRun = await this.flowRuns.findOne({
-      where: {
-        flowRunId,
-        executionTargetAgentId: agent.agentId,
-        organizationId: agent.organizationId,
-        // Only while this agent runs it: an agent keeps the ids of all runs it ever
-        // had. From the primary, which knows the end of a run at once. (svc-001-05)
-        status: RunStatusENUM.RUNNING,
-        workerId: `agent:${agent.agentId}`,
-      },
-      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
-    });
-    if (!flowRun) {
-      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
-    }
+    const flowRun = await this.runningOn(agent, flowRunId);
 
     // Run-reference gate: connectorInstanceId must appear in the run's pinned graph.
     await this.assertConnectorInstancesReferencedByRun(flowRun, [connectorInstanceId]);
@@ -954,101 +932,7 @@ export class AgentRuntimeService {
    * version but absent from the run's actual graph would false-pass.
    */
   private async assertConnectorInstancesReferencedByRun(flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>, connectorInstanceIds: Iterable<string>): Promise<void> {
-    const referenced = await this.extractConnectorInstanceIdsForRun(flowRun);
-    for (const connectorInstanceId of connectorInstanceIds) {
-      if (!referenced.has(connectorInstanceId)) {
-        // Use 403 (not 404) to avoid confirming that the connector instance exists
-        // at all; an attacker probing for valid IDs gets nothing useful.
-        throw new ForbiddenException(`ConnectorInstance ${connectorInstanceId} is not referenced by the run's flow graph`);
-      }
-    }
-  }
-
-  /**
-   * Scan all vertices in the run's PINNED graph (see resolvePinnedGraphData)
-   * and return the set of UUID-shaped string values found in each vertex's
-   * config (= `node.data` minus `componentId`).
-   *
-   * We scan conservatively: any UUID-shaped string value nested one level under
-   * a node's `data` is treated as a potential connectorInstanceId. The type
-   * discriminator (`InputTypeENUM.CONNECTOR_INSTANCE` on the manifest's input
-   * definition) is NOT available here without loading every component manifest,
-   * so we use the practical shortcut: scan all string values that look like UUIDs
-   * in each node's config.
-   *
-   * IMPORTANT DISAMBIGUATION: this is deliberately permissive. Scanning ALL
-   * UUID-shaped string values includes both CONNECTOR_INSTANCE inputs AND any
-   * other UUID-typed inputs (e.g. a "flowId" reference). The result is a SUPERSET
-   * of the actual connector-instance set. This is safe for our security gate:
-   * a false-positive only means a non-connector UUID "unlocks" a resolution
-   * attempt — which then fails at the ConnectorInstanceInternalService level
-   * (the ID won't match any ConnectorInstance row in the org). The important
-   * invariant is that false NEGATIVES are impossible: a real connector instance
-   * reference will always appear as a UUID in the config.
-   *
-   * If a stricter approach is needed later (e.g., manifest-type-based scanning),
-   * that can be added without a breaking API change.
-   */
-  private async extractConnectorInstanceIdsForRun(flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>): Promise<Set<string>> {
-    const graphData = (await this.resolvePinnedGraphData(flowRun)) as { nodes?: Array<{ data?: Record<string, unknown> }> } | null;
-    if (!graphData?.nodes) {
-      // No graph at all → empty set → any resolve-credentials call will 403
-      return new Set();
-    }
-
-    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const ids = new Set<string>();
-
-    // svc-01-F2: recurse into nested objects/arrays so a component that stores
-    // its connector reference under data.config.connectorInstanceId (or any
-    // depth) is still detected. False positives (non-connector UUIDs) are
-    // acceptable — the gate is an allow-list and the check in resolveCredentials
-    // verifies org ownership of each id before use.
-    //
-    // agentruntime-1-3: the gate's documented invariant (above) is that a real
-    // connector reference can NEVER be missed. A tight depth cap (was 8) breaks
-    // that invariant — a connectorInstanceId nested 9+ levels under data would be
-    // dropped and resolveCredentials would false-403 a legitimately-referenced
-    // instance mid-run (an availability failure). The run-pinned graph is
-    // org-authored (not agent-controlled), so raise the cap WELL beyond any
-    // realistic authored-graph depth while keeping termination bounded against a
-    // pathological/cyclic payload via BOTH a visited-set (cycles) and a
-    // total-node budget (fan-out).
-    const MAX_SCAN_DEPTH = 64;
-    const MAX_SCAN_NODES = 100_000;
-    const seen = new WeakSet<object>();
-    let scanned = 0;
-    function collectUuids(value: unknown, depth: number): void {
-      if (depth > MAX_SCAN_DEPTH) return;
-      if (scanned++ > MAX_SCAN_NODES) return; // total-work budget guarantees termination
-      if (typeof value === 'string' && uuidPattern.test(value)) {
-        ids.add(value);
-      } else if (Array.isArray(value)) {
-        if (seen.has(value)) return; // cycle guard
-        seen.add(value);
-        for (const item of value) collectUuids(item, depth + 1);
-      } else if (value !== null && typeof value === 'object') {
-        if (seen.has(value)) return; // cycle guard
-        seen.add(value);
-        for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-          // Skip componentId — that is the component type identifier, not a
-          // connector instance reference.
-          if (key === 'componentId') continue;
-          collectUuids(child, depth + 1);
-        }
-      }
-    }
-
-    for (const node of graphData.nodes) {
-      const data = node?.data;
-      if (!data || typeof data !== 'object') continue;
-      for (const [key, value] of Object.entries(data)) {
-        if (key === 'componentId') continue;
-        collectUuids(value, 0);
-      }
-    }
-
-    return ids;
+    assertConnectorsInGraph(await this.resolvePinnedGraphData(flowRun), connectorInstanceIds);
   }
 
   // ---------------------------------------------------------------------------

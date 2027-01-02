@@ -124,7 +124,7 @@ describe('Artifacts E2E — HTTP surface security matrix (SVC-TEST-008)', () => 
         maxRetries: 3,
         autoRetry: false,
         inputs: {},
-        flowSnapshot: fixtureA.flow as unknown as FlowRun['flowSnapshot'],
+        flowSnapshot: { nodes: [{ id: 'v1', data: { storage: FAKE_CONNECTOR_INSTANCE_ID } }], edges: [] } as unknown as FlowRun['flowSnapshot'],
       }),
     );
     flowRunAId = run.flowRunId;
@@ -363,7 +363,7 @@ describe('POST /internal/runs/:flowRunId/artifacts — idempotent dedup (real DB
         maxRetries: 3,
         autoRetry: false,
         inputs: {},
-        flowSnapshot: flow as unknown as FlowRun['flowSnapshot'],
+        flowSnapshot: { nodes: [{ id: 'v1', data: { storage: FAKE_CONNECTOR_INSTANCE_ID } }], edges: [] } as unknown as FlowRun['flowSnapshot'],
       }),
     );
     flowRunId = run.flowRunId;

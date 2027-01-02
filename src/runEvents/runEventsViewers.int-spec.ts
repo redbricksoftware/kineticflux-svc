@@ -29,7 +29,7 @@ const ENV = ['STREAM_REDIS_URL', 'REDIS_URL', 'RUN_EVENTS_STREAM_KEY'] as const;
 const saved = new Map<string, string | undefined>(ENV.map((k) => [k, process.env[k]]));
 
 interface PipesStreams {
-  pipeStream: (orgId: string, flowRunId: string, lastEventId: string | undefined, res: Response) => Promise<void>;
+  pipeStream: (orgId: string, flowRunId: string, lastEventId: string | undefined, res: Response, userId: string) => Promise<void>;
 }
 
 let container: StartedTestContainer;
@@ -109,7 +109,7 @@ let orgs = 0;
 /** Opens a stream; a new organization for every ten, below the limit of one. */
 function view(runId: string, lastEventId?: string): Viewer {
   const res = new Viewer();
-  opened.push({ res, ended: service.pipeStream(`org-${Math.floor(orgs++ / 10)}`, runId, lastEventId, res as unknown as Response) });
+  opened.push({ res, ended: service.pipeStream(`org-${Math.floor(orgs++ / 10)}`, runId, lastEventId, res as unknown as Response, 'user-1') });
   return res;
 }
 

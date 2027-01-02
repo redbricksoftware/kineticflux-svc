@@ -4,6 +4,7 @@ import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { GlobalExceptionFilter } from '../../exception.filter.js';
 import { RunEventsService } from '../services/runEvents.service.js';
@@ -36,13 +37,13 @@ export class RunEventsController {
   @ApiNotFoundResponse({ description: 'Run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Get('events')
-  async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Headers('last-event-id') lastEventId: string | undefined, @Res() res: Response): Promise<void> {
+  async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Headers('last-event-id') lastEventId: string | undefined, @Res() res: Response, @CurrentUser() user: RequestUser): Promise<void> {
     if (process.env.SSE_GATEWAY_DEPLOYED === 'true') {
       this.logger.warn(`Direct SSE hit on svc for run ${flowRunId} — should route to sse-gateway`);
     }
     await this.svc.assertOwnership(orgId, flowRunId);
     // SSE headers and per-org cap check are handled inside pipeStream so the
     // 429 cap-rejection can return JSON (not a partially-flushed event stream).
-    await this.svc.pipeStream(orgId, flowRunId, lastEventId, res);
+    await this.svc.pipeStream(orgId, flowRunId, lastEventId, res, user.sub);
   }
 }

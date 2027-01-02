@@ -55,6 +55,8 @@ services:
     image: ghcr.io/redbricksoftware/kineticflux-web:${KF_VERSION:-latest}
     environment:
       PUBLIC_URL: &public-url ${PUBLIC_URL:-http://localhost:${KF_PORT:-8080}}
+      # Who may say in X-Forwarded-For which visitor a request is from.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private_ranges}
     ports:
       - "${KF_LISTEN:-127.0.0.1}:${KF_PORT:-8080}:8080"
     depends_on:

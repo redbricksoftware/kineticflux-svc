@@ -12,7 +12,8 @@ const ORG_EDIT_ROLES: RoleENUM[] = [RoleENUM.ADMIN, RoleENUM.OWNER];
 
 export function canEditTemplate(caller: TemplateEditCaller, template: Template): boolean {
   if (caller.hasPlatformPermission(PermissionENUM.PLATFORM_ADMIN)) return true;
-  if (template.scope === TemplateScopeENUM.PLATFORM) return false;
+  // What is in the community was reviewed as it is.
+  if (template.scope === TemplateScopeENUM.PLATFORM || template.scope === TemplateScopeENUM.COMMUNITY) return false;
   if (template.organizationId == null) return false;
   if (caller.hasOrgRole(template.organizationId, ORG_EDIT_ROLES)) return true;
   return template.createdBy === caller.actingUserId;

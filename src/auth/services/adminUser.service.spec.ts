@@ -486,9 +486,15 @@ describe('AdminUserService', () => {
   });
 
   it('grantPlatformRole rejects org-scoped role with BadRequest', async () => {
-    const u: User = { userId: 'u1' } as User;
+    const u: User = { userId: 'u1', hashedPassword: 'hash' } as User;
     const { sut } = build([u]);
     await expect(sut.grantPlatformRole('u1', RoleENUM.MEMBER)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it.each([{}, { hashedPassword: 'chosen by staff', mustChangePassword: true }])('grantPlatformRole waits until the person has set a password (%j)', async (password) => {
+    const { sut, membershipRepo } = build([{ userId: 'u1', ...password } as User]);
+    await expect(sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN)).rejects.toMatchObject({ response: { code: 'PASSWORD_NOT_SET' } });
+    expect(membershipRepo.save).not.toHaveBeenCalled();
   });
 
   it('grantPlatformRole 404 when user missing', async () => {
@@ -497,7 +503,7 @@ describe('AdminUserService', () => {
   });
 
   it('grantPlatformRole creates a membership with organizationId=null', async () => {
-    const u: User = { userId: 'u1' } as User;
+    const u: User = { userId: 'u1', hashedPassword: 'hash' } as User;
     const { sut, membershipRepo } = build([u]);
 
     await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
@@ -511,7 +517,7 @@ describe('AdminUserService', () => {
   });
 
   it('grantPlatformRole conflicts when an active grant of the same role already exists', async () => {
-    const u: User = { userId: 'u1' } as User;
+    const u: User = { userId: 'u1', hashedPassword: 'hash' } as User;
     const existing = {
       roleMembershipId: 'rm1',
       userId: 'u1',
@@ -524,14 +530,14 @@ describe('AdminUserService', () => {
   });
 
   it('grantPlatformRole runs inside a transaction (atomic re-check + insert)', async () => {
-    const u: User = { userId: 'u1' } as User;
+    const u: User = { userId: 'u1', hashedPassword: 'hash' } as User;
     const { sut, transaction } = build([u]);
     await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
     expect(transaction).toHaveBeenCalledTimes(1);
   });
 
   it('grantPlatformRole is idempotent on a concurrent-insert 23505 (returns the winner, does not 500 or re-emit)', async () => {
-    const u: User = { userId: 'u1' } as User;
+    const u: User = { userId: 'u1', hashedPassword: 'hash' } as User;
     // No pre-existing grant → the in-txn re-check passes; the INSERT then loses
     // the race and the partial unique index raises 23505.
     const pgUnique = Object.assign(new Error('duplicate key value violates unique constraint "UQ_role_memberships_active_user_role_platform"'), { code: '23505' });
@@ -638,7 +644,7 @@ describe('AdminUserService', () => {
   });
 
   it('grantPlatformRole emits user.platform_role.granted', async () => {
-    const u: User = { userId: 'u1' } as User;
+    const u: User = { userId: 'u1', hashedPassword: 'hash' } as User;
     const { sut, membershipRepo, events } = build([u], []);
     (membershipRepo as { save: jest.Mock }).save = jest.fn((e: Partial<RoleMembership>) => Promise.resolve({ ...e, roleMembershipId: 'rm-new' }));
 
@@ -662,7 +668,7 @@ describe('AdminUserService', () => {
   // distinct from the grantee `userId`. Additive: with no actor the payload is
   // unchanged (proven by the tests above), so this only asserts the enrichment.
   it('grantPlatformRole threads the acting admin into the emit payload (SVC-SEC-141)', async () => {
-    const u: User = { userId: 'grantee-1' } as User;
+    const u: User = { userId: 'grantee-1', hashedPassword: 'hash' } as User;
     const { sut, membershipRepo, events } = build([u], []);
     (membershipRepo as { save: jest.Mock }).save = jest.fn((e: Partial<RoleMembership>) => Promise.resolve({ ...e, roleMembershipId: 'rm-new' }));
 

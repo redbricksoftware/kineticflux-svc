@@ -36,6 +36,12 @@ describe('canEditTemplate', () => {
     expect(canEditTemplate(u, orgTemplate('o1'))).toBe(true);
   });
 
+  it('only PLATFORM_ADMIN can edit a COMMUNITY template, not its author', () => {
+    const shared = { ...orgTemplate('o1', 'u'), scope: TemplateScopeENUM.COMMUNITY } as Template;
+    expect(canEditTemplate(caller({ actingUserId: 'u', orgRoles: { o1: [RoleENUM.OWNER] } }), shared)).toBe(false);
+    expect(canEditTemplate(caller({ actingUserId: 'x', platformPermissions: [PermissionENUM.PLATFORM_ADMIN] }), shared)).toBe(true);
+  });
+
   it('non-admin cannot edit a PLATFORM template', () => {
     const u = caller({ actingUserId: 'u', orgRoles: { o1: [RoleENUM.ADMIN] } });
     expect(canEditTemplate(u, platformTemplate())).toBe(false);

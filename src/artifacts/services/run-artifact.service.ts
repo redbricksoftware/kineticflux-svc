@@ -265,11 +265,9 @@ export class RunArtifactService {
         }
       }
 
-      // Compute expiresAt for S3 rows
+      // Compute expiresAt for S3 rows, whose objects are deleted then. Only from expirySeconds, which has limits.
       let expiresAt: Date | null = null;
-      if (dto.expiresAt) {
-        expiresAt = new Date(dto.expiresAt);
-      } else if (dto.destinationKind === DestinationKindENUM.S3) {
+      if (dto.destinationKind === DestinationKindENUM.S3) {
         const ref = dto.destinationRef as { expirySeconds?: number } | undefined;
         const dest = dto.destination as { expirySeconds?: number } | undefined;
         const expirySecs = ref?.expirySeconds ?? dest?.expirySeconds ?? DEFAULT_EXPIRY_SECONDS;

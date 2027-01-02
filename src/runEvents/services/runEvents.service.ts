@@ -49,6 +49,8 @@ const CATCH_UP_BYTES = 2 * 1024 * 1024;
 // cap N × this value.
 export const ssePerOrgLimit = (): number => requirePosIntEnv('SSE_PER_ORG_LIMIT', process.env.SSE_PER_ORG_LIMIT, 50);
 const PER_ORG_CONCURRENT_LIMIT = ssePerOrgLimit();
+/** So that one person cannot take all places of the organization. */
+const PER_USER_CONCURRENT_LIMIT = requirePosIntEnv('SSE_PER_USER_LIMIT', process.env.SSE_PER_USER_LIMIT, 20);
 
 // roulette 5-5 follow-up: bound writeSse's backpressure wait. Without a bound,
 // a socket wedged under backpressure that never emits 'drain' or 'close' parks
@@ -99,7 +101,7 @@ export class RunEventsService {
     }
   }
 
-  async pipeStream(orgId: string, flowRunId: string, lastEventId: string | undefined, res: Response): Promise<void> {
+  async pipeStream(orgId: string, flowRunId: string, lastEventId: string | undefined, res: Response, userId: string): Promise<void> {
     // SECURITY (audit L5): enforce per-org concurrent connection cap before
     // writing any SSE headers. If capped, return JSON 429 and exit early.
     //
@@ -121,11 +123,16 @@ export class RunEventsService {
     // the first to disconnect would release the second's.
     const slotKey = runEventsSseSlotsKey(orgId);
     const connId = randomUUID();
-    const admission = await this.slots.admit(slotKey, connId, PER_ORG_CONCURRENT_LIMIT);
-    if (!admission.admitted) {
+    const userSlotKey = `${slotKey}:${userId}`;
+    for (const [key, limit] of [
+      [userSlotKey, PER_USER_CONCURRENT_LIMIT],
+      [slotKey, PER_ORG_CONCURRENT_LIMIT],
+    ] as const) {
+      if ((await this.slots.admit(key, connId, limit)).admitted) continue;
+      if (key === slotKey) await this.slots.release(userSlotKey, connId);
       res.statusCode = 429;
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ error: 'too_many_streams', limit: PER_ORG_CONCURRENT_LIMIT }));
+      res.end(JSON.stringify({ error: 'too_many_streams', limit }));
       return;
     }
 
@@ -193,7 +200,7 @@ export class RunEventsService {
         // missed one only ages the slot out sooner.
         if (Date.now() - lastSlotTouchAt >= SSE_SLOT_HEARTBEAT_MS) {
           lastSlotTouchAt = Date.now();
-          void this.slots.touch(slotKey, connId);
+          for (const key of [slotKey, userSlotKey]) void this.slots.touch(key, connId);
         }
 
         let events: RunEventFrame[];
@@ -260,7 +267,7 @@ export class RunEventsService {
       const next = (this.orgConnections.get(orgId) ?? 1) - 1;
       if (next <= 0) this.orgConnections.delete(orgId);
       else this.orgConnections.set(orgId, next);
-      await this.slots.release(slotKey, connId);
+      await Promise.all([slotKey, userSlotKey].map((key) => this.slots.release(key, connId)));
       KFMetrics.sseConnections.add(-1, { org_id: orgId });
     }
   }

@@ -50,6 +50,10 @@ describe('the secrets of an installation', () => {
     const { 'runner/runner.env': runner, 'svc/svc.env': svc } = files();
     expect(runner).toContain('postgres://kf_runner_login:');
     expect(runner).not.toMatch(/JWT|FIRST_ACCOUNT|kineticflux:/);
+    for (const service of ['probe', 'triggers']) expect(files()[`${service}/runner.env`]).toMatch(new RegExp(`^${service.toUpperCase()}_INTERNAL_TOKEN=[0-9a-f]{64}\\n$`));
+    expect(files()['worker/runner.env']).not.toMatch(/PROBE|TRIGGERS/);
+    expect(files()['token-svc/token-svc.env']).not.toMatch(/kineticflux:/);
+    expect(files()['token-svc-migrate/token-svc.env']).toMatch(/^DATABASE_MIGRATION_URL=postgres:\/\/kineticflux:/m);
     expect(svc).not.toMatch(/RUNNER_DB_PASSWORD|TENANT_CRYPTO_KEK/);
   });
 

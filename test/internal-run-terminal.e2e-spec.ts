@@ -33,7 +33,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
     await app.init();
     ds = app.get(DataSource);
 
-    // Seed org + flow + a RUNNING FlowRun fixture.
+    // Seed org + flow + a failed FlowRun fixture.
     const { org, flow } = await seedOrgAndFlow(ds);
     orgId = org.organizationId;
     flowId = flow.flowId;
@@ -43,7 +43,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
       runRepo.create({
         organizationId: orgId,
         flowId,
-        status: RunStatusENUM.RUNNING,
+        status: RunStatusENUM.FAILED,
         triggeredBy: RunTriggerENUM.API,
         priorityTier: RunPriorityTierENUM.DEFAULT,
         attempt: 1,
@@ -141,6 +141,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
   });
 
   it('204 for SUCCEEDED status', async () => {
+    await ds.getRepository(FlowRun).update({ flowRunId, organizationId: orgId }, { status: RunStatusENUM.SUCCEEDED });
     const path = `/internal/runs/${flowRunId}/terminal`;
     const reqBody = body({ status: 'SUCCEEDED', errorType: null, errorMessage: null });
     await request(httpServer(app))
@@ -167,7 +168,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
       runRepo.create({
         organizationId: recoveryOrgId,
         flowId: recoveryFlowId,
-        status: RunStatusENUM.RUNNING,
+        status: RunStatusENUM.SUCCEEDED,
         triggeredBy: RunTriggerENUM.API,
         priorityTier: RunPriorityTierENUM.DEFAULT,
         attempt: 1,

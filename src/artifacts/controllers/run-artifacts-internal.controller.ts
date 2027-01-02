@@ -15,6 +15,7 @@ import { ApiProperty } from '@nestjs/swagger';
 // single over-sized batch flooding the run_artifacts table (svc-NEW-W4-artifact-create).
 const MAX_BATCH_ARTIFACTS = 200;
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
+import { assertConnectorsInGraph, connectorsOfArtifacts } from '../helpers/connectorsInGraph.js';
 import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
 import { RunArtifactService } from '../services/run-artifact.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
@@ -90,12 +91,19 @@ export class RunArtifactsInternalController {
     // runner / leaked SVC_INTERNAL_TOKEN must not be able to forge artifact
     // rows attributed to a different organization.
     const run = await findWithReplicaFallback('artifact_batch', this.flowRunReadRepo, this.flowRunPrimaryRepo, (repo) =>
-      repo.createQueryBuilder('r').comment('@cross-org: internal runner→svc endpoint resolves orgId from flowRunId; no org context available').select(['r.flowRunId', 'r.organizationId']).where('r.flowRunId = :flowRunId', { flowRunId }).getOne(),
+      repo
+        .createQueryBuilder('r')
+        .comment('@cross-org: internal runner→svc endpoint resolves orgId from flowRunId; no org context available')
+        .select(['r.flowRunId', 'r.organizationId', 'r.flowSnapshot'])
+        .where('r.flowRunId = :flowRunId', { flowRunId })
+        .getOne(),
     );
     if (!run) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
     const orgId = run.organizationId;
+    // As for an agent: only the connections that this run uses.
+    assertConnectorsInGraph(run.flowSnapshot, connectorsOfArtifacts(body.records));
 
     const artifacts = await this.artifactService.createBatch(orgId, flowRunId, body.records);
     return { artifacts };
