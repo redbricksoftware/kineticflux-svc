@@ -84,7 +84,7 @@ describe('ZohoTokenService', () => {
       // Verify Redis was written with the token.
       expect(mockRedis.set).toHaveBeenCalledWith(
         expect.stringMatching(new RegExp(`^zoho:token:${MOCK_CONNECTOR_INSTANCE_ID}:[0-9a-f]{64}$`)),
-        expect.stringContaining(MOCK_ACCESS_TOKEN),
+        expect.not.stringContaining(MOCK_ACCESS_TOKEN),
         'EX',
         2400, // expires_in - 20 min: a run keeps the token for up to 15 (svc-041-02)
       );
@@ -105,7 +105,7 @@ describe('ZohoTokenService', () => {
       expect(await tokenOf(['id', 'secret', 'refresh2', 'com'])).toBe('token-4');
       expect(await tokenOf(['id', 'secret', 'refresh', 'eu'])).toBe('token-5');
       expect(await tokenOf(first)).toBe('token-1');
-      expect([...cache.keys()].join()).not.toMatch(/secret|refresh/);
+      expect(JSON.stringify([...cache])).not.toMatch(/secret|refresh|token-/);
     });
 
     it('does not keep a token that lives too short for a run', async () => {
@@ -115,9 +115,14 @@ describe('ZohoTokenService', () => {
     });
 
     it('returns the cached token without calling fetch', async () => {
-      mockRedis.get.mockResolvedValueOnce(JSON.stringify({ accessToken: MOCK_ACCESS_TOKEN, apiDomain: MOCK_API_DOMAIN }));
+      const mint = () => service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com');
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: MOCK_ACCESS_TOKEN, api_domain: MOCK_API_DOMAIN, expires_in: 3600 })));
+      await mint();
+      mockRedis.get.mockResolvedValueOnce((mockRedis.set.mock.calls[0] as string[])[1]);
+      mockRedis.set.mockClear();
+      fetchSpy.mockClear();
 
-      const result = await service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com');
+      const result = await mint();
 
       expect(result.accessToken).toBe(MOCK_ACCESS_TOKEN);
       expect(result.apiDomain).toBe(MOCK_API_DOMAIN);
@@ -125,7 +130,7 @@ describe('ZohoTokenService', () => {
       expect(mockRedis.set).not.toHaveBeenCalled();
     });
 
-    it('falls through to mint when cached JSON has no accessToken', async () => {
+    it('falls through to mint when what is cached cannot be read', async () => {
       mockRedis.get.mockResolvedValueOnce(JSON.stringify({ apiDomain: MOCK_API_DOMAIN }));
       fetchSpy.mockResolvedValueOnce({
         ok: true,

@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, hkdfSync } from 'node:crypto';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Redis } from 'ioredis';
+import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../orgVault/utils/aesGcm.util.js';
 import { TOKEN_EXPIRY_SAFETY_MS } from '../internal/credentials/helpers.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
@@ -92,10 +93,12 @@ export class ZohoTokenService {
       .update(JSON.stringify([clientId, clientSecret, refreshToken, dataCenter]))
       .digest('hex');
     const cacheKey = `zoho:token:${connectorInstanceId}:${credentials}`;
+    // Only who has the credentials can read the token that was made with them.
+    const cacheSecret = Buffer.from(hkdfSync('sha256', clientSecret + refreshToken, connectorInstanceId, 'kf-zoho-token', 32));
     try {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
-        const parsed = JSON.parse(cached) as { accessToken?: string; apiDomain?: string };
+        const parsed = JSON.parse(aesGcmDecrypt(unpackAesGcm(cached), cacheSecret).toString('utf8')) as { accessToken?: string; apiDomain?: string };
         if (parsed.accessToken) {
           this.logger.debug(`ZohoTokenService: cache hit for connectorInstanceId=${connectorInstanceId}`);
           return { accessToken: parsed.accessToken, apiDomain: parsed.apiDomain };
@@ -148,7 +151,7 @@ export class ZohoTokenService {
       // Cache the minted token. Cache failure is non-fatal.
       try {
         const payload = JSON.stringify({ accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}) });
-        if (ttlSeconds > 0) await this.redis.set(cacheKey, payload, 'EX', ttlSeconds);
+        if (ttlSeconds > 0) await this.redis.set(cacheKey, packAesGcm(aesGcmEncrypt(Buffer.from(payload, 'utf8'), cacheSecret)), 'EX', ttlSeconds);
       } catch (cacheErr) {
         this.logger.warn(`ZohoTokenService: Redis write error for ${connectorInstanceId}: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}`);
       }

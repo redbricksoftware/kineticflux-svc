@@ -67,6 +67,7 @@ export function secretFilesOf(s: Secrets): SecretFile[] {
   // token-svc takes no admin key that looks different.
   const tokenSvcAdminKey = `tok_admin_${s.TOKEN_SVC_ADMIN_KEY}`;
   const redisUrl = `redis://:${s.REDIS_PASSWORD}@redis:6379`;
+  const runnerDatabaseUrl = `postgres://kf_runner_login:${s.RUNNER_DB_PASSWORD}@postgres:5432/kineticflux`;
   const app = (path: string, values: Record<string, string>): SecretFile => ({ path, uid: APP_UID, content: envFile(values) });
   return [
     app('svc/svc.env', {
@@ -94,10 +95,14 @@ export function secretFilesOf(s: Secrets): SecretFile[] {
     // Only the step that prepares the database needs these, not svc itself.
     app('database/database.env', pick(s, 'DB_PASSWORD', 'EVAL_DB_PASSWORD', 'REAPER_DB_PASSWORD', 'RUNNER_DB_PASSWORD', 'TOKEN_SVC_DB_PASSWORD')),
     app('runner/runner.env', {
-      DATABASE_URL: `postgres://kf_runner_login:${s.RUNNER_DB_PASSWORD}@postgres:5432/kineticflux`,
+      DATABASE_URL: runnerDatabaseUrl,
       REDIS_URL: redisUrl,
       ...pick(s, 'PROBE_INTERNAL_TOKEN', 'SVC_INTERNAL_TOKEN', 'TRIGGERS_INTERNAL_TOKEN'),
     }),
+    // In the full setup each of these is a service of its own.
+    app('worker/runner.env', { DATABASE_URL: runnerDatabaseUrl, REDIS_URL: redisUrl, ...pick(s, 'SVC_INTERNAL_TOKEN') }),
+    app('probe/runner.env', pick(s, 'PROBE_INTERNAL_TOKEN')),
+    app('triggers/runner.env', pick(s, 'TRIGGERS_INTERNAL_TOKEN')),
     app('reaper/runner.env', { DATABASE_URL: `postgres://kf_reaper_login:${s.REAPER_DB_PASSWORD}@postgres:5432/kineticflux`, REDIS_URL: redisUrl, ...pick(s, 'SVC_INTERNAL_TOKEN') }),
     app('sse-gateway/sse-gateway.env', { ...pick(s, 'JWT_ACCESS_SECRET', 'SSE_GATEWAY_INTERNAL_TOKEN'), STREAM_REDIS_URL: redisUrl }),
     app('token-svc/token-svc.env', {

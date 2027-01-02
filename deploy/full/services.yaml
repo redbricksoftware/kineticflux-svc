@@ -90,6 +90,8 @@ services:
       WORKER_WITH_REAPER: "false"
       WORKER_WITH_PROBE: "false"
       WORKER_WITH_TRIGGERS: "false"
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: worker } }
 
   # ── Further services ───────────────────────────────────────────────────────────────────────────
   # Ends or repeats the runs of runners that are gone.
@@ -105,15 +107,16 @@ services:
     <<: *runner
     command: [probe]
     environment: *runner-settings
-    volumes: &runner-secrets
-      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: runner } }
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: probe } }
 
   # Listens to queues that start flows.
   triggers:
     <<: *runner
     command: [triggers]
     environment: *runner-settings
-    volumes: *runner-secrets
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: triggers } }
 
   # Streams the events of running flows to browsers.
   sse-gateway:

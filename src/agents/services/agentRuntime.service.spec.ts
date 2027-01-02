@@ -1151,17 +1151,19 @@ describe('AgentRuntimeService', () => {
   // -------------------------------------------------------------------------
 
   describe('batchCreateArtifacts', () => {
-    it('finds a run that the replica does not have yet (svc-003-06)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(null);
-      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
+    it('takes records only while this agent runs the run, as the primary says', async () => {
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       artifactService.createBatch.mockResolvedValue([]);
-      await expect(svc.batchCreateArtifacts('run-1', agentCtx, [])).resolves.toEqual([]);
+      await svc.batchCreateArtifacts('run-1', agentCtx, []);
+      const where = expect.objectContaining({ status: RunStatusENUM.RUNNING, workerId: `agent:${agentCtx.agentId}` }) as unknown;
+      expect(flowRunsWrite.findOne).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(flowRunsRead.findOne).not.toHaveBeenCalled();
     });
 
     const fakeArtifact = { runArtifactId: 'art-1', flowRunId: 'run-1', organizationId: 'org-1' };
 
     it('delegates to artifactService.createBatch using orgId from the run (not the body)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
       artifactService.createBatch.mockResolvedValue([fakeArtifact]);
 
       const records = [{ flowRunId: 'run-1', vertexId: 'v1' }] as Parameters<typeof svc.batchCreateArtifacts>[2];
@@ -1172,7 +1174,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('throws NotFoundException when run not found or not this agent', async () => {
-      flowRunsRead.findOne.mockResolvedValue(null);
+      flowRunsWrite.findOne.mockResolvedValue(null);
       await expect(svc.batchCreateArtifacts('run-1', agentCtx, [])).rejects.toBeInstanceOf(NotFoundException);
     });
 
@@ -1192,7 +1194,7 @@ describe('AgentRuntimeService', () => {
     ])('refuses a connector the run does not reference, named in %s', async (_where, build) => {
       const referenced = '11111111-1111-1111-1111-111111111111';
       const other = '22222222-2222-2222-2222-222222222222';
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(referenced) as unknown as FlowRun['flowSnapshot'] }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(referenced) as unknown as FlowRun['flowSnapshot'] }));
       artifactService.createBatch.mockResolvedValue([fakeArtifact]);
       const records = (id: string) => [{ flowRunId: 'run-1', vertexId: 'v1', destinationKind: 'S3', ...build(id) }] as unknown as Parameters<typeof svc.batchCreateArtifacts>[2];
 
@@ -1203,7 +1205,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('does NOT use organizationId from records — only from the run row', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
       artifactService.createBatch.mockResolvedValue([fakeArtifact]);
 
       await svc.batchCreateArtifacts('run-1', agentCtx, [{ flowRunId: 'run-1', vertexId: 'v1' }] as Parameters<typeof svc.batchCreateArtifacts>[2]);

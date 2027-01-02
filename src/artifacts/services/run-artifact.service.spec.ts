@@ -203,6 +203,14 @@ describe('RunArtifactService', () => {
     // nothing.
     const savedForDto = (o: Partial<RunArtifact> = {}): RunArtifact => makeArtifact({ vertexId: 'v1', checksum: 'abc', filename: 'out.csv', ...o });
 
+    it('takes the time of deletion from expirySeconds only', async () => {
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([savedForDto()]);
+      writeRepo.save.mockResolvedValue([savedForDto()]);
+      await service.createBatch(ORG_A, RUN_ID, [makeDto({ expiresAt: '2020-01-01T00:00:00Z', destination: { kind: 'S3', connectorInstanceId: 'ci-1', bucketKey: 'k', expirySeconds: 3600 } })]);
+      const [[row]] = writeRepo.save.mock.calls[0] as [Array<Partial<RunArtifact>>];
+      expect(Math.abs(row.expiresAt!.getTime() - Date.now() - 3_600_000)).toBeLessThan(60_000);
+    });
+
     it('saves new rows and emits artifact.created per row', async () => {
       const saved = [savedForDto()];
       // First find() = existence check (no existing rows); second find() = re-read stable PKs.

@@ -848,17 +848,7 @@ export class AgentRuntimeService {
     if (records.length > MAX_ARTIFACTS_BATCH) {
       throw new ForbiddenException(`Batch size ${records.length} exceeds the maximum of ${MAX_ARTIFACTS_BATCH} artifacts per request`);
     }
-    // Ownership check: resolves the real orgId from the DB; throws 404 if the
-    // run doesn't exist or isn't assigned to this agent's org + agentId.
-    const flowRun = await findWithReplicaFallback('agent_artifacts_run', this.flowRunsRead, this.flowRuns, (repo) =>
-      repo.findOne({
-        where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId },
-        select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
-      }),
-    );
-    if (!flowRun) {
-      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
-    }
+    const flowRun = await this.runningOn(agent, flowRunId);
 
     // svc signs URLs for and deletes these objects with the named connector's
     // credentials, so an agent may name only a connector its run references —
@@ -876,6 +866,20 @@ export class AgentRuntimeService {
     }
 
     return this.artifactService.createBatch(flowRun.organizationId, flowRunId, records);
+  }
+
+  /**
+   * The run, only while this agent runs it: an agent keeps the ids of all runs it ever had.
+   * From the primary, which knows the start and the end of a run at once. (svc-001-05)
+   * With the graph that the run is pinned to, which says what connectors it may name.
+   */
+  private async runningOn(agent: AgentContext, flowRunId: string): Promise<FlowRun> {
+    const flowRun = await this.flowRuns.findOne({
+      where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId, status: RunStatusENUM.RUNNING, workerId: `agent:${agent.agentId}` },
+      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
+    });
+    if (!flowRun) throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    return flowRun;
   }
 
   // ---------------------------------------------------------------------------
@@ -900,27 +904,7 @@ export class AgentRuntimeService {
    * Credential VALUES are never logged.
    */
   async resolveCredentials(flowRunId: string, agent: AgentContext, connectorInstanceId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
-    // Single read: ownership check + flowId fetch in one query. Eliminates the
-    // second FlowRun read that would otherwise happen inside
-    // extractConnectorInstanceIdsForRun (MED-1 fix).
-    // SVC-BUG-003: also select flowVersionId + flowSnapshot (select:false) so
-    // the run-reference gate below scans the run's PINNED graph rather than
-    // the flow's live published/draft version.
-    const flowRun = await this.flowRuns.findOne({
-      where: {
-        flowRunId,
-        executionTargetAgentId: agent.agentId,
-        organizationId: agent.organizationId,
-        // Only while this agent runs it: an agent keeps the ids of all runs it ever
-        // had. From the primary, which knows the end of a run at once. (svc-001-05)
-        status: RunStatusENUM.RUNNING,
-        workerId: `agent:${agent.agentId}`,
-      },
-      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
-    });
-    if (!flowRun) {
-      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
-    }
+    const flowRun = await this.runningOn(agent, flowRunId);
 
     // Run-reference gate: connectorInstanceId must appear in the run's pinned graph.
     await this.assertConnectorInstancesReferencedByRun(flowRun, [connectorInstanceId]);
