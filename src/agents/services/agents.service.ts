@@ -133,7 +133,7 @@ export class AgentsService {
       // Token is a placeholder — the live OTT lives only in `registrationToken`
       // above. Embedding ott here would bypass name-based logger redaction since
       // 'cliCommand' is not a recognised credential field name.
-      cliCommand: `kf-agent register --agent-id ${agent.agentId} --token <REGISTRATION_TOKEN>`,
+      cliCommand: `kf-worker agent register --agent-id ${agent.agentId} --registration-token <REGISTRATION_TOKEN> --cloud-url <URL>`,
     };
   }
 
@@ -216,7 +216,7 @@ export class AgentsService {
       // Token is a placeholder — the live OTT lives only in `registrationToken`
       // above. Embedding ott here would bypass name-based logger redaction since
       // 'cliCommand' is not a recognised credential field name.
-      cliCommand: `kf-agent register --agent-id ${agentId} --token <REGISTRATION_TOKEN>`,
+      cliCommand: `kf-worker agent register --agent-id ${agentId} --registration-token <REGISTRATION_TOKEN> --cloud-url <URL>`,
     };
   }
 
@@ -378,7 +378,7 @@ export class AgentsService {
       throw new ConflictException('Only an active agent can be enrolled. A new agent sends its key when it registers.');
     }
     this.events.emit('agent.enrolment_code_created', { agentId, organizationId: orgId, actor: { userId: actorUserId } });
-    return { agentId, enrolmentCode, enrolmentCodeExpiresAt, cliCommand: 'runner agent enrol --code <ENROLMENT_CODE>' };
+    return { agentId, enrolmentCode, enrolmentCodeExpiresAt, cliCommand: 'kf-worker agent enrol --code <ENROLMENT_CODE>' };
   }
 
   /** Takes the session of the agent and the code of an administrator: neither alone changes the key. */

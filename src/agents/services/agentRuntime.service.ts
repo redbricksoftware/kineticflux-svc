@@ -30,6 +30,7 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { MAX_RUN_ATTEMPTS } from '../../runs/dto/enqueueRun.dto.js';
 import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
+import { liveGraph } from '../../flows/liveGraph.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
 import { inPlaceOf, isRunCancelRequested, whoCancelledRun } from '../../shared/runCancelRequest.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -380,7 +381,10 @@ export class AgentRuntimeService {
     // A partial run stores the WHOLE graph and leaves the slicing to whoever
     // executes it. The agent executes every vertex it is given, so slice here:
     // that also protects agents already deployed. (svc-003-02, runner-003-01)
-    const graphData = flowRun.targetVertexId ? this.sliceForPartialRun(pinnedGraph, flowRun.targetVertexId) : pinnedGraph;
+    const itsSteps = flowRun.targetVertexId ? this.sliceForPartialRun(pinnedGraph, flowRun.targetVertexId) : pinnedGraph;
+    // With the steps in the versions of today, as a worker gets it: an agent does not move them itself.
+    // A step that cannot be moved stays as it was, and the agent ends the run with the reason.
+    const graphData = itsSteps ? liveGraph(itsSteps as FlowGraph).graph : itsSteps;
 
     // Always empty. The agent asks for the values in a signed request of its own,
     // AgentSecretsService.deliver, and agents from before that expect the field.

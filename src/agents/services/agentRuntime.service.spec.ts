@@ -2,6 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
+import { prepareRun } from '../../runs/services/preparedRun.js';
 import { FlowRun, Flow, FlowRunKindENUM, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
 import { BillingModeENUM } from '@redbricksoftware/token-svc-sdk/types';
 import { CreditCapWindowENUM } from '@redbricksoftware/token-svc-sdk/types';
@@ -394,6 +395,23 @@ describe('AgentRuntimeService', () => {
 
       expect(result.flow.data).toEqual({ nodes: [{ id: 'pinned' }] });
       expect(dsManager.findOne).toHaveBeenCalledWith(FlowVersion, expect.objectContaining({ where: { flowVersionId: 'pinned-version' } }));
+    });
+
+    it('hands over a step that was saved in an older version as a worker would get it, and leaves the stored graph', async () => {
+      // A deal of Pipedrive had its amount as a text up to version 3.
+      const stored = {
+        nodes: [{ id: 'deal', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'pipedrive.pipedrive_create_deal', componentVersion: 3, title: 'x', value: '1000', currency: 'EUR' } }],
+        edges: [],
+      } as unknown as FlowRun['flowSnapshot'];
+      const before = structuredClone(stored);
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: stored }));
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+
+      const sent = (await svc.getSnapshot('run-1', agentCtx)).flow.data;
+
+      expect(sent).toEqual(prepareRun(before, null).preparedGraph!.graph);
+      expect(sent).not.toEqual(before);
+      expect(stored).toEqual(before);
     });
 
     describe('partial runs (svc-003-02, runner-003-01)', () => {

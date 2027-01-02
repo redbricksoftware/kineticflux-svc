@@ -60,8 +60,8 @@ export interface PreparedRun {
  * that a worker has to know for it. The worker moves nothing itself, so it needs no migrators, and the steps that it is chosen
  * by are those that it executes.
  *
- * Only the steps of this run: what the others read or lack must not stop it (D122, D137). Not for a run on an agent, which can
- * be older than this server and moves the steps with its own manifests.
+ * Only the steps of this run: what the others read or lack must not stop it (D122, D137). Not for a run on an agent: no
+ * worker is chosen for it, and it gets its graph when it asks (`AgentRuntimeService.getSnapshot`).
  */
 export function prepareRun(flowSnapshot: FlowGraph, targetVertexId: string | null | undefined, manifests: ReadonlyMap<string, ComponentManifestDTO> = MANIFEST_BY_ID): PreparedRun {
   const own = targetVertexId ? sliceToUpstreamCone(flowSnapshot, targetVertexId) : flowSnapshot;
