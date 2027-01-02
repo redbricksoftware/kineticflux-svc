@@ -48,9 +48,8 @@ function useOf(call: { vendor: unknown; model: unknown; tier: unknown; isTier: b
 }
 
 /**
- * What a step reports. Only Anthropic's client in the worker tells the cache apart, and there the
- * input is without it. For the other vendors cached tokens are part of the input and not named, so
- * nothing is counted twice here either.
+ * What a step reports. The worker tells the tokens of the cache apart from the input. A vendor that
+ * doesn't name them, such as Ollama, has them in the input, so nothing is counted twice either way.
  */
 export function useOfStep(wire: LlmUsageWireDTO | DroppedLlmUsageWireDTO): TokenUse {
   const { provider, model, providerSource, tierKey, cacheCreationTokens, ...counters } = (wire ?? {}) as Partial<LlmUsageWireDTO>;
