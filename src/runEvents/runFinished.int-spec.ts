@@ -65,7 +65,7 @@ function openView(flowRunId: string): { ended: Promise<string>; close: () => voi
     },
   });
   const slots = { admit: () => Promise.resolve({ admitted: true, count: 1 }), touch: () => Promise.resolve(), release: () => Promise.resolve() } as unknown as SseSlotAccountingService;
-  const view = new RunEventsService({} as Repository<FlowRun>, reader, slots, new RunEventsTailService(follower)).pipeStream('org-1', flowRunId, '0-0', res as unknown as Response);
+  const view = new RunEventsService({} as Repository<FlowRun>, reader, slots, new RunEventsTailService(follower)).pipeStream('org-1', flowRunId, '0-0', res as unknown as Response, 'user-1');
   return { ended: view.then(() => body), close: () => res.emit('close') };
 }
 
