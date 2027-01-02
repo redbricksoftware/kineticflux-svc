@@ -214,7 +214,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     const saved = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/connectors`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ connectorId, name: 'E2E HTTP', authType: ConnectorAuthTypeENUM.BEARER, credsJson: { token: 'e2e-saved-token' } })
+      .send({ connectorId, name: 'E2E HTTP', authType: ConnectorAuthTypeENUM.BEARER, credsJson: { token: 'e2e-saved-token' }, environment: ConnectorEnvironmentENUM.PRODUCTION })
       .expect(201);
 
     // Rewire the seeded flow's FlowVersion graph to a single step bound to the new instance.
