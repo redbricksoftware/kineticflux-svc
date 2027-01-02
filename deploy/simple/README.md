@@ -40,8 +40,10 @@ docker run -d --name kineticflux-https --restart unless-stopped --network kineti
   caddy:2 caddy reverse-proxy --from flows.example.com --to web:8080
 ```
 
-Any other proxy works too: send everything to port 8080 and pass on `X-Forwarded-For`. It must not
-hold back answers, because the events of a run arrive bit by bit. A proxy on another computer also
+Any other proxy works too: send everything to port 8080 and set `X-Forwarded-For` to the address of
+the visitor. The proxy must replace what the visitor sent there, not add to it (nginx:
+`proxy_set_header X-Forwarded-For $remote_addr`). It must not hold back answers, because the events
+of a run arrive bit by bit. A proxy on another computer also
 needs `KF_LISTEN=0.0.0.0`; let only the proxy reach that port.
 
 ## Update

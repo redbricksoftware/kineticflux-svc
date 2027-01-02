@@ -10,6 +10,8 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 
+const CONNECTOR = '11111111-1111-4111-8111-111111111111';
+
 describe('RunArtifactsInternalController — guard wiring', () => {
   let controller: RunArtifactsInternalController;
 
@@ -35,7 +37,7 @@ describe('RunArtifactsInternalController — guard wiring', () => {
               comment: jest.fn().mockReturnThis(),
               select: jest.fn().mockReturnThis(),
               where: jest.fn().mockReturnThis(),
-              getOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' }),
+              getOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001', flowSnapshot: { nodes: [{ data: { storage: CONNECTOR } }] } }),
             }),
             // findWithReplicaFallback skips the fallback when both repos share a
             // connection; distinct sentinels keep the fallback reachable here.
@@ -50,7 +52,7 @@ describe('RunArtifactsInternalController — guard wiring', () => {
               comment: jest.fn().mockReturnThis(),
               select: jest.fn().mockReturnThis(),
               where: jest.fn().mockReturnThis(),
-              getOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' }),
+              getOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001', flowSnapshot: { nodes: [{ data: { storage: CONNECTOR } }] } }),
             }),
             // findWithReplicaFallback skips the fallback when both repos share a
             // connection; distinct sentinels keep the fallback reachable here.
@@ -85,7 +87,7 @@ describe('RunArtifactsInternalController — guard wiring', () => {
           vertexId: 'v1',
           destinationKind: 'S3',
           destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' },
-          destination: { kind: 'S3', connectorInstanceId: 'ci', bucketKey: 'k' },
+          destination: { kind: 'S3', connectorInstanceId: CONNECTOR, bucketKey: 'k' },
           filename: 'out.csv',
           mimeType: 'text/csv',
           sizeBytes: 100,
@@ -97,6 +99,11 @@ describe('RunArtifactsInternalController — guard wiring', () => {
     const result = await controller.batchCreate('run-001', body as unknown as { records: CreateRunArtifactDTO[] });
     expect(service.createBatch).toHaveBeenCalled();
     expect(result).toHaveProperty('artifacts');
+  });
+
+  it.each(['destination', 'destinationRef'])('takes only a connection that the run uses (%s)', async (field) => {
+    const records = [{ [field]: { connectorInstanceId: '22222222-2222-4222-8222-222222222222' } }] as unknown as CreateRunArtifactDTO[];
+    await expect(controller.batchCreate('run-001', { records })).rejects.toMatchObject({ status: 403 });
   });
 
   // -------------------------------------------------------------------------

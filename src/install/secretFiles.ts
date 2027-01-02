@@ -69,6 +69,14 @@ export function secretFilesOf(s: Secrets): SecretFile[] {
   const redisUrl = `redis://:${s.REDIS_PASSWORD}@redis:6379`;
   const runnerDatabaseUrl = `postgres://kf_runner_login:${s.RUNNER_DB_PASSWORD}@postgres:5432/kineticflux`;
   const app = (path: string, values: Record<string, string>): SecretFile => ({ path, uid: APP_UID, content: envFile(values) });
+  const tokenSvc = {
+    ADMIN_BOOTSTRAP_KEY: tokenSvcAdminKey,
+    CURSOR_SIGNING_SECRET: s.TOKEN_SVC_CURSOR_SIGNING_SECRET,
+    DATABASE_URL: `postgres://token_svc_app:${s.TOKEN_SVC_DB_PASSWORD}@postgres:5432/token_svc`,
+    EXPORT_URL_SIGNING_KEY: s.TOKEN_SVC_EXPORT_URL_SIGNING_KEY,
+    REDIS_URL: redisUrl,
+    TENANT_CRYPTO_KEK: s.TOKEN_SVC_TENANT_CRYPTO_KEK,
+  };
   return [
     app('svc/svc.env', {
       ...pick(
@@ -105,15 +113,9 @@ export function secretFilesOf(s: Secrets): SecretFile[] {
     app('triggers/runner.env', pick(s, 'TRIGGERS_INTERNAL_TOKEN')),
     app('reaper/runner.env', { DATABASE_URL: `postgres://kf_reaper_login:${s.REAPER_DB_PASSWORD}@postgres:5432/kineticflux`, REDIS_URL: redisUrl, ...pick(s, 'SVC_INTERNAL_TOKEN') }),
     app('sse-gateway/sse-gateway.env', { ...pick(s, 'JWT_ACCESS_SECRET', 'SSE_GATEWAY_INTERNAL_TOKEN'), STREAM_REDIS_URL: redisUrl }),
-    app('token-svc/token-svc.env', {
-      ADMIN_BOOTSTRAP_KEY: tokenSvcAdminKey,
-      CURSOR_SIGNING_SECRET: s.TOKEN_SVC_CURSOR_SIGNING_SECRET,
-      DATABASE_MIGRATION_URL: `postgres://kineticflux:${s.DB_PASSWORD}@postgres:5432/token_svc`,
-      DATABASE_URL: `postgres://token_svc_app:${s.TOKEN_SVC_DB_PASSWORD}@postgres:5432/token_svc`,
-      EXPORT_URL_SIGNING_KEY: s.TOKEN_SVC_EXPORT_URL_SIGNING_KEY,
-      REDIS_URL: redisUrl,
-      TENANT_CRYPTO_KEK: s.TOKEN_SVC_TENANT_CRYPTO_KEK,
-    }),
+    // The step that prepares its database needs the owner of it, the service does not.
+    app('token-svc-migrate/token-svc.env', { ...tokenSvc, DATABASE_MIGRATION_URL: `postgres://kineticflux:${s.DB_PASSWORD}@postgres:5432/token_svc` }),
+    app('token-svc/token-svc.env', tokenSvc),
     app('eval-svc/eval-svc.env', { ...pick(s, 'EVAL_ENCRYPTION_KEY', 'EVAL_INTERNAL_TOKEN', 'REDIS_PASSWORD'), DB_PASSWORD: s.EVAL_DB_PASSWORD }),
     { path: 'postgres/password', uid: POSTGRES_UID, content: s.DB_PASSWORD },
     { path: 'redis/redis.conf', uid: REDIS_UID, content: `requirepass ${s.REDIS_PASSWORD}\n` },

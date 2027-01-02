@@ -138,6 +138,8 @@ services:
     <<: [*step, *token-svc]
     restart: "no"
     command: [node, --env-file=/secrets/token-svc.env, dist/db/migrate.js]
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: token-svc-migrate } }
     depends_on: &prepared
       migrate: { condition: service_completed_successfully }
 

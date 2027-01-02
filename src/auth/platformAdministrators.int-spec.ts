@@ -58,8 +58,8 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
   describe('closing the account of one (svc-018-02, svc-019-04)', () => {
     const newAdmin = async (role: RoleENUM): Promise<string> => {
       const { userId } = await users.create({ emailOrUserName: `${randomUUID()}@new-installation.invalid`, name: 'Staff' });
-      await users.grantPlatformRole(userId, role);
       await ds.query(`UPDATE users SET "hashedPassword" = 'some hash' WHERE "userId" = $1`, [userId]);
+      await users.grantPlatformRole(userId, role);
       return userId;
     };
     const reopen = (userId: string, role: 'PLATFORM_ADMIN' | 'SUPER_ADMIN'): Promise<unknown> => users.update(userId, { isAccountActive: true }, { userId: randomUUID(), role });
@@ -132,9 +132,16 @@ describe('Platform administrators, from an empty database on (real DB)', () => {
       await temporary(second);
       await expect(link(second, 'PLATFORM_ADMIN')).rejects.toMatchObject({ status: 403, response: { code: 'NEEDS_SUPER_ADMIN' } });
       await link(second, 'SUPER_ADMIN');
-      await link(second, 'PLATFORM_ADMIN'); // again: nothing is left to take away
+      // Without a password too, as the link gives the account with its role.
+      await expect(link(second, 'PLATFORM_ADMIN')).rejects.toMatchObject({ status: 403, response: { code: 'NEEDS_SUPER_ADMIN' } });
+      await link(second, 'SUPER_ADMIN');
       await expect(link(first.userId, 'SUPER_ADMIN')).rejects.toMatchObject({ status: 409, response: { code: 'LAST_SUPER_ADMIN' } });
       await close(second, 'SUPER_ADMIN');
+    });
+
+    it('a role is only for an account whose person has set a password', async () => {
+      const { userId } = await users.create({ emailOrUserName: `${randomUUID()}@new-installation.invalid`, name: 'Staff' });
+      await expect(users.grantPlatformRole(userId, RoleENUM.SUPER_ADMIN)).rejects.toMatchObject({ status: 409, response: { code: 'PASSWORD_NOT_SET' } });
     });
 
     it('is up to a platform admin once the role is gone', async () => {

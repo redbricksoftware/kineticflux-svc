@@ -1,9 +1,12 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsIn, IsInt, IsObject, IsOptional, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsObject, IsOptional, Max, Min } from 'class-validator';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 
 /** A run that takes its worker down is started again as often as this, and each time takes the runs beside it down as well (svc-995-03). */
 export const MAX_RUN_ATTEMPTS = 10;
+
+/** The other ones are set by the server only: they decide about alerts and figures. */
+const CLIENT_TRIGGERS = [RunTriggerENUM.API, RunTriggerENUM.MANUAL_UI];
 
 export class EnqueueRunRequestDTO {
   @ApiPropertyOptional({
@@ -17,12 +20,11 @@ export class EnqueueRunRequestDTO {
   inputs?: object;
 
   @ApiPropertyOptional({
-    enum: RunTriggerENUM,
-    enumName: 'RunTriggerENUM',
+    enum: CLIENT_TRIGGERS,
     description: "How this run was initiated. Defaults to 'API'.",
     example: RunTriggerENUM.API,
   })
-  @IsEnum(RunTriggerENUM)
+  @IsIn(CLIENT_TRIGGERS)
   @IsOptional()
   triggeredBy?: RunTriggerENUM;
 

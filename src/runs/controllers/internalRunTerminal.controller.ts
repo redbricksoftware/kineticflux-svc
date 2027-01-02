@@ -100,6 +100,13 @@ export class InternalRunTerminalController {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
 
+    // The runner has written the status before it posts. So this is a late repeat, of a run that went on
+    // since, and nothing ended now. 204, as sending it again changes nothing.
+    if ((row.status as string) !== body.status) {
+      this.log.warn(`terminal POST: flowRunId=${flowRunId} status=${body.status}, and the run is ${row.status}: no event`, { flowRunId });
+      return;
+    }
+
     const eventName = mapStatusToEventName(body.status);
     const canceller = eventName === 'run.cancelled' ? await whoCancelledRun(this.redis, flowRunId) : null;
     const payload: RunEndedEventPayload = {
