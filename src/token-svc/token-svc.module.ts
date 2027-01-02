@@ -6,6 +6,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { AlertsModule } from '../alerts/alerts.module.js';
 import { NotificationsCenterModule } from '../notifications-center/notifications-center.module.js';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
+import { TokenUseModule } from '../token-use/tokenUse.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { CreditLimitState } from './entities/creditLimitState.entity.js';
 import { TokenWebhookConfig } from './entities/token-webhook-config.entity.js';
@@ -35,6 +36,7 @@ const ENTITIES = [TokenWebhookConfig];
     NotificationsCenterModule,
     SecretRefsModule,
     ConfigModule,
+    TokenUseModule,
     TypeOrmModule.forFeature([...ENTITIES, UnsentUsage, CreditLimitState]),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
     TypeOrmModule.forFeature([Organization], 'read'),

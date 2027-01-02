@@ -87,6 +87,7 @@ import { OrganizationInvitation } from './organization/entities/organizationInvi
 import { RefusedFlowCompute } from './runs/entities/refusedFlowCompute.entity.js';
 import { CreditLimitState } from './token-svc/entities/creditLimitState.entity.js';
 import { UnsentUsage } from './token-svc/entities/unsent-usage.entity.js';
+import { TokenUseCounted, TokenUseDay } from './token-use/entities/tokenUse.entity.js';
 import { TierRouting } from './tiers/entities/tier-routing.entity.js';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
 import { BillingEventDelivery } from './notifications-center/entities/billingEventDelivery.entity.js';
@@ -159,6 +160,8 @@ export const ENTITIES = [
   TemplateReport,
   TierOrgConfig,
   TierRouting,
+  TokenUseCounted,
+  TokenUseDay,
   TokenWebhookConfig,
   Trigger,
   TriggerPollCursor,

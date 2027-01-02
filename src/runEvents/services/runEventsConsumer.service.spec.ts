@@ -5,6 +5,7 @@ import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import type { StepTraceFlushService } from './stepTraceFlush.service.js';
+import type { TokenUseService } from '../../token-use/services/tokenUse.service.js';
 
 // Stub out opentelemetry so unit tests don't need a real SDK setup
 jest.mock('@opentelemetry/api', () => ({
@@ -81,6 +82,7 @@ function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromE
     stepTraceFlush as unknown as StepTraceFlushService,
     droppedUsage as unknown as DroppedLlmUsageService,
     usageRetryQueue as unknown as Queue,
+    { count: jest.fn().mockResolvedValue(undefined) } as unknown as TokenUseService,
   );
 }
 

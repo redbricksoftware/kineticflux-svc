@@ -10,6 +10,7 @@ import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { CostModule } from '../cost/cost.module.js';
 import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVertexResults.module.js';
 import { PlatformSettingsModule } from '../platform-settings/platform-settings.module.js';
+import { TokenUseModule } from '../token-use/tokenUse.module.js';
 import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_TAIL_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT } from './runEvents.constants.js';
@@ -34,6 +35,7 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
     PlatformSettingsModule,
     CostModule,
     TokenSvcModule,
+    TokenUseModule,
     BullModule.registerQueue({ name: 'usage-retry' }),
   ],
   controllers: [RunEventsController],

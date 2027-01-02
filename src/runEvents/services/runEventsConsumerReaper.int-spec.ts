@@ -91,6 +91,7 @@ function makePod(podName: string, upsert: jest.Mock, stepTraces: unknown = { not
     stepTraces,
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) },
     { addBulk: jest.fn().mockResolvedValue([]) },
+    { count: jest.fn().mockResolvedValue(undefined) },
   );
   if (prev === undefined) delete process.env.POD_NAME;
   else process.env.POD_NAME = prev;

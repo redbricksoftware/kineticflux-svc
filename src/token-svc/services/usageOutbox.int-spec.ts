@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 import { CreateUnsentUsage1781440000000 } from '../../migrations/1781440000000-CreateUnsentUsage.js';
 import { UnsentUsage } from '../entities/unsent-usage.entity.js';
 import type { UsageRecord } from '../usage/usageRecord.js';
+import type { TokenUseService } from '../../token-use/services/tokenUse.service.js';
 import type { TokenSvcClientService } from './token-svc-client.service.js';
 import { UsageOutboxService } from './usageOutbox.service.js';
 
@@ -26,6 +27,7 @@ describe('UsageOutboxService (int, D105)', () => {
   let ds: DataSource;
   let post: jest.Mock<Promise<unknown>, [UsageRecord]>;
   let redis: { set: jest.Mock };
+  const countOwnCall = jest.fn(() => Promise.resolve());
   let error: jest.SpyInstance;
 
   beforeAll(async () => {
@@ -47,7 +49,7 @@ describe('UsageOutboxService (int, D105)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  const outbox = (repo = ds.getRepository(UnsentUsage)) => new UsageOutboxService(repo, { recordUsageAdmin: post } as unknown as TokenSvcClientService, redis as unknown as Redis);
+  const outbox = (repo = ds.getRepository(UnsentUsage)) => new UsageOutboxService(repo, { recordUsageAdmin: post } as unknown as TokenSvcClientService, redis as unknown as Redis, { countOwnCall } as unknown as TokenUseService);
   const usage = (over: Partial<UsageRecord> = {}): UsageRecord => ({
     orgId: randomUUID(),
     name: 'assist_turn',

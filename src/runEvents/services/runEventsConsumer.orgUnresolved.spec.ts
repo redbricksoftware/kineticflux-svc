@@ -26,6 +26,7 @@ import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import type { StepTraceFlushService } from './stepTraceFlush.service.js';
+import type { TokenUseService } from '../../token-use/services/tokenUse.service.js';
 
 const STREAM_ID = '1716249600000-0';
 
@@ -63,6 +64,7 @@ function makeHarness(orgId: string | null) {
     { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn() } as unknown as StepTraceFlushService,
     droppedUsage as unknown as DroppedLlmUsageService,
     usageQueue as unknown as Queue,
+    { count: jest.fn().mockResolvedValue(undefined) } as unknown as TokenUseService,
   );
   Object.assign(consumer as unknown as Record<string, unknown>, {
     meteringFailuresCounter: { add: failuresAdd },

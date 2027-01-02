@@ -89,17 +89,18 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     usageQueue = fakeUsageQueue();
 
     // Use Reflect to bypass NestJS DI and construct directly with our mocks.
-    // Pass all 6 constructor args, in the real constructor's order, so
+    // Pass all 7 constructor args, in the real constructor's order, so
     // droppedUsage and usageQueue land in their own slots instead of
     // shifting into each other (see runEventsConsumer.service.spec.ts for the
     // matching convention).
-    consumer = new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, stepTraceFlush: unknown, droppedUsage: unknown, usageQueue: unknown) => RunEventsConsumerService)(
+    consumer = new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, stepTraceFlush: unknown, droppedUsage: unknown, usageQueue: unknown, tokenUse: unknown) => RunEventsConsumerService)(
       redis,
       results,
       pricingCache,
       stepTraceFlush,
       droppedUsage,
       usageQueue,
+      { count: jest.fn().mockResolvedValue(undefined) },
     );
   });
 

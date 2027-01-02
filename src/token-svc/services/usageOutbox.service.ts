@@ -4,6 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { TokenUseService } from '../../token-use/services/tokenUse.service.js';
 import { UnsentUsage } from '../entities/unsent-usage.entity.js';
 import { classifyMeteringError, isPermanentTokenSvcError, tokenSvcStatus } from '../tokenSvcErrorClass.js';
 import type { UsageRecord } from '../usage/usageRecord.js';
@@ -47,6 +48,7 @@ export class UsageOutboxService {
     @InjectRepository(UnsentUsage) private readonly rows: Repository<UnsentUsage>,
     private readonly tokenSvc: TokenSvcClientService,
     @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly tokenUse: TokenUseService,
   ) {}
 
   /**
@@ -54,6 +56,9 @@ export class UsageOutboxService {
    * more than that. `settled` tells how the post went. Neither ever rejects.
    */
   async send(body: UsageRecord): Promise<{ settled: Promise<UsageSettlement> }> {
+    // First, and whatever becomes of the post: the totals of svc do not depend on token-svc.
+    await this.tokenUse.countOwnCall(body);
+
     let kept = false;
     const keeping = this.keep(body).then(
       () => void (kept = true),

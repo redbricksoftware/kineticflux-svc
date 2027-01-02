@@ -123,6 +123,7 @@ import { CreateTierRoutings1781560000000 } from './1781560000000-CreateTierRouti
 import { CreateRunnerV1Functions1781570000000 } from './1781570000000-CreateRunnerV1Functions.js';
 import { PrepareRunsForWorkers1781580000000 } from './1781580000000-PrepareRunsForWorkers.js';
 import { CreateOrganizationInvitations1781590000000 } from './1781590000000-CreateOrganizationInvitations.js';
+import { CreateTokenUse1781600000000 } from './1781600000000-CreateTokenUse.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -256,4 +257,5 @@ export const MIGRATIONS = [
   CreateRunnerV1Functions1781570000000,
   PrepareRunsForWorkers1781580000000,
   CreateOrganizationInvitations1781590000000,
+  CreateTokenUse1781600000000,
 ];

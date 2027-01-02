@@ -6,6 +6,7 @@ import type { FlowRunVertexResultService } from '../../flowRunVertexResults/serv
 import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import type { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import type { TokenUseService } from '../../token-use/services/tokenUse.service.js';
 
 /**
  * BUG-QA-5 — the consumer's own observability, and the failure path the bounded
@@ -47,6 +48,7 @@ function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromE
     stepTraceFlush as unknown as StepTraceFlushService,
     droppedUsage as unknown as DroppedLlmUsageService,
     usageRetryQueue as unknown as Queue,
+    { count: jest.fn().mockResolvedValue(undefined) } as unknown as TokenUseService,
   );
 }
 

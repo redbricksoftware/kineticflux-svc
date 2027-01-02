@@ -28,6 +28,7 @@ import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import type { StepTraceFlushService } from './stepTraceFlush.service.js';
+import type { TokenUseService } from '../../token-use/services/tokenUse.service.js';
 
 jest.mock('@opentelemetry/api', () => ({
   metrics: {
@@ -146,6 +147,7 @@ function makeService(redis: { xack: jest.Mock }, upsert: jest.Mock, addBulk = je
     { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn(), shareHealth: jest.fn() } as unknown as StepTraceFlushService,
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) } as unknown as DroppedLlmUsageService,
     { addBulk } as unknown as Queue,
+    { count: jest.fn().mockResolvedValue(undefined) } as unknown as TokenUseService,
   );
 }
 

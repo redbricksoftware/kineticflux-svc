@@ -46,6 +46,7 @@ import { RunEventsModule } from './runEvents/runEvents.module.js';
 import { RunsModule } from './runs/runs.module.js';
 import { SecretRefsModule } from './secretRefs/secretRefs.module.js';
 import { TemplatesModule } from './templates/templates.module.js';
+import { TokenUseModule } from './token-use/tokenUse.module.js';
 import { TokenSvcModule } from './token-svc/token-svc.module.js';
 import { EvalSvcModule } from './eval-svc/eval-svc.module.js';
 import { TriggersModule } from './triggers/triggers.module.js';
@@ -273,6 +274,7 @@ export { ENTITIES } from './entities.js';
     SecretRefsModule,
     TemplatesModule,
     TokenSvcModule,
+    TokenUseModule,
     EvalSvcModule,
     TriggersModule,
     ArtifactsModule,

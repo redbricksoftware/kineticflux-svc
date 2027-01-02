@@ -20,6 +20,7 @@ import { connectorUsageIdempotencyKey, eventSeqToken, usageIdempotencyKey } from
 import { payerOfRow, type UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { TokenUseService, useOfStep } from '../../token-use/services/tokenUse.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import {
   REAPER_IDLE_THRESHOLD_MS,
@@ -204,6 +205,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     private readonly stepTraceFlush: StepTraceFlushService,
     private readonly droppedUsage: DroppedLlmUsageService,
     @InjectQueue('usage-retry') private readonly usageRetryQueue: Queue,
+    private readonly tokenUse: TokenUseService,
   ) {
     // Identifies this replica inside the consumer group. It no longer keys any
     // durable state — the reaper's retry budget lives on the group's own pending
@@ -466,6 +468,8 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         }
 
         await this.results.upsertFromEvent(event, eventSeq, usageResult);
+        // When this fails the entry is not acknowledged, and the next delivery has the same key.
+        await this.countTokenUse(event, billingSeq);
 
         // Forward connector API call records to token-svc for usage tracking.
         // Gated on isCostTrackingEnabled() for the same reason the LLM usage
@@ -792,6 +796,19 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     return llm.map((wire, i) => this.resolveUsage(wire, event.runId, vertexId, billingSeq, i, orgId, flowId, String(event.ts)));
   }
 
+  /**
+   * Adds the tokens of the event to the totals of the organization, which svc keeps itself: also with
+   * cost tracking off and without token-svc, and also when no model was named. An event has one key
+   * for all its calls.
+   */
+  private async countTokenUse(event: RunEvent, billingSeq: string): Promise<void> {
+    const { runId, vertexId, usage, droppedUsage } = event as { runId: string; vertexId?: string; usage?: LlmUsageWireDTO[]; droppedUsage?: DroppedLlmUsageWireDTO[] };
+    const calls = [...(Array.isArray(usage) ? usage : []), ...(Array.isArray(droppedUsage) ? droppedUsage : [])];
+    if (!METERED_EVENT_TYPES.has(event.type) || !vertexId || calls.length === 0) return;
+    const orgId = await this.results.getSnapshotCache().getOrganizationId(runId);
+    if (orgId) await this.tokenUse.count(orgId, usageIdempotencyKey(runId, vertexId, billingSeq), event.ts, calls.map(useOfStep));
+  }
+
   private async queueBilling(jobs: UsageRetryJobData[]): Promise<void> {
     if (jobs.length > 0) await this.usageRetryQueue.addBulk(jobs.map((data) => ({ name: 'usage-retry', data, opts: USAGE_JOB_OPTIONS })));
   }
@@ -809,6 +826,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       return 'unknown';
     }
     if (typeof event?.type !== 'string') return 'unknown';
+    if (isUUID(event.runId)) await this.countTokenUse(event, billingSeqOf(id, fields));
     const used = this.billableOf(event);
     if (used.llm.length === 0 && used.connector.length === 0) return event.type;
     // The lookups below throw on such an id as they do while the database is away, but for ever. (svc-950-06)

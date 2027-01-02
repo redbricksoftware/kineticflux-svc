@@ -48,7 +48,7 @@ function makeResultsServiceMock() {
 
 function makeConsumer(redis: ReturnType<typeof makeRedisMock>, results: ReturnType<typeof makeResultsServiceMock>, usageQueue: ReturnType<typeof fakeUsageQueue>) {
   const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
-  return new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, undefined, undefined, usageQueue);
+  return new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, undefined, undefined, usageQueue, { count: jest.fn().mockResolvedValue(undefined) });
 }
 
 /** A vertex-built event that carries LLM usage data. */
@@ -200,7 +200,7 @@ describe('COST_TRACKING_ENABLED — connector usage branch', () => {
     const stepTraceFlush = { noteContent: jest.fn().mockResolvedValue(undefined), hasContent: jest.fn().mockResolvedValue(false), storeLater: jest.fn() };
     const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
     const usageQueue = fakeUsageQueue();
-    const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, stepTraceFlush, droppedUsage, usageQueue);
+    const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, stepTraceFlush, droppedUsage, usageQueue, { count: jest.fn().mockResolvedValue(undefined) });
     return { consumer, redis, results, usageQueue };
   }
 
