@@ -20,7 +20,7 @@ export class PricingCacheService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     if (!this.client.isConfigured()) {
       this.snapshot = { ...BOOTSTRAP_PRICING };
-      this.logger.log('token-svc not configured (TOKEN_SVC_ORG_KEY and TOKEN_SVC_ADMIN_KEY both empty); using BOOTSTRAP_PRICING and skipping refresh timer');
+      this.logger.log('No token-svc to ask for prices (TOKEN_SVC_ENABLED=false, or no key for it): the built-in ones are used');
       return;
     }
     await this.refresh();

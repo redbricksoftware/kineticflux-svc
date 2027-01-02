@@ -28,6 +28,17 @@ describe('evalSvcConfig (W13 deployed-env fail-fast)', () => {
     expect(() => evalSvcConfig()).not.toThrow();
   });
 
+  it('needs no token in production when EVAL_SVC_ENABLED=false', () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.EVAL_INTERNAL_TOKEN;
+    process.env.EVAL_SVC_ENABLED = 'false';
+    try {
+      expect(() => evalSvcConfig()).not.toThrow();
+    } finally {
+      delete process.env.EVAL_SVC_ENABLED;
+    }
+  });
+
   it('throws when NODE_ENV=production and EVAL_INTERNAL_TOKEN is unset', () => {
     process.env.NODE_ENV = 'production';
     delete process.env.EVAL_INTERNAL_TOKEN;

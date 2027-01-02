@@ -28,6 +28,7 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 interface HarnessOpts {
   mailDelivers?: boolean;
+  handsOutLinks?: boolean;
   sendTemplateImpl?: () => Promise<void>;
   orgs?: Organization[];
   users?: User[];
@@ -186,6 +187,7 @@ function makeHarness(opts: HarnessOpts = {}) {
 
   const mailer = {
     delivers: opts.mailDelivers ?? true,
+    handsOutLinks: opts.handsOutLinks,
     send: jest.fn(() => Promise.resolve()),
     sendTemplate: jest.fn(opts.sendTemplateImpl ?? (() => Promise.resolve())),
   };
@@ -236,6 +238,19 @@ describe('OrganizationInvitationService', () => {
     });
     expect(invitations).toHaveLength(0);
     expect(mailer.sendTemplate).not.toHaveBeenCalled();
+  });
+
+  it('gives the link to whoever invites, and sends nothing, in an installation without mail', async () => {
+    const { svc, invitations } = makeHarness({ mailDelivers: false, handsOutLinks: true });
+    const res = await svc.create('org-1', { email: 'new@example.com', roleENUM: RoleENUM.MEMBER }, 'u-owner', 'u-owner');
+    expect(res).toMatchObject({ mailSetUp: false, invitationSent: false, inviteLink: expect.stringMatching(/^https:\/\/app\.example\.test\/invite#token=.{20,}$/) as string });
+    expect(invitations).toHaveLength(1);
+    expect(JSON.stringify(invitations)).not.toContain(res.inviteLink!.split('token=')[1]);
+  });
+
+  it('gives no link where mail is set up', async () => {
+    const res = await makeHarness().svc.create('org-1', { email: 'new@example.com', roleENUM: RoleENUM.MEMBER }, 'u-owner', 'u-owner');
+    expect(res).not.toHaveProperty('inviteLink');
   });
 
   it('keeps the invitation and returns invitationSent: false with quota released when mail send throws', async () => {

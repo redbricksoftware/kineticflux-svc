@@ -110,6 +110,7 @@ describe('connector OAuth browser binding', () => {
     '/connectors/:vendor/credential-schema',
     '/health',
     '/health/ready',
+    '/installation',
     '/internal/connector-instances/:id/resolved-credentials',
     '/internal/runs/:flowRunId/budget-check',
     '/internal/runs/:flowRunId/owner',

@@ -1,0 +1,163 @@
+# What deploy/full has beyond ../simple/compose.yaml, and the settings that differ. See compose.yaml.
+
+x-defaults: &defaults
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-step: &step
+  <<: *defaults
+  restart: "no"
+  healthcheck: { disable: true } # that of the image is for the service
+
+x-runner: &runner
+  <<: *defaults
+  image: ghcr.io/redbricksoftware/kineticflux-runner:${KF_RUNNER_VERSION:-latest}
+  entrypoint: [sh, -c, 'set -a; . /secrets/runner.env; exec /app/bin/kf-worker "$$@"', sh]
+  stop_grace_period: 1m
+  depends_on:
+    svc: { condition: service_healthy }
+
+x-runner-settings: &runner-settings
+  SVC_INTERNAL_URL: http://svc:3000
+  INTERNAL_HTTP_HOSTS: svc
+
+x-token-svc: &token-svc
+  <<: *defaults
+  image: ghcr.io/redbricksoftware/token-svc:${KF_TOKEN_SVC_VERSION:-latest}
+  environment:
+    NODE_ENV: production
+    HOST: 0.0.0.0
+    PUBLIC_BASE_URL: &public-url ${PUBLIC_URL:-http://localhost:${KF_PORT:-8080}}
+    CORS_ALLOWED_ORIGINS: *public-url
+    DATABASE_PRIVATE_HOST: postgres
+    WEBHOOK_ALLOWED_HOSTS: svc:3000
+    MAILER_PROVIDER: ${TOKEN_SVC_MAILER_PROVIDER:-none}
+  volumes:
+    - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: token-svc } }
+
+x-eval-svc: &eval-svc
+  <<: *defaults
+  image: ghcr.io/redbricksoftware/eval-svc:${KF_EVAL_SVC_VERSION:-latest}
+  environment:
+    NODE_ENV: production
+    DB_HOST: postgres
+    DB_NAME: kineticflux_eval
+    DB_USER: eval_svc
+    REDIS_HOST: redis
+  volumes:
+    - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: eval-svc } }
+
+services:
+  # ── Different from the simple setup ────────────────────────────────────────────────────────────
+  migrate:
+    environment:
+      SETUP: --full # also the databases and users of the services below
+
+  web:
+    environment:
+      EVENTS_UPSTREAM: sse-gateway:3003
+    depends_on:
+      sse-gateway: { condition: service_healthy }
+
+  svc:
+    environment:
+      SECRET_STORE: ${SECRET_STORE:-vault}
+      VAULT_ADDR: ${VAULT_ADDR:-}
+      VAULT_AUTH_METHOD: approle
+      VAULT_APPROLE_ROLE_ID: ${VAULT_APPROLE_ROLE_ID:-}
+      VAULT_APPROLE_SECRET_ID_FILE: /run/secrets/vault-secret-id
+      TOKEN_SVC_ENABLED: "true"
+      TOKEN_SVC_BASE_URL: http://token-svc:3001
+      TOKEN_SVC_CALLBACK_BASE_URL: http://svc:3000
+      EVAL_SVC_ENABLED: "true"
+      EVAL_SVC_BASE_URL: http://eval-svc:3002
+      SSE_GATEWAY_DEPLOYED: "true"
+      RUNNER_PROBE_URL: http://probe:8090
+      RUNNER_TRIGGERS_URL: http://triggers:8091
+      INTERNAL_HTTP_HOSTS: probe,triggers
+    secrets: [vault-secret-id]
+    depends_on:
+      token-svc: { condition: service_healthy }
+      eval-svc: { condition: service_healthy }
+
+  runner:
+    scale: ${KF_RUNNERS:-3}
+    environment:
+      WORKER_WITH_REAPER: "false"
+      WORKER_WITH_PROBE: "false"
+      WORKER_WITH_TRIGGERS: "false"
+
+  # ── Further services ───────────────────────────────────────────────────────────────────────────
+  # Ends or repeats the runs of runners that are gone.
+  reaper:
+    <<: *runner
+    command: [reaper]
+    environment: *runner-settings
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: reaper } }
+
+  # Tests connections.
+  probe:
+    <<: *runner
+    command: [probe]
+    environment: *runner-settings
+    volumes: &runner-secrets
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: runner } }
+
+  # Listens to queues that start flows.
+  triggers:
+    <<: *runner
+    command: [triggers]
+    environment: *runner-settings
+    volumes: *runner-secrets
+
+  # Streams the events of running flows to browsers.
+  sse-gateway:
+    <<: *defaults
+    image: ghcr.io/redbricksoftware/kineticflux-sse-gateway:${KF_VERSION:-latest}
+    command: [node, --env-file=/secrets/sse-gateway.env, dist/main.js]
+    environment:
+      NODE_ENV: production
+      CORS_ALLOWED_ORIGINS: *public-url
+      SVC_INTERNAL_URL: http://svc:3000
+      INTERNAL_HTTP_HOSTS: svc
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: sse-gateway } }
+    depends_on:
+      svc: { condition: service_healthy }
+
+  # Credits, budgets and billing.
+  token-svc-migrate:
+    <<: [*step, *token-svc]
+    restart: "no"
+    command: [node, --env-file=/secrets/token-svc.env, dist/db/migrate.js]
+    depends_on: &prepared
+      migrate: { condition: service_completed_successfully }
+
+  token-svc:
+    <<: *token-svc
+    command: [node, --env-file=/secrets/token-svc.env, --import, ./dist/instrument.js, dist/main.js]
+    depends_on:
+      token-svc-migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  # Compares language models on your own examples.
+  eval-svc-migrate:
+    <<: [*step, *eval-svc]
+    restart: "no"
+    command: [node, --env-file=/secrets/eval-svc.env, node_modules/typeorm/cli.js, migration:run, -d, dist/data-source.js]
+    depends_on: *prepared
+
+  eval-svc:
+    <<: *eval-svc
+    command: [node, --env-file=/secrets/eval-svc.env, --import, ./dist/instrument.js, dist/main.js]
+    depends_on:
+      eval-svc-migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+secrets:
+  vault-secret-id:
+    file: ${VAULT_APPROLE_SECRET_ID_FILE:-/dev/null}

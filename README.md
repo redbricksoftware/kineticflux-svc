@@ -20,6 +20,7 @@
 </p>
 
 <p align="center">
+  <a href="#quick-start">Quick start</a> ·
   <a href="#project-setup">Setup</a> ·
   <a href="#local-dev-prerequisites">Local Development</a> ·
   <a href="#database-migrations">Migrations</a> ·
@@ -28,6 +29,27 @@
 </p>
 
 NestJS 12 + TypeORM + Postgres backend service for the kineticflux iPaaS — REST API, org-scoped RBAC, runner-terminal bridge.
+
+## Quick start
+
+Kinetic Flux for your own company, on a computer with [Docker](https://docs.docker.com/get-docker/):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/redbricksoftware/kineticflux-svc/main/deploy/simple/compose.yaml
+docker compose up -d
+docker compose logs svc | grep setup
+```
+
+Open the link that the last command shows, make your account, and build a flow. There is nothing to
+fill in: keys and passwords are made at the first start.
+
+| | Simple | Full |
+|---|---|---|
+| For | One company that runs it for itself | More work, and billing |
+| Runs | web, svc, one runner, Postgres, Valkey | the same with more runners, token-svc, eval-svc, sse-gateway and your Vault |
+| Guide | [deploy/simple](deploy/simple/README.md): https, email, updates, backups | [deploy/full](deploy/full/README.md), also how to get there from the simple one |
+
+The rest of this page is for working on svc itself.
 
 ## Project setup
 
@@ -378,6 +400,32 @@ The cost & usage board (`/platform/cost-usage`) composes (a) authoritative LLM s
 
 Assist, flow diagnosis, the template screen and the quotes take the key and the address of the model from the settings of the organization or the platform, and nothing else. The variables that the vendors' SDKs read by themselves (`ANTHROPIC_*`, `OPENAI_*`) have no effect on them. Until now, `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` on svc sent the requests of all organizations without an address of their own, with their keys, to that address. If you used that for a gateway, route the traffic in your network instead: the settings have an address only for Ollama, not for Anthropic and OpenAI. The runner has the same rule.
 
+## Leaving services out
+
+svc normally has token-svc for credits and billing and eval-svc for comparing language models. An
+installation without them has to say so, so that a forgotten address never turns off billing in silence:
+
+- `TOKEN_SVC_ENABLED=false`: nothing is checked, billed, queued or retried, costs use the built-in
+  prices, and the web app hides the pages for it. Tokens are still counted, see **Token use**.
+- `EVAL_SVC_ENABLED=false`: its pages are hidden.
+- `MAILER_PROVIDER=none`: see below.
+
+## One address for everything
+
+`PUBLIC_URL`, for example `https://flows.example.com`, is for an installation where the web app and svc
+(under `/api`) have the same address. `WEB_ORIGIN`, `WEB_BASE_URL`, `CORS_ALLOWED_ORIGINS`,
+`PUBLIC_BASE_URL`, `SVC_PUBLIC_URL` and every `…_REDIRECT_URI` follow from it, unless they are set
+themselves. It must be `https`; only `http://localhost` may go without.
+
+`INTERNAL_HTTP_HOSTS=runner,vault` names the containers of a private network that svc may call over
+plain `http`. Everything else needs `https`.
+
+## The first account
+
+With `FIRST_ACCOUNT_CODE` (at least 20 random characters) and an empty database, svc writes a link with
+the code into its log. Whoever opens it makes the first account, which owns the organization and
+also runs the platform. That works once. It cannot be combined with `ALLOW_MULTIPLE_ORGANIZATIONS`.
+
 ## Email
 
 svc sends links to set or reset a password, and notices. `MAILER_PROVIDER` says how:
@@ -386,6 +434,7 @@ svc sends links to set or reset a password, and notices. `MAILER_PROVIDER` says 
 |---|---|
 | `log` (default) | Nothing is sent, svc only writes a line to its log. The admin pages say so. svc does not start with it in production. |
 | `smtp` | Through any mail provider or a server of your own: `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM_ADDRESS`. |
+| `none` | Nothing is sent, also in production. Where a link would have gone out, the page shows it to whoever may invite or reset, to pass it on. |
 | `ses` | Through Amazon SES: `AWS_REGION`, `MAIL_FROM_ADDRESS`, and the credentials of the machine. |
 
 `.env.example` explains each setting. For Google Workspace, for example: `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, and an app password of the account that sends.
@@ -435,7 +484,7 @@ npm run start:prod
 
 ## The runner
 
-The runner is not a package of svc. `runner.commit` has the commit that this version belongs to, and `src/catalog/catalog.v1.json` is the catalog of that commit (`npm run sync:catalog`, `npm run check:catalog`). Connection tests and the reading of SQS, Pub/Sub and Kafka happen in its `probe` and `triggers` modes, see `RUNNER_PROBE_URL` and `RUNNER_TRIGGERS_URL` in `.env.example`.
+The runner is not a package of svc. `runner.commit` has the commit that this version belongs to, and `src/catalog/catalog.v1.json` is the catalog of that commit, a copy of its `catalog/catalog.v1.json` (`npm run sync:catalog`, `npm run check:catalog`). The catalog is changed there, never here. Connection tests and the reading of SQS, Pub/Sub and Kafka happen in its `probe` and `triggers` modes, see `RUNNER_PROBE_URL` and `RUNNER_TRIGGERS_URL` in `.env.example`.
 
 ## Run tests
 
@@ -443,8 +492,9 @@ The runner is not a package of svc. `runner.commit` has the commit that this ver
 # unit tests
 npm test
 
-# e2e tests. Four of them start the worker of the runner: build its image at the commit in
-# runner.commit (`--target runtime-worker`) and name it in RUNNER_IMAGE, by default kineticflux-runner:local.
+# e2e tests. Four of them start the worker of the runner, in the image that RUNNER_IMAGE names
+# (by default kineticflux-runner:local). Its repository publishes one for each commit:
+#   export RUNNER_IMAGE="ghcr.io/redbricksoftware/kineticflux-runner:sha-$(cat runner.commit)"
 npm run test:e2e
 
 # integration tests (real Postgres / Redis)

@@ -6,6 +6,7 @@ import { TokenSvcClientService, type CreditHoldStatus, type ReserveCreditRespons
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import { CreditLimitStateService } from '../../token-svc/services/creditLimitState.service.js';
 import { MICRO_CREDITS_PER_CREDIT, platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
+import { isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';
@@ -187,6 +188,7 @@ export class BudgetGate {
    * refusal — DAY/WEEK velocity cap vs the billing PERIOD allotment.
    */
   async creditVerdict(orgId: string, onDegraded: DegradedPosture): Promise<CreditVerdictDTO | null> {
+    if (!isTokenSvcEnabled()) return null; // nobody has credits, so nothing is refused
     try {
       return await this.recentVerdict(orgId);
     } catch (err) {
@@ -309,6 +311,7 @@ export class BudgetGate {
    * otherwise token-svc's absolute max-hold TTL reclaims it underneath you.
    */
   async reserveCredits(orgId: string, amountCreditsMicro: string, onDegraded: DegradedPosture, idempotencyKey?: string): Promise<CreditReservation> {
+    if (!isTokenSvcEnabled()) return { reservationId: null };
     const ac = new AbortController();
     const askedAt = new Date();
     let res: ReserveCreditResponse;
@@ -409,6 +412,7 @@ export class BudgetGate {
    * that can fail to answer at all: the peg fetch, and the reserve itself.
    */
   async reserveCreditsForPlatformCost(orgId: string, estimatedCostCents: string, onDegraded: DegradedPosture, idempotencyKey?: string): Promise<CreditReservation> {
+    if (!isTokenSvcEnabled()) return { reservationId: null };
     const costCents = this.parseNonNegativeBigInt(estimatedCostCents);
     if (costCents === null || costCents === 0n) {
       this.log.debug(`credit-reserve skipped orgId=${orgId} — no usable cost estimate (${estimatedCostCents}); no hold taken`);

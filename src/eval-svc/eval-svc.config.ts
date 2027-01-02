@@ -1,5 +1,6 @@
 import { isDeployedEnv } from '../shared/config/isDeployedEnv.js';
 import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
+import { EVAL_SVC_ENABLED_ENV, isEvalSvcEnabled } from '../shared/config/optionalServices.js';
 
 /**
  * Config factory for the eval-svc proxy module.
@@ -35,8 +36,8 @@ export function evalSvcConfig(): { baseURL: string; internalToken: string; timeo
   // dev. Local dev is unaffected: `.env`/`.env.example` ship
   // `NODE_ENV=development` on line 1, so a real dev boot always has it set;
   // unit tests are unaffected (NODE_ENV=test).
-  if (internalToken === '' && isDeployedEnv()) {
-    throw new Error('EVAL_INTERNAL_TOKEN is required in deployed environments');
+  if (internalToken === '' && isDeployedEnv() && isEvalSvcEnabled()) {
+    throw new Error(`EVAL_INTERNAL_TOKEN is required in deployed environments, or ${EVAL_SVC_ENABLED_ENV}=false for an installation without eval-svc`);
   }
 
   return { baseURL, internalToken, timeoutMs, connectTimeoutMs, sseMaxConnections, sseMaxDurationMs };

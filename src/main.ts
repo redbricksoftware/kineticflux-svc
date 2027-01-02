@@ -2,6 +2,7 @@
 // `node --import ./dist/instrument.js` (see package.json). Under native ESM the
 // old in-file `initTracing()` call would run after all imports are hoisted and
 // evaluated — too late to instrument the libraries main.ts pulls in.
+import './environment.js';
 import type { Server } from 'node:http';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';

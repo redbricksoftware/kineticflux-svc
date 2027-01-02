@@ -38,6 +38,7 @@ import { SecretStore } from '../../secretRefs/services/secretStore.js';
 import type { HealthProbe } from './probes/healthProbe.interface.js';
 import { BuiltinSecretStoreProbe } from './probes/builtinSecretStore.probe.js';
 import { VaultProbe } from './probes/vault.probe.js';
+import { isEvalSvcEnabled, isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 
 /** Of the store in use; the other one has no row on the page. */
 const SECRET_STORE_PROBE = 'SECRET_STORE_PROBE';
@@ -102,7 +103,10 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
         tDb: TokenSvcDbProbe,
         archival: PartitionArchivalProbe,
         overdue: PartitionsOverdueProbe,
-      ) => new HealthProbeRegistry([pool, svc, runner, reaper, token, evalSvc, secretStore, pgP, pgR, rSvc, rH, tDb, archival, overdue]),
+      ) => {
+        const tokenSvc = isTokenSvcEnabled() ? [token, tDb] : [];
+        return new HealthProbeRegistry([pool, svc, runner, reaper, ...tokenSvc, ...(isEvalSvcEnabled() ? [evalSvc] : []), secretStore, pgP, pgR, rSvc, rH, archival, overdue]);
+      },
       inject: [
         ConnectionPoolProbe,
         SvcProbe,

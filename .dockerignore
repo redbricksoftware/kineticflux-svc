@@ -1,0 +1,11 @@
+# Only what the build reads. Settings and secrets of this computer stay out.
+*
+!package.json
+!package-lock.json
+!nest-cli.json
+!tsconfig.json
+!tsconfig.build.json
+!LICENSE
+!src
+**/*.spec.ts
+**/*.int-spec.ts

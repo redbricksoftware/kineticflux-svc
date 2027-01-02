@@ -17,7 +17,7 @@ export function assertMailProductionConfig(): void {
   if (!isDeployedEnv()) return;
   const provider = (process.env.MAILER_PROVIDER ?? '').toLowerCase().trim();
   if (!provider) {
-    throw new Error(`FATAL: MAILER_PROVIDER must be set in production (got: <unset>).`);
+    throw new Error(`FATAL: MAILER_PROVIDER must be set in production (got: <unset>). Set it to smtp or ses, or to none for an installation without email.`);
   }
   if (provider === 'log') {
     throw new Error(`FATAL: MAILER_PROVIDER='log' is the dev log mailer and must not run in production.`);

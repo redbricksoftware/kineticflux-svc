@@ -182,6 +182,21 @@ export class OrganizationService {
         return { org: created, owner: dto.firstOwnerEmail ? await this.firstOwner.nameIn(em, created.organizationId, dto.firstOwnerEmail, actor) : undefined };
       })
       .catch((err: unknown) => rethrowSlugConflict(err, slug));
+    this.announceCreated(org, actor);
+    if (owner) await this.firstOwner.announce(owner, actor);
+    return org;
+  }
+
+  /** The organization of a new installation, owned by its first account. Inside the caller's transaction; call `announceCreated` once that has committed. */
+  async createFor(em: EntityManager, name: string, ownerUserId: string): Promise<Organization> {
+    await this.limit.assertRoomForOne(em);
+    // A name can have no letter that fits into an address.
+    const org = await em.save(Organization, em.create(Organization, { name, slug: deriveSlug(name) || 'organization', isActive: true }));
+    await this.firstOwner.ownNewInstallation(em, org.organizationId, ownerUserId);
+    return org;
+  }
+
+  announceCreated(org: Organization, actor: AuditActor): void {
     // Fire-and-forget — provisioning failure is logged but must not fail org creation.
     void this.tokenSvcProvisioning.provisionOrg(org);
     // SECURITY (audit svc-platform-proxies HIGH-3): emit creation event so downstream
@@ -192,8 +207,6 @@ export class OrganizationService {
       slug: org.slug,
       ...auditActorFields(actor),
     });
-    if (owner) await this.firstOwner.announce(owner, actor);
-    return org;
   }
 
   async update(actor: RequestUser, organizationId: string, dto: UpdateOrganizationDTO): Promise<Organization> {

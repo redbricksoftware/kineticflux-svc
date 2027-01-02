@@ -11,6 +11,7 @@ import { aggregateUsageTraceKey, isUsageRecordUnreplayable, usageIdempotencyKey 
 import { payerOfRow, type UsageRecord } from '../../token-svc/usage/usageRecord.js';
 import { DroppedLlmUsageService, DROPPED_USAGE_REASON } from './droppedLlmUsage.service.js';
 import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
+import { isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 
 const BATCH = 200;
 const MAX_AGE_HOURS = 24;
@@ -161,6 +162,7 @@ export class UsageEventRetrySchedule {
 
   @Cron(CronExpression.EVERY_5_MINUTES, { name: 'usage-event-retry' })
   async sweep(): Promise<void> {
+    if (!isTokenSvcEnabled()) return;
     // Retry window: rows still needing billing within 24h. The drain filter
     // `NOT (appliedEventSeqs <@ parkedEventSeqs)` drops rows whose every applied
     // seq is already parked (permanently rejected / aged out) so they are never

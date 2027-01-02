@@ -12,6 +12,14 @@ describe('assertVaultProductionConfig', () => {
     expect(() => assertVaultProductionConfig()).toThrow(/https/);
   });
 
+  it('production + http to a container that INTERNAL_HTTP_HOSTS names passes, and to no other', () => {
+    process.env = { ...orig, NODE_ENV: 'production', VAULT_ADDR: 'http://vault:8200', VAULT_AUTH_METHOD: 'approle', INTERNAL_HTTP_HOSTS: 'vault' };
+    delete process.env.VAULT_TOKEN;
+    expect(() => assertVaultProductionConfig()).not.toThrow();
+    process.env.VAULT_ADDR = 'http://vault.example.com:8200';
+    expect(() => assertVaultProductionConfig()).toThrow(/https/);
+  });
+
   it('production + token method throws', () => {
     process.env = { ...orig, NODE_ENV: 'production', VAULT_ADDR: 'https://x', VAULT_AUTH_METHOD: 'token' };
     expect(() => assertVaultProductionConfig()).toThrow(/approle/);

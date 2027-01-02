@@ -14,7 +14,6 @@ export interface SpawnWorkerOpts {
   ds: DataSource;
   redisUrl?: string;
   concurrency?: number;
-  componentBootstrap?: string; // host path to a .mjs file that registers components into defaultRegistry
   image?: string;
 }
 
@@ -58,22 +57,12 @@ export async function spawnWorker(opts: SpawnWorkerOpts): Promise<SpawnedWorker>
     `WORKER_CONCURRENCY=${String(opts.concurrency ?? 1)}`,
     '-e',
     'WORKER_HEARTBEAT_INTERVAL_S=1',
-    // Tells bootstrap fixtures (echoComponent.mjs / adpStubComponent.mjs) where
-    // to resolve the runner's dist inside the image so they share its module instance.
-    '-e',
-    'RUNNER_DIST_DIR=/app/dist',
   ];
 
   // The image runs in production mode, where the worker does not start without a secret.
   dockerArgs.push('-e', `SVC_INTERNAL_TOKEN=${process.env.SVC_INTERNAL_TOKEN || 'e2e-worker-without-svc'}`);
 
-  if (opts.componentBootstrap) {
-    // Mount inside /app so Node ESM resolves `zod` from /app/node_modules.
-    dockerArgs.push('-v', `${opts.componentBootstrap}:/app/.e2e-bootstrap.mjs:ro`);
-    dockerArgs.push('--entrypoint', 'node', image, '--enable-source-maps', '--import', '/app/.e2e-bootstrap.mjs', '/app/dist/cli.js', 'worker', '--concurrency', String(opts.concurrency ?? 1));
-  } else {
-    dockerArgs.push(image, 'worker', '--concurrency', String(opts.concurrency ?? 1));
-  }
+  dockerArgs.push(image, 'worker');
 
   const proc = spawn('docker', dockerArgs, {
     stdio: ['ignore', 'pipe', 'pipe'],

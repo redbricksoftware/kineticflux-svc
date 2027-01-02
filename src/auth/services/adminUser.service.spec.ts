@@ -759,6 +759,14 @@ describe('AdminUserService', () => {
       expect(await sut.create({ emailOrUserName: 'new@b', name: 'New' })).toMatchObject({ setPasswordLinkSent: false, mailSetUp: false });
     });
 
+    it('gives the administrator the link where the installation has no mail', async () => {
+      const { sut, mailer, userReadRepo } = build();
+      Object.assign(mailer, { delivers: false, handsOutLinks: true });
+      userReadRepo.findOne = jest.fn(() => Promise.resolve(null));
+      expect(await sut.create({ emailOrUserName: 'new@b', name: 'New' })).toMatchObject({ setPasswordLinkSent: false, mailSetUp: false, setPasswordLink: expect.stringMatching(/^https?:\/\//) as string });
+      expect(mailer.sendTemplate).not.toHaveBeenCalled();
+    });
+
     it('update() returns only the UserSummary allowlist (no hashedPassword)', async () => {
       const { sut } = build([secretUser()]);
       const out = await sut.update('u1', { name: 'A2' });

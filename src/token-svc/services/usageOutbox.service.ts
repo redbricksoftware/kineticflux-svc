@@ -9,6 +9,7 @@ import { UnsentUsage } from '../entities/unsent-usage.entity.js';
 import { classifyMeteringError, isPermanentTokenSvcError, tokenSvcStatus } from '../tokenSvcErrorClass.js';
 import type { UsageRecord } from '../usage/usageRecord.js';
 import { TokenSvcClientService } from './token-svc-client.service.js';
+import { isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 
 type Taken = Awaited<ReturnType<TokenSvcClientService['recordUsageAdmin']>>;
 
@@ -58,6 +59,8 @@ export class UsageOutboxService {
   async send(body: UsageRecord): Promise<{ settled: Promise<UsageSettlement> }> {
     // First, and whatever becomes of the post: the totals of svc do not depend on token-svc.
     await this.tokenUse.countOwnCall(body);
+    // Without token-svc nobody is waiting for it.
+    if (!isTokenSvcEnabled()) return { settled: Promise.resolve({ outcome: 'posted', creditHoldStatus: null }) };
 
     let kept = false;
     const keeping = this.keep(body).then(
@@ -86,7 +89,7 @@ export class UsageOutboxService {
   /** On every server. A row is claimed for the time that its post can take, so it is sent once. */
   @Cron(CronExpression.EVERY_MINUTE)
   async sweep(): Promise<void> {
-    if (this.sweeping) return;
+    if (this.sweeping || !isTokenSvcEnabled()) return;
     this.sweeping = true;
     try {
       const until = Date.now() + SWEEP_BUDGET_MS;

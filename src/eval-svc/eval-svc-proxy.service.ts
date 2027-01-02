@@ -18,11 +18,16 @@ import { TOO_MANY_REQUESTS } from '../shared/http/upstreamRetry.js';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import type { IncomingMessage } from 'node:http';
+import { isEvalSvcEnabled } from '../shared/config/optionalServices.js';
 import { evalSvcConfig } from './eval-svc.config.js';
 import { gatewayDetail, parseRetryAfterSeconds } from '../shared/http/upstreamRetry.js';
 
 /** For answers that are held in memory. Far more than a page of results has. */
 const MAX_ANSWER_BYTES = 20 * 1024 * 1024;
+
+function assertEnabled(): void {
+  if (!isEvalSvcEnabled()) throw new NotFoundException({ code: 'EVALS_NOT_CONFIGURED', message: 'This installation runs without eval-svc.' });
+}
 
 @Injectable()
 export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
@@ -72,6 +77,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    * It is NOT set on axios.create() because that would close SSE streams.
    */
   async forward<T = unknown>(opts: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; params?: Record<string, string | string[]>; body?: unknown; userId?: string }): Promise<{ status: number; data: T; headers: Record<string, string> }> {
+    assertEnabled();
     const { method, path, params, body, userId } = opts;
     try {
       const res = await this.client.request<T>({
@@ -96,6 +102,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    * the Express response. A refusal of eval-svc is thrown, as by `forward`.
    */
   async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string | string[]>; body?: unknown; userId?: string; signal?: AbortSignal }): Promise<AxiosResponse<IncomingMessage>> {
+    assertEnabled();
     const { method, path, params, body, userId, signal } = opts;
     // RES-SVC-14: `timeout: 0` (below) is correct for the BODY — an SSE stream
     // lives for the run's duration — but it left the CONNECT phase unbounded

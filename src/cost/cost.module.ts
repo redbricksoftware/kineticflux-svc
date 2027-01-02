@@ -12,6 +12,7 @@ import { PricingCacheService, type PricingCacheConfig } from './pricing-cache.se
 import { TokenSvcClient, type TokenSvcClientConfig } from './token-svc.client.js';
 import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
+import { isTokenSvcEnabled } from '../shared/config/optionalServices.js';
 
 const TOKEN_SVC_CLIENT_CONFIG = 'TOKEN_SVC_CLIENT_CONFIG';
 const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
@@ -40,10 +41,10 @@ export const PRICING_CACHE_MAX_ENTRIES = 500;
       // defaults here are deliberate, non-destructive fallbacks.
       useFactory: (config: ConfigService): TokenSvcClientConfig => ({
         baseUrl: config.get<string>('TOKEN_SVC_BASE_URL') ?? 'http://localhost:3001',
-        orgKey: config.get<string>('TOKEN_SVC_ORG_KEY') ?? '',
+        orgKey: (isTokenSvcEnabled() && config.get<string>('TOKEN_SVC_ORG_KEY')) || '',
         // Fallback auth (SVC-BUG: pricing refresh dead when only the admin key
         // is set) — see TokenSvcClient.authHeaders.
-        adminKey: config.get<string>('TOKEN_SVC_ADMIN_KEY') ?? '',
+        adminKey: (isTokenSvcEnabled() && config.get<string>('TOKEN_SVC_ADMIN_KEY')) || '',
         timeoutMs: 5000,
       }),
     },

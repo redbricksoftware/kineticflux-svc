@@ -1,11 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { Flow, FlowRun, FlowVersion, PermissionENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerWithSecretDTO, WebhookDelivery, type FlowGraph } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, PermissionENUM, RunStatusENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerWithSecretDTO, WebhookDelivery, type FlowGraph } from '@kineticflux/shared-dto';
 import { signHmacSha256 } from '@kineticflux/shared-dto/crypto';
 import { DataSource } from 'typeorm';
 import express from 'express';
@@ -17,6 +16,7 @@ import { SecretStore } from '../../src/secretRefs/services/secretStore.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
 import { addVertexToPublishedVersion, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
+import { spawnWorker } from '../helpers/spawnWorker.js';
 
 /**
  * End-to-end webhook trigger secret wiring: save → reveal → use → rotate →
@@ -476,26 +476,22 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       expect({ ok: res.status < 300, body: res.status < 300 ? null : (res.body as unknown) }).toEqual({ ok: true, body: null });
     }
 
-    /** What the runner's own trigger makes of the inputs svc stored for the run (executed in the runner container image). */
-    async function triggerOutput(componentId: string, triggerId: string, vertexId: string, eventTypes: string[]): Promise<unknown> {
-      const run = await ds.getRepository(FlowRun).findOneOrFail({ where: { organizationId: org.org.organizationId, triggerId } });
-      const seed = (run.inputs as Record<string, { data: string }>)[vertexId];
-      const runnerImage = process.env.RUNNER_IMAGE ?? 'kineticflux-runner:local';
-      const script = [
-        "import { readFileSync } from 'node:fs';",
-        "import { ComponentRegistry, registerAllComponents } from '/app/dist/index.js';",
-        "const { componentId, seed, eventTypes } = JSON.parse(readFileSync(0, 'utf8'));",
-        'const registry = new ComponentRegistry();',
-        'registerAllComponents(registry);',
-        'const TriggerClass = registry.get(componentId);',
-        'const out = await new TriggerClass().build({ inputs: { ...seed, eventTypes } });',
-        'process.stdout.write(JSON.stringify(out));',
-      ].join('\n');
-      const stdout = execFileSync('docker', ['run', '--rm', '-i', '--entrypoint', 'node', runnerImage, '--input-type=module', '-e', script], {
-        input: JSON.stringify({ componentId, seed, eventTypes }),
-        encoding: 'utf8',
-      });
-      return JSON.parse(stdout) as unknown;
+    /** What the trigger step makes of the inputs that svc stored for the run: a real worker executes it. */
+    async function triggerOutput(triggerId: string, vertexId: string): Promise<unknown> {
+      const runs = ds.getRepository(FlowRun);
+      const { flowRunId } = await runs.findOneOrFail({ where: { organizationId: org.org.organizationId, triggerId } });
+      const worker = await spawnWorker({ ds });
+      try {
+        for (let waited = 0; waited < 60_000; waited += 250) {
+          const run = await runs.createQueryBuilder('fr').where('fr.flowRunId = :flowRunId', { flowRunId }).addSelect(['fr.result', 'fr.error']).getOneOrFail();
+          if (run.status === RunStatusENUM.SUCCEEDED) return (run.result as { outputs: Record<string, unknown> }).outputs[vertexId];
+          if (run.status === RunStatusENUM.FAILED) throw new Error(`The run failed: ${JSON.stringify(run.error)}`);
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        throw new Error('The run did not end within 60 s');
+      } finally {
+        await worker.stop();
+      }
     }
 
     // svc-114-02. Also D9: what the author does in the draft is not live.
@@ -538,7 +534,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
 
       expect(await deliver()).toBe(204);
       // ticketId, eventId and subject stay empty until the runner reads the documented fields (svc-043-02).
-      expect(await triggerOutput('zendesk.zendesk_events_trigger', triggerId, vertexId, ['ticket.created'])).toMatchObject({ eventType: 'ticket.created', raw: JSON.parse(body) as object });
+      expect(await triggerOutput(triggerId, vertexId)).toMatchObject({ eventType: 'ticket.created', raw: JSON.parse(body) as object });
     });
 
     // svc-027-01
@@ -555,7 +551,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
 
       await request(httpServer(app)).post(`/triggers/github/events/${triggerId}`).set('Content-Type', 'application/json').set('X-GitHub-Event', 'issues').set('X-GitHub-Delivery', vertexId).set('X-Hub-Signature-256', signature).send(body).expect(204);
 
-      expect(await triggerOutput('github.github_webhook_trigger', triggerId, vertexId, ['issues.opened'])).toMatchObject({ eventType: 'issues.opened', action: 'opened', repository: 'acme/my-repo', sender: 'octocat', raw: payload });
+      expect(await triggerOutput(triggerId, vertexId)).toMatchObject({ eventType: 'issues.opened', action: 'opened', repository: 'acme/my-repo', sender: 'octocat', raw: payload });
     });
 
     describe('which events start a run is what the author published, and what became of each is kept (svc-1001-03)', () => {

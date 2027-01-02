@@ -13,6 +13,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { CreditLimitStateService } from './creditLimitState.service.js';
 import { UsageMetersService } from './usageMeters.service.js';
+import { isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 
 /** How much of an answer of token-svc is logged. */
 const LOGGED_BODY_MAX = 512;
@@ -85,6 +86,7 @@ export class TokenSvcProvisioningService {
    * Says whether token-svc has all of it now; TokenSvcProvisioningScheduler tries again if not.
    */
   async provisionOrg(org: Organization): Promise<ProvisionResult> {
+    if (!isTokenSvcEnabled()) return { done: false };
     const orgId = org.organizationId;
     try {
       // Reuse existing secrets if already provisioned; only generate new ones on first provision.

@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { TokenSvcProvisioningService } from './token-svc-provisioning.service.js';
+import { isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 
 const LOCK = 'cron:token-svc-provisioning';
 const LOCK_TTL_MS = 30 * 60_000;
@@ -51,7 +52,7 @@ export class TokenSvcProvisioningScheduler {
    */
   @Cron(CronExpression.EVERY_5_MINUTES, { name: 'token-svc-provisioning' })
   async run(): Promise<void> {
-    if (!this.config.get<string>('TOKEN_SVC_ADMIN_KEY')) return;
+    if (!isTokenSvcEnabled() || !this.config.get<string>('TOKEN_SVC_ADMIN_KEY')) return;
     if (!(await this.leaderLock.acquire(LOCK, LOCK_TTL_MS).catch(() => false))) return;
     try {
       await this.provisionIncomplete();

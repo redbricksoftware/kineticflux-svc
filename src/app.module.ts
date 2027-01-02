@@ -41,6 +41,7 @@ import { FlowRunVertexResultsModule } from './flowRunVertexResults/flowRunVertex
 import { FlowsModule } from './flows/flows.module.js';
 import { FlowTodosModule } from './flow-todos/flow-todos.module.js';
 import { OrganizationModule } from './organization/organization.module.js';
+import { InstallationModule } from './installation/installation.module.js';
 import { NotificationsCenterModule } from './notifications-center/notifications-center.module.js';
 import { RunEventsModule } from './runEvents/runEvents.module.js';
 import { RunsModule } from './runs/runs.module.js';
@@ -269,6 +270,7 @@ export { ENTITIES } from './entities.js';
     FlowTodosModule,
     NotificationsCenterModule,
     OrganizationModule,
+    InstallationModule,
     RunEventsModule,
     RunsModule,
     SecretRefsModule,

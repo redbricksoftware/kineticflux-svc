@@ -56,6 +56,20 @@ describe('FlowComputeChargeService.chargeForRun', () => {
     expect(h.sendMessage).toHaveBeenCalledWith('run.compute_charged', { flowRunId: RUN_ID, organizationId: ORG_ID, meterEventId: 'fc-1', blocks: 3, durationMs: '900000', replayed: false });
   });
 
+  it('bills nothing without token-svc, and does not come back to the run later', async () => {
+    const before = process.env.TOKEN_SVC_ENABLED;
+    process.env.TOKEN_SVC_ENABLED = 'false';
+    try {
+      const h = harness(makeRun());
+      await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('free_no_billing');
+      expect(h.recordFlowCompute).not.toHaveBeenCalled();
+      expect(h.update).toHaveBeenCalledWith({ flowRunId: RUN_ID, organizationId: ORG_ID }, expect.objectContaining({ computeChargedAt: expect.any(Date) as Date }));
+    } finally {
+      if (before === undefined) delete process.env.TOKEN_SVC_ENABLED;
+      else process.env.TOKEN_SVC_ENABLED = before;
+    }
+  });
+
   /**
    * Every query in this service is org-scoped — svc's dev-time org-filter guard
    * throws on a bare PK lookup, and more importantly a cross-org read here would

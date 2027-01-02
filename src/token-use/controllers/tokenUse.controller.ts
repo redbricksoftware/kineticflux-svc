@@ -5,6 +5,7 @@ import { PermissionENUM } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 import { TokenUseDTO, TokenUseQueryDTO } from '../dto/tokenUse.dto.js';
 import { TokenUseService } from '../services/tokenUse.service.js';
 
@@ -36,7 +37,7 @@ export class TokenUseController {
     const days = (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1;
     if (days < 1) throw new BadRequestException('from must not be after to');
     if (days > MAX_DAYS) throw new BadRequestException(`at most ${MAX_DAYS} days at once`);
-    const hasTokenSvc = Boolean(this.config.get<string>('TOKEN_SVC_BASE_URL') && this.config.get<string>('TOKEN_SVC_ADMIN_KEY'));
+    const hasTokenSvc = isTokenSvcEnabled() && Boolean(this.config.get<string>('TOKEN_SVC_BASE_URL') && this.config.get<string>('TOKEN_SVC_ADMIN_KEY'));
     return { from, to, ...(await this.service.read(orgId, from, to)), hasTokenSvc };
   }
 }

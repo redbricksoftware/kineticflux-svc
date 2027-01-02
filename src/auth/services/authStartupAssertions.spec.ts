@@ -51,6 +51,15 @@ describe('assertAuthProductionConfig', () => {
     expect(() => assertAuthProductionConfig()).toThrow(/WEB_ORIGIN must be set/);
   });
 
+  it('takes http in production only for an installation that is used at http://localhost', () => {
+    prodEnv({ WEB_ORIGIN: 'http://localhost:8080', PUBLIC_URL: 'http://localhost:8080' });
+    expect(() => assertAuthProductionConfig()).not.toThrow();
+    prodEnv({ WEB_ORIGIN: 'http://localhost:8080', PUBLIC_URL: undefined });
+    expect(() => assertAuthProductionConfig()).toThrow(/WEB_ORIGIN/);
+    prodEnv({ WEB_ORIGIN: 'http://flows.example.com', PUBLIC_URL: 'http://flows.example.com' });
+    expect(() => assertAuthProductionConfig()).toThrow(/WEB_ORIGIN/);
+  });
+
   it('production + wildcard WEB_ORIGIN throws', () => {
     prodEnv({ WEB_ORIGIN: '*' });
     expect(() => assertAuthProductionConfig()).toThrow(/must not be "\*"/);

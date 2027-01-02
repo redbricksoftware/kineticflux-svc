@@ -36,6 +36,8 @@ export class SuperAdminSeedService {
       return;
     }
 
+    if (process.env.FIRST_ACCOUNT_CODE) return; // the first account is made in the browser, see FirstAccountService
+
     const email = process.env.SUPER_ADMIN_EMAIL;
     const passwordHash = process.env.SUPER_ADMIN_PASSWORD_HASH;
     if (!email || !passwordHash) {

@@ -5,7 +5,7 @@ import { MIGRATIONS } from './migrations/index.js';
 import { assertDbProductionConfig } from './db/dbStartupAssertions.js';
 import { buildPgConnection } from './shared/config/dbConnection.js';
 
-loadEnv();
+loadEnv({ quiet: true });
 
 // Fail closed: the migration CLI must not silently connect to localhost/postgres
 // in production either (svc-W13/X1). No-op outside NODE_ENV=production.

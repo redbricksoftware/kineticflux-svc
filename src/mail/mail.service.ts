@@ -11,6 +11,9 @@ export abstract class MailService {
    */
   abstract readonly delivers: boolean;
 
+  /** Whether an administrator gets to see the links for other people, because this installation has said that it sends no mail. */
+  readonly handsOutLinks?: boolean;
+
   abstract send(params: SendMailParams): Promise<void>;
 
   /**

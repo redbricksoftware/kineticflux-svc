@@ -27,6 +27,7 @@ import type { CreditPegCurrentDTO } from '../dto/index.js';
 import type { CreditVerdictDTO, MeterEventResponseDTO, PostAdminMeterEventDTO } from '@redbricksoftware/token-svc-sdk/types';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
+import { isTokenSvcEnabled, TOKEN_SVC_ENABLED_ENV } from '../../shared/config/optionalServices.js';
 import { toAdminUsageBody, type UsageRecord } from '../usage/usageRecord.js';
 
 /**
@@ -264,13 +265,15 @@ export class TokenSvcClientService implements OnModuleDestroy {
 
   constructor(private readonly config: ConfigService) {
     const baseURL = this.config.get<string>('TOKEN_SVC_BASE_URL');
-    if (!baseURL) throw new Error('TOKEN_SVC_BASE_URL is required');
+    const enabled = isTokenSvcEnabled();
+    const orSayNone = `, or ${TOKEN_SVC_ENABLED_ENV}=false for an installation without token-svc`;
+    if (enabled && !baseURL) throw new Error(`TOKEN_SVC_BASE_URL is required${orSayNone}`);
     // roulette 1-3: fail fast at boot on the admin key too, matching the
     // baseURL check above (svc's "required config ⇒ throw in constructor"
     // posture). fail-closed — svc must not start with a broken token-svc auth.
     const adminKey = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');
-    if (!adminKey) throw new Error('TOKEN_SVC_ADMIN_KEY is required');
-    this.adminKey = adminKey;
+    if (enabled && !adminKey) throw new Error(`TOKEN_SVC_ADMIN_KEY is required${orSayNone}`);
+    this.adminKey = adminKey ?? '';
     // roulette 1-2: parse + validate the timeout. `Number('')` is 0 and
     // `Number('abc')` is NaN — axios treats both as NO timeout, so guard for a
     // finite positive value and fall back to the default otherwise.
@@ -285,6 +288,11 @@ export class TokenSvcClientService implements OnModuleDestroy {
       httpAgent: new http.Agent({ keepAlive: true }),
       httpsAgent: new https.Agent({ keepAlive: true }),
     });
+  }
+
+  /** For routes that have nothing to offer without token-svc. The web app knows the code. */
+  assertEnabled(): void {
+    if (!isTokenSvcEnabled()) throw new NotFoundException({ code: 'BILLING_NOT_CONFIGURED', message: 'This installation runs without token-svc, so it has no prices, credits or billing.' });
   }
 
   adminGet<T = unknown>(path: string, params?: Record<string, unknown>): Promise<T> {
@@ -441,6 +449,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
   }
 
   async adminStream(path: string, params?: Record<string, unknown>): Promise<AxiosResponse<Readable>> {
+    this.assertEnabled();
     try {
       const res = await this.client.request<Readable>({
         method: 'GET',
@@ -458,6 +467,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
   }
 
   async adminPostStream(path: string, body: unknown, signal?: AbortSignal): Promise<AxiosResponse<Readable>> {
+    this.assertEnabled();
     try {
       const res = await this.client.request<Readable>({
         method: 'POST',
@@ -601,6 +611,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
   }
 
   private async run<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, cfg: { data?: unknown; params?: Record<string, unknown>; headers: Record<string, string>; signal?: AbortSignal }): Promise<T> {
+    this.assertEnabled();
     try {
       const res = await this.client.request<T>({ method, url: path, ...cfg });
       if (res.status >= 400) throw this.fromUpstream(res, path);

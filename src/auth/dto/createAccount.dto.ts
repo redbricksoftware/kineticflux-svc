@@ -1,4 +1,4 @@
-import { ApiHideProperty, ApiProperty, PickType } from '@nestjs/swagger';
+import { ApiHideProperty, ApiProperty, ApiPropertyOptional, PickType } from '@nestjs/swagger';
 import { AdminUserDetailDTO, CreateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { IsEmpty } from 'class-validator';
 
@@ -22,6 +22,9 @@ export class SetPasswordLinkResultDTO {
 
   @ApiProperty({ description: 'Whether this server can send email at all. False with MAILER_PROVIDER=log: then no link reaches anybody until it is set to smtp or ses.', example: true, type: Boolean })
   mailSetUp!: boolean;
+
+  @ApiPropertyOptional({ description: 'The link itself, only with MAILER_PROVIDER=none: pass it on to the person. It works once.', type: String })
+  setPasswordLink?: string;
 }
 
 export class CreatedAccountDTO extends UserSummaryDTO implements SetPasswordLinkResultDTO {
@@ -30,4 +33,7 @@ export class CreatedAccountDTO extends UserSummaryDTO implements SetPasswordLink
 
   @ApiProperty({ description: 'Whether this server can send email at all. False with MAILER_PROVIDER=log: then no link reaches anybody until it is set to smtp or ses.', example: true, type: Boolean })
   mailSetUp!: boolean;
+
+  @ApiPropertyOptional({ description: 'The link itself, only with MAILER_PROVIDER=none: pass it on to the person. It works once.', type: String })
+  setPasswordLink?: string;
 }

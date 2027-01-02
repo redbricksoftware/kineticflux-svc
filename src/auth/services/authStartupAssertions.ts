@@ -1,4 +1,5 @@
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
+import { isOnThisMachineOnly } from '../../shared/config/publicUrl.js';
 
 const KNOWN_BAD_LITERALS: ReadonlySet<string> = new Set([
   'changeme',
@@ -51,7 +52,8 @@ function assertWebOrigin(value: string | undefined): void {
   } catch {
     throw new Error(`FATAL: WEB_ORIGIN must be a valid URL (got "${value}"). Expected e.g. https://app.kineticflux.io.`);
   }
-  if (parsed.protocol !== 'https:') {
+  // http://localhost is no address that anybody else could be sent to.
+  if (parsed.protocol !== 'https:' && !isOnThisMachineOnly()) {
     throw new Error(`FATAL: WEB_ORIGIN must use https:// in production (got "${value}").`);
   }
   // postMessage's targetOrigin is an origin literal — `${protocol}//${host}`

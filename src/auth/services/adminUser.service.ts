@@ -254,8 +254,9 @@ export class AdminUserService {
     return result;
   }
 
-  /** The link goes to the person only: never into a response, a log or an event. */
+  /** The link goes to the person only, never into a log or an event. Only an installation that says it has no mail gives it to the administrator, to pass on. */
   private async mailSetPasswordLink(user: User, code: PasswordLinkCode): Promise<SetPasswordLinkResultDTO> {
+    if (this.mailer.handsOutLinks) return { setPasswordLinkSent: false, mailSetUp: false, setPasswordLink: passwordLinkUrl(this.webBaseUrl, user.userId, code) };
     const mailSetUp = this.mailer.delivers;
     try {
       await this.mailer.send({

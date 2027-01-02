@@ -13,6 +13,7 @@ import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.gu
 import { RefreshUserThrottleGuard } from '../guards/refresh-user-throttle.guard.js';
 import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
 import { AuthService, BuiltSession } from '../services/auth.service.js';
+import { getPublicBaseUrl } from '../../oauth/oauth.config.js';
 import { countLocallyWithoutRedis } from '../../shared/throttlerRedisStorage.js';
 import { extractFromCookie, REFRESH_COOKIE_NAME, type RefreshTokenPayload } from '../strategies/refreshToken.strategy.js';
 
@@ -43,6 +44,11 @@ export function isHttpsRequest(req: Request): boolean {
   return req.secure;
 }
 
+/** As the browser sees it: a web server in front may pass svc only what is below a path, such as /api. */
+function refreshCookiePath(): string {
+  return `${new URL(getPublicBaseUrl()).pathname.replace(/\/+$/, '')}/auth`;
+}
+
 function refreshCookieOptions(maxAgeMs: number, req: Request): CookieOptions {
   return {
     httpOnly: true,
@@ -58,7 +64,7 @@ function refreshCookieOptions(maxAgeMs: number, req: Request): CookieOptions {
     // for any https env that wasn't on the list; gating on the actual protocol
     // is correct in every environment and can't drift.
     secure: isHttpsRequest(req),
-    path: '/auth',
+    path: refreshCookiePath(),
     maxAge: maxAgeMs,
   };
 }
@@ -69,7 +75,7 @@ export function setRefreshCookie(res: Response, req: Request, session: BuiltSess
 
 function clearRefreshCookie(res: Response): void {
   // Match the original Path so the browser actually clears the cookie.
-  res.clearCookie(REFRESH_COOKIE_NAME, { path: '/auth' });
+  res.clearCookie(REFRESH_COOKIE_NAME, { path: refreshCookiePath() });
 }
 
 @ApiTags('Auth')

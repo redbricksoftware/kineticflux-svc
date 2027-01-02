@@ -5,10 +5,6 @@ import { Test } from '@nestjs/testing';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = fileURLToPath(new URL('.', import.meta.url));
 import { AppModule } from '../../src/app.module.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
 import { spawnWorker, type SpawnedWorker } from '../helpers/spawnWorker.js';
@@ -36,11 +32,7 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
 
-    worker = await spawnWorker({
-      ds,
-      concurrency: 1,
-      componentBootstrap: resolve(__dirname, '../helpers/echoComponent.mjs'),
-    });
+    worker = await spawnWorker({ ds });
   });
 
   afterAll(async () => {
@@ -51,7 +43,7 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
   it('enqueues a run and the worker drives it to SUCCEEDED', async () => {
     // The step gets its value from its settings: a request may only give inputs to triggers.
     const { org, flow } = await seedOrgAndFlow(ds, {
-      flowGraph: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'echo', value: 'hello' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      flowGraph: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'core.logger', componentVersion: 2, data: 'hello' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
     });
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
@@ -76,7 +68,7 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
       // (`final.result` is undefined even though the worker wrote it). Re-fetch
       // with `result` explicitly added to assert the terminal envelope. (R3-XPKG1)
       const withResult = await repo.createQueryBuilder('fr').where('fr.flowRunId = :flowRunId', { flowRunId }).addSelect('fr.result').getOneOrFail();
-      expect(withResult.result).toEqual({ outputs: { v1: { value: 'hello' } } });
+      expect(withResult.result).toEqual({ outputs: { v1: { data: 'hello' } } });
     } finally {
       // Delete org (and its FlowRuns) before user to satisfy actorUserId FK.
       await deleteSeededOrg(ds, org.organizationId);

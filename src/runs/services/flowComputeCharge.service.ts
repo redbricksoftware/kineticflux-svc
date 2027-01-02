@@ -9,13 +9,14 @@ import { UsageMetersService } from '../../token-svc/services/usageMeters.service
 import { meterRefusalOf } from '../../token-svc/tokenSvcErrorClass.js';
 import { billableCompute, allFree, type ComputeAttempt } from '../billableCompute.js';
 import { RefusedFlowCompute } from '../entities/refusedFlowCompute.entity.js';
+import { isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 
 /**
  * `failed_transient`: token-svc or the database is away, so the sweep stops for now. The two
  * `refused_*` are answers about this run, or about every run of its organization: the sweep
  * goes on with the others.
  */
-export type FlowComputeChargeOutcome = 'charged' | 'free_platform_fault' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'refused_run' | 'refused_organization' | 'failed_transient';
+export type FlowComputeChargeOutcome = 'charged' | 'free_platform_fault' | 'free_no_billing' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'refused_run' | 'refused_organization' | 'failed_transient';
 
 /** After the first refusal, doubled with each one up to the second number: ten take about four and a half days. */
 const REFUSED_WAIT_SECONDS = [900, 86_400] as const;
@@ -88,6 +89,11 @@ export class FlowComputeChargeService {
       }
       if (run.computeChargedAt) return 'skipped_already_charged';
       if (!TERMINAL_STATUSES.has(run.status)) return 'skipped_not_terminal';
+      if (!isTokenSvcEnabled()) {
+        // Marked all the same: whoever adds token-svc later pays for the runs from then on, not for these.
+        await this.settled(flowRunId, organizationId);
+        return 'free_no_billing';
+      }
       const attempts = run.computeAttempts ?? [];
       const billable = billableCompute(attempts);
       if (billable === null && !run.startedAt) return 'skipped_not_started';

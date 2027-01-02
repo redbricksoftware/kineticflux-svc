@@ -36,6 +36,7 @@ import { forceDisconnectClient, isRedisReady } from '../../shared/redisShutdownG
 import { withStorableText } from '../../shared/storableText.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { xreadgroupWithin, xpendingIdle, xclaim, xack } from './redisStreamHelpers.js';
+import { isTokenSvcEnabled } from '../../shared/config/optionalServices.js';
 
 // Re-exported from the leaf constants module (see runEvents.constants.ts for
 // why) so existing importers of these names from this file keep working.
@@ -810,7 +811,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   }
 
   private async queueBilling(jobs: UsageRetryJobData[]): Promise<void> {
-    if (jobs.length > 0) await this.usageRetryQueue.addBulk(jobs.map((data) => ({ name: 'usage-retry', data, opts: USAGE_JOB_OPTIONS })));
+    if (jobs.length > 0 && isTokenSvcEnabled()) await this.usageRetryQueue.addBulk(jobs.map((data) => ({ name: 'usage-retry', data, opts: USAGE_JOB_OPTIONS })));
   }
 
   /**

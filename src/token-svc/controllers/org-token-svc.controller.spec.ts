@@ -62,7 +62,7 @@ function mockRes() {
 
 describe('OrgTokenSvcController', () => {
   let controller: OrgTokenSvcController;
-  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut' | 'adminPatch' | 'adminStream'>>;
+  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'assertEnabled' | 'adminGet' | 'adminPost' | 'adminPut' | 'adminPatch' | 'adminStream'>>;
   let resolverMock: jest.Mocked<Pick<OrgKeyResolverService, 'verifyOrgKnown'>>;
   let provisioningMock: jest.Mocked<Pick<TokenSvcProvisioningService, 'provisionByOrgId'>>;
   const enrichmentMock = { enrich: jest.fn() };
@@ -71,6 +71,7 @@ describe('OrgTokenSvcController', () => {
 
   beforeEach(async () => {
     clientMock = {
+      assertEnabled: jest.fn(),
       adminGet: jest.fn(),
       adminPost: jest.fn(),
       adminPut: jest.fn(),

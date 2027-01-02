@@ -165,6 +165,7 @@ export class OrgTokenSvcController {
   ) {}
 
   private async assertOrgKnown(orgId: string): Promise<void> {
+    this.client.assertEnabled();
     if (await this.resolver.verifyOrgKnown(orgId)) return;
 
     // Org is unknown to token-svc. The on-create provisioning is fire-and-forget,

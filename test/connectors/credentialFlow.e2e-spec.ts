@@ -8,10 +8,6 @@ import request from 'supertest';
 import express from 'express';
 import nock from 'nock';
 import type { AddressInfo } from 'node:net';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = fileURLToPath(new URL('.', import.meta.url));
 import {
   Connector,
   ConnectorEnvironmentENUM,
@@ -74,7 +70,7 @@ class StubVerifiedConnectorRegistryService extends ConnectorRegistryService {
  *   2. POST /credential-test (registry override returns VERIFIED)
  *   3. POST /connectors (create ConnectorInstance with lastTestStatus=VERIFIED)
  *   4. GET /connectors (row visible with env + lastTestStatus)
- *   5. wire an `adp-stub` flow node bound to the new instance
+ *   5. wire an `adp.adp_api_request` flow node bound to the new instance
  *   6. POST /flows/:id/runs and watch the worker drive it to SUCCEEDED — proves
  *      the resolver pipeline (worker → svc /internal/...resolved-credentials
  *      → vault decrypt → MTLS_OAUTH2 envelope → component) end-to-end
@@ -137,11 +133,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     const adp = await ds.getRepository(Connector).findOneOrFail({ where: { vendor: 'adp' } });
     adpConnectorId = adp.connectorId;
 
-    worker = await spawnWorker({
-      ds,
-      concurrency: 1,
-      componentBootstrap: resolve(__dirname, '../helpers/adpStubComponent.mjs'),
-    });
+    worker = await spawnWorker({ ds });
   });
 
   afterAll(async () => {
@@ -216,7 +208,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   it('steps 5+6 — flow run with the instance binding completes SUCCEEDED', async () => {
     // Post-SEC-ADP (2026-06-05) svc refuses to resolve MTLS_OAUTH2 through the
     // generic resolved-credentials endpoint — cert/key/clientSecret never leave
-    // svc. The adp-stub component instead drives the real mTLS egress proxy
+    // svc. The ADP step instead drives the real mTLS egress proxy
     // (POST /internal/connector-instances/:id/adp-request), which performs the
     // OAuth mint against accounts.adp.com and the resource call against
     // api.adp.com from THIS (svc/jest) process — nock both. The token-mint body
@@ -238,10 +230,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       .reply(200, { access_token: ADP_ACCESS_TOKEN, expires_in: 3600 });
     const resourceScope = nock('https://api.adp.com').get('/hr/v2/worker-demo').matchHeader('authorization', `Bearer ${ADP_ACCESS_TOKEN}`).reply(200, { clientId: ADP_CREDS_A.clientId });
 
-    // Rewire the seeded flow's FlowVersion graph to a single adp-stub vertex
-    // bound to the new instance. The stub asserts `clientId === ADP_CREDS_A.clientId`
-    // inside the worker and emits `{ matched: true, clientId }` — proves the
-    // egress-proxy pipeline carried the real creds end-to-end.
+    // Rewire the seeded flow's FlowVersion graph to a single ADP step bound to the new instance.
     const adpGraph: FlowGraph = {
       nodes: [
         {
@@ -249,9 +238,11 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
           type: 'component',
           position: { x: 0, y: 0 },
           data: {
-            componentId: 'adp-stub',
-            connector_instance_id: instanceId,
-            expected_client_id: ADP_CREDS_A.clientId,
+            componentId: 'adp.adp_api_request',
+            componentVersion: 4,
+            connectorInstanceId: instanceId,
+            endpoint: 'Other (custom path)',
+            custom_path: '/hr/v2/worker-demo',
           },
         },
       ],
@@ -283,7 +274,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     // worker-written payload. (Same select:false trap fixed in enqueue.e2e — R3-XPKG1.)
     const withResult = await repo.createQueryBuilder('fr').where('fr.flowRunId = :flowRunId', { flowRunId }).addSelect('fr.result').getOneOrFail();
     expect(withResult.result).toEqual({
-      outputs: { v1: { matched: true, clientId: ADP_CREDS_A.clientId } },
+      outputs: { v1: { result: { clientId: ADP_CREDS_A.clientId } } },
     });
     expect(tokenScope.isDone()).toBe(true);
     expect(resourceScope.isDone()).toBe(true);

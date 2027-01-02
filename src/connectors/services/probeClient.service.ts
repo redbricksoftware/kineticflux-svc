@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { CredentialTestResponseDTO, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { internalHmacCanonicalStringV2 } from '@kineticflux/shared-dto/network';
+import { mayCarrySecrets } from '../../shared/config/internalHttpHosts.js';
 import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 
 export const PROBE_PATH = '/probe/credential-test';
@@ -14,19 +15,6 @@ export const PROBE_BUSY_REASON = 'Too many connection tests are running right no
 
 function sha256Hex(body: string): string {
   return createHash('sha256').update(body).digest('hex');
-}
-
-function isSafeProbeBaseUrl(rawUrl: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol === 'https:') return true;
-  if (parsed.protocol !== 'http:') return false;
-  const host = parsed.hostname.toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
 }
 
 /**
@@ -52,8 +40,8 @@ export class ProbeClientService {
         reason: PROBE_UNAVAILABLE_REASON,
       };
     }
-    if (!isSafeProbeBaseUrl(baseUrl)) {
-      this.logger.error('Refusing to call RUNNER_PROBE_URL over plain HTTP to a non-loopback host');
+    if (!mayCarrySecrets(baseUrl)) {
+      this.logger.error('Refusing to call RUNNER_PROBE_URL: it is not https, and its host is neither this machine nor in INTERNAL_HTTP_HOSTS');
       return {
         status: CredentialTestStatusENUM.FAILED,
         durationMs: Date.now() - start,

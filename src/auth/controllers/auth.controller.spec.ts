@@ -77,6 +77,20 @@ describe('AuthController — refresh-cookie security flags (SVC-TEST-001)', () =
     });
   });
 
+  it('keeps the refresh cookie to the path that the browser sees, where svc is below /api', async () => {
+    const before = process.env.PUBLIC_BASE_URL;
+    process.env.PUBLIC_BASE_URL = 'https://flows.example.com/api';
+    try {
+      const controller = new AuthController({ login: jest.fn().mockResolvedValue(session) } as unknown as AuthService);
+      const res = fakeRes();
+      await controller.login({ emailOrUserName: 'a@b', password: 'x' }, req({ secure: true }), res as unknown as Response);
+      expect(res.cookie).toHaveBeenCalledWith(REFRESH_COOKIE_NAME, 'refresh-tok-xyz', expect.objectContaining({ path: '/api/auth' }));
+    } finally {
+      if (before === undefined) delete process.env.PUBLIC_BASE_URL;
+      else process.env.PUBLIC_BASE_URL = before;
+    }
+  });
+
   it('login passes on the cookie of the session that the browser had, which the new one replaces', async () => {
     const authSvc = { login: jest.fn().mockResolvedValue(session) };
     const controller = new AuthController(authSvc as unknown as AuthService);

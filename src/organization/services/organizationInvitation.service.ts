@@ -37,12 +37,16 @@ export interface OrganizationInvitationItemDTO {
 export interface OrganizationInvitationListResponseDTO {
   items: OrganizationInvitationItemDTO[];
   mailSetUp: boolean;
+  /** With MAILER_PROVIDER=none whoever invites gets the link, to pass it on. */
+  linksByHand: boolean;
   grantableRoles: RoleENUM[];
 }
 
 export interface OrganizationInvitationMutationResponseDTO extends OrganizationInvitationItemDTO {
   mailSetUp: boolean;
   invitationSent: boolean;
+  /** Only with MAILER_PROVIDER=none: the link to pass on. */
+  inviteLink?: string;
 }
 
 export type InvitationPreviewResponseDTO =
@@ -193,7 +197,7 @@ export class OrganizationInvitationService {
   }
 
   private assertMailConfigured(): void {
-    if (!this.mailer.delivers) {
+    if (!this.mailer.delivers && !this.mailer.handsOutLinks) {
       throw new UnprocessableEntityException({
         code: 'MAIL_NOT_SET_UP',
         message: 'Email delivery is not configured on this server, so invitations cannot be sent.',
@@ -223,11 +227,20 @@ export class OrganizationInvitationService {
     await this.counts.takeBack(keys.orgKey, 'org-invite-org');
   }
 
+  private acceptUrl(plaintext: string): string {
+    return `${this.webBaseUrl.replace(/\/+$/, '')}/invite#token=${plaintext}`;
+  }
+
+  /** Without mail the one who invites passes the link on. */
+  private delivery(plaintext: string, invitationSent: boolean): Pick<OrganizationInvitationMutationResponseDTO, 'mailSetUp' | 'invitationSent' | 'inviteLink'> {
+    return this.mailer.handsOutLinks ? { mailSetUp: false, invitationSent: false, inviteLink: this.acceptUrl(plaintext) } : { mailSetUp: true, invitationSent };
+  }
+
   private async sendInvitationEmail(params: { to: string; orgName: string; inviterName: string; roleENUM: RoleENUM; plaintext: string; preferredLanguage: string | null | undefined; invitationId: string; organizationId: string }): Promise<boolean> {
     const copy = INVITE_MAIL_COPY[mailLocale(params.preferredLanguage)];
     const orgName = nameInMail(params.orgName);
     const inviterName = nameInMail(params.inviterName);
-    const acceptUrl = `${this.webBaseUrl.replace(/\/+$/, '')}/invite#token=${params.plaintext}`;
+    const acceptUrl = this.acceptUrl(params.plaintext);
     try {
       await this.mailer.sendTemplate(params.to, copy.subject, 'organization-invitation', {
         heading: copy.heading,
@@ -313,7 +326,7 @@ export class OrganizationInvitationService {
       });
     }
 
-    return { items, mailSetUp: this.mailer.delivers, grantableRoles };
+    return { items, mailSetUp: this.mailer.delivers, linksByHand: this.mailer.handsOutLinks === true, grantableRoles };
   }
 
   async create(organizationId: string, dto: CreateOrganizationInvitationDTO, actorUserId: string, actingUserId: string): Promise<OrganizationInvitationMutationResponseDTO> {
@@ -436,8 +449,7 @@ export class OrganizationInvitationService {
       expiresAt: saved.expiresAt,
       createdAt: saved.createdDate,
       status: 'pending',
-      mailSetUp: true,
-      invitationSent,
+      ...this.delivery(plaintext, invitationSent),
     };
   }
 
@@ -533,8 +545,7 @@ export class OrganizationInvitationService {
       expiresAt,
       createdAt: inv.createdDate,
       status: 'pending',
-      mailSetUp: true,
-      invitationSent,
+      ...this.delivery(plaintext, invitationSent),
     };
   }
 

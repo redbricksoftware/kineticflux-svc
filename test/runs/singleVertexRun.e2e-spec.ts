@@ -4,10 +4,6 @@ import { Test } from '@nestjs/testing';
 import { FlowRun, FlowRunKindENUM, RunStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = fileURLToPath(new URL('.', import.meta.url));
 import { AppModule } from '../../src/app.module.js';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
@@ -35,9 +31,7 @@ interface VertexRunBody {
  * response. Lives in the serial tier because it spawns a worker process, same as
  * the enqueue + credentialFlow suites.
  *
- * `seedOrgAndFlow` seeds a one-node flow whose vertex `v1` is componentId
- * `echo`, and the worker is booted with the `echoComponent.mjs` bootstrap that
- * registers it — the same fixture pairing `enqueue.e2e-spec.ts` uses.
+ * The step is `core.logger`, which gives back what it gets.
  */
 describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/runs (e2e)', () => {
   let app: INestApplication;
@@ -53,11 +47,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/runs (e2e)
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
 
-    worker = await spawnWorker({
-      ds,
-      concurrency: 1,
-      componentBootstrap: resolve(__dirname, '../helpers/echoComponent.mjs'),
-    });
+    worker = await spawnWorker({ ds });
   });
 
   afterAll(async () => {
@@ -66,22 +56,24 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/runs (e2e)
   });
 
   it('executes the vertex on the worker and returns its output synchronously', async () => {
-    const { org, flow } = await seedOrgAndFlow(ds);
+    const { org, flow } = await seedOrgAndFlow(ds, {
+      flowGraph: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'core.logger', componentVersion: 2 } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    });
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
     try {
       const res = await request(httpServer(app))
         .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v1/runs`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .send({ inputs: { value: 'hello' } })
+        .send({ inputs: { data: 'hello' } })
         .expect(201);
 
       const body = jsonBody<VertexRunBody>(res);
       expect(body.status).toBe(RunStatusENUM.SUCCEEDED);
       expect(body.vertexId).toBe('v1');
-      // The echo component returns its input — proof a component really ran,
+      // The logger returns its input — proof a component really ran,
       // seeded from the inputs on THIS request rather than from any upstream.
-      expect(body.output).toEqual({ value: 'hello' });
+      expect(body.output).toEqual({ data: 'hello' });
       expect(body.error).toBeNull();
       expect(body.flowRunId).toMatch(/^[0-9a-f-]{36}$/);
 

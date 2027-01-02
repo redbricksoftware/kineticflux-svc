@@ -46,7 +46,7 @@ if (localSrc) {
   sourceLabel = localSrc;
 } else {
   const commit = readPinnedCommit();
-  const url = process.env.RUNNER_CATALOG_URL || `https://raw.githubusercontent.com/redbricksoftware/kineticflux-runner/${commit}/dist/catalog.v1.json`;
+  const url = process.env.RUNNER_CATALOG_URL || `https://raw.githubusercontent.com/redbricksoftware/kineticflux-runner/${commit}/catalog/catalog.v1.json`;
   const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) {
     console.error(`sync-catalog: failed to fetch ${url} (HTTP ${res.status})`);

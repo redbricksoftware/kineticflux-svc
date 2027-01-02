@@ -2,6 +2,7 @@
 // boot messages flow through the pino pipeline with log-level metadata and
 // redaction, and are visible in structured log aggregators.
 import { Logger } from '@nestjs/common';
+import { internalHttpHosts } from '../../shared/config/internalHttpHosts.js';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 import { secretStoreKind } from '../secretStore.config.js';
 
@@ -15,8 +16,9 @@ export function assertVaultProductionConfig(): void {
   if (secretStoreKind() !== 'vault' || !isDeployedEnv()) return;
 
   const addr = process.env.VAULT_ADDR;
-  if (!addr || !addr.startsWith('https://')) {
-    throw new Error(`FATAL: VAULT_ADDR must be https:// in production (got: ${addr ?? '<unset>'}). Without Vault, set SECRET_STORE=builtin.`);
+  const inPrivateNetwork = !!addr && URL.canParse(addr) && new URL(addr).protocol === 'http:' && internalHttpHosts().has(new URL(addr).hostname);
+  if (!addr || !(addr.startsWith('https://') || inPrivateNetwork)) {
+    throw new Error(`FATAL: VAULT_ADDR must be https:// in production (got: ${addr ?? '<unset>'}). For a Vault container in the same private network, name it in INTERNAL_HTTP_HOSTS. Without Vault, set SECRET_STORE=builtin.`);
   }
 
   const method = (process.env.VAULT_AUTH_METHOD ?? '').toLowerCase();

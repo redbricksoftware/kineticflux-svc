@@ -1,0 +1,11 @@
+# Kinetic Flux with every service, for more work and for billing. README.md beside this file says how to use it.
+#
+#   docker compose up -d
+#
+# The same as ../simple/compose.yaml, with the additions and changes in services.yaml. It uses the
+# same names and volumes, so a simple setup can become this one and keep its data.
+name: kineticflux
+
+include:
+  - path: [../simple/compose.yaml, services.yaml]
+    project_directory: .

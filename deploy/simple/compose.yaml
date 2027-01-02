@@ -1,0 +1,177 @@
+# Kinetic Flux for one company, on one computer. README.md beside this file says how to use it.
+#
+#   docker compose up -d
+#   docker compose logs svc | grep setup
+#
+# Nothing in here has to be edited. Settings go into a file named .env beside it, for example
+# PUBLIC_URL=https://flows.example.com. Passwords and keys are made at the first start and kept
+# in the volume "secrets".
+name: kineticflux
+
+x-defaults: &defaults
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-step: &step
+  <<: *defaults
+  restart: "no"
+  healthcheck: { disable: true } # that of the image is for the service
+
+x-svc-image: &svc-image ghcr.io/redbricksoftware/kineticflux-svc:${KF_VERSION:-latest}
+
+services:
+  # ── Steps that end before the rest starts, at every start ──────────────────────────────────────
+  setup:
+    <<: *step
+    image: *svc-image
+    user: root # gives each file to the one user that may read it
+    network_mode: none
+    command: [node, dist/install/prepareSecrets.js, /secrets, /database]
+    volumes:
+      - secrets:/secrets
+      - postgres:/database:ro
+
+  migrate:
+    <<: *step
+    image: *svc-image
+    command: [sh, -c, 'node --env-file=/secrets/database.env dist/db/migrate.js && exec node --env-file=/secrets/database.env dist/install/prepareDatabase.js $$SETUP']
+    environment:
+      <<: &database
+        DB_HOST: postgres
+        DB_NAME: kineticflux
+        DB_USER: kineticflux
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: database } }
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+
+  # ── The product ────────────────────────────────────────────────────────────────────────────────
+  web:
+    <<: *defaults
+    image: ghcr.io/redbricksoftware/kineticflux-web:${KF_VERSION:-latest}
+    environment:
+      PUBLIC_URL: &public-url ${PUBLIC_URL:-http://localhost:${KF_PORT:-8080}}
+    ports:
+      - "${KF_LISTEN:-127.0.0.1}:${KF_PORT:-8080}:8080"
+    depends_on:
+      svc: { condition: service_healthy }
+
+  svc:
+    <<: *defaults
+    image: *svc-image
+    command: [node, --env-file=/secrets/svc.env, --import, ./dist/instrument.js, dist/main.js]
+    # What is not in this file, such as SMTP_HOST or the keys of apps that people sign in to.
+    env_file:
+      - { path: .env, required: false }
+    environment:
+      <<: *database
+      PUBLIC_URL: *public-url
+      TRUST_PROXY: "1" # web
+      MAILER_PROVIDER: ${MAILER_PROVIDER:-none}
+      SECRET_STORE: builtin
+      SECRET_STORE_KEY_FILE: /secrets/secret-store.key
+      TOKEN_SVC_ENABLED: "false"
+      EVAL_SVC_ENABLED: "false"
+      RUNNER_PROBE_URL: http://runner:8090
+      RUNNER_TRIGGERS_URL: http://runner:8091
+      INTERNAL_HTTP_HOSTS: runner
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: svc } }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  # Runs the flows. This one also looks after lost runs, tests connections and listens to queues.
+  runner:
+    <<: *defaults
+    image: ghcr.io/redbricksoftware/kineticflux-runner:${KF_RUNNER_VERSION:-latest}
+    entrypoint: [sh, -c, 'set -a; . /secrets/runner.env; exec /app/bin/kf-worker "$$@"', sh]
+    command: [worker]
+    stop_grace_period: 1m # for the steps that run
+    environment:
+      WORKER_WITH_REAPER: "true"
+      WORKER_WITH_PROBE: "true"
+      WORKER_WITH_TRIGGERS: "true"
+      SVC_INTERNAL_URL: http://svc:3000
+      INTERNAL_HTTP_HOSTS: svc
+      # Results that could not be stored yet, for the next start.
+      TERMINAL_FALLBACK_DIR: /data/results
+      ARTIFACT_FALLBACK_DIR: /data/files
+    volumes:
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: runner } }
+      - runner:/data
+    depends_on:
+      svc: { condition: service_healthy }
+
+  # ── What it is built on ────────────────────────────────────────────────────────────────────────
+  postgres:
+    <<: *defaults
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: kineticflux
+      POSTGRES_USER: kineticflux
+      POSTGRES_PASSWORD_FILE: /secrets/password
+    volumes:
+      - postgres:/var/lib/postgresql
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: postgres } }
+    healthcheck:
+      # Over the network: while it prepares itself, it only answers inside the container.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, kineticflux]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 2m
+      start_interval: 1s
+    stop_grace_period: 1m
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  # Valkey, which speaks the language of Redis. Messages between svc and the runner. Everything that must not be lost is in Postgres.
+  redis:
+    <<: *defaults
+    image: valkey/valkey:9.2.2-alpine
+    command: [valkey-server, /secrets/redis.conf, --dir, /data, --appendonly, "yes", --maxmemory-policy, noeviction]
+    volumes:
+      - redis:/data
+      - { type: volume, source: secrets, target: /secrets, read_only: true, volume: { subpath: redis } }
+    healthcheck:
+      test: [CMD-SHELL, "valkey-cli ping | grep -qE 'PONG|NOAUTH'"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 2m
+      start_interval: 1s
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  # ── Only when called, see "Backup" in README.md ────────────────────────────────────────────────
+  backup: &tool
+    image: postgres:18-alpine
+    profiles: [tools]
+    network_mode: none
+    environment:
+      SCRIPT: |
+        if [ -e /volumes/postgres/18/docker/postmaster.pid ]; then echo 'Stop it first: docker compose stop' >&2; exit 1; fi
+        exec tar -C /volumes -czf - "$$1"
+    entrypoint: [sh, -c, 'eval "$$SCRIPT"', backup]
+    volumes:
+      - postgres:/volumes/postgres
+      - secrets:/volumes/secrets
+
+  restore:
+    <<: *tool
+    environment:
+      SCRIPT: |
+        if [ -n "$$(ls -A "/volumes/$$1")" ]; then echo 'There is something already. To replace it, remove it first: docker compose down -v' >&2; exit 1; fi
+        exec tar -C /volumes -xzf - "$$1"
+    entrypoint: [sh, -c, 'eval "$$SCRIPT"', restore]
+
+volumes:
+  postgres:
+  redis:
+  runner:
+  secrets:

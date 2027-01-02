@@ -54,13 +54,13 @@ function policyFixture(overrides: Partial<CreditPolicyDTO> = {}): CreditPolicyDT
 
 describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
   let controller: OrgTokenSvcController;
-  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPatch'>>;
+  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'assertEnabled' | 'adminGet' | 'adminPatch'>>;
   let resolverMock: jest.Mocked<Pick<OrgKeyResolverService, 'verifyOrgKnown'>>;
   const eventsMock = { emit: jest.fn() };
   const creditEstimateMock = { estimate: jest.fn() };
 
   beforeEach(async () => {
-    clientMock = { adminGet: jest.fn(), adminPatch: jest.fn() };
+    clientMock = { assertEnabled: jest.fn(), adminGet: jest.fn(), adminPatch: jest.fn() };
     resolverMock = { verifyOrgKnown: jest.fn().mockResolvedValue(true) };
     eventsMock.emit.mockReset();
 

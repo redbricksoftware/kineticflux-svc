@@ -1,6 +1,6 @@
 /**
  * CI gate: validate committed `src/catalog/catalog.v1.json` locally and verify
- * byte-for-byte SHA-256 equality with `dist/catalog.v1.json` of the exact runner
+ * byte-for-byte SHA-256 equality with `catalog/catalog.v1.json` of the exact runner
  * commit pinned in `runner.commit` (fetched from the public GitHub repository,
  * or from a local override via CLI arg / `RUNNER_CATALOG_PATH`).
  *
@@ -73,7 +73,7 @@ if (!/^[0-9a-f]{40}$/.test(commit)) {
   process.exit(1);
 }
 
-const url = process.env.RUNNER_CATALOG_URL || `https://raw.githubusercontent.com/redbricksoftware/kineticflux-runner/${commit}/dist/catalog.v1.json`;
+const url = process.env.RUNNER_CATALOG_URL || `https://raw.githubusercontent.com/redbricksoftware/kineticflux-runner/${commit}/catalog/catalog.v1.json`;
 let srcBytes;
 try {
   const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });

@@ -4,6 +4,7 @@ import { internalHmacCanonicalStringV2 } from '@kineticflux/shared-dto/network';
 import type { PollFunction, PollMessage, PollOptions, PollResult, StreamFunction, StreamOptions, StreamSession, TriggerPollConfig } from '@kineticflux/shared-dto/runner-contracts/trigger-types';
 import { WebSocket } from 'ws';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
+import { mayCarrySecrets } from '../../shared/config/internalHttpHosts.js';
 import { TriggerMessageMemory } from './triggerMessageMemory.js';
 
 export const TRIGGERS_WS_PATH = '/triggers/ws';
@@ -123,24 +124,9 @@ function decodeDeliveryLimit(value: WireDeliveryLimit): number | undefined {
 }
 
 function resolveWsEndpoint(rawBaseUrl: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawBaseUrl);
-  } catch {
-    return null;
-  }
-  const host = parsed.hostname.toLowerCase();
-  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-  if (parsed.protocol === 'https:') {
-    parsed.protocol = 'wss:';
-  } else if (parsed.protocol === 'http:') {
-    if (!isLoopback) return null;
-    parsed.protocol = 'ws:';
-  } else if (parsed.protocol === 'ws:') {
-    if (!isLoopback) return null;
-  } else if (parsed.protocol !== 'wss:') {
-    return null;
-  }
+  if (!mayCarrySecrets(rawBaseUrl)) return null;
+  const parsed = new URL(rawBaseUrl);
+  parsed.protocol = parsed.protocol.replace('http', 'ws');
   parsed.pathname = TRIGGERS_WS_PATH;
   parsed.search = '';
   parsed.hash = '';
@@ -222,7 +208,7 @@ export class RemoteTriggersClientService {
     }
     const endpoint = resolveWsEndpoint(rawUrl);
     if (!endpoint) {
-      throw new Error(`Refusing to connect to ${TRIGGERS_URL_ENV} over plain ws:// or http:// to a non-loopback host`);
+      throw new Error(`Refusing to connect to ${TRIGGERS_URL_ENV} over plain ws:// or http:// to a non-loopback host that is not in INTERNAL_HTTP_HOSTS`);
     }
     return {
       endpoint,

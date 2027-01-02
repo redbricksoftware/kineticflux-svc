@@ -63,6 +63,13 @@ export class FirstOwnerService {
     return owner;
   }
 
+  /** For the first account of an installation, which runs it as well: see FirstAccountService. Only there may staff own an organization. */
+  async ownNewInstallation(em: EntityManager, organizationId: string, userId: string): Promise<void> {
+    await this.claim(em, organizationId);
+    const owner = await em.findOneByOrFail(Role, { roleENUM: RoleENUM.OWNER });
+    await em.save(RoleMembership, em.create(RoleMembership, { organizationId, userId, roleId: owner.roleId, isActive: true }));
+  }
+
   /** Without the claim and the audit entry: the caller must know why this organization may get an owner from staff, and record it. */
   async appoint(em: EntityManager, organizationId: string, email: string, actor: AuditActor): Promise<FirstOwner> {
     const user = await this.eligible(em, organizationId, email, actor);
