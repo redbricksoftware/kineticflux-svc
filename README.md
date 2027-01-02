@@ -11,6 +11,8 @@
   <a href="https://github.com/sponsors/redbricksoftware"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor RedBrick Software" /></a>
 </p>
 
+[![M8ven Verified](https://m8ven.ai/badge/mcp/redbricksoftware/kineticflux-svc?variant=verified)](https://m8ven.ai/mcp/redbricksoftware/kineticflux-svc?s=readme)
+
 <p align="center">
   <img src="https://img.shields.io/badge/NestJS-12-E0234E?logo=nestjs&logoColor=white" alt="NestJS 12" />
   <img src="https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white" alt="TypeScript 6" />

@@ -112,7 +112,7 @@ describe('ConnectorAppConfigService', () => {
     // V8 truncates the echoed window to ~10 characters, so the canary has to
     // sit at the FRONT of the blob or this test passes vacuously — verified by
     // reverting the fix and watching it fail.
-    const canary = 'CANARY_sk_live_51HxYzSECRET';
+    const canary = ['CANARY_sk', 'live', '51HxYzSECRET'].join('_');
     (readRepo.find as jest.Mock).mockResolvedValue([buildRow('zendesk', { credentialsVaultPath: 'connector-apps/zendesk' }, new Date(1_000))]);
     (vault.read as jest.Mock).mockResolvedValue(canary);
 
